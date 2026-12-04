@@ -1036,8 +1036,10 @@ final class QuoteListTests: XCTestCase {
                 ("> - a\n>\n>   $$x$$\n>\n>   b\n> 2. y", ["• a", "", "$$x$$", "", "b", "2. y"], nil),
                 ("> - a\n>   ```\n>   x\n>   ```\n>   b\n> 2. y\n>\n> $$z$$", ["• a", "x", "b", "2. y", "", "$$z$$"],
                  "> - a\n>   ```\n>   x\n>   ```\n>   b\n> 2. y"),
-                // A formula that shares its paragraph with text stays text.
-                ("> - a\n>\n>   b\n>   $$x$$\n> 2. y", ["• a", "", "b $$x$$", "2. y"], nil),
+                // A formula line after the item's text is a formula, as the
+                // page draws it (1.17 review; until then the paragraph's
+                // inline formula, GitHub's reading).
+                ("> - a\n>\n>   b\n>   $$x$$\n> 2. y", ["• a", "", "b", "$$x$$", "2. y"], nil),
             ] as [(String, [String], String?)] {
                 XCTAssertEqual(try shownLines(head + markdown), expected, (head + markdown).debugDescription)
                 if let withoutFormula {
@@ -1428,7 +1430,12 @@ final class QuoteListTests: XCTestCase {
     /// `mayEndParagraph`, so `>     a⏎> $$x$$⏎>     b` drew "b" after the
     /// formula as text, not as code). A counter cannot see that: every body
     /// of a generated set is parsed, converted and measured both ways, and
-    /// its blocks, strings and heights must be equal.
+    /// its blocks, strings and heights must be equal. Nor can it see a
+    /// reading that is the same both ways and wrong (rev-h4: `> $$⏎>     x^2⏎>
+    /// $$` drew text, a code box and text, bounded and whole alike, where
+    /// the page draws a formula): every generated body holding `$$` is
+    /// compared with a second reference too, the page's parse of the same
+    /// lines (`QuoteBodyTwin`), for its formulas and code.
     func testABoundedQuoteBodyReadsAsTheWholeBody() {
         let saved = MarkdownBlockParser.quoteBodyReadWholeForTesting
         defer { MarkdownBlockParser.quoteBodyReadWholeForTesting = saved }
@@ -1456,7 +1463,8 @@ final class QuoteListTests: XCTestCase {
                       ">     ***", ">     ---", "> ***", "> 1. one", ">    cont", "lazy", ">\tcode", "> $$x$$", "> $$",
                       "> x", "> <div>", "> | a |", "> |---|", ">         deep", ">     ```", ">   ```", "> - ```",
                       ">  > n", "> > n", "> > ~~~", ">     ~~~", "> 2) two", ">      x", "> [^1]: fn", "> [r]: /u",
-                      "> ## h", "> ===", "===", "> <br>", "> \\[x\\]", "> $y$ text"]
+                      "> ## h", "> ===", "===", "> <br>", "> \\[x\\]", "> $y$ text",
+                      "> y$$", "> $$z", ">     $$", "> $$a$$ b", ">   $$w$$"]
         var random = SeededGenerator(state: 0x5157_4F54_4553)
         for _ in 0..<1_200 {
             var lines = (0..<(2 + random.next(below: 8))).map { _ in shapes[random.next(below: shapes.count)] }
@@ -1465,6 +1473,20 @@ final class QuoteListTests: XCTestCase {
         }
         let differing = cases.filter { drawn($0, whole: false) != drawn($0, whole: true) }
         XCTAssertEqual(differing, [], "\(differing.count) of \(cases.count) bodies read otherwise when bounded")
+        // The page's twin: bodies holding `$$` of the shapes whose quote and
+        // page readings agree without a formula (`QuoteBodyTwin.unlike`
+        // lists the ones that do not, each a known difference of its own).
+        MarkdownBlockParser.quoteBodyReadWholeForTesting = false
+        let twinShapes = shapes.filter { !QuoteBodyTwin.unlike.contains($0) }
+        var twins: [String] = []
+        while twins.count < 600 {
+            var lines = (0..<(2 + random.next(below: 8))).map { _ in twinShapes[random.next(below: twinShapes.count)] }
+            guard lines.contains(where: { $0.contains("$$") }) else { continue }
+            if !lines[0].hasPrefix(">") { lines[0] = "> " + lines[0] }
+            twins.append("x\n\n" + lines.joined(separator: "\n") + "\n\n[r]: /u\n[^1]: n")
+        }
+        let unlikePage = twins.filter { !QuoteBodyTwin.drawsAsThePage($0, theme: theme) }
+        XCTAssertEqual(unlikePage, [], "\(unlikePage.count) of \(twins.count) bodies with `$$` unlike the page")
         // The first input as a whole reading draws it: code, the formula, code.
         MarkdownBlockParser.quoteBodyReadWholeForTesting = false
         let fences = MarkdownBlockParser.quoteBodyFences(["    a", "$$x$$", "    b"])
@@ -2278,6 +2300,61 @@ final class QuoteListTests: XCTestCase {
                     }
                     XCTAssertFalse(hanging.wraps, tag)
                 }
+            }
+        }
+    }
+}
+
+/// A quote's or an alert's body beside its page twin: the page's parse of
+/// the same lines without their `> ` — what the quote draws, by the rule
+/// that a quote draws what the page draws (1.17). Compared for the display
+/// formulas and blocks of code, the kinds a body reads on its own
+/// (`readingQuoteBody`, `formulaParagraphs`); text is drawn otherwise in a
+/// quote (one line per joined paragraph, list markers as written).
+enum QuoteBodyTwin {
+    /// Shapes whose quote and page readings differ with no formula in the
+    /// body, each a known difference outside the formula reading (1.17
+    /// review): a fence on a quoted item's marker line (`> - ```` `: the
+    /// quote's text, the page's item and code), a quoted line one column in
+    /// before a nested quote's marker (`>  > n`, queued), a Setext underline
+    /// and a footnote definition each followed by an indented line, a table
+    /// (the quote draws none), and an HTML line or a `<br>` line followed by
+    /// an indented one (the page's paragraph goes on, the quote's code).
+    static let unlike: Set<String> = ["> - ```", ">  > n", "> ===", "===", "> |---|", "> [^1]: fn", "> <div>",
+                                      "> <br>"]
+
+    /// The formulas and code of `content` as the quote draws them.
+    static func quoteTokens(_ content: String) -> [String] {
+        MarkdownRenderer.quotedBodyLines(content).compactMap { line in
+            switch line {
+            case .displayMath(let latex): return "math:" + latex
+            case .code(let lines, _): return "code:" + lines.joined(separator: "/")
+            default: return nil
+            }
+        }
+    }
+
+    /// The formulas and code of `content` as the page draws its lines. A
+    /// line first: a body starting with `---` is no front matter there.
+    static func pageTokens(_ content: String, theme: MarkdownTheme) -> [String] {
+        MarkdownBlockParser(theme: theme).parse("\n" + content).compactMap { block in
+            switch block.content {
+            case .mathBlock(let latex): return "math:" + latex
+            case .codeBlock(let code, _): return "code:" + code.components(separatedBy: "\n").joined(separator: "/")
+            default: return nil
+            }
+        }
+    }
+
+    /// Whether every quote and alert of `markdown` draws its body's formulas
+    /// and code as the page draws the body's lines.
+    static func drawsAsThePage(_ markdown: String, theme: MarkdownTheme) -> Bool {
+        MarkdownBlockParser(theme: theme).parse(markdown).allSatisfy { block in
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content):
+                return quoteTokens(content) == pageTokens(content, theme: theme)
+            default:
+                return true
             }
         }
     }

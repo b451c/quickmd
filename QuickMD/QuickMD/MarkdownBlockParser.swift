@@ -1299,13 +1299,10 @@ struct MarkdownBlockParser: Sendable {
                 }
 
                 // Multi-line: up to and including the closing line.
-                var mathLines: [String] = []
-                if !afterDollar.isEmpty { mathLines.append(afterDollar) }
-                mathLines.append(contentsOf: lines[(i + 1)..<closingLine])
-                if !closingText.isEmpty { mathLines.append(closingText) }
+                let latex = Self.mathBlockLatex(afterOpening: afterDollar, lines: lines[(i + 1)..<closingLine],
+                                                closingText: closingText)
                 i = closingLine + 1
 
-                let latex = mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
                 if !latex.isEmpty {
                     // Opening `$$` line, not the closing one.
                     blocks.append(.mathBlock(index: blockIndex, latex: latex, sourceLine: sourceLine))
@@ -3294,10 +3291,13 @@ struct MarkdownBlockParser: Sendable {
         #else
         let whole = false
         #endif
+        // A line holding `$$` may close a display formula (`y$$`), after
+        // which no paragraph is open either (`BodyFormulaReader`).
         let lastCode = !indentedCode ? nil : lines.indices.last { index in
             startsFourColumnsIn(lines[index][...]) && !MarkdownRenderer.isBlankLine(lines[index])
                 && (whole || index == 0 || MarkdownRenderer.isBlankLine(lines[index - 1])
-                    || mayEndParagraph(lines[index - 1]))
+                    || mayEndParagraph(lines[index - 1])
+                    || MarkdownRenderer.containsRun(of: UInt8(ascii: "$"), count: 2, in: lines[index - 1]))
         }
         let mayHaveCode = lastCode != nil
         guard mayHaveFence || mayHaveCode || rulesAsText else { return (result, (opens, inside, indented)) }
@@ -3328,6 +3328,11 @@ struct MarkdownBlockParser: Sendable {
         var fenceColumn = 0
         // An open indented code block: the columns its lines take off.
         var codeColumns: Int?
+        // The body's display formulas, read as the page reads them: an open
+        // multi-line one runs to its closing line, none of its lines code
+        // (rev-h4: `> $$⏎>     x^2⏎> $$` drew "$$", a code box, "$$").
+        var formulas = BodyFormulaReader(lines)
+        var formulaCloses: Int?
         /// The open code block is over before line `end`: its trailing
         /// blank lines are no code (CommonMark).
         func endCode(before end: Int) {
@@ -3345,6 +3350,10 @@ struct MarkdownBlockParser: Sendable {
                     continue
                 }
                 endCode(before: index)
+            }
+            if let closes = formulaCloses {
+                if index >= closes { formulaCloses = nil }
+                continue
             }
             if let lastNeeded, index > lastNeeded { break }
             #if DEBUG
@@ -3389,6 +3398,23 @@ struct MarkdownBlockParser: Sendable {
                 indented[index] = columns
                 codeColumns = columns
                 items.block(startingAt: line)
+                continue
+            }
+            // A `$$` line, after code (constraint 5): a formula is a block,
+            // one of several lines is skipped to its closing line, and an
+            // unclosed `$$` is paragraph text, under which an indented line
+            // is no code — what the block loop does (`ListNesting.read`
+            // would take any `$$` for a block, its closing line assumed).
+            if let opening = formulas.opening(at: index) {
+                switch opening {
+                case .text:
+                    items.text(line)
+                case .singleLine:
+                    items.block(startingAt: line)
+                case .block(let closingLine, _):
+                    items.block(startingAt: line)
+                    formulaCloses = closingLine
+                }
                 continue
             }
             if rulesAsText,
@@ -3461,7 +3487,18 @@ struct MarkdownBlockParser: Sendable {
         #else
         private var reading = false
         #endif
-        private var last: (line: String, startsBlock: Bool)?
+        private var last: (line: String, read: Reading)?
+
+        /// How a line is told to the nesting.
+        private enum Reading {
+            /// `ListNesting.read(_:sourceLine:)`: the nesting decides.
+            case read
+            /// `ListNesting.block(startingAt:)`.
+            case block
+            /// `ListNesting.text(_:sourceLine:)`: paragraph text whatever its
+            /// shape (an unclosed `$$`, `BodyFormulaReader`).
+            case text
+        }
 
         /// `ListNesting.contentColumn(owning:)`.
         func contentColumn(owning line: String) -> Int {
@@ -3477,7 +3514,12 @@ struct MarkdownBlockParser: Sendable {
 
         /// `ListNesting.read(_:sourceLine:)`.
         mutating func read(_ line: String) {
-            take(line, startsBlock: false)
+            take(line, .read)
+        }
+
+        /// `ListNesting.text(_:sourceLine:)`.
+        mutating func text(_ line: String) {
+            take(line, .text)
         }
 
         /// The columns the lines of an indented code block `line` opens
@@ -3495,7 +3537,7 @@ struct MarkdownBlockParser: Sendable {
             guard reading else {
                 var probe = self
                 probe.reading = true
-                if let last { probe.apply(last.line, startsBlock: last.startsBlock) }
+                if let last { probe.apply(last.line, last.read) }
                 return probe.nesting.indentedCodeColumns(line)
             }
             return nesting.indentedCodeColumns(line)
@@ -3503,30 +3545,30 @@ struct MarkdownBlockParser: Sendable {
 
         /// `ListNesting.block(startingAt:)`.
         mutating func block(startingAt line: String) {
-            take(line, startsBlock: true)
+            take(line, .block)
         }
 
-        private mutating func take(_ line: String, startsBlock: Bool) {
+        private mutating func take(_ line: String, _ read: Reading) {
             if !reading {
                 guard Self.mayBeItem(line) else {
-                    last = (line, startsBlock)
+                    last = (line, read)
                     return
                 }
                 reading = true
-                if let last { apply(last.line, startsBlock: last.startsBlock) }
+                if let last { apply(last.line, last.read) }
                 last = nil
             }
-            apply(line, startsBlock: startsBlock)
+            apply(line, read)
         }
 
-        private mutating func apply(_ line: String, startsBlock: Bool) {
+        private mutating func apply(_ line: String, _ read: Reading) {
             #if DEBUG
             MarkdownBlockParser.quoteBodyItemLinesReadForTesting += 1
             #endif
-            if startsBlock {
-                nesting.block(startingAt: line)
-            } else {
-                nesting.read(line, sourceLine: 0)
+            switch read {
+            case .read: nesting.read(line, sourceLine: 0)
+            case .block: nesting.block(startingAt: line)
+            case .text: _ = nesting.text(line, sourceLine: 0)
             }
         }
 
@@ -4514,6 +4556,70 @@ struct MarkdownBlockParser: Sendable {
               closing[close.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty else { return .text }
         return .block(closingLine: nextMathLine,
                       closingText: closing[..<close.lowerBound].trimmingCharacters(in: .whitespaces))
+    }
+
+    /// The LaTeX of a multi-line `$$` block (`MathOpening.block`): the text
+    /// after its opening `$$` (trimmed), its lines between, the text before
+    /// its closing `$$`, joined by line breaks and trimmed. The block loop's
+    /// and a quote body's reading (`BodyFormulaReader`) of one block.
+    static func mathBlockLatex(afterOpening: String, lines: ArraySlice<String>, closingText: String) -> String {
+        var mathLines: [String] = []
+        if !afterOpening.isEmpty { mathLines.append(afterOpening) }
+        mathLines.append(contentsOf: lines)
+        if !closingText.isEmpty { mathLines.append(closingText) }
+        return mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The `$$` lines of a quote's or an alert's body (its lines, the quote
+    /// markers taken off), read as the block loop reads a page's (1.17
+    /// review, rev-h4): a line whose `markerLine` starts with `$$` is what
+    /// `mathOpening` makes of it with the body's own look-ahead
+    /// (`nextMathLines`) — a formula of one line, a block that runs to its
+    /// closing line, or paragraph text (`$$x$$ text`, an unclosed `$$`).
+    /// The quote draws what the page draws: its blocks of code are read
+    /// around these formulas (`readingQuoteBody`: a closed block's lines are
+    /// no code, an unclosed `$$` keeps the paragraph open) and its display
+    /// formulas are these (`MarkdownRenderer.quotedBodyLines`). Code comes
+    /// first (constraint 5): a `$$` line inside a block of code is never
+    /// asked. The look-ahead is read once, at the body's first `$$` line.
+    struct BodyFormulaReader {
+        private let lines: [String]
+        private var nextMath: [Int?]?
+
+        init(_ lines: [String]) {
+            self.lines = lines
+        }
+
+        /// What line `index` opens: nil when its text does not start with
+        /// `$$` (a byte look first).
+        mutating func opening(at index: Int) -> MathOpening? {
+            guard Self.startsWithDollars(lines[index]) else { return nil }
+            let next: Int?
+            if let nextMath {
+                next = nextMath[index]
+            } else {
+                let read = MarkdownBlockParser.nextMathLines(lines)
+                nextMath = read
+                next = read[index]
+            }
+            return MarkdownBlockParser.mathOpening(MarkdownBlockParser.markerLine(lines[index]), nextMathLine: next,
+                                                   nextMathMarker: next.map { MarkdownBlockParser.markerLine(lines[$0]) })
+        }
+
+        /// The LaTeX of the block line `index` opens (`.block`), as the
+        /// block loop builds it (`mathBlockLatex`).
+        func latex(ofBlockAt index: Int, closingLine: Int, closingText: String) -> String {
+            let marker = MarkdownBlockParser.markerLine(lines[index])
+            return MarkdownBlockParser.mathBlockLatex(
+                afterOpening: String(marker.dropFirst(2)).trimmingCharacters(in: .whitespaces),
+                lines: lines[(index + 1)..<closingLine], closingText: closingText)
+        }
+
+        /// Whether `line`, after its spaces and tabs, starts with `$$`.
+        static func startsWithDollars(_ line: String) -> Bool {
+            var bytes = line.utf8.drop(while: { $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") }).makeIterator()
+            return bytes.next() == UInt8(ascii: "$") && bytes.next() == UInt8(ascii: "$")
+        }
     }
 
     /// For each line, the index of the next LATER line holding `$$` — one

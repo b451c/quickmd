@@ -169,15 +169,14 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(checked, 24)
     }
 
-    /// GitHub keeps these as text: a `$$` that shares its paragraph with text
-    /// (`<p>Before<br>$$E=mc^2$$<br>after</p>` is inline math on GitHub, see
-    /// the report — the segmenter never pairs `$$`), prices, an escaped `$`.
+    /// Prices, an escaped `$` and a code span's stay text in a quote, as on
+    /// GitHub. (A `$$` block that shares its paragraph with text was text
+    /// too until the 1.17 review, GitHub's reading; a quote draws what the
+    /// page draws since: `testADisplayFormulaInAQuoteIsThePages`.)
     @MainActor
     func testDollarsThatAreNoFormulaStayTextInAQuote() {
         let recorder = Recorder()
         let cases: [(String, String)] = [
-            ("> Text line\n> $$\n> \\sum_{i=1}^n i\n> $$", "Text line $$ \\sum_{i=1}^n i $$"),
-            ("> $$\n> x\n> $$\n> after", "$$ x $$ after"),
             ("> price $5 and $10", "price $5 and $10"),
             ("> cost \\$y\\$ here", "cost $y$ here"),
             ("> code `$x$` span", "code $x$ span"),
@@ -204,8 +203,10 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(recorder.latex, ["y", "y"])
     }
 
-    /// GitHub: `<p>Alert <math-renderer class="js-inline-math">$\alpha$</math-renderer> and<br>$$<br>\sum…$$</p>`
-    /// — inline math typeset, the `$$` lines in the same paragraph are text.
+    /// Inline math typeset, and the `$$` lines after the text a display
+    /// formula, as the page draws them (1.17 review; GitHub: `<p>Alert
+    /// <math-renderer class="js-inline-math">$\alpha$</math-renderer>
+    /// and<br>$$<br>\sum…$$</p>`, the `$$` lines text, as here until then).
     @MainActor
     func testAlertBodyTypesetsItsFormulas() {
         let recorder = Recorder()
@@ -220,9 +221,8 @@ final class MathInTextKindsTests: XCTestCase {
         """)
         guard case .alert = blocks[0].content else { return XCTFail("not an alert") }
         let measured = measure(blocks, math: engine(recorder))
-        XCTAssertEqual(measured.converted[blocks[0].id]?.string,
-                       "Alert \u{FFFC} and $$ \\sum_{i=1}^n i $$\n \n\u{FFFC}")
-        XCTAssertEqual(recorder.latex, ["\\alpha", "\\frac{1}{2}"])
+        XCTAssertEqual(measured.converted[blocks[0].id]?.string, "Alert \u{FFFC} and\n\u{FFFC}\n \n\u{FFFC}")
+        XCTAssertEqual(recorder.latex, ["\\alpha", "\\sum_{i=1}^n i", "\\frac{1}{2}"])
     }
 
     /// A `$` closing a paragraph must not pair with one opening the next.
@@ -593,11 +593,13 @@ final class MathInTextKindsTests: XCTestCase {
                                                    contentWidth: 600, math: nil).mathPendingRows, [])
     }
 
-    /// `$$…$$` that shares its paragraph with text is an INLINE formula on
+    /// `$$…$$` that shares its LINE with text is an INLINE formula on
     /// GitHub, in every kind: `<p>para <M>$$v$$</M> inline</p>`,
-    /// `<blockquote><p>Text <M>$$x$$</M> more</p>`,
-    /// `<blockquote><p><M>$$y$$</M><br>after</p>`, `<td><M>$$z$$</M></td>`,
-    /// `<td>in <M>$$w$$</M> cell</td>`. It copies back with `$$`.
+    /// `<blockquote><p>Text <M>$$x$$</M> more</p>`, `<td><M>$$z$$</M></td>`,
+    /// `<td>in <M>$$w$$</M> cell</td>`. It copies back with `$$`. A quote's
+    /// `$$y$$` line before a line of text is a display formula, as the page
+    /// draws it (1.17 review; GitHub: `<blockquote><p><M>$$y$$</M><br>after`,
+    /// inline, as here until then).
     @MainActor
     func testInTextDoubleDollarIsInlineMathEverywhere() {
         let recorder = Recorder()
@@ -616,10 +618,10 @@ final class MathInTextKindsTests: XCTestCase {
         let measured = measure(blocks, math: engine(recorder))
         XCTAssertEqual(measured.converted[blocks[0].id]?.string, "para \u{FFFC} inline")
         XCTAssertEqual(measured.converted[blocks[1].id]?.string, "Text \u{FFFC} more")
-        XCTAssertEqual(measured.converted[blocks[2].id]?.string, "\u{FFFC} after")
+        XCTAssertEqual(measured.converted[blocks[2].id]?.string, "\u{FFFC}\nafter")
         XCTAssertEqual(measured.tables[blocks[3].id]?.string.string, "A\nB\n\u{FFFC}\nin \u{FFFC} cell\n")
         XCTAssertEqual(recorder.latex, ["v", "x", "y", "z", "w"])
-        XCTAssertEqual(recorder.calls.map(\.size), [14, 14, 14, 14, 14], "inline size")
+        XCTAssertEqual(recorder.calls.map(\.size), [14, 14, 20, 14, 14], "inline size; the quote's display one")
         XCTAssertEqual(DocumentCopyBuilder.build([.text(measured.converted[blocks[1].id]!)]).plain, "Text $$x$$ more")
     }
 
@@ -1531,8 +1533,12 @@ final class MathInTextKindsTests: XCTestCase {
                        [.displayMath(latex: "a"), .displayMath(latex: "b")], "GitHub: two display formulas")
         XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\begin{matrix} a \\\\\nb \\end{matrix}\n$$"),
                        [.displayMath(latex: "\\begin{matrix} a \\\\\nb \\end{matrix}")], "a LaTeX \\\\ is no hard break")
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("Before\n$$E=mc^2$$\nafter"), [.text("Before $$E=mc^2$$ after")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$"), [.text("$$$$")])
+        // As the page draws the lines (1.17 review; GitHub: one paragraph
+        // with an inline formula, as here until then; an empty `$$$$`
+        // draws nothing).
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("Before\n$$E=mc^2$$\nafter"),
+                       [.text("Before"), .displayMath(latex: "E=mc^2"), .text("after")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$"), [])
         XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n\n$$\nz\n$$\n\nmore"),
                        [.text("text"), .blank, .displayMath(latex: "z"), .blank, .text("more")])
         let plain = "one\ntwo  \nthree\n\n- item\nlazy"

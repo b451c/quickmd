@@ -110,13 +110,18 @@ enum ReferenceLinks {
     /// (`- [x] done`) is not scanned: the box is decided on the line before
     /// its references, as the document's items decide it
     /// (`MarkdownRenderer.taskTextStart`), so `[x]: url` never turns a
-    /// quote's box into a link. A paragraph made only of `$$…$$` formulas —
-    /// display formulas, read on these raw lines
-    /// (`MarkdownRenderer.displayFormulaLines`, `quotedBodyLines`) — is kept
+    /// quote's box into a link. A display formula's lines — read on these
+    /// raw lines as the renderer reads them
+    /// (`MarkdownRenderer.displayFormulaLines`, `quotedBodyLines`) — are kept
     /// as written: a formula cites nothing and links nothing, in a quote as
     /// at the top level (v1.17, T5c; until then `x[^b]` in one became the
     /// number marker inside the LaTeX). So are a fenced block's lines (1.17:
-    /// code, `QuotedBodyLine.code`).
+    /// code, `QuotedBodyLine.code`). A formula is no line of the groups
+    /// (`standIns`, as the renderer joins around it): a paragraph's text
+    /// before or after it is a group of its own, scanned (1.17 review: with
+    /// a formula drawn as the page draws it, beside text, the text after it
+    /// was kept unscanned, `> $$x$$⏎y[^b]` drew a bare `[^b]` for a listed
+    /// note, and text scanned with the formula would have joined it).
     ///
     /// Footnote references (`[^note]`) become `[^<marker>N]`
     /// (`MarkdownRenderer.numberedFootnoteMarker` + the number): Markdown has
@@ -144,8 +149,10 @@ enum ReferenceLinks {
         }
         let inSources = lineSources.flatMap { $0.count == lines.count ? $0 : nil }
         var outSources: [Int] = []
-        let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines, quoteBody: true, fencesAreBlocks: true)
         let formulaLines = MarkdownRenderer.displayFormulaLines(lines)
+        let groups = MarkdownRenderer.joinSoftBreaksIndexed(
+            lines, quoteBody: true, fencesAreBlocks: true,
+            standIns: formulaLines.isEmpty ? nil : lines.indices.map { formulaLines.contains($0) }, tookHardBreak: nil)
         // A fenced block's lines are code (`QuotedBodyLine.code`, 1.17): no
         // reference in them is resolved, as in a code block. The join reads
         // the body as the renderer does, its fences blocks
@@ -153,11 +160,22 @@ enum ReferenceLinks {
         // holds its lines up to the next group, after its closing line.
         let fences = MarkdownBlockParser.quoteBodyFences(lines)
         var out: [String] = []
+        /// Lines `range` as written (a formula's, a fenced block's).
+        func keep(_ range: Range<Int>) {
+            out.append(contentsOf: lines[range])
+            if let inSources { outSources.append(contentsOf: inSources[range]) }
+        }
+        var written = 0
         for (index, group) in groups.enumerated() {
-            let end = index + 1 < groups.count ? groups[index + 1].first : lines.count
+            // A formula's lines before the group: no group holds them.
+            keep(written..<max(written, group.first))
+            var end = index + 1 < groups.count ? groups[index + 1].first : lines.count
+            if !formulaLines.isEmpty, let formula = (group.first..<end).first(where: { formulaLines.contains($0) }) {
+                end = max(formula, group.first + 1)
+            }
+            written = end
             if formulaLines.contains(group.first) || fences.opens[group.first] || fences.inside[group.first] {
-                out.append(contentsOf: lines[group.first..<end])
-                if let inSources { outSources.append(contentsOf: inSources[group.first..<end]) }
+                keep(group.first..<end)
                 continue
             }
             // The group's first line keeps its indentation in the body, which
@@ -191,6 +209,7 @@ enum ReferenceLinks {
                 }
             }
         }
+        keep(written..<max(written, lines.count))
         lineSources = inSources.map { _ in outSources }
         return out.joined(separator: "\n")
     }

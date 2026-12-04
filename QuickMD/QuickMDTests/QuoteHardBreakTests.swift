@@ -1193,11 +1193,88 @@ final class HeadingsInQuotesTests: XCTestCase {
             }
         }
         // The one reader of a body's formula lines (references in them are
-        // kept as written) reads them so.
+        // kept as written) reads them so: as the page, a formula line after
+        // text or before it is a formula (rev-h4's item A: until then the
+        // paragraph's text).
         XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["$$x$$", "# h", "text"]), [0])
-        XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["a", "$$x$$", "## h", "$$\\frac{a}{b}", "$$"]), [3, 4])
-        XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["# h", "$$x$$", "text"]), [])
-        XCTAssertEqual(kinds("> # h\n> $$x$$\n> text"), [["h1:h", "text:$$x$$ text"]])
+        XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["a", "$$x$$", "## h", "$$\\frac{a}{b}", "$$"]), [1, 3, 4])
+        XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["# h", "$$x$$", "text"]), [1])
+        XCTAssertEqual(kinds("> # h\n> $$x$$\n> text"), [["h1:h", "math:x", "text:text"]])
+    }
+
+    /// A quote's or an alert's display formula is what the page draws for
+    /// the body's lines (`QuoteBodyTwin`: the page's parse of them without
+    /// their `> `), read by the page's own reading (`BodyFormulaReader`):
+    /// - a closed `$$` block's lines are the formula's, never code, however
+    ///   far they are indented (rev-h4's blocker: `> $$⏎>     x^2⏎> $$` drew
+    ///   text, a code box and text; the page and e59350e a formula), and an
+    ///   unclosed `$$` is paragraph text that goes on as the page's does;
+    /// - a one-line `$$…$$` is a formula next to text, before it, after it
+    ///   and between two lines of it (item A: until then the paragraph's
+    ///   inline formula), and a paragraph line with more after `$$` is text;
+    /// - so a formula before a Setext title is no part of the title (item
+    ///   4: `> $$x$$⏎> Title⏎> ===` was the h1 "$$x$$ Title"), and after the
+    ///   title's text the underline is the line after a formula: `---` a
+    ///   rule, `===` text, as on the page;
+    /// - inside a fence it is the fence's code (constraint 5).
+    /// In a quote, a nested quote, an alert and a quoted list item.
+    func testADisplayFormulaInAQuoteIsThePages() {
+        let cases: [(String, [String])] = [
+            // A closed block, its lines indented.
+            ("> $$\n>     x^2\n> $$", ["math:x^2"]),
+            ("> a\n>\n> $$\n>     x^2\n> $$", ["text:a", "blank", "math:x^2"]),
+            ("> $$\n>     \\frac{a}{b}\n>     + c\n> $$", ["math:\\frac{a}{b}\n    + c"]),
+            ("> > $$\n> >     x\n> > $$", ["math:x"]),
+            ("> [!NOTE]\n> $$\n>     x\n> $$", ["math:x"]),
+            ("> - a\n>\n>   $$\n>       x\n>   $$", ["text:- a", "blank", "math:x"]),
+            ("> $$\n> x\n> y$$\n>     code", ["math:x\ny", "code:code"]),
+            ("> $$x$$\n>     code", ["math:x", "code:code"]),
+            // An unclosed `$$`: the page's paragraph text.
+            ("> $$\n>     code\n> a", ["text:$$ code a"]),
+            ("> > $$\n> >     code\n> > a", ["text:$$ code a"]),
+            ("> [!NOTE]\n> $$\n>     code\n> a", ["text:$$ code a"]),
+            ("> - $$\n>       code\n>   a", ["text:- $$ code a"]),
+            // Inside a fence: code.
+            ("> ```\n> $$\n>     x\n> $$\n> ```", ["code:$$/    x/$$"]),
+            // A one-line formula next to text.
+            ("> $$x^2$$\n> text", ["math:x^2", "text:text"]),
+            ("> text\n> $$x^2$$", ["text:text", "math:x^2"]),
+            ("> a\n> $$x^2$$\n> b", ["text:a", "math:x^2", "text:b"]),
+            ("> > $$x^2$$\n> > text", ["math:x^2", "text:text"]),
+            ("> > a\n> > $$x^2$$\n> > b", ["text:a", "math:x^2", "text:b"]),
+            ("> [!NOTE]\n> $$x^2$$\n> text", ["math:x^2", "text:text"]),
+            ("> [!TIP]\n> text\n> $$x^2$$", ["text:text", "math:x^2"]),
+            ("> [!NOTE]\n> a\n> $$x^2$$\n> b", ["text:a", "math:x^2", "text:b"]),
+            ("> - a\n> $$x^2$$\n> b", ["text:- a", "math:x^2", "text:b"]),
+            ("> Text\n> $$\n> x\n> $$", ["text:Text", "math:x"]),
+            ("> $$\n> x\n>\n> y\n> $$", ["math:x\n\ny"]),
+            ("> $$x$$ $$y$$", ["text:$$x$$ $$y$$"]),
+            // Beside a Setext title.
+            ("> $$x$$\n> Title\n> ===", ["math:x", "h1:Title"]),
+            ("> $$x$$\n> Title\n> ---", ["math:x", "h2:Title"]),
+            ("> Title\n> $$x$$\n> ---", ["text:Title", "math:x", "rule"]),
+            ("> Title\n> $$x$$\n> ===", ["text:Title", "math:x", "text:==="]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(kinds(markdown), [expected], markdown.debugDescription)
+            XCTAssertTrue(QuoteBodyTwin.drawsAsThePage(markdown, theme: theme), markdown.debugDescription)
+        }
+        // The page's own reading of the item-4 twins, which the quote's are
+        // (its rule a text row of box-drawing dashes).
+        func page(_ markdown: String) -> [String] {
+            parse(markdown).map { block in
+                switch block.content {
+                case .mathBlock(let latex): return "math:" + latex
+                case .heading(let level, let title, _): return "h\(level):" + title
+                case .text(let text):
+                    let characters = String(text.characters)
+                    return !characters.isEmpty && characters.allSatisfy({ $0 == "\u{2500}" }) ? "rule" : "text:" + characters
+                default: return "other"
+                }
+            }
+        }
+        XCTAssertEqual(page("Title\n$$x$$\n---"), ["text:Title", "math:x", "rule"])
+        XCTAssertEqual(page("$$x$$\nTitle\n==="), ["math:x", "h1:Title"])
     }
 
     /// A jump to a quoted heading aims at its text, not at the air above it

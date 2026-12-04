@@ -2141,17 +2141,16 @@ struct MarkdownRenderer: Sendable {
     /// The lines a quote or alert body shows — screen (`renderQuotedBody`)
     /// and print (`PrintableBlockquoteView`, `PrintableAlertView`) alike.
     ///
-    /// Display math inside a quote, as GitHub decides it (v1.15, checked with
-    /// `gh api markdown`): a PARAGRAPH (lines between blank lines) made only
-    /// of `$$…$$` formulas — `$$a+b$$`, or `$$` / LaTeX lines / `$$`, or
-    /// several formulas — shows each formula as display math. A `$$…$$` that
-    /// shares its paragraph with text stays in the text, where the segmenter
-    /// reads it as an INLINE formula ("Before⏎$$E$$⏎after", as GitHub's
-    /// `js-inline-math`), or as text when its `$$` stands alone on a line
-    /// ("Text⏎$$⏎x⏎$$": joined, the opener is followed by a space — text on
-    /// GitHub too). The formula is read from the RAW lines, before the
-    /// soft-break join, so a LaTeX `\\` at a line end stays LaTeX (the join
-    /// would read it as a hard break).
+    /// Display math inside a quote is what the page draws (1.17 review,
+    /// rev-h4; `formulaParagraphs`): a `$$x$$` line, or `$$` / LaTeX lines /
+    /// `$$`, is a display formula wherever it stands — "Before⏎$$E$$⏎after"
+    /// is a paragraph, a formula and a paragraph — and `$$x$$ text` or an
+    /// unclosed `$$` is text, where the segmenter reads an inline formula.
+    /// From v1.15 until then a formula needed a paragraph of its own (GitHub's
+    /// reading of a quote) while the page drew the same lines as a formula.
+    /// A footnote's text keeps that paragraph rule. The formula is read from
+    /// the RAW lines, before the soft-break join, so a LaTeX `\\` at a line
+    /// end stays LaTeX (the join would read it as a hard break).
     ///
     /// The body is ONE soft-break join (`joinSoftBreaks`), its blocks — the
     /// fenced blocks and the formula paragraphs — standing in it
@@ -2217,9 +2216,8 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// The shown lines of a body with a block of its own — a fenced block
-    /// (`fences`) or a paragraph made only of `$$…$$` formulas
-    /// (`formulaParagraphs`, read on the RAW lines; a paragraph runs between
-    /// blank lines, fenced blocks and headings): ONE soft-break join over the whole
+    /// (`fences`) or a display formula (`formulaParagraphs`, read on the RAW
+    /// lines as the page reads them): ONE soft-break join over the whole
     /// body, each fence a block that becomes its `.code` line
     /// (`fencesAreBlocks`), each formula paragraph's lines stand-ins that
     /// become its `.displayMath` lines (`standIns`). So the lines after a
@@ -2240,7 +2238,7 @@ struct MarkdownRenderer: Sendable {
                                            _ columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
         let none = [Bool](repeating: false, count: raw.count)
         let fences = blockFences ?? (none, none, [Int](repeating: 0, count: raw.count))
-        let (standIns, formulas) = formulaParagraphs(raw, blockFences, headings: headings)
+        let (standIns, formulas) = formulaParagraphs(raw, blockFences)
         var headingLines = Set<Int>()
         let joined = joinSoftBreaksIndexed(raw, quoteBody: true, bodyFences: blockFences.map(fenceEdges),
                                            fencesAreBlocks: blockFences != nil,
@@ -2531,8 +2529,8 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// The indices of `raw` (a quote or alert body's lines) that
-    /// `quotedBodyLines` shows as display formulas: every line of a
-    /// paragraph made only of `$$…$$` formulas, read by the one reader
+    /// `quotedBodyLines` shows as display formulas: every line of a display
+    /// formula as the page reads it, read by the one reader
     /// `quotedBodyLinesIndexed` uses (`formulaParagraphs`, with the body's
     /// blocks of code read as it reads them: `bodyCodeBlocks`). Empty
     /// without `$$`.
@@ -2541,69 +2539,75 @@ struct MarkdownRenderer: Sendable {
         let none = [Bool](repeating: false, count: raw.count)
         let fences = bodyCodeBlocks(raw, raw.joined(separator: "\n"))
             ?? (none, none, [Int](repeating: 0, count: raw.count))
-        let standIns = formulaParagraphs(raw, fences, headings: true).standIns
+        let standIns = formulaParagraphs(raw, fences).standIns
         return Set(standIns.indices.filter { standIns[$0] })
     }
 
-    /// The paragraphs of `raw` (a body's lines) made only of `$$…$$`
-    /// formulas (`displayFormulas`), read on the RAW lines: a paragraph
-    /// runs between blank lines and blocks of code (`blockFences`) and, in a
-    /// body whose headings are drawn (`headings`), ends at a line the join
-    /// reads as a heading (`joinSoftBreaksIndexed(headingLine:)`) — as the
-    /// page reads `$$x$$⏎# h` (a formula and a heading), so a heading next
-    /// to a formula measures as its twin with a blank line between (1.17
-    /// review; until then the formula was the inline text of a paragraph
-    /// that ran over the heading). `standIns[i]`: line `i` is one of them;
-    /// `formulas`: each paragraph's first line and its formulas, in order.
-    /// The heading lines are read (one join without stand-ins: a formula
-    /// line is never a heading's) only for a paragraph that is not one of
-    /// formulas as a whole and has a line with `#` or a Setext underline in
-    /// it: a body without a heading next to a formula costs no second join.
-    private static func formulaParagraphs(_ raw: [String], _ blockFences: MarkdownBlockParser.QuoteBodyFences?,
-                                          headings: Bool) -> (standIns: [Bool], formulas: [(first: Int, latex: [String])]) {
+    /// The display formulas of `raw` (a body's lines), read on the RAW
+    /// lines. `standIns[i]`: line `i` is one of their lines; `formulas`:
+    /// each one's first line and its formulas, in order (none for an empty
+    /// `$$$$`, which the page draws as nothing).
+    ///
+    /// A quote's or an alert's body (`blockFences` given; 1.17 review,
+    /// rev-h4): every `$$` line outside its blocks of code is read as the
+    /// block loop reads a page's (`MarkdownBlockParser.BodyFormulaReader`)
+    /// — a formula of one line or a block to its closing line, which ends
+    /// the paragraph around it; `$$x$$ text` and an unclosed `$$` stay
+    /// text. The quote draws what the page draws: `> $$x^2$$⏎> text` is a
+    /// formula and a paragraph, `> $$x$$⏎> Title⏎> ===` a formula and the
+    /// heading "Title", `> $$⏎>     x^2⏎> $$` a formula. Until then a
+    /// formula needed a paragraph of its own (made only of formulas), and
+    /// next to text was the text's inline formula.
+    ///
+    /// A footnote's text (`blockFences` nil) keeps GitHub's paragraphs: a
+    /// paragraph (between blank lines) made only of `$$…$$` formulas
+    /// (`displayFormulas`) shows them as display formulas.
+    private static func formulaParagraphs(_ raw: [String], _ blockFences: MarkdownBlockParser.QuoteBodyFences?)
+        -> (standIns: [Bool], formulas: [(first: Int, latex: [String])]) {
         let none = [Bool](repeating: false, count: raw.count)
         var standIns = none
         var formulas: [(first: Int, latex: [String])] = []
         guard raw.contains(where: { containsRun(of: UInt8(ascii: "$"), count: 2, in: $0) }) else {
             return (standIns, formulas)
         }
-        let fences = blockFences ?? (none, none, [Int](repeating: 0, count: raw.count))
-        var headingLines: Set<Int>?
-        func readHeadingLines() -> Set<Int> {
-            if let headingLines { return headingLines }
-            var found = Set<Int>()
-            _ = joinSoftBreaksIndexed(raw, quoteBody: true, bodyFences: blockFences.map(fenceEdges),
-                                      fencesAreBlocks: blockFences != nil,
-                                      headingLine: { found.insert($0) }, tookHardBreak: nil)
-            headingLines = found
-            return found
+        if let fences = blockFences {
+            var reader = MarkdownBlockParser.BodyFormulaReader(raw)
+            var index = 0
+            while index < raw.count {
+                guard !fences.opens[index], !fences.inside[index], let opening = reader.opening(at: index) else {
+                    index += 1
+                    continue
+                }
+                switch opening {
+                case .text:
+                    index += 1
+                case .singleLine(let latex):
+                    standIns[index] = true
+                    formulas.append((index, latex.isEmpty ? [] : [latex]))
+                    index += 1
+                case .block(let closingLine, let closingText):
+                    let latex = reader.latex(ofBlockAt: index, closingLine: closingLine, closingText: closingText)
+                    for line in index...closingLine { standIns[line] = true }
+                    formulas.append((index, latex.isEmpty ? [] : [latex]))
+                    index = closingLine + 1
+                }
+            }
+            return (standIns, formulas)
         }
         /// `lines` as one paragraph of formulas, when it is one.
-        func take(_ lines: Range<Int>) -> Bool {
-            guard let found = displayFormulas(Array(raw[lines])) else { return false }
+        func take(_ lines: Range<Int>) {
+            guard let found = displayFormulas(Array(raw[lines])) else { return }
             for index in lines { standIns[index] = true }
             formulas.append((lines.lowerBound, found))
-            return true
         }
         var start: Int?
         func close(_ end: Int) {
             guard let first = start else { return }
             start = nil
-            guard !take(first..<end), headings,
-                  raw[first..<end].contains(where: {
-                      $0.contains("#") || MarkdownBlockParser.SetextUnderline($0) != nil
-                  }) else { return }
-            let lines = readHeadingLines()
-            guard (first..<end).contains(where: lines.contains) else { return }
-            // Each run of lines between the heading lines on its own.
-            var from = first
-            for index in first...end where index == end || lines.contains(index) {
-                if from < index { _ = take(from..<index) }
-                from = index + 1
-            }
+            take(first..<end)
         }
         for index in raw.indices {
-            if isBlankLine(raw[index]) || fences.opens[index] || fences.inside[index] {
+            if isBlankLine(raw[index]) {
                 close(index)
             } else if start == nil {
                 start = index
