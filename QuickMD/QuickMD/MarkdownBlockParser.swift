@@ -2506,11 +2506,18 @@ struct MarkdownBlockParser: Sendable {
     /// table's lines no paragraph text (rev-hi, round two: read as text,
     /// they kept the item open for an unindented line below the table, and
     /// the item's fence after it ended where the block loop's never did).
+    ///
+    /// A task item's line is never a header row (rev-p5): `- [ ] | a | b |`
+    /// over `  |---|---|` is the task's text, box and all — markdown-it and
+    /// GitHub, whose header there has three cells to the separator's two.
+    /// (With as many cells as the separator GitHub draws a table under the
+    /// bullet whose first header cell is "[ ]"; the lead's call: text.)
     private func tableEnd(_ lines: [String], at index: Int) -> Int? {
         let line = lines[index]
         guard index + 1 < lines.count, Self.holdsTwoPipes(line) else { return nil }
         let marker = Self.markerLine(line)
-        guard !marker.isEmpty, !isTableSeparator(marker), isTableSeparator(lines[index + 1]) else { return nil }
+        guard !marker.isEmpty, !isTableSeparator(marker), isTableSeparator(lines[index + 1]),
+              MarkdownRenderer.taskTextStart(line) == nil else { return nil }
         var end = index + 2
         while end < lines.count && lines[end].unicodeScalars.contains("|") && !isTableSeparator(lines[end])
                 && !Self.interruptsTable(lines[end]) {

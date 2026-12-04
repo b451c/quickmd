@@ -444,6 +444,15 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(parse("x\n2. | a | b |\n|---|---|")), ["x", nil])
         XCTAssertEqual(tables(parse("1.     | a | b |\n   |---|---|")).count, 1)
         XCTAssertEqual(shown(parse("1.     | a | b |\n   |---|---|")), [nil])
+        // A task item's line is never a header row (rev-p5): it is the
+        // task's text, its box drawn (markdown-it-py `<li>[ ] | a | b |
+        // |---|---|</li>`; GitHub draws a table under a bare bullet).
+        for (markdown, drawn) in [("- [ ] | a | b |\n  |---|---|", ["☐ | a | b | |---|---|"]),
+                                  ("- [x] | a |\n  |---|", ["☑ | a | |---|"]),
+                                  ("- x\n  - [ ] | a | b |\n    |---|---|", ["• x\n    ☐ | a | b | |---|---|"])] {
+            XCTAssertEqual(tables(parse(markdown)), [], markdown)
+            XCTAssertEqual(shown(parse(markdown)), drawn, markdown)
+        }
     }
 
     /// A fence on a marker line that is never closed ends where its item
