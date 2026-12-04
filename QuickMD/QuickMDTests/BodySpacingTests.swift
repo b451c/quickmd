@@ -616,7 +616,7 @@ final class BodySpacingTests: XCTestCase {
                 for (block, string) in rows {
                     let label = "\(spacing) @\(zoom) \(block.content)"
                     for line in lines(of: string, width: 300 * zoom) where line.text.isEmpty {
-                        if line.fragment.height < 1 {
+                        if line.fragment.height <= BlockLayout.QuotedHeading.collapsedLine {
                             collapsed += 1
                         } else {
                             XCTAssertEqual(line.fragment.height, unit, label)
@@ -624,15 +624,66 @@ final class BodySpacingTests: XCTestCase {
                         }
                     }
                     guard spacing == .comfortable else { continue }
-                    // Whole points — less the 0.01 pt a collapsed blank line
-                    // next to a heading keeps (`QuotedHeading.collapsedLine`).
+                    // Whole points, a collapsed blank line next to a heading
+                    // too (`QuotedHeading.collapsedLine`).
                     for line in lines(of: string, width: 300 * zoom) {
-                        XCTAssertEqual(line.fragment.minY, line.fragment.minY.rounded(), accuracy: 0.05,
+                        XCTAssertEqual(line.fragment.minY, line.fragment.minY.rounded(), accuracy: 0.001,
                                        "\(line.text) \(label)")
                     }
                 }
                 XCTAssertEqual(breaks, 5, "\(spacing) @\(zoom)")
                 XCTAssertEqual(collapsed, 2, "the blank lines next to the heading \(spacing) @\(zoom)")
+            }
+        }
+    }
+
+    /// A blank `>` line next to a quoted heading takes one whole point, which
+    /// the heading's air counts (`QuotedHeading.collapsedLine`): a quote of
+    /// 30 headings, each with a paragraph and blank lines around it, starts
+    /// every line on a whole point in Comfortable at 100 % and 125 % (and
+    /// each line of Compact as far from the next as without the blank
+    /// lines), and a quote measures the same with and without the blank
+    /// lines next to its headings, in both spacings. rev-h1: the line was
+    /// 0.01 pt, which the whole-point spacing could not take back, so the
+    /// last line started 0.59 pt off and such a row measured a point taller.
+    func testABlankLineNextToAQuotedHeadingKeepsEveryLineOnWholePoints() {
+        let steps = (1...30).map { "> ## Step \($0)\n>\n> Text with a [link](https://e.com)" }
+        let withBlanks = steps.joined(separator: "\n>\n")
+        let without = (1...30).map { "> ## Step \($0)\n> Text with a [link](https://e.com)" }.joined(separator: "\n")
+        for spacing in BodySpacing.allCases {
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                let label = "\(spacing) @\(zoom)"
+                let blank = lines(of: shown(withBlanks, spacing, zoom: zoom)[0].string, width: 600 * zoom)
+                let tight = lines(of: shown(without, spacing, zoom: zoom)[0].string, width: 600 * zoom)
+                let drawn = blank.filter { !$0.text.isEmpty }
+                XCTAssertEqual(drawn.map(\.text), tight.map(\.text), label)
+                // Each line's glyphs exactly where they are without the blank
+                // lines (a heading's fragment starts after the blank line
+                // above it, its spacing before inside the fragment).
+                for (line, twin) in zip(drawn, tight) {
+                    XCTAssertEqual(line.used.minY, twin.used.minY, accuracy: 0.001, "\(line.text) \(label)")
+                }
+                guard spacing == .comfortable else { continue }
+                for line in blank {
+                    XCTAssertEqual(line.fragment.minY, line.fragment.minY.rounded(), accuracy: 0.001,
+                                   "\(line.text) \(label)")
+                    XCTAssertEqual(line.used.minY, line.used.minY.rounded(), accuracy: 0.001,
+                                   "\(line.text) \(label)")
+                }
+            }
+        }
+        for spacing in BodySpacing.allCases {
+            let theme = theme(spacing)
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                func height(_ markdown: String) -> CGFloat? {
+                    let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                               contentWidth: 700, math: math)
+                    return blocks.isEmpty ? nil : measured.table.heights[0]
+                }
+                XCTAssertEqual(height("> text\n>\n> ## H\n>\n> more"), height("> text\n> ## H\n> more"),
+                               "\(spacing) @\(zoom)")
+                XCTAssertEqual(height(withBlanks), height(without), "\(spacing) @\(zoom)")
             }
         }
     }

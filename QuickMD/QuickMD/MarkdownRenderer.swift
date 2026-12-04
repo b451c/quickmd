@@ -1698,7 +1698,19 @@ struct MarkdownRenderer: Sendable {
                 // prints (its text; under an item, hung at the item's text).
                 return .text(line.text)
             case .heading(let level, _, _):
-                return .heading(line.text, level: level)
+                // A collapsed blank line beside it prints as nothing: its
+                // point is the heading's air again, on the side whose air
+                // counted it (`spacingQuotedHeadings`: none under a heading
+                // with another right below it).
+                func collapsed(_ row: Int) -> Bool {
+                    guard rendered.indices.contains(row), case .blank = rendered[row].line else { return false }
+                    return BlockLayout.QuotedHeading.isCollapsed(rendered[row].text)
+                }
+                var nextIsHeading = false
+                if rendered.indices.contains(index + 2), case .heading = rendered[index + 2].line { nextIsHeading = true }
+                return .heading(BlockLayout.QuotedHeading.restoringCollapsedLines(
+                    line.text, above: collapsed(index - 1), below: collapsed(index + 1) && !nextIsHeading),
+                                level: level)
             }
         }
     }

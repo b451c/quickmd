@@ -436,9 +436,13 @@ enum BlockLayout {
         /// A blank line next to a quoted heading takes this height (and
         /// none on paper): the heading's air is the pair's, whatever blank
         /// `>` lines the source has around it
-        /// (`MarkdownRenderer.spacingQuotedHeadings`). Not 0, which
+        /// (`MarkdownRenderer.spacingQuotedHeadings` counts it in the air,
+        /// so the heading's spacing is that much less). A whole point, so
+        /// every line after it still starts on one (variant W, D55 / D56;
+        /// rev-h1: 0.01 pt per collapsed line put a long quote's later
+        /// lines off by their sum, and a row a point taller). Not 0, which
         /// TextKit reads as "no limit".
-        static let collapsedLine: CGFloat = 0.01
+        static let collapsedLine: CGFloat = 1
 
         /// `blank` (a blank line's text) at `collapsedLine`: its line box
         /// that high, its space still in the text.
@@ -468,6 +472,25 @@ enum BlockLayout {
             let head = AttributedString(text[first..<text.characters.index(after: first)])
             return (try? NSAttributedString(head, including: \.appKit))?
                 .attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        }
+
+        /// `heading` with the collapsed blank lines beside it given back to
+        /// its spacing (`above`: the one over it, `below`: under it): on
+        /// paper such a line is no line, so the point the window's air
+        /// counted for it (`collapsedLine`, `spacingQuotedHeadings`) is the
+        /// heading's again — print's air is the pair's, as before.
+        static func restoringCollapsedLines(_ heading: AttributedString, above: Bool, below: Bool)
+            -> AttributedString {
+            guard above || below else { return heading }
+            let style = (paragraphStyle(of: heading)?.mutableCopy() as? NSMutableParagraphStyle)
+                ?? NSMutableParagraphStyle()
+            if above { style.paragraphSpacingBefore += collapsedLine }
+            if below { style.paragraphSpacing += collapsedLine }
+            var result = heading
+            if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+                result.mergeAttributes(container, mergePolicy: .keepNew)
+            }
+            return result
         }
 
         /// The padding above and below a printed heading whose window line

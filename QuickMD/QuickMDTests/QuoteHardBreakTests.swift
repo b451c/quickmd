@@ -1186,6 +1186,23 @@ final class HeadingsInQuotesTests: XCTestCase {
         let style = try heading("a\n### H\nb").runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self]
         let before = try XCTUnwrap(style?.paragraphSpacingBefore)
         XCTAssertEqual(h3.top, (before * 12 / 14 - 4).rounded())
+        // The collapsed blank lines' point (`collapsedLine`) is the heading's
+        // air again on paper: the same padding with and without them, on
+        // both sides, and over a heading right under another.
+        let tight = BlockLayout.QuotedHeading.printedPadding(of: try heading("a\n### H\nb"))
+        XCTAssertEqual(h3.top, tight.top)
+        XCTAssertEqual(h3.bottom, tight.bottom)
+        func second(_ body: String) -> AttributedString? {
+            renderer.printedQuotedBody(body).compactMap { line -> AttributedString? in
+                if case .heading(let text, _) = line { return text }
+                return nil
+            }.dropFirst().first
+        }
+        let stacked = try XCTUnwrap(second("## A\n\n### B\n\nb"))
+        let stackedTight = try XCTUnwrap(second("## A\n### B\nb"))
+        XCTAssertEqual(BlockLayout.QuotedHeading.printedPadding(of: stacked).top,
+                       BlockLayout.QuotedHeading.printedPadding(of: stackedTight).top)
+        XCTAssertEqual(BlockLayout.QuotedHeading.printedPadding(of: try heading("## A\n\n### B")).bottom, 0)
         XCTAssertEqual(BlockLayout.QuotedHeading.printedPadding(of: try heading("## H\nb")).top, 0, "the body's first line")
     }
 
