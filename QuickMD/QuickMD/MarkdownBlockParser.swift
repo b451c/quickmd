@@ -5740,15 +5740,36 @@ struct MarkdownBlockParser: Sendable {
     /// the item line starts its joined line (`joinSoftBreaksIndexed`). A
     /// line that does not start with it (never, as the join is built) is
     /// left as it is: the definition then shows, as before.
+    ///
+    /// A hard break the definition's line ends with ends the definition,
+    /// not a line of the item's text (rev-p6 A, B): the join put it in as
+    /// `hardBreakJoin`, after taking off a backslash break's `\` (which
+    /// CommonMark reads as the destination's), so `- [x]: http://u  ⏎  more`
+    /// and `- [x]: http://u\⏎  more` are "• more", as the top-level twin
+    /// draws "more" (markdown-it-py `<li>more</li>`) — not an empty first
+    /// line, and never the definition drawn while `x` is defined.
     static func drawingItemDefinitions(_ row: PendingTextRow, items: [Int: String]) -> PendingTextRow {
         guard row.sources.contains(where: { items[$0] != nil }) else { return row }
         var lines = row.lines
         for (k, source) in row.sources.enumerated() {
             guard var item = items[source] else { continue }
             while item.last == " " || item.last == "\t" { item.removeLast() }
-            guard lines[k].hasPrefix(item), let marker = markerLinkDefinition(item)?.marker else { continue }
-            var rest = lines[k].dropFirst(item.count)
-            if rest.first == " " { rest = rest.dropFirst() }
+            guard let marker = markerLinkDefinition(item)?.marker else { continue }
+            let line = lines[k]
+            var rest: Substring
+            if line.hasPrefix(item) {
+                rest = line.dropFirst(item.count)
+            } else if item.hasSuffix("\\"), line.hasPrefix(item.dropLast() + MarkdownRenderer.hardBreakJoin) {
+                // A backslash break: the join took its `\` off.
+                rest = line.dropFirst(item.count - 1)
+            } else {
+                continue
+            }
+            if rest.hasPrefix(MarkdownRenderer.hardBreakJoin) {
+                rest = rest.dropFirst(MarkdownRenderer.hardBreakJoin.count)
+            } else if rest.first == " " {
+                rest = rest.dropFirst()
+            }
             lines[k] = marker + rest
         }
         return PendingTextRow(position: row.position, index: row.index, lines: lines, sources: row.sources,

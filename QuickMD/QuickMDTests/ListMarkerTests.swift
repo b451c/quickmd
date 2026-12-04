@@ -725,6 +725,21 @@ final class ListMarkerTests: XCTestCase {
             ("1. [x]: http://u\n   more text\n\n[x]", ["1. more text", "x"]),
             ("1. [x]: http://u\n   ===\n\n[x]", ["1. ===", "x"]),
             ("- - [x]: http://u\n\n[x]", ["• •", "x"]),
+            // A hard break ends the definition, not a line of the item's
+            // text: no break is drawn (rev-p6 A). Two spaces after the
+            // destination or the title, on the marker line or the next…
+            ("- [x]: http://u  \n  more\n\n[x]", ["• more", "x"]),
+            ("- [x]: http://u \"t\"  \n  more\n\n[x]", ["• more", "x"]),
+            ("1. [x]: http://u  \n   more\n\n[x]", ["1. more", "x"]),
+            ("1. [x]:\n   http://u  \n   more\n\n[x]", ["1. more", "x"]),
+            ("- a\n  - [x]: http://u  \n    more\n\n[x]", ["• a | • more", "x"]),
+            ("- [x]: http://u  \n- b\n\n[x]", ["• | • b", "x"]),
+            // …and a backslash, which is the destination's (rev-p6 B: the
+            // definition was drawn, "• x: http://u⏎more", while x was defined).
+            ("- [x]: http://u\\\n  more\n\n[x]", ["• more", "x"]),
+            ("1. [x]: http://u\\\n   more\n\n[x]", ["1. more", "x"]),
+            ("1. [x]:\n   http://u\\\n   more\n\n[x]", ["1. more", "x"]),
+            ("- a\n  - [x]: http://u\\\n    more\n\n[x]", ["• a | • more", "x"]),
             // Not a definition, or not an item: the text, as before.
             ("1. [x]: http://u more\n\n[x]", ["1. [x]: http://u more", "[x]"]),
             ("a\n2. [x]: http://u\n\n[x]", ["a 2. [x]: http://u", "[x]"]),
