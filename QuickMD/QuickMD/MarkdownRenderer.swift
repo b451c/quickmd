@@ -2449,6 +2449,10 @@ struct MarkdownRenderer: Sendable {
         /// character (`markerKern`) moves it there.
         let textX: CGFloat
         let markerKern: CGFloat
+        /// The item is a task (its box is the last of `glyphs`): whether it is
+        /// checked; nil for any other item. The box is drawn as a task item
+        /// line's box and a checked task's title as its text (rev-p6).
+        var task: Bool? = nil
     }
 
     /// The row an item whose first content is a heading of `level` draws
@@ -2469,8 +2473,10 @@ struct MarkdownRenderer: Sendable {
         let natural = layout.starts[0] + width(of: spaces) + layout.leadKern
             + (String(glyphs) as NSString).size(withAttributes: [.font: headerAppKitFont(level: level)]).width
         let textX = max(layout.textXs[layout.textXs.count - 1], natural)
+        let last = markers[markers.count - 1]
         return ItemHeadingRow(glyphs: joined, lead: layout.starts[0], leadKern: layout.leadKern, textX: textX,
-                              markerKern: textX - natural > 0.01 ? textX - natural : 0)
+                              markerKern: textX - natural > 0.01 ? textX - natural : 0,
+                              task: last.kind == .bullet ? Self.taskBox(line, after: last)?.checked : nil)
     }
 
     /// A heading as drawn: a plain one (`renderHeader`), or an item's
@@ -2481,8 +2487,13 @@ struct MarkdownRenderer: Sendable {
     /// draws it, right after the marker and its space — never left of the
     /// item's text x (the other items' text; a bold marker at a heading size
     /// reaches past it in the bundled faces, so that is a guard); wrapped
-    /// title lines stand under its first. Every view of a heading asks this:
-    /// its row, the measurer, print, search and copy.
+    /// title lines stand under its first. A task's box is a task item line's
+    /// box (`renderItemLine`): the checkbox colour when checked, tagged for
+    /// `TaskBoxLine`; a checked task's title is struck through in the
+    /// secondary colour, as its text would be — still the heading's size,
+    /// weight, Contents entry and outline (rev-p6, the lead's decision).
+    /// Every view of a heading asks this: its row, the measurer, print,
+    /// search and copy.
     func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
         guard let row else { return renderHeader(title, level: level) }
         let spaces = String(row.glyphs.prefix(while: { $0 == " " }))
@@ -2498,8 +2509,20 @@ struct MarkdownRenderer: Sendable {
         if row.markerKern > 0, let last = marks.characters.indices.last {
             marks.setDualKern(row.markerKern, in: last..<marks.endIndex)
         }
+        if let checked = row.task {
+            let box: Character = checked ? "☑" : "☐"
+            if checked, let index = marks.characters.lastIndex(of: box) {
+                marks.setDualForeground(theme.checkboxColor, in: index..<marks.characters.index(after: index))
+            }
+            tagTaskBox(&marks, box: box)
+        }
         attr.append(marks)
-        attr.append(renderHeader(title, level: level))
+        var heading = renderHeader(title, level: level)
+        if row.task == true {
+            heading.setDualStrikethrough()
+            heading.setDualForeground(theme.secondaryTextColor)
+        }
+        attr.append(heading)
         // The marker and the spaces placing it are what only the first line
         // carries: counted, so print hangs the row as its list
         // (`PrintedText`: the marker in its column, the title at `textX`).

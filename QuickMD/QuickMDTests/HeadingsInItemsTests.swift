@@ -390,6 +390,111 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(try converted(parse("- [ ] # x"), 0).string, "☐ # x")
     }
 
+    /// rev-p6 3 (the lead's decision): a task's heading row draws the
+    /// task's box — tagged for the line rule (`TaskBoxAttribute`), in the
+    /// checkbox colour when checked, as a task item line's (`renderItemLine`)
+    /// — and a checked task's title struck through in the secondary colour,
+    /// as a checked task's text. The title stays the heading's: its size and
+    /// weight, its Contents entry and outline title. An open task's title is
+    /// the plain heading's, attribute for attribute. Until rev-p6 the box was
+    /// in the text colour, untagged, and a checked title drawn as an open
+    /// one. Every view takes this one string (`renderHeading`): the measurer
+    /// hands the view its conversion, which lays out with the line rule as
+    /// the measurer does (measured = drawn), and print hangs the box in its
+    /// marker column with the struck title beside it.
+    func testATaskHeadingRowDrawsTheTasksBoxAndStrikesACheckedTitle() throws {
+        for (markdown, level, title, checked) in [("- [ ] x\n  ===", 1, "x", false),
+                                                  ("- [x] x\n  ===", 1, "x", true),
+                                                  ("- [x] done\n  ---", 2, "done", true),
+                                                  ("- [ ] open\n  ---", 2, "open", false),
+                                                  ("1. a\n   - [x] done\n     ---", 2, "done", true)] {
+            let (block, row) = try headingRow(markdown)
+            let box = checked ? "☑" : "☐"
+            let tagged = row.runs.filter { $0[TaskBoxAttribute.self] == true }
+            XCTAssertEqual(tagged.map { String(row[$0.range].characters) }, [box], markdown)
+            let boxColor = checked ? theme.checkboxColor : theme.textColor
+            XCTAssertEqual(tagged.first?.foregroundColor, boxColor, markdown)
+            XCTAssertEqual(tagged.first?[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self],
+                           NSColor(boxColor), markdown)
+            // The title: the plain heading's, struck in the secondary colour
+            // when checked.
+            let plain = renderer.renderHeading(title, level: level, row: nil)
+            let range = try XCTUnwrap(row.range(of: title, options: .backwards), markdown)
+            XCTAssertEqual(range.upperBound, row.endIndex, markdown)
+            let shown = AttributedString(row[range])
+            if checked {
+                for run in shown.runs {
+                    XCTAssertEqual(run.strikethroughStyle, .single, markdown)
+                    XCTAssertEqual(run[AttributeScopes.AppKitAttributes.StrikethroughStyleAttribute.self], .single,
+                                   markdown)
+                    XCTAssertEqual(run.foregroundColor, theme.secondaryTextColor, markdown)
+                    XCTAssertEqual(run[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self],
+                                   NSColor(theme.secondaryTextColor), markdown)
+                }
+                var struck = plain
+                struck.setDualStrikethrough()
+                struck.setDualForeground(theme.secondaryTextColor)
+                XCTAssertEqual(look(shown), look(struck), markdown)
+            } else {
+                XCTAssertEqual(look(shown), look(plain), markdown)
+            }
+            let blocks = parse(markdown)
+            XCTAssertEqual(ToCEntry.entries(of: blocks).map(\.title), [title], markdown)
+            XCTAssertEqual(PDFOutlinePlan.headings(of: blocks, renderer: renderer).map(\.title), [title], markdown)
+            // The window: the measurer's string, tagged, laid out with the
+            // line rule by the view's stacks and the measurer alike.
+            let converted = try XCTUnwrap(BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                                      contentWidth: 700, math: nil)
+                .converted[block.id], markdown)
+            let at = (converted.string as NSString).range(of: box).location
+            XCTAssertEqual(converted.attribute(.taskBox, at: at, effectiveRange: nil) as? Bool, true, markdown)
+            XCTAssertTrue(TaskBoxLine.needsRule(converted), markdown)
+            for width in [CGFloat(60), 300, 700] {
+                XCTAssertEqual(try viewHeight(converted, width: width),
+                               BlockHeightMeasurer.textInk(text: converted, width: width).height,
+                               "\(markdown) at \(width)")
+            }
+            // Print: the box in the marker column, the title beside it.
+            let pieces = try XCTUnwrap(PrintedText.pieces(of: row), markdown)
+            guard pieces.count == 1, case .hanging(let hanging) = pieces[0] else {
+                XCTFail("\(markdown): \(pieces)")
+                continue
+            }
+            XCTAssertEqual(String(hanging.prefix.characters), block.itemHeading?.glyphs, markdown)
+            XCTAssertTrue(String(hanging.prefix.characters).hasSuffix(box + " "), markdown)
+            XCTAssertEqual(look(hanging.text), look(shown), markdown)
+        }
+    }
+
+    /// How `text` looks, character by character: the character, its font
+    /// and colour in both scopes and its strikethrough in both (a row's
+    /// paragraph style and print's counts left out).
+    private func look(_ text: AttributedString) -> [String] {
+        text.runs.flatMap { run -> [String] in
+            let attributes = [String(describing: run.font),
+                              String(describing: run[AttributeScopes.AppKitAttributes.FontAttribute.self]),
+                              String(describing: run.foregroundColor),
+                              String(describing: run[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self]),
+                              String(describing: run.strikethroughStyle),
+                              String(describing: run[AttributeScopes.AppKitAttributes.StrikethroughStyleAttribute.self])]
+                .joined(separator: "|")
+            return text[run.range].characters.map { "\($0)|" + attributes }
+        }
+    }
+
+    /// The height a row's text view lays `string` out at, `width` wide: its
+    /// display stack, configured and installed as `BlockTextView` does.
+    private func viewHeight(_ string: NSAttributedString, width: CGFloat) throws -> CGFloat {
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        view.configureForSelfSizing()
+        view.installDocumentSelectionLayoutManager()
+        view.textStorage?.setAttributedString(string)
+        let layoutManager = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        layoutManager.ensureLayout(for: container)
+        return ceil(layoutManager.usedRect(for: container).height)
+    }
+
     /// The code blocks of a document, with their language.
     private func code(_ blocks: [MarkdownBlock]) -> [String] {
         blocks.compactMap { block in
@@ -1066,10 +1171,11 @@ final class HeadingsInItemsTests: XCTestCase {
         return (block, renderer.renderHeading(title, level: level, row: block.itemHeading))
     }
 
-    /// A heading row holds no mark of the line rule (`TaskBoxLine.marks`: a
-    /// task item is never a heading row, `itemHeading`), so every stack
-    /// lays it out without the rule — and with it, it would be exactly as
-    /// tall: the measured row is the drawn one in a task list too.
+    /// A plain item's heading row holds no mark of the line rule
+    /// (`TaskBoxLine.marks`; a task's row holds its box since rev-p6 and
+    /// takes the rule in every stack: the test above), so every stack lays
+    /// it out without the rule — and with it, it would be exactly as tall:
+    /// the measured row is the drawn one in a task list too.
     func testAHeadingRowNeedsNoLineRule() throws {
         for markdown in ["- [ ] task\n- # Hnnn", "1. ## Hnnn\n2. [x] done", "- a\n  - ### Hnnn"] {
             let (_, row) = try headingRow(markdown)
