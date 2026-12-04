@@ -988,6 +988,14 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("x\n\n> a\n>\n> # h\n> see [r]\n> <!-- c -->\n\n[r]: /u", "> # h"),
             ("x\n\n> a\n>\n>\n> # h\n> see [r]\n>\n> > n\n\n[r]: /u", "> # h"),
             ("x\n\n> [!NOTE]\n>     ```\n>     x\n>     ```\n>\n> # h\n> see [r]\n\n[r]: /u", "> # h"),
+            // An alert whose body starts with lines the body leaves out
+            // (white space that is no blank line, U+00A0 / U+3000): the
+            // heading's line counts from the first line it keeps (rev-h4:
+            // from the body's first line, one or two lines high).
+            ("x\n\n> [!NOTE]\n>     \u{00A0}\n> # h", "> # h"),
+            ("x\n\n> [!NOTE]\n>     \u{00A0}\n>     \u{00A0}\n> # h", "> # h"),
+            ("x\n\n> [!NOTE]\n>     \u{3000}\n> # h", "> # h"),
+            ("x\n\n> [!NOTE]\n>     \u{3000}\n> a\n> # h", "> # h"),
         ]
         for (markdown, line) in cases {
             let lines = markdown.components(separatedBy: "\n")

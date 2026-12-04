@@ -2865,10 +2865,15 @@ struct MarkdownBlockParser: Sendable {
         body[0] = opening.line
         body.removeSubrange(1..<(1 + opening.joined))
         // The body's line 0 is `lines[first]` (with the lines joined onto
-        // it), its line k > 0 `lines[first + joined + k]`.
+        // it), its line k > 0 `lines[first + joined + k]`. Its trim may
+        // leave line 0 out (white space a blank test does not see, U+00A0,
+        // U+3000: rev-h4, a heading after it took the line above its own).
         let read = quoteBodyKept(body[...])
-        return QuoteBodyKept(body: read.body, kept: first..<(first + opening.joined + read.kept.upperBound),
-                             joined: opening.joined > 0 ? (first + 1)..<(first + 1 + opening.joined) : nil)
+        let start = read.kept.lowerBound == 0 ? first : first + opening.joined + read.kept.lowerBound
+        let kept = read.kept.isEmpty ? start..<start : start..<(first + opening.joined + read.kept.upperBound)
+        return QuoteBodyKept(body: read.body, kept: kept,
+                             joined: opening.joined > 0 && read.kept.lowerBound == 0
+                                ? (first + 1)..<(first + 1 + opening.joined) : nil)
     }
 
     /// The first line of an alert's body when it goes on with the marker's
