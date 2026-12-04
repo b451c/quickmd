@@ -5411,7 +5411,12 @@ struct MarkdownBlockParser: Sendable {
             // A deeper `>` inside the group's comment is its text, inside its
             // fence its code (`QuoteTip`; the block loop reads them so too).
             if level == quoteLevel || (level > quoteLevel && (tip.inComment || tip.inFence)) { return .same }
-            if level < quoteLevel, tip.endsInParagraph, MarkdownBlockParser.startsNoBlock(content) {
+            // As the block loop's fewer-markers line (`continuesQuoteLazily`):
+            // a `<br>` line goes on with the paragraph too (rev-p5: the
+            // passes split `> > a⏎> <br>⏎> > [x]: u` differently, and the
+            // pre-pass took the definition the quote draws).
+            if level < quoteLevel, tip.endsInParagraph,
+               MarkdownBlockParser.isLineBreakLine(content) || MarkdownBlockParser.startsNoBlock(content) {
                 return .lazy
             }
             return .newGroup

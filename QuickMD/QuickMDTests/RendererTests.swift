@@ -670,6 +670,31 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(ended.count, 3, "\(ended)")
         XCTAssertEqual(ended.dropFirst().first, "b")
         XCTAssertEqual(drawn("> a\n<img src=\"x.png\">\nb").first, "a")
+        // Fewer markers than the quote: both passes group the `<br>` line
+        // with the inner quote (rev-p5), so a definition after it is the
+        // quote's text, as in its written-out twin, and `[t][x]` stays
+        // literal (markdown-it).
+        for (lazy, written) in [
+            ("> > a\n> <br>\n> > [x]: http://u\n\n[t][x]", "> > a\n> > <br>\n> > [x]: http://u\n\n[t][x]"),
+            ("> > a\n> <br>\n> > b", "> > a\n> > <br>\n> > b"),
+            ("> > a\n> <br><br>\n> b", "> > a\n> > <br><br>\n> > b"),
+            ("> > > a\n> <br>\n> > b", "> > > a\n> > > <br>\n> > > b"),
+        ] {
+            XCTAssertEqual(drawn(lazy), drawn(written), lazy.debugDescription)
+            for markdown in [lazy, written] {
+                // Every pair of lines both passes read into quote groups is
+                // grouped alike by both (`HeadingsInItemsTests`' check).
+                let trace = MarkdownBlockParser.tracingNesting { _ = MarkdownBlockParser(theme: theme).parse(markdown) }
+                let lines = trace.prePassQuoteGroups.keys.filter { trace.loopQuoteGroups[$0] != nil }.sorted()
+                XCTAssertEqual(lines.prefix(2), [0, 1], markdown.debugDescription)   // the `<br>` line is compared
+                for (previous, line) in zip(lines, lines.dropFirst()) {
+                    XCTAssertEqual(trace.prePassQuoteGroups[line] == trace.prePassQuoteGroups[previous],
+                                   trace.loopQuoteGroups[line] == trace.loopQuoteGroups[previous],
+                                   "\(markdown.debugDescription) line \(line)")
+                }
+            }
+        }
+        XCTAssertEqual(drawn("> > a\n> <br>\n> > [x]: http://u\n\n[t][x]"), ["a⏎[x]: http://u", "[t][x]"])
     }
 
     /// The same rule in every reader that ends a paragraph on its NEXT line,
