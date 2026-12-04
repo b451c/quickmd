@@ -17,6 +17,20 @@ import AppKit
 /// the negative control.
 final class MathInTextKindsTests: XCTestCase {
 
+    /// Every formula's ink reading forgotten before and after each test:
+    /// the tests here draw made-up pictures under a formula's source (the
+    /// stub engine), which the readings are kept by
+    /// (`FittingMathAttachment.EmInk`).
+    override func setUp() {
+        super.setUp()
+        FittingMathAttachment.EmInk.forgetAllForTesting()
+    }
+
+    override func tearDown() {
+        FittingMathAttachment.EmInk.forgetAllForTesting()
+        super.tearDown()
+    }
+
     private var theme: MarkdownTheme { MarkdownTheme.cached(for: .light) }
 
     static let smallSize = NSSize(width: 20, height: 12)
@@ -1203,24 +1217,28 @@ final class MathInTextKindsTests: XCTestCase {
     /// The stub engine with the colour entry: a box of `size` filled with the
     /// colour the formula was asked in (the theme's text colour through
     /// `inlineImage`), only its top `filled` part — so a line drawn under
-    /// the box is told apart from the box itself.
+    /// the box is told apart from the box itself. Its size scales with the
+    /// size asked, as a real engine's does (at the body's 14 pt: 20 × 6, a
+    /// fraction 20 × 30): a linked formula's look is read once, from its
+    /// picture at a reference size (`FittingMathAttachment.EmFormula`).
     private func paintingEngine(_ asked: ((String, String) -> Void)? = nil, filled: CGFloat = 1,
                                 tallFilled: CGFloat? = nil) -> MathRendering {
-        func box(_ latex: String, _ color: NSColor) -> NSImage {
+        func box(_ latex: String, _ color: NSColor, _ fontSize: CGFloat) -> NSImage {
             let tall = latex.contains("\\frac")
-            let size = tall ? NSSize(width: 20, height: 30) : NSSize(width: 20, height: 6)
+            let scale = fontSize / 14
+            let size = tall ? NSSize(width: 20 * scale, height: 30 * scale) : NSSize(width: 20 * scale, height: 6 * scale)
             return NSImage(size: size, flipped: true) { rect in
                 color.setFill()
                 NSRect(x: 0, y: 0, width: rect.width, height: rect.height * (tall ? tallFilled ?? filled : filled)).fill()
                 return true
             }
         }
-        return MathRendering(inlineImage: { latex, theme, _ in
+        return MathRendering(inlineImage: { latex, theme, fontSize in
             asked?(latex, "theme.text")
-            return box(latex, NSColor(theme.textColor))
-        }, displayHeight: { _, _, _ in 40 }, inlineImageInColor: { latex, _, _, color, _ in
+            return box(latex, NSColor(theme.textColor), fontSize)
+        }, displayHeight: { _, _, _ in 40 }, inlineImageInColor: { latex, _, fontSize, color, _ in
             asked?(latex, self.role(color))
-            return box(latex, color)
+            return box(latex, color, fontSize)
         })
     }
 
@@ -1304,7 +1322,9 @@ final class MathInTextKindsTests: XCTestCase {
     /// The drawn result (M1, M2, M4): a linked formula is underlined at the
     /// rows AppKit underlines the link text beside it, in the link colour, at
     /// 1× and 2×; a formula whose ink reaches well below the text is
-    /// underlined just under its own ink (one row of air), inside its line —
+    /// underlined just under its own ink (one or two rows of air: the air is
+    /// two units of 64 an em under the unit row its ink ends in, round 5,
+    /// placed on the device's rows), inside its line —
     /// which one is decided from its INK, not its box (v1.17): the tall box
     /// here is inked to 90 % of its height; a formula scaled down to fit
     /// keeps both; an unlinked formula has nothing under it.
@@ -1333,14 +1353,17 @@ final class MathInTextKindsTests: XCTestCase {
                     XCTAssertEqual(under, underline, "\(label): the formula's underline is the text's")
                 } else {
                     // Its ink runs down from the box's top; its underline is
-                    // the next run of link-coloured rows, after one row of air.
+                    // the next run of link-coloured rows, after a row or two
+                    // of air.
                     let rows = drawn.rows(in: columns, below: formula.minY) { self.role($0) == "link" }
                     let lastInk = rows.first.map { first in
                         rows.enumerated().prefix { $0.element == first + $0.offset }.last!.element
                     }
                     let line = rows.filter { $0 > (lastInk ?? .max) }
                     XCTAssertFalse(line.isEmpty, "\(label): underlined")
-                    XCTAssertEqual(line.min().map { $0 - 2 }, lastInk, "\(label): just under its own ink")
+                    if let first = line.min(), let lastInk {
+                        XCTAssertTrue((2...3).contains(first - lastInk), "\(label): just under its own ink (\(first - lastInk))")
+                    }
                     XCTAssertLessThanOrEqual(under.max() ?? .max, drawn.lineBottomRow(of: formula), "\(label): inside its line")
                 }
             }
