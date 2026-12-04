@@ -1023,6 +1023,42 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertTrue(FootnoteAim.note(1).marksLanding)
     }
 
+    /// A heading's line is the heading's whatever it holds: made only of a
+    /// formula, or opened by one, it is as tall as the same heading in text,
+    /// keeps the pair's air above it and its place for a jump
+    /// (`BlockTextConverter.HeadingLine`) — in a quote and on the page.
+    /// rev-h1: `> ## $x$` measured 20 where `> ## a` measured 34 (the line
+    /// TextKit's default 12 pt font's, sized by the image), and after text
+    /// the heading lost its air.
+    func testAHeadingOfFormulasIsAsTallAsAHeadingOfText() throws {
+        let math = MathRendering(inlineImage: { _, _, size in NSImage(size: NSSize(width: 2 * size, height: size)) },
+                                 displayHeight: { _, _, _ in 40 })
+        func measured(_ markdown: String) -> (heights: [CGFloat], lines: [CGFloat], string: NSAttributedString?) {
+            let blocks = parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: math)
+            let string = blocks.first.flatMap { measured.converted[$0.id] }
+            var lines: [CGFloat] = []
+            if let string, let layout = DrawnLines.laidOut(string, width: 700).layoutManager {
+                layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) {
+                    rect, _, _, _, _ in lines.append(rect.height)
+                }
+            }
+            return (measured.table.heights, lines, string)
+        }
+        for (formula, text) in [("> ## $x$", "> ## a"), ("## $x$", "## a"), ("# $x$", "# a"),
+                                ("> text\n>\n> ## $x$\n> more", "> text\n>\n> ## a\n> more"),
+                                ("> text\n>\n> ### $x$ and $y$\n> more", "> text\n>\n> ### a and b\n> more"),
+                                ("> - a\n>\n> ## $x$", "> - a\n>\n> ## a")] {
+            let shown = measured(formula), twin = measured(text)
+            XCTAssertEqual(shown.heights, twin.heights, formula.debugDescription)
+            XCTAssertEqual(shown.lines, twin.lines, formula.debugDescription)
+        }
+        let quoted = try XCTUnwrap(measured("> text\n>\n> ## $x$ end").string)
+        let start = try XCTUnwrap(QuotedHeadings.start(of: 0, in: quoted))
+        XCTAssertNotNil(quoted.attribute(.attachment, at: start, effectiveRange: nil), "the formula opens the heading")
+    }
+
     /// A jump to a quoted heading aims at its text, not at the air above it
     /// (`QuotedHeadings.landingLine`): from the aimed top to the heading's
     /// baseline is what it is for the same heading at the body's top (no

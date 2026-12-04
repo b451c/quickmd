@@ -2011,6 +2011,7 @@ enum BlockTextConverter {
                 var textSize: CGFloat?
                 var ink: NSColor?
                 var line: LineLead?
+                var heading: HeadingLine?
                 if let end = attributed.characters.index(attrIndex, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     let source = attributed[attrIndex..<end]
@@ -2019,6 +2020,11 @@ enum BlockTextConverter {
                     if let run = source.runs.first {
                         textSize = run[FormulaTextSizeAttribute.self]
                         ink = textInk(of: run)
+                    }
+                    // A heading's formula (a page heading's size given, or a
+                    // quoted heading's text size above the body's).
+                    if givenSize != nil || (textSize ?? 0) > 14 * fontScale + 0.001 {
+                        heading = HeadingLine(of: source)
                     }
                     attrIndex = end
                 }
@@ -2053,6 +2059,7 @@ enum BlockTextConverter {
                     // (`drawLinkUnderline`, from the view's layout manager).
                     link?.apply(to: embedded, colors: false)
                     line?.apply(to: embedded)
+                    heading?.apply(to: embedded)
                     result.append(embedded)
                 } else {
                     // Fallback: italic literal, same as the legacy pipeline
@@ -2079,7 +2086,10 @@ enum BlockTextConverter {
     static func raiseLines(_ string: NSMutableAttributedString, leading: BodyLeading) {
         var raised: [(range: NSRange, offset: Double)] = []
         string.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+            // A quoted heading's line is no body line, whatever minimum it
+            // holds (`HeadingLine`).
             guard let style = value as? NSParagraphStyle,
+                  string.attribute(.quotedHeading, at: range.location, effectiveRange: nil) == nil,
                   let offset = leading.baselineOffset(forLineHeight: style.minimumLineHeight) else { return }
             if let last = raised.last, NSMaxRange(last.range) == range.location, last.offset == offset {
                 raised[raised.count - 1].range.length += range.length
@@ -2088,6 +2098,38 @@ enum BlockTextConverter {
             }
         }
         for line in raised { string.addAttribute(.baselineOffset, value: line.offset, range: line.range) }
+    }
+
+    /// The heading a formula stands in: its font, paragraph style and
+    /// quoted-heading mark, laid on the formula's attachment character.
+    /// TextKit sizes a line of attachments by their images alone, so the
+    /// style gets the heading font's line height as its minimum: the line's
+    /// box is the heading's whatever it holds (`## $x$` as tall as `## a`;
+    /// rev-h1: 26 pt where `## a` is 30). The style also keeps the heading's
+    /// air, and the mark its place, when the formula opens the line (TextKit
+    /// reads a paragraph's style at its first character: `> text⏎>⏎> ## $x$`
+    /// lost the pair's gap above it, and a jump found no heading).
+    struct HeadingLine {
+        let attributes: [NSAttributedString.Key: Any]
+
+        init?(of source: AttributedSubstring) {
+            guard let run = source.runs.first,
+                  let appKit = try? NSAttributedString(AttributedString(source[run.range]), including: \.documentText),
+                  appKit.length > 0, let font = appKit.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            else { return nil }
+            var found = appKit.attributes(at: 0, effectiveRange: nil)
+                .filter { $0.key == .font || $0.key == .quotedHeading }
+            let style = ((appKit.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?
+                .mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            style.minimumLineHeight = max(style.minimumLineHeight, NSLayoutManager().defaultLineHeight(for: font))
+            found[.font] = font
+            found[.paragraphStyle] = style
+            attributes = found
+        }
+
+        func apply(to string: NSMutableAttributedString) {
+            string.addAttributes(attributes, range: NSRange(location: 0, length: string.length))
+        }
     }
 
     /// The line a formula's text stands on (Settings ▸ Spacing,

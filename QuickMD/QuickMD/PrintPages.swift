@@ -25,16 +25,20 @@ enum PDFOutlinePlan {
     }
 
     /// A heading of the export's parse (`ToCEntry.entries`: exactly what the
-    /// Contents sidebar lists — a heading inside a quote is quote text, one
-    /// inside a closed `<details>` is listed, as print shows it open).
+    /// Contents sidebar lists — a heading inside a quote or an alert is
+    /// listed, a leaf under its section (1.17, `QuotedHeadings`), one inside
+    /// a closed `<details>` too, as print shows it open).
     struct Heading: Equatable {
-        /// The block's id (`MarkdownBlock.id`).
+        /// The heading block's id (`MarkdownBlock.id`), or a quoted heading's
+        /// (`QuotedHeadings.id(block:index:)`: its quote's block id and its
+        /// place among the body's headings, `QuotedHeadings.split`).
         let id: String
         let level: Int
         /// `ToCEntry.shownTitle`: what Contents shows.
         let title: String
         /// `ToCEntry.opensSection`: false for a heading a list item owns
-        /// (1.17, T5b), which is a leaf of the outline (`plan`).
+        /// (1.17, T5b) and for a quoted heading, each a leaf of the outline
+        /// (`plan`).
         var opensSection = true
     }
 
