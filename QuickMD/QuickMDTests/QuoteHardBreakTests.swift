@@ -977,11 +977,33 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("x\n\n> see [a\n> b][r]\n> c  \n> d\n>\n> # h\n\n[r]: https://e.com", "> # h"),
             ("x\n\n>\n> text\n>\n> Set\n> ext\n> ---\n> # h", "> Set"),
             ("x\n\n> > a\n> >\n> >\n> > ## h", "> > ## h"),
+            // A body whose group ends in lines it leaves out (blank lines, a
+            // comment, a nested quote after them), with a reference the
+            // parser inlines: the body's lines and their source lines are
+            // trimmed by one rule (rev-h3: the heading took the old offset,
+            // one line high), an alert's too, its first line's joined lines
+            // (`alertFirstLine`) none of the body's.
+            ("x\n\n> a\n>\n>\n> # h\n> see [r]\n>\n\n[r]: /u", "> # h"),
+            ("x\n\n> [!NOTE]\n> a\n>\n>\n> # h\n> see [r]\n>\n\n[r]: /u", "> # h"),
+            ("x\n\n> a\n>\n> # h\n> see [r]\n> <!-- c -->\n\n[r]: /u", "> # h"),
+            ("x\n\n> a\n>\n>\n> # h\n> see [r]\n>\n> > n\n\n[r]: /u", "> # h"),
+            ("x\n\n> [!NOTE]\n>     ```\n>     x\n>     ```\n>\n> # h\n> see [r]\n\n[r]: /u", "> # h"),
         ]
         for (markdown, line) in cases {
             let lines = markdown.components(separatedBy: "\n")
-            let entries = ToCEntry.entries(of: parse(markdown))
+            let blocks = parse(markdown)
+            let entries = ToCEntry.entries(of: blocks)
             XCTAssertEqual(entries.first.map { lines[$0.sourceLine] }, line, markdown.debugDescription)
+            for block in blocks {
+                guard case .blockquote(let body, _) = block.content else {
+                    if case .alert(_, let body) = block.content {
+                        XCTAssertEqual(block.bodySourceLines?.count, body.components(separatedBy: "\n").count)
+                    }
+                    continue
+                }
+                XCTAssertEqual(block.bodySourceLines?.count, body.components(separatedBy: "\n").count,
+                               markdown.debugDescription)
+            }
         }
         let setext = ToCEntry.entries(of: parse("x\n\n>\n> text\n>\n> Set\n> ext\n> ---\n> # h"))
         XCTAssertEqual(setext.map(\.sourceLine), [5, 8])
@@ -1441,6 +1463,19 @@ final class HeadingsInQuotesTests: XCTestCase {
         }
         // A block's start there is text too: no heading, no fence.
         XCTAssertEqual(try drawn("> [!NOTE]\n>     # h\n>     ```").map(\.text), ["# h ```"])
+        // Its hard break stays one (rev-h3: "a b"). A backtick fence's shape
+        // there is the paragraph's text: with the lines that go on with it, a
+        // code span (GitHub; rev-h3: the fences were drawn as written); a
+        // tilde fence's shape, or one no backtick ends, is drawn as written.
+        XCTAssertEqual(try drawn("> [!NOTE]\n>     a  \n>     b").map(\.text), ["a", "b"])
+        for markdown in ["> [!NOTE]\n>     ```\n>     x\n>     ```", "> [!NOTE]\n>     ```\n>     x ```"] {
+            XCTAssertEqual(try drawn(markdown).first?.text, "x", markdown.debugDescription)
+            XCTAssertTrue(try font(of: "x", in: markdown).fontDescriptor.symbolicTraits.contains(.monoSpace),
+                          markdown.debugDescription)
+        }
+        XCTAssertEqual(contents("> [!NOTE]\n>     ```\n>     x\n>     ```\n> more"), ["``` x ```\nmore"])
+        XCTAssertEqual(try drawn("> [!NOTE]\n>     ~~~\n>     x").map(\.text), ["~~~ x"])
+        XCTAssertEqual(try drawn("> [!NOTE]\n>     ```\n>     x").map(\.text), ["``` x"])
         // Two columns past the item's text: its paragraph, at its text.
         XCTAssertEqual(kinds("> - a\n>\n>     b").first?.last?.hasPrefix("text:"), true)
         XCTAssertEqual(try drawn("> - a\n>\n>     b").last?.x ?? 0, try drawn("> - a\n>\n>   b").last?.x ?? -1,

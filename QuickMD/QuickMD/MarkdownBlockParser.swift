@@ -1894,19 +1894,18 @@ struct MarkdownBlockParser: Sendable {
                         // Each body is built once, and only the one drawn: an
                         // alert's from the lines after its marker, a quote's
                         // from all of them (`quoteBody` reads every line).
-                        let rawBody = alertMarker.map { Self.alertBody(groupLines, marker: $0.at) } ?? ""
-                        /// The source line of each line of `raw`, a body
-                        /// built from `groupLines[from...]` (`quoteBody`
-                        /// starts at its first text line), carried through
-                        /// the references' inlining (`MarkdownBlock
+                        let rawBody = alertMarker.map { Self.alertBodyKept(groupLines, marker: $0.at) }
+                        /// The source line of each line of `raw`'s body,
+                        /// from the group's lines it is made of
+                        /// (`QuoteBodyKept`), carried through the
+                        /// references' inlining (`MarkdownBlock
                         /// .bodySourceLines`). Kept for every body: asking
                         /// whether it may hold a heading first (a scan of
                         /// its bytes) cost a 30 000-line quote 1 %, the
                         /// numbers cost an array of them.
-                        func inlinedBody(_ raw: String, from: Int) -> (body: String, sources: [Int]?) {
-                            var sources: [Int]? = groupLines[from...].firstIndex(where: Self.isQuoteTextLine)
-                                .map { Array(groupSources[$0...]) }
-                            let body = ReferenceLinks.inlined(raw, definitions: referenceDefinitions,
+                        func inlinedBody(_ raw: QuoteBodyKept) -> (body: String, sources: [Int]?) {
+                            var sources = raw.sources(groupSources)
+                            let body = ReferenceLinks.inlined(raw.body, definitions: referenceDefinitions,
                                                               footnoteIds: footnoteIds, quoteBody: true,
                                                               lineSources: &sources)
                             return (body, sources)
@@ -1915,13 +1914,13 @@ struct MarkdownBlockParser: Sendable {
                         // a quote after it is a quote of its own.
                         let nestedQuoteFollows = textOutside == nil && i < lines.count
                             && Self.markerLine(lines[i]).hasPrefix(">")
-                        if let kind = alertKind, let marker = alertMarker, !rawBody.isEmpty || nestedQuoteFollows {
-                            let body = inlinedBody(rawBody, from: marker.at + 1)
+                        if let kind = alertKind, let rawBody, !rawBody.body.isEmpty || nestedQuoteFollows {
+                            let body = inlinedBody(rawBody)
                             blocks.append(.alert(index: blockIndex, kind: kind, content: body.body,
                                                  sourceLine: groupSourceLine, bodySourceLines: body.sources))
                             previousGroupWasQuote = false
                         } else {
-                            let body = inlinedBody(Self.quoteBody(groupLines[...]), from: 0)
+                            let body = inlinedBody(Self.quoteBodyKept(groupLines[...]))
                             blocks.append(.blockquote(index: blockIndex, content: body.body, level: groupLevel,
                                                       sourceLine: groupSourceLine,
                                                       joinsPrevious: previousGroupWasQuote,
@@ -2847,16 +2846,77 @@ struct MarkdownBlockParser: Sendable {
     /// paragraph: four columns in it is its text, never indented code, as
     /// `> a⏎>     b` is "a b" (rev-h1: `> [!NOTE]⏎>     code` drew a code
     /// box; GitHub: the note's text "code"). Read as paragraph text
-    /// (`quotedParagraphLine`: its leading white space is no text, and a
-    /// block start on it stays text); the lines after it go on with it.
+    /// (`quotedParagraphLine`: its leading white space is no text, a hard
+    /// break it ends with stays one, and a block start on it stays text);
+    /// the lines after it go on with it. A fence's shape on it opens none:
+    /// the lines that go on with it are joined onto it (`alertFirstLine`).
     static func alertBody(_ lines: [String], marker: Int) -> String {
+        alertBodyKept(lines, marker: marker).body
+    }
+
+    /// `alertBody` and the lines of `lines` it is made of (`QuoteBodyKept`).
+    static func alertBodyKept(_ lines: [String], marker: Int) -> QuoteBodyKept {
         let first = marker + 1
         guard first < lines.count, !isBlank(lines[first]), indentColumns(lines[first]) >= 4 else {
-            return quoteBody(lines[first...])
+            return quoteBodyKept(lines[first...])
         }
         var body = Array(lines[first...])
-        body[0] = quotedParagraphLine(markerLine(body[0]))
-        return quoteBody(body[...])
+        let opening = alertFirstLine(body)
+        body[0] = opening.line
+        body.removeSubrange(1..<(1 + opening.joined))
+        // The body's line 0 is `lines[first]` (with the lines joined onto
+        // it), its line k > 0 `lines[first + joined + k]`.
+        let read = quoteBodyKept(body[...])
+        return QuoteBodyKept(body: read.body, kept: first..<(first + opening.joined + read.kept.upperBound),
+                             joined: opening.joined > 0 ? (first + 1)..<(first + 1 + opening.joined) : nil)
+    }
+
+    /// The first line of an alert's body when it goes on with the marker's
+    /// paragraph (`alertBody`), as paragraph text (`quotedParagraphLine`).
+    /// A backtick fence's shape there is text, but the body's reading would
+    /// open a fence on it, and escaping its first backtick breaks a code
+    /// span it opens: the lines that surely go on with the paragraph (four
+    /// or more columns in, not blank) are joined onto it, after a space as
+    /// the body's join draws a soft break, until a backtick on them ends
+    /// the shape (a fence's info has none) — `> [!NOTE]⏎>     ```⏎>     x⏎>
+    /// ```` is the code span "x", one paragraph of text (GitHub; rev-h3:
+    /// the fences were drawn). Never past a hard break, which joining would
+    /// drop: then, as for `~~~`, the line is escaped and drawn as written.
+    /// Returns the line and how many lines after it were joined onto it.
+    static func alertFirstLine(_ body: [String]) -> (line: String, joined: Int) {
+        let text = String(body[0].drop(while: { $0 == " " || $0 == "\t" }))
+        guard fenceOpening(text)?.marker == "`" else { return (quotedParagraphLine(text), 0) }
+        var line = text
+        for (index, next) in body.enumerated().dropFirst() {
+            guard !MarkdownRenderer.endsWithHardBreak(line), !isBlank(next), indentColumns(next) >= 4 else { break }
+            line += " " + String(next.drop(while: { $0 == " " || $0 == "\t" }))
+            if fenceOpening(line) == nil { return (quotedParagraphLine(line), index) }
+        }
+        return (quotedParagraphLine(text), 0)
+    }
+
+    /// A quote's or an alert's body and the lines of its group it is made
+    /// of, trimmed by ONE rule (`quoteBodyKept`): `MarkdownBlock
+    /// .bodySourceLines` gives each body line the source line of its group
+    /// line. rev-h3: the list ran to the group's end while the body left its
+    /// trailing blank lines out, the references' inlining saw two counts and
+    /// dropped it, and a quoted heading took the old offset (one line off).
+    struct QuoteBodyKept {
+        let body: String
+        /// The group's lines the body's lines come from, in order, one per
+        /// body line, but for `joined`.
+        let kept: Range<Int>
+        /// Lines joined onto the body's first line (`alertFirstLine`): in
+        /// `kept`, no line of the body of their own.
+        var joined: Range<Int>? = nil
+
+        /// The source line of each body line, from the group's source lines.
+        func sources(_ groupSources: [Int]) -> [Int]? {
+            guard !kept.isEmpty else { return nil }
+            var sources = Array(groupSources[kept])
+            if let joined { sources.removeSubrange((joined.lowerBound - kept.lowerBound)..<(joined.upperBound - kept.lowerBound)) }
+            return sources
+        }
     }
 
     /// A quote's or an alert's body from its lines (`quoteLineText` each, as
@@ -2890,11 +2950,20 @@ struct MarkdownBlockParser: Sendable {
     /// in an unclosed fence outside a quote (`> ```⏎> x␣␣` is the code
     /// "x␣␣"; until then "x").
     static func quoteBody(_ lines: ArraySlice<String>) -> String {
+        quoteBodyKept(lines).body
+    }
+
+    /// `quoteBody` and the lines of `lines` it is made of: from its first
+    /// text line to the last line its trim keeps (the line breaks after the
+    /// body's last kept character are the lines it leaves out).
+    static func quoteBodyKept(_ lines: ArraySlice<String>) -> QuoteBodyKept {
         #if DEBUG
         quoteBodiesBuiltForTesting += 1
         #endif
         let blank = CharacterSet.whitespacesAndNewlines
-        guard let first = lines.firstIndex(where: isQuoteTextLine) else { return "" }
+        guard let first = lines.firstIndex(where: isQuoteTextLine) else {
+            return QuoteBodyKept(body: "", kept: lines.startIndex..<lines.startIndex)
+        }
         let read = indentedRulesAsText(Array(lines[first...]))
         let code = codeLines(read.lines, fences: read.fences)
         let codeToTheEnd = code.last == true
@@ -2904,7 +2973,7 @@ struct MarkdownBlockParser: Sendable {
         let keepsIndent = MarkdownRenderer.isListItem(lines[first]) || fenceOpening(markerLine(lines[first])) != nil
             || code.first == true
         let start = keepsIndent ? body.startIndex : body.firstIndex { !blank.contains($0) } ?? body.startIndex
-        if codeToTheEnd { return String(body[start...]) }
+        if codeToTheEnd { return QuoteBodyKept(body: String(body[start...]), kept: first..<lines.endIndex) }
         var end = body.lastIndex { !blank.contains($0) } ?? body.startIndex
         // A last line `a\␣` keeps the space it was given (`keepingHardBreaks`):
         // the line was no break, and stays none wherever the body is cut or
@@ -2913,7 +2982,8 @@ struct MarkdownBlockParser: Sendable {
         if endsInOddBackslashes(body[...end]), body.index(after: end) < body.endIndex {
             end = body.index(after: end)
         }
-        return String(body[start...end])
+        let left = body[body.index(after: end)...].reduce(0) { $1 == "\n" ? $0 + 1 : $0 }
+        return QuoteBodyKept(body: String(body[start...end]), kept: first..<(lines.endIndex - left))
     }
 
     /// The text a quote line shows beside a comment or a container tag, as
