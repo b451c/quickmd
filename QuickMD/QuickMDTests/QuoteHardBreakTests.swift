@@ -1516,13 +1516,19 @@ final class HeadingsInQuotesTests: XCTestCase {
         // Every collapsed line of the run beside the heading comes back, a
         // `<br>` line between them too: the window's spacing plus a point
         // for each (rev-h3: only the one next to the heading, so "blank,
-        // <br>, blank" lost a point on paper); none under a heading whose run
-        // ends at another heading (that one's air counted them).
+        // <br>, blank" lost a point on paper) and, for a line of `<br>`s the
+        // heading's air counted, that line's window height (print leaves it
+        // out: rev-h4's twin, 7 pt more on paper with it); none under a
+        // heading whose run ends at another heading (that one's air counted
+        // them).
         let point = BlockLayout.QuotedHeading.collapsedLine
-        for (body, index, above, below) in [("a\n\n<br>\n\n### H\n\nb", 0, 2, 1), ("a\n\n### H\n\n<br>\n\nb", 0, 1, 2),
-                                            ("a\n\n<br>\n\n<br>\n\n### H\nb", 0, 3, 0),
-                                            ("## A\n\n<br>\n\n### B\n\nb", 0, 0, 0),
-                                            ("## A\n\n<br>\n\n### B\n\nb", 1, 2, 1)] {
+        let breakLine = max(BlockLayout.QuotedHeading.paragraphStyle(of: renderer.emptyLines(1))?.minimumLineHeight ?? 0,
+                            NSLayoutManager().defaultLineHeight(for: theme.fonts.appKit(size: 14)))
+        for (body, index, above, below, breaks) in [("a\n\n<br>\n\n### H\n\nb", 0, 2, 1, (1, 0)),
+                                                    ("a\n\n### H\n\n<br>\n\nb", 0, 1, 2, (0, 1)),
+                                                    ("a\n\n<br>\n\n<br>\n\n### H\nb", 0, 3, 0, (2, 0)),
+                                                    ("## A\n\n<br>\n\n### B\n\nb", 0, 0, 0, (0, 0)),
+                                                    ("## A\n\n<br>\n\n### B\n\nb", 1, 2, 1, (1, 0))] {
             let window = DrawnLines.viewString(renderer.renderQuotedBody(body))
             let start = try XCTUnwrap(QuotedHeadings.start(of: index, in: window), body.debugDescription)
             let shown = try XCTUnwrap(window.attribute(.paragraphStyle, at: start, effectiveRange: nil) as? NSParagraphStyle)
@@ -1530,11 +1536,103 @@ final class HeadingsInQuotesTests: XCTestCase {
                 if case .heading(let text, _) = line { return text }
                 return nil
             }.dropFirst(index).first?.runs.first?[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self])
-            XCTAssertEqual(printed.paragraphSpacingBefore, shown.paragraphSpacingBefore + CGFloat(above) * point,
+            XCTAssertEqual(printed.paragraphSpacingBefore,
+                           shown.paragraphSpacingBefore + CGFloat(above) * point + CGFloat(breaks.0) * breakLine,
                            accuracy: 0.001, "\(body.debugDescription) \(index)")
-            XCTAssertEqual(printed.paragraphSpacing, shown.paragraphSpacing + CGFloat(below) * point,
+            XCTAssertEqual(printed.paragraphSpacing,
+                           shown.paragraphSpacing + CGFloat(below) * point + CGFloat(breaks.1) * breakLine,
                            accuracy: 0.001, "\(body.debugDescription) \(index)")
+            XCTAssertFalse(renderer.printedQuotedBody(body).contains { line in
+                if case .text(let text) = line { return text.characters.allSatisfy { $0 == " " || $0.isNewline } }
+                return false
+            }, "\(body.debugDescription): a counted `<br>` line prints as nothing")
         }
+    }
+
+    /// A line of nothing but `<br>` tags beside a quoted heading is what the
+    /// page draws, by the page's one decision on such a line
+    /// (`standingLineBreaks`, decision 2): with no blank line between it and
+    /// the heading, nothing, above the heading or below it (`> # A⏎> <br>⏎>
+    /// # B` is `> # A⏎> # B`, as the page's `# A⏎<br>⏎# B` is two
+    /// headings); after text the text's own break, nothing at the
+    /// paragraph's end — each as tall as its twin without the line, in the
+    /// window in both spacings at three zooms and on paper, at every level.
+    /// Standing alone between blank lines it is an empty line, which the
+    /// heading's air counts (`spacingQuotedHeadings`: never shorter than the
+    /// twin, between two headings as tall, rev-h4's twin) and print leaves
+    /// out, its height given back to that air (`printedQuotedBody`; the
+    /// exact air: `testPrintKeepsAQuotedHeadingsAir`).
+    func testALineOfBreaksBesideAQuotedHeadingIsThePages() throws {
+        let math = MathRendering(inlineImage: { _, _, size in NSImage(size: NSSize(width: 2 * size, height: size)) },
+                                 displayHeight: { _, _, _ in 40 })
+        func heights(_ markdown: String, spacing: BodySpacing, zoom: CGFloat) -> [CGFloat] {
+            let theme = theme.withSpacing(spacing)
+            return BlockHeightMeasurer.measure(blocks: MarkdownBlockParser(theme: theme).parse(markdown), theme: theme,
+                                               fontScale: zoom, contentWidth: 700, math: math).table.heights
+        }
+        /// Print's lines of the first body: their kind and characters, a
+        /// heading's printed air.
+        func printed(_ markdown: String) throws -> [String] {
+            renderer.printedQuotedBody(try XCTUnwrap(contents(markdown).first)).map { line in
+                switch line {
+                case .blank: return "blank"
+                case .text(let text): return "text:" + String(text.characters)
+                case .heading(let text, let level):
+                    let air = BlockLayout.QuotedHeading.printedPadding(of: text)
+                    return "h\(level):\(String(text.characters)) \(air.top)/\(air.bottom)"
+                case .formula: return "formula"
+                case .code: return "code"
+                }
+            }
+        }
+        for level in 1...6 {
+            let h = String(repeating: "#", count: level), k = "h\(level):"
+            let tight: [(lines: String, twin: String, kinds: [String])] = [
+                ("> \(h) A\n> <br>\n> \(h) B", "> \(h) A\n> \(h) B", [k + "A", k + "B"]),
+                ("> \(h) A\n> <br>\n> text", "> \(h) A\n> text", [k + "A", "text:text"]),
+                ("> text\n>\n> <br>\n> \(h) B", "> text\n> \(h) B", ["text:text", "blank", k + "B"]),
+                ("> \(h) A\n>\n> <br>\n> text", "> \(h) A\n> text", [k + "A", "blank", "text:text"]),
+                ("> text\n> <br>\n> \(h) B", "> text\n> \(h) B", ["text:text <br>", k + "B"]),
+            ]
+            for (lines, twin, expected) in tight {
+                XCTAssertEqual(kinds(lines), [expected], lines.debugDescription)
+                for spacing in [BodySpacing.compact, .comfortable] {
+                    for zoom in [1, 1.5, 2] as [CGFloat] {
+                        XCTAssertEqual(heights(lines, spacing: spacing, zoom: zoom), heights(twin, spacing: spacing, zoom: zoom),
+                                       "\(lines.debugDescription) \(spacing) at \(zoom)")
+                    }
+                }
+                XCTAssertEqual(try printed(lines), try printed(twin), lines.debugDescription)
+            }
+            let loose: [(lines: String, twin: String, kinds: [String])] = [
+                ("> \(h) A\n>\n> <br>\n>\n> \(h) B", "> \(h) A\n> \(h) B", [k + "A", "blank", "empty:1", "blank", k + "B"]),
+                ("> \(h) A\n>\n> <br>\n>\n> text", "> \(h) A\n> text", [k + "A", "blank", "empty:1", "blank", "text:text"]),
+                ("> text\n>\n> <br>\n>\n> \(h) B", "> text\n> \(h) B", ["text:text", "blank", "empty:1", "blank", k + "B"]),
+            ]
+            for (index, (lines, twin, expected)) in loose.enumerated() {
+                XCTAssertEqual(kinds(lines), [expected], lines.debugDescription)
+                for spacing in [BodySpacing.compact, .comfortable] {
+                    for zoom in [1, 1.5, 2] as [CGFloat] {
+                        let shown = heights(lines, spacing: spacing, zoom: zoom), plain = heights(twin, spacing: spacing, zoom: zoom)
+                        let label = "\(lines.debugDescription) \(spacing) at \(zoom)"
+                        if index == 0 { XCTAssertEqual(shown, plain, label) } else {
+                            XCTAssertGreaterThanOrEqual(shown.reduce(0, +), plain.reduce(0, +), label)
+                        }
+                    }
+                }
+                let space = try printed(lines).filter { line in
+                    line.hasPrefix("text:") && line.dropFirst(5).allSatisfy { $0 == " " || $0.isNewline }
+                }
+                XCTAssertEqual(space, [], "\(lines.debugDescription): printed as the heading's air")
+                if index == 0 { XCTAssertEqual(try printed(lines), try printed(twin), lines.debugDescription) }
+            }
+        }
+        // At a paragraph's start the line is nothing too, a heading next to
+        // it or not (`> <br>⏎> text` drew an empty line over the text).
+        XCTAssertEqual(kinds("> <br>\n> text"), [["text:text"]])
+        XCTAssertEqual(kinds("> $$x$$\n> <br>\n> <br>\n> text"), [["math:x", "text:text"]])
+        XCTAssertEqual(kinds("> a\n> <br>\n> b"), [["text:a <br> b"]])
+        XCTAssertEqual(kinds("> <br>text"), [["text:<br>text"]])
     }
 
     /// The laid-out lines of `markdown`'s first quote or alert body (TextKit

@@ -1530,8 +1530,7 @@ struct MarkdownRenderer: Sendable {
                     rows[index].text = BlockLayout.QuotedHeading.collapse(rows[index].text)
                     height += BlockLayout.QuotedHeading.collapsedLine
                 case .emptyLines(let count):
-                    let line = max(style(index)?.minimumLineHeight ?? 0, metrics.defaultLineHeight(for: body))
-                    height += CGFloat(max(1, count)) * line
+                    height += emptyLinesHeight(count, rows[index].text, metrics: metrics)
                 default: return (height, index)
                 }
                 index += step
@@ -1593,6 +1592,47 @@ struct MarkdownRenderer: Sendable {
                 rows[row].text.mergeAttributes(container, mergePolicy: .keepNew)
             }
         }
+    }
+
+    /// The window height of a line of `count` `<br>`s (`emptyLines`, its
+    /// drawn `text`) in a quote's body: what a heading's air counts for it
+    /// (`spacingQuotedHeadings`) and what print gives back to that air when
+    /// it leaves the line out (`printedQuotedBody`) — one formula, so the two
+    /// cannot drift.
+    private func emptyLinesHeight(_ count: Int, _ text: AttributedString, metrics: NSLayoutManager) -> CGFloat {
+        let line = max(BlockLayout.QuotedHeading.paragraphStyle(of: text)?.minimumLineHeight ?? 0,
+                       metrics.defaultLineHeight(for: theme.fonts.appKit(size: scaled(14))))
+        return CGFloat(max(1, count)) * line
+    }
+
+    /// The rows of `rows` that are lines of `<br>`s whose height a heading's
+    /// air counted (`spacingQuotedHeadings`): in a run of blank and `<br>`
+    /// lines with a line on both sides, one of them a heading. At the body's
+    /// start or end the run is no heading's air (the heading has none on
+    /// that side) and its `<br>` lines are drawn space of their own.
+    private static func emptyLinesInHeadingAir(
+        _ rows: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]) -> Set<Int> {
+        func isEmptyLines(_ row: Int) -> Bool {
+            if case .emptyLines = rows[row].line { return true }
+            return false
+        }
+        func isHeading(_ row: Int) -> Bool {
+            if case .heading = rows[row].line { return true }
+            return false
+        }
+        func isSpace(_ row: Int) -> Bool { rows[row].line == .blank || isEmptyLines(row) }
+        var counted = Set<Int>()
+        var index = 0
+        while index < rows.count {
+            guard isSpace(index) else { index += 1; continue }
+            var end = index
+            while end + 1 < rows.count, isSpace(end + 1) { end += 1 }
+            if index > 0, end + 1 < rows.count, isHeading(index - 1) || isHeading(end + 1) {
+                counted.formUnion((index...end).filter(isEmptyLines))
+            }
+            index = end + 1
+        }
+        return counted
     }
 
     /// A blank line of a quote's or an alert's body (`QuotedBodyLine.blank`,
@@ -1675,6 +1715,15 @@ struct MarkdownRenderer: Sendable {
     func printedQuotedBody(_ content: String) -> [PrintedQuoteLine] {
         let rendered = quotedBodyRows(content)
         let lines = rendered.map(\.line)
+        // A line of `<br>`s a heading's air counted prints as nothing: its
+        // height goes back to that air (below). Printed as a line it came on
+        // top of the air: a stack gap and a line of print's text more than
+        // the window, which counts it in the air (rev-h4's twin: `> # A⏎>⏎>
+        // <br>⏎>⏎> # B` 7 pt taller on paper than `> # A⏎> # B`, the same
+        // height in the window).
+        let inHeadingAir = rendered.contains { if case .heading = $0.line { return true }; return false }
+            ? Self.emptyLinesInHeadingAir(rendered) : []
+        let metrics = inHeadingAir.isEmpty ? nil : NSLayoutManager()
         var boxes = 0
         return rendered.enumerated().compactMap { index, line in
             switch line.line {
@@ -1682,7 +1731,9 @@ struct MarkdownRenderer: Sendable {
                 // Next to a heading a blank line is no line (its air is the
                 // heading's, `spacingQuotedHeadings`).
                 return BlockLayout.QuotedHeading.isCollapsed(line.text) ? nil : .blank
-            case .text, .emptyLines:
+            case .emptyLines:
+                return inHeadingAir.contains(index) ? nil : .text(line.text)
+            case .text:
                 return .text(line.text)
             case .displayMath(let latex):
                 // An item's later paragraph prints at its characters (`underItem`).
@@ -1704,32 +1755,38 @@ struct MarkdownRenderer: Sendable {
                 // with another heading next below it). Every one of the run
                 // of blank lines and `<br>` lines on that side, as the
                 // window's air counts them (rev-h3: only the one next to the
-                // heading, so "blank, <br>, blank" lost a point on paper).
-                /// The collapsed blank lines from `row` on in `step`'s
-                /// direction, up to the first line that is neither one nor
-                /// an empty line, and whether that line is a heading.
-                func collapsed(from row: Int, step: Int) -> (count: Int, endsAtHeading: Bool) {
-                    var count = 0
+                // heading, so "blank, <br>, blank" lost a point on paper);
+                // a `<br>` line it counted gives back its whole height.
+                /// The air the collapsed blank lines and the counted `<br>`
+                /// lines took from `row` on in `step`'s direction, up to the
+                /// first line that is neither one, and whether that line is a
+                /// heading.
+                func collapsed(from row: Int, step: Int) -> (air: CGFloat, endsAtHeading: Bool) {
+                    var air: CGFloat = 0
                     var row = row
                     while rendered.indices.contains(row) {
                         switch rendered[row].line {
                         case .blank:
-                            if BlockLayout.QuotedHeading.isCollapsed(rendered[row].text) { count += 1 }
-                        case .emptyLines:
-                            break
+                            if BlockLayout.QuotedHeading.isCollapsed(rendered[row].text) {
+                                air += BlockLayout.QuotedHeading.collapsedLine
+                            }
+                        case .emptyLines(let count):
+                            if let metrics, inHeadingAir.contains(row) {
+                                air += emptyLinesHeight(count, rendered[row].text, metrics: metrics)
+                            }
                         case .heading:
-                            return (count, true)
+                            return (air, true)
                         default:
-                            return (count, false)
+                            return (air, false)
                         }
                         row += step
                     }
-                    return (count, false)
+                    return (air, false)
                 }
                 let below = collapsed(from: index + 1, step: 1)
                 return .heading(BlockLayout.QuotedHeading.restoringCollapsedLines(
-                    line.text, above: collapsed(from: index - 1, step: -1).count,
-                    below: below.endsAtHeading ? 0 : below.count),
+                    line.text, above: collapsed(from: index - 1, step: -1).air,
+                    below: below.endsAtHeading ? 0 : below.air),
                                 level: level)
             }
         }
@@ -2186,20 +2243,21 @@ struct MarkdownRenderer: Sendable {
             // A footnote's text: its fences are its text's, read by the join;
             // its formula paragraphs stand in the one join as a quote's do.
             guard hasDollars else {
-                return (raw, standingLineBreaks(textLines(raw, headings: false, columns: &columns)))
+                return (raw, standingLineBreaks(textLines(raw, headings: false, columns: &columns), raw: raw))
             }
-            return (raw, standingLineBreaks(joinedAroundBlocks(raw, nil, headings: false, &columns)))
+            return (raw, standingLineBreaks(joinedAroundBlocks(raw, nil, headings: false, &columns), raw: raw))
         }
         let fences = bodyCodeBlocks(raw, content)
         guard fences != nil || hasDollars else {
             // No block of its own: the body is its soft-break join.
-            return (raw, standingLineBreaks(textLines(raw, headings: true, columns: &columns)))
+            return (raw, standingLineBreaks(textLines(raw, headings: true, columns: &columns), raw: raw))
         }
         let none = [Bool](repeating: false, count: raw.count)
         // A paragraph of `<br>` tags alone is read over the WHOLE body: a
         // fenced block next to it is no blank line (B8, as at the top level).
         let zeros = [Int](repeating: 0, count: raw.count)
-        return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none, zeros), headings: true, &columns)))
+        return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none, zeros), headings: true, &columns),
+                                        raw: raw))
     }
 
     /// The blocks of code of a body (`raw`, its lines; `content`, them
@@ -2511,21 +2569,66 @@ struct MarkdownRenderer: Sendable {
         return (fences.opens, closes)
     }
 
-    /// `lines` with every paragraph of nothing but `<br>` tags
-    /// (`HTMLBlockSyntax.lineBreakCount`; consecutive tag lines are one
-    /// joined line by now) that has a blank line or the body's edge on both
-    /// sides as `.emptyLines`: one empty line per tag (B8's rule, inside a
-    /// quote or an alert).
-    private static func standingLineBreaks(_ lines: [(line: QuotedBodyLine, first: Int)])
+    /// `lines` with every line of nothing but `<br>` tags
+    /// (`HTMLBlockSyntax.lineBreakCount`) read by the page's decision on such
+    /// a line (B8, the block loop's wrapper-only branch with
+    /// `MarkdownBlockParser.standingLineBreaks`), inside a quote or an alert:
+    /// after paragraph text it is that text's line break (the join has made
+    /// it part of that line already); standing alone — a blank line or the
+    /// body's edge on both sides — `.emptyLines`, one empty line per tag
+    /// (consecutive tag lines are one joined line by now); anywhere else
+    /// nothing, as if the line were not there: next to a heading, a rule, a
+    /// block, and at a paragraph's start, where no text is before it and the
+    /// paragraph goes on after it (`droppingLeadingLineBreaks`). Until the
+    /// 1.17 review such a line stayed a line of text that drew an empty
+    /// line: `> # A⏎> <br>⏎> # B` stood a line apart from `> # A⏎> # B`,
+    /// `> # A⏎> <br>⏎> text` from `> # A⏎> text`; the page draws each pair
+    /// alike. `raw`: the body's lines (`first` indexes them).
+    private static func standingLineBreaks(_ lines: [(line: QuotedBodyLine, first: Int)], raw: [String])
         -> [(line: QuotedBodyLine, first: Int)] {
-        var result = lines
+        var result: [(line: QuotedBodyLine, first: Int)] = []
+        result.reserveCapacity(lines.count)
         for (index, entry) in lines.enumerated() {
-            guard case .text(let text) = entry.line, let count = HTMLBlockSyntax.lineBreakCount(text[...]),
-                  index == 0 || lines[index - 1].line == .blank,
+            guard case .text(let text) = entry.line else {
+                result.append(entry)
+                continue
+            }
+            guard let count = HTMLBlockSyntax.lineBreakCount(text[...]) else {
+                result.append((.text(droppingLeadingLineBreaks(text, raw: raw, from: entry.first)), entry.first))
+                continue
+            }
+            guard index == 0 || lines[index - 1].line == .blank,
                   index == lines.count - 1 || lines[index + 1].line == .blank else { continue }
-            result[index].line = .emptyLines(count)
+            result.append((.emptyLines(count), entry.first))
         }
         return result
+    }
+
+    /// `text`, a joined paragraph whose first line is `raw[first]`, without
+    /// the lines of nothing but `<br>` tags it starts with: the page's
+    /// decision on each (`standingLineBreaks`) — no paragraph text before
+    /// it, and the paragraph goes on after it, so it stands not alone — is
+    /// nothing. The join wrote each as its tags (`paragraphLine`: no white
+    /// space around them) and then a soft break's space or a hard break's
+    /// `hardBreakJoin`; anything else is left as it is. A line indented four
+    /// columns is the page's code, never such a line.
+    private static func droppingLeadingLineBreaks(_ text: String, raw: [String], from first: Int) -> String {
+        func isTagLine(_ index: Int) -> Bool {
+            raw.indices.contains(index) && MarkdownBlockParser.indentColumns(raw[index]) < 4
+                && HTMLBlockSyntax.lineBreakCount(raw[index][...]) != nil
+        }
+        guard isTagLine(first) else { return text }
+        var rest = Substring(text)
+        var index = first
+        while isTagLine(index) {
+            let tags = raw[index].trimmingCharacters(in: markerWhitespace)
+            guard rest.hasPrefix(tags) else { return text }
+            rest = rest.dropFirst(tags.count)
+            guard let separator = rest.first, separator == " " || String(separator) == hardBreakJoin else { return text }
+            rest = rest.dropFirst()
+            index += 1
+        }
+        return rest.isEmpty ? text : String(rest)
     }
 
     /// The indices of `raw` (a quote or alert body's lines) that
