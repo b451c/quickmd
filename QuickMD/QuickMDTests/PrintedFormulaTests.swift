@@ -1077,7 +1077,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// letter, none of the formulas' own symbols), no math font embedded —
     /// in every kind that holds formulas.
     func testThePagesTextHoldsNoFormula() async throws {
-        let data = try await export("""
+        let markdown = """
             Prose with $\\int_0^1 \\phi\\,d\\psi$ and $\\Omega \\cdot \\Xi$.
 
             $$\\sum_{\\zeta=1}^{\\infty} \\frac{\\Theta}{\\zeta^2}$$
@@ -1089,15 +1089,27 @@ final class PrintedFormulaTests: XCTestCase {
             | $\\varkappa$ |
             |---|
             | $\\Phi$ |
-            """, options())
+            """
+        let data = try await export(markdown, options())
         let text = try text(data).joined(separator: "\n")
         for symbol in ["∫", "ϕ", "ψ", "Ω", "Ξ", "∑", "ζ", "Θ", "Λ", "Γ", "⊗", "Υ", "ϰ", "Φ", "∞"] {
             XCTAssertFalse(text.contains(symbol), "\(symbol) is not in the page's text")
         }
         XCTAssertFalse(text.unicodeScalars.contains { (0x1D400...0x1D7FF).contains($0.value) }, "no math letter")
         XCTAssertTrue(text.contains("Prose with") && text.contains("Quoted"), "the prose is there")
-        XCTAssertFalse(PDFObjects.fontNames(in: data).contains { $0.localizedCaseInsensitiveContains("Math") },
-                       "no math font embedded")
+        // No font of the formulas' own: the fonts are those of the same
+        // document without its formulas (a subset's tag aside).
+        let prose = markdown.replacingOccurrences(of: #"\$\$[^$]*\$\$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\$[^$]*\$"#, with: "", options: .regularExpression)
+        let proseOnly = try await export(prose, options())
+        func fonts(_ data: Data) -> Set<String> {
+            Set(PDFObjects.fontNames(in: data).map {
+                $0.replacingOccurrences(of: #"^[A-Z]{6}\+"#, with: "", options: .regularExpression)
+            })
+        }
+        XCTAssertFalse(fonts(proseOnly).isEmpty, "the prose's fonts are read")
+        XCTAssertTrue(fonts(data).isSubset(of: fonts(proseOnly)),
+                      "no font of the formulas: \(fonts(data).subtracting(fonts(proseOnly)))")
         XCTAssertGreaterThanOrEqual(try pages(data).flatMap(placeholders).count, 6, "every formula a placeholder")
     }
 
@@ -1142,9 +1154,12 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertEqual(forms(many) - forms(plain), glyphs + 1, "printed again: one form of its own, however many copies")
         // What a copy costs, against the same document written as outlines
         // only (every copy glyph by glyph): a placement, not its outlines.
-        PrintedFormula.printsNoFormsForTesting = true
-        let outlines = try await export(copies, options())
-        PrintedFormula.printsNoFormsForTesting = false
+        let outlines: Data
+        do {
+            PrintedFormula.printsNoFormsForTesting = true
+            defer { PrintedFormula.printsNoFormsForTesting = false }
+            outlines = try await export(copies, options())
+        }
         XCTAssertEqual(forms(outlines), forms(plain), "the outlines-only writing has no form")
         XCTAssertLessThan(Double(many.count - plain.count), Double(outlines.count - plain.count) / 5,
                           "a copy costs under a fifth of its outlines")

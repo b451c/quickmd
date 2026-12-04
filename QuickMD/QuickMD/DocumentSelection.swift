@@ -410,12 +410,16 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     }
 
     /// Paints the selection under the text. Call from `drawBackground(in:)`.
-    /// Its rects are filled on whole device pixels (`onDevicePixels`).
+    /// Its rects are filled on whole device pixels (`onDevicePixels`), and
+    /// snapped BEFORE they are matched with `dirtyRect`: what is filled is
+    /// the snapped rect, whose edge can reach into a dirty rect the rect's
+    /// own edge stops short of — filtered first, that sliver of the redrawn
+    /// area would be left without the selection's colour.
     func drawSelection(in dirtyRect: NSRect, of textView: NSTextView) {
-        let rects = selectionRects(in: textView).filter { $0.intersects(dirtyRect) }
+        let rects = Self.onDevicePixels(selectionRects(in: textView)).filter { $0.intersects(dirtyRect) }
         guard !rects.isEmpty else { return }
         Self.selectionColor(for: textView).setFill()
-        for rect in Self.onDevicePixels(rects) { rect.fill(using: .sourceOver) }
+        for rect in rects { rect.fill(using: .sourceOver) }
     }
 
     /// `rects` with their top and bottom edges moved to the nearest device
@@ -440,6 +444,30 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                                                            height: bottom - top))
             return NSRect(x: rect.minX, y: snapped.minY, width: rect.width, height: snapped.height)
         }
+    }
+
+    /// `fill` with each top or bottom edge that lies on an edge of one of
+    /// `holes` moved to the pixel row `onDevicePixels` moves that hole's edge
+    /// to; its other edges stay where they are.
+    ///
+    /// Why (`fillOutsideSelection`): a chip's top and bottom are its line's,
+    /// and so its hole's. The holes are snapped; AppKit fills a background to
+    /// the whole pixel row its edge cuts into. Where the two disagreed, that
+    /// row showed the chip's colour over the selection — a line along the
+    /// top (½, ¾ of a pixel off the grid) or the bottom (¼) of every selected
+    /// chip (measured 2026-12-03 at 1× and, offset in the drawing transform,
+    /// at 2×). An edge no hole shares — a table cell's band, whose holes are
+    /// its text lines inside the padding — stays AppKit's: snapped, a selected
+    /// header band lost or gained a pixel row against the unselected one
+    /// (measured: up to the table's whole width at ¼, ½, ¾).
+    static func onHolePixelRows(_ fill: NSRect, holes: [NSRect]) -> NSRect {
+        func onAHoleEdge(_ y: CGFloat) -> Bool {
+            holes.contains { abs($0.minY - y) < 0.001 || abs($0.maxY - y) < 0.001 }
+        }
+        let top = onAHoleEdge(fill.minY), bottom = onAHoleEdge(fill.maxY)
+        guard top || bottom, let snapped = onDevicePixels([fill]).first else { return fill }
+        let minY = top ? snapped.minY : fill.minY, maxY = bottom ? snapped.maxY : fill.maxY
+        return NSRect(x: fill.minX, y: minY, width: fill.width, height: max(0, maxY - minY))
     }
 
     /// A footnote landing's mark (v1.17 T2d, `FootnoteLandingMarkPresenter`):
@@ -505,11 +533,19 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// (`FittingMathAttachment.drawLinkUnderlines`, v1.16): TextKit skips an
     /// attachment when it underlines a link. Drawing only, like everything
     /// here. A footnote landing's mark goes first: under the glyphs, over
-    /// every background (the selection, a chip, a search match).
+    /// every background (the selection, a chip, a search match), its line
+    /// rects on whole device pixels (`onDevicePixels`): filled one by one in
+    /// a translucent colour, two lines of a wrapped mark met on a pixel row
+    /// both covered in part — a lighter line through the mark wherever the
+    /// view sits a fraction of a device pixel off the grid (measured
+    /// 2026-12-03: every line boundary of a five-line mark at 1× ¼, ½, ¾
+    /// and 2× ¼, ¾). On the grid nothing moves.
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         if let mark = landingMark {
             mark.color.setFill()
-            for rect in landingMarkRects(origin: origin, within: glyphsToShow) { rect.fill(using: .sourceOver) }
+            for rect in Self.onDevicePixels(landingMarkRects(origin: origin, within: glyphsToShow)) {
+                rect.fill(using: .sourceOver)
+            }
         }
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         FittingMathAttachment.drawLinkUnderlines(of: self, forGlyphRange: glyphsToShow, at: origin)
@@ -581,7 +617,13 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
                                           forCharacterRange charRange: NSRange, color: NSColor) {
         // A run on one line is ONE rect: AppKit's own, untouched — unless it
-        // ends with a line break, whose rect runs to the right edge.
+        // ends with a line break, whose rect runs to the right edge. A
+        // wrapped run's line rects are NOT snapped here (as the landing
+        // mark's are): AppKit fills the list on whole pixel rows itself,
+        // each edge out to the row it cuts into, as one fill (no row covered
+        // twice where two lines meet) — snapped to the nearest row, a wrapped
+        // chip started a row below a one-line chip on the same line
+        // (measured 2026-12-03, 1× ½ / ¾ pt, 2× ¼ / ¾ pt).
         if rectCount > 1 || endsWithLineBreak(charRange),
            let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
             rects.withUnsafeBufferPointer { buffer in
@@ -622,7 +664,14 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         for rect in Self.onDevicePixels(selected) { outside.appendRect(rect) }
         outside.windingRule = .evenOdd
         outside.addClip()
-        super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+        // An edge the fill shares with a hole on the hole's pixel row
+        // (`onHolePixelRows`). Only here, where the selection clips: an
+        // unselected fill stays AppKit's to the pixel.
+        let fills = (0..<rectCount).map { Self.onHolePixelRows(rectArray[$0], holes: selected) }
+        fills.withUnsafeBufferPointer { buffer in
+            guard let first = buffer.baseAddress else { return }
+            super.fillBackgroundRectArray(first, count: buffer.count, forCharacterRange: charRange, color: color)
+        }
         context.restoreGraphicsState()
     }
 }
