@@ -1523,24 +1523,95 @@ class MTTypesetter {
     }
     
     // The distance the accent must be moved from the beginning.
-    func getSkew(_ accent: MTAccent?, accenteeWidth width:CGFloat, accentGlyph:CGGlyph) -> CGFloat {
+    // QuickMD (v1.17): the accentee's side comes from `accentAttachment(over:list:)`.
+    func getSkew(_ accent: MTAccent?, accentee: MTMathListDisplay, list: MTMathList?, accentGlyph:CGGlyph) -> CGFloat {
         guard let accent = accent else { return 0 }
         if accent.nucleus.isEmpty {
             // No accent
             return 0
         }
         let accentAdjustment = styleFont.mathTable!.getTopAccentAdjustment(accentGlyph)
-        var accenteeAdjustment = CGFloat(0)
-        if !self.isSingleCharAccentee(accent) {
-            // use the center of the accentee
-            accenteeAdjustment = width/2
-        } else {
-            let innerAtom = accent.innerList!.atoms[0]
-            let accenteeGlyph = self.findGlyphForCharacterAtIndex(innerAtom.nucleus.index(innerAtom.nucleus.endIndex, offsetBy:-1), inString:innerAtom.nucleus)
-            accenteeAdjustment = styleFont.mathTable!.getTopAccentAdjustment(accenteeGlyph)
-        }
         // The adjustments need to aligned, so skew is just the difference.
-        return (accenteeAdjustment - accentAdjustment)
+        return accentAttachment(over: accentee, list: list) - accentAdjustment
+    }
+
+    /// QuickMD (v1.17): where an accent attaches over `accentee` (typeset
+    /// from `list`), from its left edge:
+    /// - one character: the top-accent attachment of the glyph it DRAWS, its
+    ///   style applied (the italic or the bold letter). The inner list is
+    ///   typeset from a copy (constraint 29), so its atoms keep the ASCII
+    ///   nucleus; upstream read the nucleus its in-place preprocessing had
+    ///   italicised, and since the copy the upright letter's attachment put
+    ///   the accent over `\mathbf{x}` and every italic letter off its axis.
+    /// - one accent (nested: `\dot{\hat{x}}`): where that accent attached —
+    ///   the innermost nucleus's skew carries through, as amsmath does, and
+    ///   the accents stack on one axis. Upstream took the inner accent's own
+    ///   mark for "a character" and put the outer accent beside the letter.
+    /// - anything else (a fraction, a letter with scripts, several atoms):
+    ///   its centre, as TeX.
+    func accentAttachment(over accentee: MTMathListDisplay, list: MTMathList?) -> CGFloat {
+        if let list, list.atoms.count == 1, let atom = list.atoms.first,
+           atom.subScript == nil, atom.superScript == nil {
+            if atom.type == .accent {
+                if accentee.subDisplays.count == 1, let inner = accentee.subDisplays[0] as? MTAccentDisplay,
+                   let attachment = inner.topAccentAttachment {
+                    return inner.position.x + attachment
+                }
+            } else if Self.drawsOneCharacter(atom) {
+                let drawn = atom.type == .variable || atom.type == .number
+                    ? changeFont(atom.nucleus, fontStyle: atom.fontStyle) : atom.nucleus
+                let glyph = self.findGlyphForCharacterAtIndex(drawn.index(before: drawn.endIndex), inString: drawn)
+                return styleFont.mathTable!.getTopAccentAdjustment(glyph)
+            }
+        }
+        return accentee.width / 2
+    }
+
+    /// QuickMD (v1.17): an atom whose nucleus is one character drawn as one
+    /// glyph — never an accent (its nucleus is its mark), a fraction, a
+    /// radical or another atom that draws a list.
+    static func drawsOneCharacter(_ atom: MTMathAtom) -> Bool {
+        let kinds: [MTMathAtomType] = [.ordinary, .variable, .number, .largeOperator, .binaryOperator,
+                                       .unaryOperator, .relation, .open, .close, .punctuation, .placeholder]
+        return kinds.contains(atom.type) && atom.nucleus.count == 1
+    }
+
+    /// QuickMD (v1.17): the list an accent is typeset over. A lone i or j —
+    /// typed (`\hat{i}`), pasted (i + U+0302) or precomposed (î), all the
+    /// same list — loses its dot under an accent, as OpenType math engines
+    /// draw it (the fonts' dotless forms): the math font's italic dotless
+    /// letter (U+1D6A4, U+1D6A5) in the default and italic styles, the
+    /// upright one (U+0131, U+0237) in roman, where the font has the glyph
+    /// (all twelve bundled fonts have the italic two; Asana Math has no
+    /// U+0237, so its roman j keeps the dot). Bold keeps the dot: Unicode
+    /// has no bold dotless letter. Before, a typed `\hat{i}` kept the dot
+    /// under the hat and a pasted one drew an upright ı. A new list with a
+    /// copy of the atom: the caller's list is never changed (constraint 29).
+    func accenteeList(of accent: MTAccent) -> MTMathList? {
+        guard let list = accent.innerList, list.atoms.count == 1, let atom = list.atoms.first,
+              atom.subScript == nil, atom.superScript == nil,
+              atom.type == .variable || atom.type == .ordinary else { return accent.innerList }
+        let letter: Character
+        switch (atom.type, atom.nucleus) {
+        case (.variable, "i"), (_, "\u{0131}"): letter = "i"
+        case (.variable, "j"), (_, "\u{0237}"): letter = "j"
+        default: return list
+        }
+        let dotless: String
+        switch atom.fontStyle {
+        case .defaultStyle, .italic: dotless = letter == "i" ? "\u{1D6A4}" : "\u{1D6A5}"
+        case .roman: dotless = letter == "i" ? "\u{0131}" : "\u{0237}"
+        default: return list
+        }
+        var units = Array(dotless.utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        guard CTFontGetGlyphsForCharacters(styleFont.ctFont, &units, &glyphs, units.count) else { return list }
+        let copy: MTMathAtom = atom.copy()
+        copy.type = .ordinary
+        copy.nucleus = dotless
+        let result = MTMathList()
+        result.add(copy)
+        return result
     }
     
     // Find the largest horizontal variant if exists, with width less than max width.
@@ -1684,10 +1755,20 @@ class MTTypesetter {
         }
     }
 
+    /// QuickMD (v1.17): the centre a stretchy or wide accent takes over
+    /// `accentee`: over one nested accent, that accent's axis
+    /// (`accentAttachment`); else the middle of the content, as before.
+    func nestedAttachment(over accentee: MTMathListDisplay, list: MTMathList?, width: CGFloat) -> CGFloat {
+        guard let list, list.atoms.count == 1, list.atoms[0].type == .accent else { return width / 2 }
+        return accentAttachment(over: accentee, list: list)
+    }
+
     func makeAccent(_ accent:MTAccent?) -> MTDisplay? {
         guard let accent = accent else { return nil }
 
-        let accentee = MTTypesetter.createLineForMathList(accent.innerList, font:font, style:style, cramped:true)
+        // QuickMD (v1.17): the list as drawn (a lone i or j without its dot).
+        let accenteeList = self.accenteeList(of: accent)
+        let accentee = MTTypesetter.createLineForMathList(accenteeList, font:font, style:style, cramped:true)
         if accent.nucleus.isEmpty {
             // no accent!
             return accentee
@@ -1765,6 +1846,14 @@ class MTTypesetter {
             }
         }
 
+        // QuickMD (v1.17): the middle of the glyph's ink — a stretchy or wide accent is centred by
+        // it, not by its advance: a font may set the ink off its advance (Fira Math's arrow sits
+        // 0.2 em left of it), and the accent stood off the letter and off an accent over it.
+        var inkCode = accentGlyph
+        var glyphInk = CGRect.zero
+        CTFontGetBoundingRectsForGlyphs(styleFont.ctFont, .horizontal, &inkCode, &glyphInk, 1)
+        let inkMiddle = glyphInk.width > 0 ? glyphInk.midX : glyphWidth / 2
+
         // Special accents (arrows and wide accents) need more vertical space and different positioning
         let delta: CGFloat
         let height: CGFloat
@@ -1787,25 +1876,34 @@ class MTTypesetter {
                 let widePadding = styleFont.fontSize / 10  // Approximately 0.1em
                 let targetWidth = accenteeWidth + widePadding
 
-                let scaleX = targetWidth / glyphWidth
+                // QuickMD (v1.17): the glyph's INK is stretched over the content, centred, the
+                // padding shared by both ends — over a nested accent, centred on that accent's
+                // axis. Scaled by its advance and set at the left edge, its side bearing — scaled
+                // with it — moved the accent right: `\widehat{\bar{x}+y}` left the x̄ bare and
+                // reached past the y.
+                var inkGlyph = accentGlyph
+                var ink = CGRect.zero
+                CTFontGetBoundingRectsForGlyphs(styleFont.ctFont, .horizontal, &inkGlyph, &ink, 1)
+                let scaleX = ink.width > 0 ? targetWidth / ink.width : targetWidth / glyphWidth
                 let accentGlyphDisplay = MTGlyphDisplay(withGlpyh: accentGlyph, range: accent.indexRange, font: styleFont)
                 accentGlyphDisplay.scaleX = scaleX  // Apply horizontal scaling
                 accentGlyphDisplay.ascent = glyphAscent
                 accentGlyphDisplay.descent = glyphDescent
                 accentGlyphDisplay.width = targetWidth  // Set width to include padding
-                accentGlyphDisplay.position = CGPointMake(0, height)  // Align to left edge
+                let axis = nestedAttachment(over: accentee, list: accenteeList, width: accenteeWidth)
+                accentGlyphDisplay.position = CGPointMake(axis - targetWidth / 2 - (ink.width > 0 ? ink.minX * scaleX : 0), height)
 
                 var finalAccentee = accentee
                 if self.isSingleCharAccentee(accent) && (accent.subScript != nil || accent.superScript != nil) {
                     // Attach the super/subscripts to the accentee instead of the accent.
-                    guard let innerList = accent.innerList,
+                    guard let innerList = accenteeList,
                           !innerList.atoms.isEmpty else { return nil }
                     let innerAtom = innerList.atoms[0]
                     innerAtom.superScript = accent.superScript
                     innerAtom.subScript = accent.subScript
                     accent.superScript = nil
                     accent.subScript = nil
-                    if let remadeAccentee = MTTypesetter.createLineForMathList(accent.innerList, font:font, style:style, cramped:cramped) {
+                    if let remadeAccentee = MTTypesetter.createLineForMathList(accenteeList, font:font, style:style, cramped:cramped) {
                         finalAccentee = remadeAccentee
                     }
                 }
@@ -1816,10 +1914,12 @@ class MTTypesetter {
                 let ascent = height + glyphAscent
                 display.ascent = max(finalAccentee.ascent, ascent)
                 display.position = currentPosition
+                display.topAccentAttachment = axis
                 return display
             } else {
                 // Wide accent glyph is wide enough: center it over the content
-                skew = (accenteeWidth - glyphWidth) / 2
+                // — over a nested accent, on that accent's axis (QuickMD, v1.17).
+                skew = nestedAttachment(over: accentee, list: accenteeList, width: accenteeWidth) - inkMiddle
             }
         } else if isArrowAccent {
             // Arrow accents spacing depends on whether they're stretchy or not
@@ -1864,14 +1964,14 @@ class MTTypesetter {
                 var finalAccentee = accentee
                 if self.isSingleCharAccentee(accent) && (accent.subScript != nil || accent.superScript != nil) {
                     // Attach the super/subscripts to the accentee instead of the accent.
-                    guard let innerList = accent.innerList,
+                    guard let innerList = accenteeList,
                           !innerList.atoms.isEmpty else { return nil }
                     let innerAtom = innerList.atoms[0]
                     innerAtom.superScript = accent.superScript
                     innerAtom.subScript = accent.subScript
                     accent.superScript = nil
                     accent.subScript = nil
-                    if let remadeAccentee = MTTypesetter.createLineForMathList(accent.innerList, font:font, style:style, cramped:cramped) {
+                    if let remadeAccentee = MTTypesetter.createLineForMathList(accenteeList, font:font, style:style, cramped:cramped) {
                         finalAccentee = remadeAccentee
                     }
                 }
@@ -1882,16 +1982,18 @@ class MTTypesetter {
                 let ascent = height + glyphAscent
                 display.ascent = max(finalAccentee.ascent, ascent)
                 display.position = currentPosition
+                display.topAccentAttachment = targetWidth / 2
                 return display
             } else {
                 // Arrow glyph is wide enough or is non-stretchy (\vec): center it over the content
-                skew = (accenteeWidth - glyphWidth) / 2
+                // — over a nested accent, on that accent's axis (QuickMD, v1.17).
+                skew = nestedAttachment(over: accentee, list: accenteeList, width: accenteeWidth) - inkMiddle
             }
         } else {
             // For regular accents: use traditional tight positioning
             guard let mathTable = styleFont.mathTable else { return nil }
             delta = min(accentee.ascent, mathTable.accentBaseHeight)
-            skew = self.getSkew(accent, accenteeWidth:accenteeWidth, accentGlyph:accentGlyph)
+            skew = self.getSkew(accent, accentee: accentee, list: accenteeList, accentGlyph: accentGlyph)
             height = accentee.ascent - delta  // This is always positive since delta <= height.
         }
 
@@ -1905,7 +2007,7 @@ class MTTypesetter {
         var finalAccentee = accentee
         if self.isSingleCharAccentee(accent) && (accent.subScript != nil || accent.superScript != nil) {
             // Attach the super/subscripts to the accentee instead of the accent.
-            guard let innerList = accent.innerList,
+            guard let innerList = accenteeList,
                   !innerList.atoms.isEmpty else { return nil }
             let innerAtom = innerList.atoms[0]
             innerAtom.superScript = accent.superScript;
@@ -1915,7 +2017,7 @@ class MTTypesetter {
             // Remake the accentee (now with sub/superscripts)
             // Note: Latex adjusts the heights in case the height of the char is different in non-cramped mode. However this shouldn't be the case since cramping
             // only affects fractions and superscripts. We skip adjusting the heights.
-            if let remadeAccentee = MTTypesetter.createLineForMathList(accent.innerList, font:font, style:style, cramped:cramped) {
+            if let remadeAccentee = MTTypesetter.createLineForMathList(accenteeList, font:font, style:style, cramped:cramped) {
                 finalAccentee = remadeAccentee
             }
         }
@@ -1923,6 +2025,9 @@ class MTTypesetter {
         let display = MTAccentDisplay(withAccent:accentGlyphDisplay, accentee:finalAccentee, range:accent.indexRange)
         display.width = finalAccentee.width;
         display.descent = finalAccentee.descent;
+        // QuickMD (v1.17): where this accent sits, for an accent over it.
+        display.topAccentAttachment = isWideAccent || isArrowAccent
+            ? skew + inkMiddle : skew + styleFont.mathTable!.getTopAccentAdjustment(accentGlyph)
 
         // Calculate total ascent based on positioning
         // For arrows: height already includes spacing, so ascent = height + glyphAscent

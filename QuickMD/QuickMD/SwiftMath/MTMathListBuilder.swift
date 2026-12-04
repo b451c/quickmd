@@ -640,13 +640,17 @@ public struct MTMathListBuilder {
             // converted to accents by atom(fromAccentedCharacter:) without font style context.
             // We only set font style on atoms with .defaultStyle to avoid overriding
             // explicit font style commands like \textbf inside accents.
-            if let accent = atom as? MTAccent, let innerList = accent.innerList {
-                for innerAtom in innerList.atoms {
+            // QuickMD (v1.17): through every level — a letter with two marks
+            // is two nested accents (`\mathbf{x̂̇}` is bold to the letter).
+            func styleInner(of accent: MTAccent) {
+                for innerAtom in accent.innerList?.atoms ?? [] {
                     if innerAtom.fontStyle == .defaultStyle {
                         innerAtom.fontStyle = currentFontStyle
                     }
+                    if let nested = innerAtom as? MTAccent { styleInner(of: nested) }
                 }
             }
+            if let accent = atom as? MTAccent { styleInner(of: accent) }
             list.add(atom)
             prevAtom = atom
             

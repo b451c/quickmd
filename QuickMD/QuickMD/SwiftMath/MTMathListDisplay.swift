@@ -1360,6 +1360,11 @@ class MTAccentDisplay : MTDisplay {
     /** A display representing the accent. Its position is relative to the current display.
      */
     var accent:MTGlyphDisplay?
+
+    /// QuickMD (v1.17): where the accent is attached, from the display's left
+    /// edge (the accentee's attachment, or the middle of a stretchy accent):
+    /// an accent over this one is centred here (`MTTypesetter.accentAttachment`).
+    var topAccentAttachment: CGFloat?
     
     init(withAccent glyph:MTGlyphDisplay?, accentee:MTMathListDisplay?, range:NSRange) {
         super.init()

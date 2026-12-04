@@ -746,11 +746,6 @@ public class MTMathAtomFactory {
         return rad
     }
 	
-	/// Latin Small Letter Dotless I (U+0131) - base character that can be styled
-	private static let dotlessI: Character = "\u{0131}"
-	/// Latin Small Letter Dotless J (U+0237) - base character that can be styled
-	private static let dotlessJ: Character = "\u{0237}"
-
 	public static func atom(fromAccentedCharacter ch: Character) -> MTMathAtom? {
 		if let symbol = supportedAccentedCharacters[ch] {
 			// first handle any special characters
@@ -762,17 +757,11 @@ public class MTMathAtomFactory {
 				// The command is an accent
 				let list = MTMathList()
 				let baseChar = Array(symbol.1)[0]
-				// Use dotless variants for 'i' and 'j' to avoid double dots with accents.
-				// We use the base Latin dotless characters (U+0131, U+0237) rather than
-				// the pre-styled mathematical italic versions (U+1D6A4, U+1D6A5) so that
-				// font style (roman, bold, etc.) is properly applied during rendering.
-				if baseChar == "i" {
-					list.add(MTMathAtom(type: .ordinary, value: String(dotlessI)))
-				} else if baseChar == "j" {
-					list.add(MTMathAtom(type: .ordinary, value: String(dotlessJ)))
-				} else {
-					list.add(atom(forCharacter: baseChar))
-				}
+				// QuickMD (v1.17): the letter as typed, i and j included — the same list as
+				// `\hat{i}`. The typesetter draws a lone i or j under an accent dotless, in its
+				// style (`MTTypesetter.accenteeList`); an ordinary U+0131 here was never styled
+				// (only variables are) and came out upright.
+				list.add(atom(forCharacter: baseChar))
 				accent.innerList = list
 				return accent
 			}
@@ -837,13 +826,14 @@ public class MTMathAtomFactory {
      canonical decomposition; nil when that is not a base followed by marks only.
      - An emoji with its emoji presentation or a keycap (1️⃣): one ordinary atom, as any emoji.
      - In text (`\text{}`): one ordinary atom, the cluster whole — the text font draws its marks.
-     - In math, ONE mark the engine has an accent for (`accents`: grave, acute, hat, tilde, bar,
+     - In math, marks the engine has an accent for (`accents`: grave, acute, hat, tilde, bar,
        breve, dot, ddot, check, mathring, vec, overleftarrow, overleftrightarrow): the base's own
-       atom under that accent; an i or j is dotless, as `atom(fromAccentedCharacter:)` does.
-     - Any other mark, or two or more (x + U+0302 + U+0307): one ordinary atom, the cluster whole —
-       the fallback font draws the letter with every mark, as a script's vowel sign or a CJK
-       character. Never the base letter dropped, never a mark: the engine's nested accents
-       (`\dot{\hat{x}}`) put the outer one beside the letter, not over it.
+       atom under those accents, nested in mark order — the first mark innermost (x + U+0302 +
+       U+0307 is `\dot{\hat{x}}`), the same list as typed; an i or j is the letter as typed (the
+       typesetter draws it dotless under an accent: `MTTypesetter.accenteeList`).
+     - Any other mark among them (x + U+0330, x + U+0330 + U+0302): one ordinary atom, the cluster
+       whole — the fallback font draws the letter with every mark, as a script's vowel sign or a
+       CJK character. Never the base letter dropped, never a mark.
      A precomposed character this does not typeset as an accent (≠ is = + U+0338, ∉, ệ) is left
      to `atom(forUnicodeCharacter:inTextMode:)`, as before: ≠ stays `\neq`.
      */
@@ -861,24 +851,20 @@ public class MTMathAtomFactory {
             return whole
         }
         let names = marks.compactMap { accentValueToName[String($0)] }
-        guard names.count == 1, marks.count == 1 else { return precomposed ? nil : whole }
+        guard names.count == marks.count else { return precomposed ? nil : whole }
         let baseCharacter = Character(base)
-        let result: MTMathAtom
-        if baseCharacter == "i" {
-            result = MTMathAtom(type: .ordinary, value: String(dotlessI))
-        } else if baseCharacter == "j" {
-            result = MTMathAtom(type: .ordinary, value: String(dotlessJ))
-        } else if let own = atom(forCharacter: baseCharacter)
-                    ?? atom(forUnicodeCharacter: baseCharacter, inTextMode: false) {
-            result = own
-        } else {
+        guard var result = atom(forCharacter: baseCharacter)
+                ?? atom(forUnicodeCharacter: baseCharacter, inTextMode: false) else {
             return precomposed ? nil : whole
         }
-        guard let accent = accent(withName: names[0]) else { return precomposed ? nil : whole }
-        let list = MTMathList()
-        list.add(result)
-        accent.innerList = list
-        return accent
+        for name in names {
+            guard let accent = accent(withName: name) else { return precomposed ? nil : whole }
+            let list = MTMathList()
+            list.add(result)
+            accent.innerList = list
+            result = accent
+        }
+        return result
     }
 
     /** Gets an atom for a non-ASCII character that `atom(forCharacter:)` does not map, so that
