@@ -1138,6 +1138,43 @@ final class HeadingsInQuotesTests: XCTestCase {
         }
     }
 
+    /// A display formula right next to a quoted heading is a formula and the
+    /// heading a heading, as on the page (`$$x$$⏎# h`): the heading ends the
+    /// formula's paragraph, so the pair measures as its twin with blank lines
+    /// between, at every zoom. Until the review the formula's paragraph ran
+    /// over the heading to the next blank line, was no paragraph of formulas,
+    /// and the formula became inline text (rev-h3's twins: 8 pt lower at
+    /// 100 %). A paragraph of a formula and text stays text, a heading next
+    /// to it or not.
+    func testAFormulaNextToAQuotedHeadingIsAFormula() throws {
+        let math = MathRendering(inlineImage: { _, _, size in NSImage(size: NSSize(width: 2 * size, height: size)) },
+                                 displayHeight: { _, _, _ in 40 })
+        func heights(_ markdown: String, zoom: CGFloat) -> [CGFloat] {
+            BlockHeightMeasurer.measure(blocks: parse(markdown), theme: theme, fontScale: zoom, contentWidth: 700,
+                                        math: math).table.heights
+        }
+        for (tight, loose, expected) in [
+            ("> $$x^2$$\n> ## H\n> text", "> $$x^2$$\n>\n> ## H\n>\n> text", ["math:x^2", "h2:H", "text:text"]),
+            ("> text\n> ## H\n> $$x^2$$", "> text\n>\n> ## H\n>\n> $$x^2$$", ["text:text", "h2:H", "math:x^2"]),
+            ("> # A\n> $$x$$\n> $$y$$\n> # B", "> # A\n>\n> $$x$$\n> $$y$$\n>\n> # B", ["h1:A", "math:x", "math:y", "h1:B"]),
+            ("> ###### H\n> $$\n> x\n> $$\n> ###### K", "> ###### H\n>\n> $$\n> x\n> $$\n>\n> ###### K",
+             ["h6:H", "math:x", "h6:K"]),
+            ("> [!NOTE]\n> $$x$$\n> ### H", "> [!NOTE]\n> $$x$$\n>\n> ### H", ["math:x", "h3:H"]),
+        ] {
+            XCTAssertEqual(kinds(tight), [expected], tight.debugDescription)
+            XCTAssertEqual(kinds(loose).map { $0.filter { $0 != "blank" } }, [expected], loose.debugDescription)
+            for zoom in [1, 1.5, 2] as [CGFloat] {
+                XCTAssertEqual(heights(tight, zoom: zoom), heights(loose, zoom: zoom), "\(tight.debugDescription) at \(zoom)")
+            }
+        }
+        // The one reader of a body's formula lines (references in them are
+        // kept as written) reads them so.
+        XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["$$x$$", "# h", "text"]), [0])
+        XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["a", "$$x$$", "## h", "$$\\frac{a}{b}", "$$"]), [3, 4])
+        XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["# h", "$$x$$", "text"]), [])
+        XCTAssertEqual(kinds("> # h\n> $$x$$\n> text"), [["h1:h", "text:$$x$$ text"]])
+    }
+
     /// A jump to a quoted heading aims at its text, not at the air above it
     /// (`QuotedHeadings.landingLine`): from the aimed top to the heading's
     /// baseline is what it is for the same heading at the body's top (no
