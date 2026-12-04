@@ -883,6 +883,13 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(ToCEntry.entries(of: parse("x\n\n> a\n===\n> # h")).map(\.sourceLine), [4])
         XCTAssertEqual(try drawn("> a  \n===").map(\.text), ["a", "==="])
         XCTAssertEqual(contents("> [!NOTE]\n==="), ["\\==="])
+        // A hard break the lazy line ends with stays one (rev-h3: dropped
+        // with its trailing spaces, `> a⏎===  ⏎> b` drew "a === b"); a
+        // backslash break was kept already.
+        for markdown in ["> a\n===  \n> b", "> > a\n> ===  \n> > b", "> a\n===\\\n> b"] {
+            XCTAssertEqual(try drawn(markdown).map(\.text), ["a ===", "b"], markdown.debugDescription)
+        }
+        XCTAssertEqual(try drawn("> a\n--  \n> b").map(\.text), ["a --", "b"])
     }
 
     /// Dashes in a quote with a list (markdown-it-py): left of an item's

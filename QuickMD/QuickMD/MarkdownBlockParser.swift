@@ -1697,14 +1697,16 @@ struct MarkdownBlockParser: Sendable {
                     // as written (rev-h1: the escape showed as `\===` in a
                     // code span). After a hard break, which joining would
                     // drop, or an alert's marker, which must stand alone,
-                    // it is escaped as before.
+                    // it is escaped as before. Only its leading white space
+                    // goes, as in the body's join: a hard break it ends with
+                    // stays one (rev-h3: `> a⏎===  ⏎> b` drew "a === b").
                     func appendLazyGroupLine(_ line: String) {
                         if SetextUnderline(line) != nil,
                            MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) == nil,
                            let last = groupLines.indices.last, Self.isQuoteTextLine(groupLines[last]),
                            !MarkdownRenderer.endsWithHardBreak(groupLines[last]),
                            AlertKind(markerLine: Self.markerLine(groupLines[last])) == nil {
-                            groupLines[last] += " " + Self.markerLine(line)
+                            groupLines[last] += " " + String(line.drop(while: { $0 == " " || $0 == "\t" }))
                             return
                         }
                         appendGroupLine(Self.lazyQuoteLine(line))
