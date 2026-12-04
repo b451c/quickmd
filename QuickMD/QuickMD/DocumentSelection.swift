@@ -686,19 +686,36 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// run's glyphs in the line's drawn order (`DrawnLine.mixed`) that is
     /// not the run's: the glyph each of its rects meets on the right, where
     /// `onDevicePixelGrid` moves a side (a rect's left side is rounded on
-    /// its own, and the fill on its left meets it there). Empty — the common
+    /// its own, and the fill on its left meets it there). On such a line the
+    /// two glyphs of the characters' order are candidates too: the sides are
+    /// compared (`onDevicePixelGrid`), so a candidate that is not beside the
+    /// run is passed over, and the result is never worse than the
+    /// characters' order alone (rev-s7 2026-12-04).
+    ///
+    /// A neighbour is the next glyph that is DRAWN (`isDrawn`): a direction
+    /// mark, a zero-width space, a soft hyphen, an embedding's or an
+    /// isolate's control draws nothing and has no width, and stood in for
+    /// the fill behind it ("abc `abc קוד`" U+200F "עולם xyz", Find "עולם":
+    /// 36 gaps and 42 overlaps of the reviewer's checks, rev-s7). A
+    /// formula's attachment is drawn: the fills on its two sides do not
+    /// meet. A rect of no width — a space a wrapped line ends with, drawn
+    /// 0 wide — is no neighbour: nothing is filled there. Empty — the common
     /// case — when no fill touches the run. Drawing only, no layout: the
     /// levels the typesetter gave the line, read once per line per pass.
     func glyphRectsOfFillsBeside(_ charRange: NSRange, origin: NSPoint) -> [NSRect] {
         guard let storage = textStorage else { return [] }
         let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
         var beside: [NSRect] = []
+        var taken: [Int] = []   // a line's candidates, each looked at once
         func take(_ glyph: Int) {
+            guard !taken.contains(glyph) else { return }
+            taken.append(glyph)
             let character = characterIndexForGlyph(at: glyph)
             guard character < storage.length, !NSLocationInRange(character, charRange),
                   temporaryAttribute(.backgroundColor, atCharacterIndex: character, effectiveRange: nil) != nil
                     || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil else { return }
             beside += lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
+                .filter { $0.width > 0 }
         }
         var index = glyphs.location
         while index < NSMaxRange(glyphs) {
@@ -706,15 +723,26 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
             let part = NSIntersectionRange(glyphs, line)
             guard part.length > 0 else { break }
-            switch drawnLine(line) {
-            case .oneWay:
-                for glyph in [part.location - 1, NSMaxRange(part)] where NSLocationInRange(glyph, line) { take(glyph) }
-            case .mixed(let order, let place):
+            taken.removeAll(keepingCapacity: true)
+            // The drawn glyphs before and after the part in the characters' order.
+            var before = part.location - 1
+            while before >= line.location, !isDrawn(before) { before -= 1 }
+            if before >= line.location { take(before) }
+            var after = NSMaxRange(part)
+            while after < NSMaxRange(line), !isDrawn(after) { after += 1 }
+            if after < NSMaxRange(line) { take(after) }
+            if case .mixed(let order, let place) = drawnLine(line) {
+                // Each run glyph's right neighbour in the drawn order: a glyph
+                // of the run ends the walk (that glyph's own walk goes on from
+                // there), one that draws nothing is passed.
                 for glyph in part.location..<NSMaxRange(part) {
-                    let right = place[glyph - line.location] + 1
-                    guard right < order.count else { continue }
-                    let neighbour = line.location + order[right]
-                    if !NSLocationInRange(neighbour, part) { take(neighbour) }
+                    var right = place[glyph - line.location] + 1
+                    while right < order.count {
+                        let neighbour = line.location + order[right]
+                        if NSLocationInRange(neighbour, part) { break }
+                        if isDrawn(neighbour) { take(neighbour); break }
+                        right += 1
+                    }
                 }
             }
             index = NSMaxRange(line)
@@ -722,21 +750,141 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         return beside
     }
 
-    /// How `line`'s glyphs stand (`DrawnLine`), from the bidi levels the
-    /// typesetter laid them out at (`getGlyphs(in:…bidiLevels:)`).
-    private func drawnLine(_ line: NSRange) -> DrawnLine {
+    /// Whether `glyph` is drawn: not a null glyph (the rest of a ligature, a
+    /// glyph TextKit leaves out) and not a control character's — a direction
+    /// mark, a zero-width space, a soft hyphen, an embedding's or an
+    /// isolate's control: no ink, no width. A formula's attachment is marked
+    /// a control character's too and IS drawn (measured 2026-12-04: U+200E,
+    /// U+200F, U+200B, U+00AD, U+202B, U+202C, U+2067, U+2069 and U+FFFC all
+    /// `.controlCharacter`).
+    private func isDrawn(_ glyph: Int) -> Bool {
+        let property = propertyForGlyph(at: glyph)
+        if property.contains(.null) { return false }
+        guard property.contains(.controlCharacter) else { return true }
+        let character = characterIndexForGlyph(at: glyph)
+        guard let storage = textStorage, character < storage.length else { return false }
+        return Int((storage.string as NSString).character(at: character)) == NSTextAttachment.character
+    }
+
+    /// How `line`'s glyphs stand (`DrawnLine`) as TextKit DRAWS them: the
+    /// bidi levels the typesetter laid them out at
+    /// (`getGlyphs(in:…bidiLevels:)`) are from BEFORE Unicode's rule L1, and
+    /// TextKit draws a line's trailing white space at the paragraph's level —
+    /// a wrapped line's last space on the paragraph's side, not inside the
+    /// run of the other direction it was resolved into (rev-s7 2026-12-04:
+    /// "… qq `קוד עולם` xyz" wrapped after "קוד ", Find "קוד": the match's ק
+    /// had no right neighbour, 307 gaps and 282 overlaps of 13 728 checks).
+    /// So L1 (`levelsAsDrawn`), then L2 (`drawnLine(levels:)`). Internal for
+    /// the tests; cached only while `drawBackground` runs.
+    func drawnLine(_ line: NSRange) -> DrawnLine {
         if let known = drawnLines?[line.location] { return known }
-        var levels = [UInt8](repeating: 0, count: line.length)
-        let count = levels.withUnsafeMutableBufferPointer {
-            getGlyphs(in: line, glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: $0.baseAddress)
-        }
-        let found = Self.drawnLine(levels: Array(levels.prefix(count)))
+        let found = readDrawnLine(line)
         drawnLines?[line.location] = found
         return found
     }
 
+    private func readDrawnLine(_ line: NSRange) -> DrawnLine {
+        let count = line.length
+        var levels = [UInt8](repeating: 0, count: count)
+        var characters = [Int](repeating: 0, count: count)
+        var properties = [GlyphProperty](repeating: [], count: count)
+        let read = levels.withUnsafeMutableBufferPointer { levelBuffer in
+            characters.withUnsafeMutableBufferPointer { characterBuffer in
+                properties.withUnsafeMutableBufferPointer { propertyBuffer in
+                    getGlyphs(in: line, glyphs: nil, properties: propertyBuffer.baseAddress,
+                              characterIndexes: characterBuffer.baseAddress, bidiLevels: levelBuffer.baseAddress)
+                }
+            }
+        }
+        // A line whose glyphs could not all be read keeps the characters' order.
+        guard read == count, let storage = textStorage, levels.contains(where: { $0 != 0 }) else { return .oneWay }
+        let string = storage.string as NSString
+        let roles = characters.map { $0 < string.length ? Self.lineEndRole(of: string.character(at: $0)) : .separator }
+        let reset = Self.resetByRuleL1(roles)
+        guard reset.contains(true) else { return Self.drawnLine(levels: levels) }
+        func drawn(_ index: Int) -> Bool {
+            let property = properties[index]
+            if property.contains(.null) { return false }
+            return !property.contains(.controlCharacter)
+                || (characters[index] < string.length
+                    && Int(string.character(at: characters[index])) == NSTextAttachment.character)
+        }
+        // The paragraph's level: every level is it or higher, and it is 0 or
+        // 1 — a glyph L1 leaves alone at 0 says 0 (not a control: TextKit
+        // gives a line's end 0 even in a right-to-left paragraph). Otherwise
+        // where TextKit drew the white space says it: right of the line's
+        // first glyph, the paragraph runs left to right.
+        var lowest: UInt8?, firstKept: Int?, firstReset: Int?
+        for index in 0..<count where drawn(index) {
+            if reset[index] {
+                if firstReset == nil { firstReset = index }
+            } else {
+                lowest = min(lowest ?? levels[index], levels[index])
+                if firstKept == nil { firstKept = index }
+            }
+        }
+        let paragraphLevel: UInt8
+        if lowest == 0 {
+            paragraphLevel = 0
+        } else if let kept = firstKept, let space = firstReset {
+            paragraphLevel = location(forGlyphAt: line.location + space).x
+                > location(forGlyphAt: line.location + kept).x ? 0 : 1
+        } else {
+            paragraphLevel = (lowest ?? 0) & 1   // nothing drawn on one side: no glyph to place
+        }
+        return Self.drawnLine(levels: Self.levelsAsDrawn(levels, reset: reset, paragraphLevel: paragraphLevel))
+    }
+
+    /// What Unicode's rule L1 (UAX #9) makes of a character on a line.
+    enum LineEndRole: Equatable {
+        /// Keeps its level.
+        case other
+        /// White space — with the controls that draw nothing (isolates,
+        /// embeddings, zero-width ones: UAX #9 5.2) — which takes the
+        /// paragraph's level before a separator or at the line's end.
+        case space
+        /// A segment or paragraph separator (a tab, a line end): the
+        /// paragraph's level.
+        case separator
+    }
+
+    static func lineEndRole(of unit: unichar) -> LineEndRole {
+        switch unit {
+        case 0x09, 0x0A, 0x0B, 0x0D, 0x1C...0x1F, 0x85, 0x2029:
+            return .separator
+        case 0x20, 0x0C, 0x1680, 0x2000...0x200A, 0x2028, 0x205F, 0x3000,
+             0x2066...0x2069, 0x202A...0x202E, 0x200B...0x200D, 0x2060...0x2064, 0xFEFF, 0xAD:
+            return .space
+        default:
+            return .other
+        }
+    }
+
+    /// The glyphs L1 resets to the paragraph's level, by their roles in the
+    /// characters' order: every separator, and the white space right before
+    /// one or at the line's end. One pass from the end.
+    static func resetByRuleL1(_ roles: [LineEndRole]) -> [Bool] {
+        var reset = [Bool](repeating: false, count: roles.count)
+        var resetting = true
+        for index in roles.indices.reversed() {
+            switch roles[index] {
+            case .separator: reset[index] = true; resetting = true
+            case .space: reset[index] = resetting
+            case .other: resetting = false
+            }
+        }
+        return reset
+    }
+
+    /// `levels` as TextKit draws them: the glyphs `reset` marks at
+    /// `paragraphLevel` (rule L1).
+    static func levelsAsDrawn(_ levels: [UInt8], reset: [Bool], paragraphLevel: UInt8) -> [UInt8] {
+        zip(levels, reset).map { $1 ? paragraphLevel : $0 }
+    }
+
     /// The order of a line's glyphs, from left to right, given their bidi
-    /// levels in the characters' order: Unicode's reordering (UAX #9, L2) —
+    /// levels in the characters' order (after L1, `levelsAsDrawn`):
+    /// Unicode's reordering (UAX #9, L2) —
     /// from the highest level down to the lowest odd one, every run of
     /// glyphs at that level or higher reversed. One level: `.oneWay`.
     static func drawnLine(levels: [UInt8]) -> DrawnLine {
