@@ -120,7 +120,7 @@ public struct MTMathListBuilder {
         assert(self.hasCharacters, "Retrieving character at index \(self.currentCharIndex) beyond length \(self.string.count)")
         let ch = string[currentCharIndex]
         currentCharIndex = string.index(after: currentCharIndex)
-        return Self.normalized(ch)
+        return Self.normalized(ch, inText: spacesAllowed)
     }
 
     /// QuickMD (v1.17): `ch` as the engine reads it — without the invisible
@@ -132,8 +132,11 @@ public struct MTMathListBuilder {
     /// U+0302) stays one character with its marks:
     /// `MTMathAtomFactory.atom(forMarkedCharacter:inTextMode:)`. Only the
     /// character read changes; the string never does (constraint 29).
-    static func normalized(_ ch: Character) -> Character {
-        let bare = withoutIgnorableMarks(withoutFormatCharacters(ch))
+    /// In text (`inText`: `\text{}` and its kin) no mark is taken away: an
+    /// ideographic variation selector after a CJK letter picks the letter's
+    /// form, and the text font draws the character whole (rev-a1).
+    static func normalized(_ ch: Character, inText: Bool = false) -> Character {
+        let bare = inText ? withoutFormatCharacters(ch) : withoutIgnorableMarks(withoutFormatCharacters(ch))
         guard bare.unicodeScalars.count > 1 else { return bare }
         let composed = String(bare).precomposedStringWithCanonicalMapping
         return composed.count == 1 ? Character(composed) : bare
@@ -179,6 +182,53 @@ public struct MTMathListBuilder {
         return string.count == 1 ? Character(string) : ch
     }
     
+    /// QuickMD (v1.17): the name `\operatorname{…}` draws: TEXT, the
+    /// letters as typed (NFC), upright as any operator's. Its argument is
+    /// parsed as math, where a letter with a mark is an `MTAccent` whose
+    /// nucleus is the mark alone (`MTMathAtomFactory.atom(forMarkedCharacter:)`,
+    /// and é / ó / î through `supportedAccentedCharacters` since before
+    /// v1.17): the nuclei put together drew `\operatorname{średnia}` as
+    /// "́rednia" and `\operatorname{długość}` as "długó́" (rev-a1). An
+    /// accent gives back its letter and its mark, composed.
+    static func operatorName(of list: MTMathList?) -> String {
+        var name = ""
+        for atom in list?.atoms ?? [] {
+            if let accent = atom as? MTAccent {
+                name += operatorName(of: accent.innerList) + accent.nucleus
+            } else {
+                name += atom.nucleus
+            }
+        }
+        return name.precomposedStringWithCanonicalMapping
+    }
+
+    /// QuickMD (v1.17): `string` with a combining mark that follows a
+    /// character of the syntax (`{`, `}`, `^`, `_`, `&`, `\`, `[`, `]`)
+    /// detached from it: Swift reads "{" + U+0301 as ONE character, which is
+    /// no brace, so `{\u{301}x}` failed as mismatched braces and `x^\u{301}`
+    /// drew a "^" (rev-a1). A zero-width space goes between them (it draws
+    /// nothing: `MTMathAtomFactory.atom(forUnicodeCharacter:inTextMode:)`):
+    /// the syntax character is read as itself and the marks, with nothing to
+    /// sit on, are their own character — an ordinary atom that draws them
+    /// (`MTMathAtomFactory.atom(forMarkedCharacter:inTextMode:)`), never
+    /// dropped, never a letter's. The builder's own copy only; the
+    /// caller's string and every list stay as they are (constraint 29).
+    static func detachingMarksFromSyntax(_ string: String) -> String {
+        let syntax: Set<Unicode.Scalar> = ["{", "}", "^", "_", "&", "\\", "[", "]"]
+        let isMark: (Unicode.Scalar) -> Bool = {
+            [.nonspacingMark, .spacingMark, .enclosingMark].contains($0.properties.generalCategory)
+        }
+        guard string.unicodeScalars.contains(where: isMark) else { return string }
+        var result = String.UnicodeScalarView()
+        var previous: Unicode.Scalar?
+        for scalar in string.unicodeScalars {
+            if isMark(scalar), let previous, syntax.contains(previous) { result.append("\u{200B}") }
+            result.append(scalar)
+            previous = scalar
+        }
+        return String(result)
+    }
+
     mutating func unlookCharacter() {
         assert(currentCharIndex > string.startIndex, "Unlooking when at the first character.")
         if currentCharIndex > string.startIndex {
@@ -382,8 +432,8 @@ public struct MTMathListBuilder {
     public mutating func build() -> MTMathList? {
         // Detect and strip delimiters, updating the string and mode
         let (cleanedString, mode) = detectAndStripDelimiters(from: self.string)
-        self.string = cleanedString
-        self.currentCharIndex = cleanedString.startIndex
+        self.string = Self.detachingMarksFromSyntax(cleanedString)
+        self.currentCharIndex = self.string.startIndex
         self.mathMode = mode
 
         // If inline mode, we could optionally prepend a \textstyle command
@@ -614,9 +664,13 @@ public struct MTMathListBuilder {
                 // If spaces are allowed then spaces do not need escaping with a \ before being used.
                 atom = MTMathAtomFactory.atom(forLatexSymbol: " ")
             } else {
-                atom = MTMathAtomFactory.atom(forCharacter: char)
-                    // A letter with combining marks (x + U+0302): its accent,
-                    // or the text font's cluster in text (QuickMD, v1.17).
+                // A letter with combining marks (x + U+0302): its accent, or
+                // in text the cluster whole for the text font (QuickMD,
+                // v1.17) — é, ó, î too, which `atom(forCharacter:)` makes
+                // accents (`supportedAccentedCharacters`): `\text{żółć}`
+                // drew ż and ć whole and the ó as an accent over an o.
+                atom = (spacesAllowed ? MTMathAtomFactory.atom(forMarkedCharacter: char, inTextMode: true) : nil)
+                    ?? MTMathAtomFactory.atom(forCharacter: char)
                     ?? MTMathAtomFactory.atom(forMarkedCharacter: char, inTextMode: spacesAllowed)
                 if atom == nil {
                     // Not an ASCII math character. Unicode symbols map to their commands in math mode
@@ -810,17 +864,22 @@ public struct MTMathListBuilder {
                     if let accent = atom as? MTAccent {
                         str += "\\\(MTMathAtomFactory.accentName(accent)!){\(mathListToString(accent.innerList!))}"
                     }
-                } else if atom.type == .largeOperator {
-                    let op = atom as! MTLargeOperator
-                    let command = MTMathAtomFactory.latexSymbolName(for: atom)
-                    let originalOp = MTMathAtomFactory.atom(forLatexSymbol: command!) as! MTLargeOperator
-                    str += "\\\(command!) "
-                    if originalOp.limits != op.limits {
-                        if op.limits {
-                            str += "\\limits "
-                        } else {
-                            str += "\\nolimits "
+                } else if atom.type == .largeOperator, let op = atom as? MTLargeOperator {
+                    // An operator with no command of its own is an
+                    // `\operatorname` (QuickMD, v1.17): the force unwraps
+                    // here closed the app on any of them.
+                    if let command = MTMathAtomFactory.latexSymbolName(for: atom),
+                       let originalOp = MTMathAtomFactory.atom(forLatexSymbol: command) as? MTLargeOperator {
+                        str += "\\\(command) "
+                        if originalOp.limits != op.limits {
+                            if op.limits {
+                                str += "\\limits "
+                            } else {
+                                str += "\\nolimits "
+                            }
                         }
+                    } else {
+                        str += "\\operatorname\(op.limits ? "*" : ""){\(op.nucleus)} "
                     }
                 } else if atom.type == .space {
                     if let space = atom as? MTMathSpace {
@@ -1009,13 +1068,8 @@ public struct MTMathListBuilder {
             // Parse the operator name
             let content = self.buildInternal(true)
 
-            // Convert the parsed content to a string
-            var operatorName = ""
-            if let atoms = content?.atoms {
-                for atom in atoms {
-                    operatorName += atom.nucleus
-                }
-            }
+            // The name as text (QuickMD, v1.17): `operatorName(of:)`.
+            let operatorName = Self.operatorName(of: content)
 
             if operatorName.isEmpty {
                 let errorMessage = "Missing operator name for \\operatorname"
@@ -1547,12 +1601,7 @@ public struct MTMathListBuilder {
             let hasLimits = command.hasSuffix("*")
 
             let content = self.buildInternal(true)
-            var operatorName = ""
-            if let atoms = content?.atoms {
-                for atom in atoms {
-                    operatorName += atom.nucleus
-                }
-            }
+            let operatorName = Self.operatorName(of: content)
             if operatorName.isEmpty {
                 self.setError(.invalidCommand, message: "Missing operator name for \\operatorname")
                 return nil

@@ -763,6 +763,7 @@ public class MTMathAtomFactory {
 				// (only variables are) and came out upright.
 				list.add(atom(forCharacter: baseChar))
 				accent.innerList = list
+				accent.isFromCharacter = true
 				return accent
 			}
 		}
@@ -862,6 +863,7 @@ public class MTMathAtomFactory {
             let list = MTMathList()
             list.add(result)
             accent.innerList = list
+            accent.isFromCharacter = true
             result = accent
         }
         return result

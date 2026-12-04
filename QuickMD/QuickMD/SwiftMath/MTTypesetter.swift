@@ -1587,14 +1587,24 @@ class MTTypesetter {
     /// has no bold dotless letter. Before, a typed `\hat{i}` kept the dot
     /// under the hat and a pasted one drew an upright ı. A new list with a
     /// copy of the atom: the caller's list is never changed (constraint 29).
+    /// The dot accents (`\dot`, `\ddot`: U+0307, U+0308) keep the letter's
+    /// dot: theirs lands where it was, and a time derivative `\dot{i}` read
+    /// as a plain i (TeX, KaTeX and MathJax draw both; rev-a1). A character
+    /// with its mark (a pasted ï, i + U+0307: `MTAccent.isFromCharacter`)
+    /// follows Unicode's soft-dotted rule instead: no own dot under any mark
+    /// above, as the text shows it (ï has two dots, never three). `\imath`
+    /// and `\jmath` are dotless as typed, under every accent.
     func accenteeList(of accent: MTAccent) -> MTMathList? {
         guard let list = accent.innerList, list.atoms.count == 1, let atom = list.atoms.first,
               atom.subScript == nil, atom.superScript == nil,
               atom.type == .variable || atom.type == .ordinary else { return accent.innerList }
+        let keepsDot = !accent.isFromCharacter && (accent.nucleus == "\u{0307}" || accent.nucleus == "\u{0308}")
         let letter: Character
         switch (atom.type, atom.nucleus) {
-        case (.variable, "i"), (_, "\u{0131}"): letter = "i"
-        case (.variable, "j"), (_, "\u{0237}"): letter = "j"
+        case (_, "\u{0131}"): letter = "i"
+        case (_, "\u{0237}"): letter = "j"
+        case (.variable, "i") where !keepsDot: letter = "i"
+        case (.variable, "j") where !keepsDot: letter = "j"
         default: return list
         }
         let dotless: String
@@ -1953,13 +1963,24 @@ class MTTypesetter {
                 let arrowPadding = styleFont.fontSize / 6  // Approximately 0.167em at typical font sizes
                 let targetWidth = accenteeWidth + arrowPadding
 
-                let scaleX = targetWidth / glyphWidth
+                // QuickMD (v1.17): as a stretched wide accent — the glyph's INK is
+                // stretched over the content, centred on it (over a nested accent, on that
+                // accent's axis), the padding shared by both ends. Scaled by its advance and
+                // set at the left edge, its side bearings moved the ink: in Latin Modern
+                // `\overrightarrow{ABCDEFGH}` started 4.9 pt inside the content and ended
+                // 1.8 pt short of it (rev-a1).
+                var inkGlyph = accentGlyph
+                var ink = CGRect.zero
+                CTFontGetBoundingRectsForGlyphs(styleFont.ctFont, .horizontal, &inkGlyph, &ink, 1)
+                let scaleX = ink.width > 0 ? targetWidth / ink.width : targetWidth / glyphWidth
                 let accentGlyphDisplay = MTGlyphDisplay(withGlpyh: accentGlyph, range: accent.indexRange, font: styleFont)
                 accentGlyphDisplay.scaleX = scaleX  // Apply horizontal scaling
                 accentGlyphDisplay.ascent = glyphAscent
                 accentGlyphDisplay.descent = glyphDescent
                 accentGlyphDisplay.width = targetWidth  // Set width to include padding
-                accentGlyphDisplay.position = CGPointMake(0, height)  // Align to left edge
+                let axis = nestedAttachment(over: accentee, list: accenteeList, width: accenteeWidth)
+                accentGlyphDisplay.position = CGPointMake(axis - targetWidth / 2 - (ink.width > 0 ? ink.minX * scaleX : 0),
+                                                          height)
 
                 var finalAccentee = accentee
                 if self.isSingleCharAccentee(accent) && (accent.subScript != nil || accent.superScript != nil) {
@@ -1982,7 +2003,7 @@ class MTTypesetter {
                 let ascent = height + glyphAscent
                 display.ascent = max(finalAccentee.ascent, ascent)
                 display.position = currentPosition
-                display.topAccentAttachment = targetWidth / 2
+                display.topAccentAttachment = axis
                 return display
             } else {
                 // Arrow glyph is wide enough or is non-stretchy (\vec): center it over the content

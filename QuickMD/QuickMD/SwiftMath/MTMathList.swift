@@ -654,12 +654,18 @@ public class MTAccent: MTMathAtom {
     /// Indicates if this accent should use wide stretching behavior (for \widehat, \widetilde)
     /// vs regular fixed-size accent behavior (for \hat, \tilde).
     public var isWide: Bool = false
+    /// QuickMD (v1.17): read from a character with its mark (a pasted ï, i + U+0307), not from
+    /// a command. Unicode's soft-dotted rule applies to it — an i or j under any mark above is
+    /// drawn without its own dot, as the text shows it — while `\dot{i}` and `\ddot{i}` keep
+    /// the letter's dot, as TeX draws them (`MTTypesetter.accenteeList`).
+    public var isFromCharacter: Bool = false
 
     override public var finalized: MTMathAtom {
         let newAccent = super.finalized as! MTAccent
         newAccent.innerList = newAccent.innerList?.finalized
         newAccent.isStretchy = self.isStretchy
         newAccent.isWide = self.isWide
+        newAccent.isFromCharacter = self.isFromCharacter
         return newAccent
     }
 
@@ -669,6 +675,7 @@ public class MTAccent: MTMathAtom {
         self.innerList = MTMathList(accent?.innerList)
         self.isStretchy = accent?.isStretchy ?? false
         self.isWide = accent?.isWide ?? false
+        self.isFromCharacter = accent?.isFromCharacter ?? false
     }
 
     init(value: String) {
