@@ -772,7 +772,21 @@ struct PrintedLineBox: Hashable {
     /// run: the typed key of a font that is not Sendable costs a warning per
     /// use.
     static func of(_ attributed: AttributedString) -> PrintedLineBox {
-        typealias FontKey = AttributeScopes.SwiftUIAttributes.FontAttribute
+        dominant(attributed).map { of(appKit: $0.appKit, swiftUI: $0.swiftUI, text: $0.text) } ?? .none
+    }
+
+    /// The face most of a text's characters are set in, as `of(_:)` reads
+    /// it: its SwiftUI font, the same run's AppKit font, and its characters
+    /// (up to `scanLimit`) for `windowLine`.
+    struct Dominant {
+        let appKit: NSFont
+        let swiftUI: Font
+        let text: String
+    }
+
+    /// The face `of(_:)` takes the box of; nil when no run carries both
+    /// fonts.
+    static func dominant(_ attributed: AttributedString) -> Dominant? {
         var counts: [Font: Int] = [:]
         var best: (font: Font, run: Range<AttributedString.Index>, count: Int)?
         for run in attributed.runs {
@@ -783,7 +797,7 @@ struct PrintedLineBox: Hashable {
         }
         guard let best,
               let appKit = (try? NSAttributedString(AttributedString(attributed[best.run]), including: \.appKit))?
-                .attribute(.font, at: 0, effectiveRange: nil) as? NSFont else { return .none }
+                .attribute(.font, at: 0, effectiveRange: nil) as? NSFont else { return nil }
         var text = String.UnicodeScalarView()
         var room = scanLimit
         for run in attributed.runs where room > 0 && run[FontKey.self] == best.font {
@@ -791,8 +805,10 @@ struct PrintedLineBox: Hashable {
             text.append(contentsOf: scalars)
             room -= scalars.count
         }
-        return of(appKit: appKit, swiftUI: best.font, text: String(text))
+        return Dominant(appKit: appKit, swiftUI: best.font, text: String(text))
     }
+
+    typealias FontKey = AttributeScopes.SwiftUIAttributes.FontAttribute
 
     /// The box of `text` set in `appKit` in the window and drawn in `swiftUI`
     /// on paper (no `text`: the font's own box). SwiftUI's box is MEASURED (a
@@ -802,7 +818,22 @@ struct PrintedLineBox: Hashable {
     /// so it is read on the main thread, where print lays its views out;
     /// anywhere else: `none`. Once per font, size and window line.
     static func of(appKit: NSFont, swiftUI: Font, text: String = "") -> PrintedLineBox {
-        guard Thread.isMainThread else { return .none }
+        lines(appKit: appKit, swiftUI: swiftUI, text: text)?.box ?? .none
+    }
+
+    /// One line of a face in both systems: TextKit's (the window's) and
+    /// SwiftUI's, each as `textKitLine` / `swiftUILine` give it, and the
+    /// box that moves the second onto the first.
+    struct Lines {
+        let box: PrintedLineBox
+        let textKit: (pitch: CGFloat, baseline: CGFloat)
+        let swiftUI: (pitch: CGFloat, baseline: CGFloat)
+    }
+
+    /// `of(appKit:swiftUI:text:)`'s two lines; nil off the main thread.
+    /// Once per font, size and window line.
+    static func lines(appKit: NSFont, swiftUI: Font, text: String = "") -> Lines? {
+        guard Thread.isMainThread else { return nil }
         let line = windowLine(text, font: appKit)
         let key = Key(name: appKit.fontName, size: appKit.pointSize, swiftUI: swiftUI, line: line)
         cacheLock.lock()
@@ -811,11 +842,28 @@ struct PrintedLineBox: Hashable {
             return known
         }
         cacheLock.unlock()
-        let made = PrintedLineBox(textKit: textKitLine(appKit, line: line),
-                                  swiftUI: MainActor.assumeIsolated { swiftUILine(swiftUI) })
+        let textKit = textKitLine(appKit, line: line)
+        let swiftUI = swiftUIBox(swiftUI)
+        let made = Lines(box: PrintedLineBox(textKit: textKit, swiftUI: swiftUI), textKit: textKit, swiftUI: swiftUI)
         cacheLock.lock()
         if cache.count >= 256 { cache.removeAll() }
         cache[key] = made
+        cacheLock.unlock()
+        return made
+    }
+
+    /// `swiftUILine(font)`, once per font (main thread only).
+    static func swiftUIBox(_ font: Font) -> (pitch: CGFloat, baseline: CGFloat) {
+        cacheLock.lock()
+        if let known = swiftUICache[font] {
+            cacheLock.unlock()
+            return known
+        }
+        cacheLock.unlock()
+        let made = MainActor.assumeIsolated { swiftUILine(font) }
+        cacheLock.lock()
+        if swiftUICache.count >= 256 { swiftUICache.removeAll() }
+        swiftUICache[font] = made
         cacheLock.unlock()
         return made
     }
@@ -827,11 +875,34 @@ struct PrintedLineBox: Hashable {
         let line: String
     }
     private static let cacheLock = NSLock()
-    private static var cache: [Key: PrintedLineBox] = [:]
+    private static var cache: [Key: Lines] = [:]
+    private static var swiftUICache: [Font: (pitch: CGFloat, baseline: CGFloat)] = [:]
 
     /// How many characters of a text `of` reads to find what the window
     /// borrows for it: a paragraph's worth decides, a long one costs no more.
     static let scanLimit = 2048
+
+    /// Whether `font` has no glyph for a drawn character of `text` (no
+    /// space, control or format character): the window sets it in a face of
+    /// the system's choice and makes its line as tall as that face's
+    /// (`windowLine`), a line of `Text` stays the font's own.
+    static func borrows(_ text: String, font: NSFont) -> Bool {
+        let units = Array(text.utf16)
+        guard !units.isEmpty else { return false }
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        _ = CTFontGetGlyphsForCharacters(font as CTFont, units, &glyphs, units.count)
+        var offset = 0
+        for scalar in text.unicodeScalars {
+            defer { offset += scalar.utf16.count }
+            switch scalar.properties.generalCategory {
+            case .spaceSeparator, .control, .format, .surrogate, .unassigned, .lineSeparator, .paragraphSeparator:
+                continue
+            default:
+                if glyphs[offset] == 0 { return true }
+            }
+        }
+        return false
+    }
 
     /// The line the window's lines of `text` set in `font` are like, for
     /// `textKitLine`: a space — a glyph of the font's own, whatever its
@@ -944,21 +1015,44 @@ struct PrintedLineBox: Hashable {
 /// (`PrintedCode.codeText`), a front-matter cell, a quote's blank line —
 /// so no kind can print in SwiftUI's box again. Where the boxes agree it is
 /// the `Text` alone, as before.
+///
+/// A paragraph whose lines one line box cannot give (`windowLines(of:…)`:
+/// inline code in Helvetica, a formula, an emoji line) is drawn one `Text`
+/// per line instead, each line where TextKit puts it at the printed column.
 struct PrintedLines: View {
-    let text: Text
-    let box: PrintedLineBox
+    private let content: Content
+    @Environment(\.multilineTextAlignment) private var alignment
+
+    private enum Content {
+        case text(Text, PrintedLineBox)
+        case lines([Line], width: CGFloat)
+    }
+
+    /// One line of a paragraph printed line by line: its `Text` (nil for an
+    /// empty line), the height TextKit gives it — from its top to the next
+    /// line's top — and its baseline from that top.
+    struct Line {
+        let text: Text?
+        let height: CGFloat
+        let baseline: CGFloat
+    }
 
     /// Not tied to the main actor (a view's members are, by the SDK's
     /// `View`): `PrintableMath.text` and `PrintedCode.codeText` make these
     /// outside a body.
     nonisolated init(_ text: Text, box: PrintedLineBox) {
-        self.text = text
-        self.box = box
+        content = .text(text, box)
     }
 
     /// `attributed` as `Text`, in the box of its own font.
     nonisolated init(_ attributed: AttributedString) {
         self.init(Text(attributed), box: .of(attributed))
+    }
+
+    /// `lines` top to bottom, `width` wide (the printed column they were
+    /// broken at).
+    nonisolated init(lines: [Line], width: CGFloat) {
+        content = .lines(lines, width: width)
     }
 
     /// A blank line of `fonts`' body face at `size`: a quote's or an
@@ -968,15 +1062,317 @@ struct PrintedLines: View {
         return PrintedLines(Text(" ").font(font), box: .of(appKit: fonts.appKit(size: size), swiftUI: font))
     }
 
+    /// The lines, when the paragraph prints line by line (tests).
+    var printedLines: [Line]? {
+        if case .lines(let lines, _) = content { return lines }
+        return nil
+    }
+
     var body: some View {
-        if box == .none {
+        switch content {
+        case .text(let text, let box) where box == .none:
             text
-        } else {
+        case .text(let text, let box):
             text
                 .lineSpacing(box.spacing)
                 .padding(.top, box.above)
                 .padding(.bottom, box.below)
+        case .lines(let lines, let width):
+            linesBody(lines, width: width)
         }
+    }
+
+    /// Each line in a row as tall as TextKit's line, its `Text` on TextKit's
+    /// baseline (an overlay: SwiftUI's own box of the line, taller or not,
+    /// never moves a row), aligned as the paragraph's `Text` would align it.
+    /// The stack's baselines are its first and last line's, for a list
+    /// marker beside it (`PrintedTextBlock`) and a cell row.
+    private func linesBody(_ lines: [Line], width: CGFloat) -> some View {
+        let horizontal: HorizontalAlignment
+        switch alignment {
+        case .center: horizontal = .center
+        case .trailing: horizontal = .trailing
+        default: horizontal = .leading
+        }
+        let first = lines.first?.baseline ?? 0
+        let last = lines.dropLast().reduce(0) { $0 + $1.height } + (lines.last?.baseline ?? 0)
+        return VStack(alignment: horizontal, spacing: 0) {
+            ForEach(lines.indices, id: \.self) { index in
+                let line = lines[index]
+                Color.clear
+                    .frame(width: width, height: line.height)
+                    .alignmentGuide(.firstTextBaseline) { _ in line.baseline }
+                    .overlay(alignment: Alignment(horizontal: horizontal, vertical: .firstTextBaseline)) {
+                        if let text = line.text {
+                            text.fixedSize()
+                        }
+                    }
+            }
+        }
+        .environment(\.displayScale, Self.linePlacementScale)
+        .alignmentGuide(.firstTextBaseline) { _ in first }
+        .alignmentGuide(.lastTextBaseline) { _ in last }
+    }
+
+    /// The pixel grid the line rows and their `Text`s are placed on. SwiftUI
+    /// snaps every view to its OWN `displayScale` (a `Text` too: its own
+    /// environment decides, not its row's), and print renders at 1, so
+    /// TextKit's fractional pitch (Times New Roman at 14 pt: 16.59) would land
+    /// 17, 17, 16 — a line 0.82 pt off the window's. At 4 every line stands
+    /// within 0.13 pt of TextKit's. Not finer: a formula's transparent
+    /// placeholder is rasterized at this scale (16 times 1x's pixels here; at
+    /// 100 a 60 × 20 pt formula would be 6 000 × 2 000 pixels). Decorations
+    /// and run backgrounds draw the same at any scale (measured).
+    static let linePlacementScale: CGFloat = 4
+}
+
+// MARK: - A paragraph printed line by line (1.17, round 2)
+//
+// One `Text` in the window's line box (`PrintedLineBox`) gives every line one
+// pitch: the face's. A paragraph whose lines are not all alike cannot print
+// so: SwiftUI makes a line holding inline code taller than the body face's
+// line (Helvetica at 14 pt: 16 against 14, so 19 on paper with the box's 3
+// where the window has 17), and TextKit makes a line holding a glyph of a
+// borrowed face (an emoji, Chinese in a Latin face) or a tall formula taller
+// than the others. Such a paragraph prints as TextKit breaks it at the
+// printed column, each line its own `Text` on TextKit's baseline, each row
+// TextKit's line height: the lines ARE the window's lines, and the block is
+// exactly as tall as their sum. The system face never comes here (its box is
+// `none`: SwiftUI's line is TextKit's), nor a paragraph with right-to-left
+// script (a line `Text` takes its direction from its own first strong
+// letter; such a paragraph keeps its path, `PrintedText.windowLines`).
+
+extension PrintedLines {
+    /// A piece of a printed paragraph, in order (`PrintableMath.text`).
+    enum Part {
+        /// Characters `Text` draws (both scopes' fonts): split where a line
+        /// ends.
+        case text(AttributedString)
+        /// A formula's placeholder (`PrintedFormula.inline`), drawn
+        /// `descent` below the baseline: one picture, never split. `window`:
+        /// the box the window lays the same formula out in
+        /// (`FittingMathAttachment.bounds`: centred on the text's cap height),
+        /// which makes the window's line as tall as it is — TextKit breaks
+        /// and measures the paragraph with it; it is drawn on its own
+        /// baseline as print always drew it.
+        case picture(NSImage, descent: CGFloat, window: CGRect)
+    }
+
+    /// `parts` — the paragraph `attributed` as `PrintableMath.text` prints
+    /// it — line by line as TextKit breaks them `column` wide, when its lines
+    /// are not all the dominant face's (`dominant`, whose two lines are
+    /// `face`: the caller's `PrintedLineBox.lines`, read once per paragraph
+    /// — the read scans the text): a run in another font, a formula or a
+    /// borrowed glyph makes a line of another height in TextKit (the window)
+    /// or in SwiftUI (one `Text`).
+    /// Nil when one `Text` in the box prints the window's lines already —
+    /// and always for the system face (a box of `none`), off the main thread,
+    /// without a column, for right-to-left script, and for a run with no font
+    /// of its own (`Text` sets it in the view's font, TextKit could not).
+    nonisolated static func windowLines(of parts: [Part], in attributed: AttributedString,
+                                        dominant: PrintedLineBox.Dominant?, face: PrintedLineBox.Lines?,
+                                        column: CGFloat?) -> PrintedLines? {
+        guard let column, column > 0, let face, face.box != .none, Thread.isMainThread, let dominant,
+              !attributed.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft) else { return nil }
+        // What is not the dominant face: another font, a formula, a borrowed glyph.
+        var fonts = Set<Font>()
+        var holdsAFormula = false
+        for part in parts {
+            switch part {
+            case .text(let text):
+                for run in text.runs where !text[run.range].characters.isEmpty {
+                    guard let font = run[PrintedLineBox.FontKey.self] else { return nil }
+                    if font != dominant.swiftUI { fonts.insert(font) }
+                }
+            case .picture:
+                holdsAFormula = true
+            }
+        }
+        guard !fonts.isEmpty || holdsAFormula
+                || PrintedLineBox.borrows(String(attributed.characters), font: dominant.appKit) else { return nil }
+        guard let laidOut = TextKitParagraph(parts, column: column) else { return nil }
+        // One `Text` in the box is exact when every TextKit line is the
+        // face's and SwiftUI makes no line taller than the face's.
+        let swiftUI = face.swiftUI
+        func fits(ascent: CGFloat, descent: CGFloat) -> Bool {
+            ascent <= swiftUI.baseline + 0.01 && descent <= swiftUI.pitch - swiftUI.baseline + 0.01
+        }
+        let alike = laidOut.lines.allSatisfy {
+            abs($0.height - face.textKit.pitch) < 0.01 && abs($0.baseline - face.textKit.baseline) < 0.01
+        }
+        // A formula always prints line by line: SwiftUI makes a line with a
+        // picture taller than its box says (Hiragino Sans, $x^2$ at 14 pt:
+        // 22.5 against the window's 21, the picture well inside the box).
+        if alike, !holdsAFormula,
+           fonts.allSatisfy({ let box = PrintedLineBox.swiftUIBox($0)
+                              return fits(ascent: box.baseline, descent: box.pitch - box.baseline) }) {
+            return nil
+        }
+        return PrintedLines(lines: laidOut.lines, width: column)
+    }
+}
+
+/// A printed paragraph laid out by TextKit as the window lays it out
+/// (`PrintedLines.windowLines`): the measurer's stack (`lineFragmentPadding`
+/// 0, `TaskBoxLine.rule`), no paragraph style and no AppKit baseline offset
+/// (`Text` draws neither, and print's text has none), a formula as an
+/// attachment in the window's box (`Part.picture`). Each line
+/// fragment becomes a `PrintedLines.Line`: the parts it holds, without the
+/// line's break and its trailing spaces (a wrapped line ends there in the
+/// window; a `Text` would centre or right-align them), a soft hyphen it wraps
+/// at drawn as the hyphen one `Text` draws there (U+2010: the PDF's text
+/// reads `extra‐` both ways).
+struct TextKitParagraph {
+    let lines: [PrintedLines.Line]
+
+    init?(_ parts: [PrintedLines.Part], column: CGFloat) {
+        let string = NSMutableAttributedString()
+        var ranges: [NSRange] = []
+        for part in parts {
+            let start = string.length
+            switch part {
+            case .text(let text):
+                guard let converted = try? NSAttributedString(text, including: \.documentText) else { return nil }
+                string.append(converted)
+            case .picture(_, _, let window):
+                // No font, as the window's (`makeNSAttributedString`): a
+                // font on it changes the line it starts (Al Tarikh: 2.5 pt).
+                string.append(NSAttributedString(attachment: Picture(window)))
+            }
+            ranges.append(NSRange(location: start, length: string.length - start))
+        }
+        let whole = NSRange(location: 0, length: string.length)
+        string.removeAttribute(.paragraphStyle, range: whole)
+        string.removeAttribute(.baselineOffset, range: whole)
+
+        let storage = NSTextStorage(attributedString: string)
+        let manager = NSLayoutManager()
+        manager.delegate = TaskBoxLine.rule(for: string)
+        let container = NSTextContainer(size: NSSize(width: column, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var fragments: [(rect: CGRect, baseline: CGFloat, characters: NSRange)] = []
+        manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { rect, _, _, glyphs, _ in
+            fragments.append((rect, Self.baseline(of: glyphs, in: manager, storage: storage),
+                              manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)))
+        }
+        let extra = manager.extraLineFragmentRect
+        let text = string.string as NSString
+        var lines: [PrintedLines.Line] = []
+        for (index, fragment) in fragments.enumerated() {
+            let bottom = index + 1 < fragments.count ? fragments[index + 1].rect.minY
+                : (extra.height > 0 ? extra.minY : fragment.rect.maxY)
+            var characters = fragment.characters
+            var ended = false   // the line ends at a break of its own
+            while characters.length > 0, Self.isLineEnd(text.character(at: NSMaxRange(characters) - 1)) {
+                characters.length -= 1
+                ended = true
+            }
+            while characters.length > 0, text.character(at: NSMaxRange(characters) - 1) == 0x20 {
+                characters.length -= 1
+            }
+            // TextKit wraps at a soft hyphen it ends the line with (no space after it).
+            let wrapsAtSoftHyphen = !ended && NSMaxRange(fragment.characters) < text.length && characters.length > 0
+                && NSMaxRange(characters) == NSMaxRange(fragment.characters)
+                && text.character(at: NSMaxRange(characters) - 1) == 0xAD
+            lines.append(PrintedLines.Line(text: Self.text(of: characters, parts: parts, ranges: ranges,
+                                                           in: string, softHyphen: wrapsAtSoftHyphen),
+                                           height: bottom - fragment.rect.minY, baseline: fragment.baseline))
+        }
+        if extra.height > 0 {
+            lines.append(PrintedLines.Line(text: nil, height: extra.height, baseline: lines.last?.baseline ?? 0))
+        }
+        guard !lines.isEmpty else { return nil }
+        self.lines = withExtendedLifetime(storage) { lines }
+    }
+
+    /// A formula's place in the string: its placeholder's box, never its
+    /// picture (a placeholder reports itself when drawn: `PrintedFormula`).
+    /// A bare attachment's bounds are not TextKit 1's: it lays out its
+    /// cell's icon, wider than most formulas (`TaskBoxLine`'s stand-in too).
+    private final class Picture: NSTextAttachment {
+        let box: CGRect
+
+        init(_ box: CGRect) {
+            self.box = box
+            super.init(data: nil, ofType: nil)
+            if box.width > 0, box.height > 0 { image = NSImage(size: box.size) }
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func attachmentBounds(for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect,
+                                       glyphPosition position: CGPoint, characterIndex charIndex: Int) -> CGRect {
+            box
+        }
+    }
+
+    /// The baseline of the line `glyphs` (a line fragment's), from the
+    /// fragment's top: where its first character glyph stands. A formula's
+    /// location is its box's bottom, not the baseline (Al Tarikh, a line
+    /// that starts with $x^2$: 2.55 pt lower); a line of formulas only
+    /// takes the first one's baseline from its box.
+    private static func baseline(of glyphs: NSRange, in manager: NSLayoutManager, storage: NSTextStorage) -> CGFloat {
+        var first: (y: CGFloat, box: CGRect)?
+        for glyph in glyphs.location..<NSMaxRange(glyphs) {
+            let y = manager.location(forGlyphAt: glyph).y
+            let character = manager.characterIndexForGlyph(at: glyph)
+            guard let picture = storage.attribute(.attachment, at: character, effectiveRange: nil) as? Picture else {
+                return y
+            }
+            if first == nil { first = (y, picture.box) }
+        }
+        return first.map { $0.y + $0.box.minY } ?? manager.location(forGlyphAt: glyphs.location).y
+    }
+
+    /// A line's own break: a paragraph's end or a hard break (`Text` breaks
+    /// there itself; a line `Text` holding one would draw a second line).
+    private static func isLineEnd(_ unit: unichar) -> Bool {
+        unit == 0x0A || unit == 0x0D || unit == 0x2028 || unit == 0x2029
+    }
+
+    /// The `Text` of `characters` of `string` (laid out from `parts`, part
+    /// `k` at `ranges[k]`): the slices of the text parts it holds and its
+    /// pictures, in order; its last character, a soft hyphen the line wraps
+    /// at (`softHyphen`), drawn as a hyphen. Nil when it holds nothing.
+    private static func text(of characters: NSRange, parts: [PrintedLines.Part], ranges: [NSRange],
+                             in string: NSAttributedString, softHyphen: Bool) -> Text? {
+        guard characters.length > 0 else { return nil }
+        var result: Text?
+        func add(_ piece: Text) { result = result.map { $0 + piece } ?? piece }
+        for (index, part) in parts.enumerated() {
+            let shared = NSIntersectionRange(ranges[index], characters)
+            guard shared.length > 0 else { continue }
+            switch part {
+            case .picture(let image, let descent, _):
+                add(Text(Image(nsImage: image)).baselineOffset(-descent))
+            case .text(let partText):
+                var local = NSRange(location: shared.location - ranges[index].location, length: shared.length)
+                let hyphenated = softHyphen && NSMaxRange(shared) == NSMaxRange(characters)
+                if hyphenated { local.length -= 1 }
+                if local.length > 0, let range = Range(local, in: partText) {
+                    add(Text(AttributedString(partText[range])))
+                }
+                if hyphenated, let range = Range(NSRange(location: NSMaxRange(local), length: 1), in: partText) {
+                    var hyphen = AttributedString(Self.hyphen(for: string.attribute(.font, at: NSMaxRange(shared) - 1,
+                                                                                    effectiveRange: nil) as? NSFont))
+                    if let run = partText[range].runs.first { hyphen.setAttributes(run.attributes) }
+                    add(Text(hyphen))
+                }
+            }
+        }
+        return result
+    }
+
+    /// The hyphen a line that wraps at a soft hyphen ends with: U+2010, the
+    /// one CoreText draws there, when the face has it; else U+002D.
+    private static func hyphen(for font: NSFont?) -> String {
+        guard let font else { return "\u{2010}" }
+        var unit: UniChar = 0x2010
+        var glyph: CGGlyph = 0
+        return CTFontGetGlyphsForCharacters(font as CTFont, &unit, &glyph, 1) && glyph != 0 ? "\u{2010}" : "-"
     }
 }
 

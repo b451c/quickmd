@@ -410,7 +410,7 @@ struct PrintableTableView: View, TableAlignmentProvider {
         let cell = PrintedText.naturalLines(TableTextBuilder.printableCell(source, isHeader: row == nil,
                                                                            renderer: renderer))
         return PrintableMath.text(from: cell, palette: palette, maxWidth: printedCellWidth,
-                                  ground: row == nil ? palette.formulaTableHeader : nil)
+                                  ground: row == nil ? palette.formulaTableHeader : nil, column: printedCellWidth)
             .foregroundColor(palette.text)
             .multilineTextAlignment(textAlignmentFor(index))
     }
@@ -651,7 +651,7 @@ struct MarkdownPrintableBlockView: View {
                     // A list hangs as in the window (`PrintedText`); prose
                     // is its one `Text`, as before.
                     PrintedTextBlock(attributed: attributedString, column: PrintableMath.columnWidth - listIndent) {
-                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
+                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1, column: $1)
                     }
                     .foregroundColor(palette.text)
                 }
@@ -688,14 +688,15 @@ struct MarkdownPrintableBlockView: View {
                     PrintedTextBlock(attributed: renderer.renderHeading(title, level: level, row: block.itemHeading),
                                      column: PrintableMath.columnWidth - listIndent) {
                         PrintableMath.text(from: $0, palette: palette, fontSize: renderer.headerFontSize(level: level),
-                                           maxWidth: $1)
+                                           maxWidth: $1, column: $1)
                     }
                     .foregroundColor(palette.text)
                 } else {
                     // Its lines after a hard break read as the window's do.
                     PrintableMath.text(from: PrintedText.naturalLines(renderer.renderHeading(title, level: level,
                                                                                              row: nil)),
-                                       palette: palette, fontSize: renderer.headerFontSize(level: level))
+                                       palette: palette, fontSize: renderer.headerFontSize(level: level),
+                                       column: PrintableMath.columnWidth - listIndent)
                         .foregroundColor(palette.text)
                 }
 
@@ -835,7 +836,7 @@ struct PrintableBlockquoteView: View {
                     PrintedLines.blank(size: 12, fonts: renderer.theme.fonts)
                 case .text(let text):
                     PrintedTextBlock(attributed: text, column: maxWidth) {
-                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
+                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1, column: $1)
                     }
                     .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                     .foregroundColor(palette.quoteText)
@@ -873,17 +874,40 @@ struct PrintableAlertView: View {
     /// What its formulas are printed on: the tint over the page.
     private var ground: NSColor { options.palette.formulaAlert(kind) }
 
+    /// The title row's sizes on paper (the window's are 13 and 14).
+    static let iconSize: CGFloat = 11
+    static let titleSize: CGFloat = 12
+
+    /// The title row's height: the window's rule (`Alert.titleRowHeight`)
+    /// at print's sizes, the row's minimum. SwiftUI's own row of a face
+    /// whose line TextKit makes taller is shorter than the window's (12 pt
+    /// semibold: Palatino 14 against 16, Hiragino Sans 14 against 18, so
+    /// the body sat 2 and 4 pt closer under the title than in the window);
+    /// where they agree — the system face and Helvetica: 15 and 14 — nothing
+    /// moves.
+    static func titleRowHeight(fonts: DocumentFonts) -> CGFloat {
+        max(BlockLayout.singleLineHeight(for: fonts.appKit(size: titleSize, weight: .semibold)),
+            BlockLayout.singleLineHeight(for: NSFont.systemFont(ofSize: iconSize, weight: .semibold)))
+    }
+
+    /// The icon and the title, at least `titleRowHeight` tall, centred in it
+    /// as the window centres them in its pinned row.
+    static func titleRow(_ kind: AlertKind, fonts: DocumentFonts) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: kind.symbolName)
+                .font(.system(size: iconSize, weight: .semibold))
+            Text(kind.title)
+                .font(fonts.swiftUI(size: titleSize, weight: .semibold))
+        }
+        .frame(minHeight: titleRowHeight(fonts: fonts))
+    }
+
     var body: some View {
         let renderer = renderer
         let palette = options.palette
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                Image(systemName: kind.symbolName)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(kind.title)
-                    .font(renderer.theme.fonts.swiftUI(size: 12, weight: .semibold))
-            }
-            .foregroundColor(options.palette.alertTitle(kind))
+            Self.titleRow(kind, fonts: renderer.theme.fonts)
+                .foregroundColor(options.palette.alertTitle(kind))
 
             // Soft breaks joined first — mirrors AlertBlockView on screen
             // (display formulas and, 1.17, list lines too: every drawn line
@@ -897,7 +921,7 @@ struct PrintableAlertView: View {
                 case .text(let text):
                     PrintedTextBlock(attributed: text,
                                      column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)) {
-                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1, ground: ground)
+                        PrintableMath.text(from: $0, palette: palette, maxWidth: $1, ground: ground, column: $1)
                     }
                     .font(renderer.theme.fonts.swiftUI(size: 12))
                     .foregroundColor(palette.alertText)
@@ -1883,16 +1907,31 @@ enum PrintableMath {
     /// (`PrintPalette.formulaPage`).
     /// The `Text` comes in the window's line box of its font
     /// (`PrintedLines`, 1.17): every printed kind of text but code passes here.
+    /// `column`: the width the text is printed in, when it is known; a
+    /// paragraph whose lines one box cannot give (inline code in Helvetica,
+    /// a formula, a borrowed glyph) then prints line by line as TextKit
+    /// breaks it there (`PrintedLines.windowLines`, 1.17); nil keeps one `Text`.
     static func text(from source: AttributedString, palette: PrintPalette, fontSize: CGFloat? = nil,
-                     maxWidth: CGFloat = columnWidth, ground: NSColor? = nil) -> PrintedLines {
+                     maxWidth: CGFloat = columnWidth, ground: NSColor? = nil,
+                     column: CGFloat? = nil) -> PrintedLines {
         let ground = ground ?? palette.formulaPage
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
         // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
         let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
-        guard BlockTextConverter.containsInlineMath(attributed) else { return PrintedLines(attributed) }
+        let dominant = PrintedLineBox.dominant(attributed)
+        let face = dominant.flatMap { PrintedLineBox.lines(appKit: $0.appKit, swiftUI: $0.swiftUI, text: $0.text) }
+        let box = face?.box ?? .none
+        guard BlockTextConverter.containsInlineMath(attributed) else {
+            return PrintedLines.windowLines(of: [.text(attributed)], in: attributed, dominant: dominant, face: face,
+                                            column: column)
+                ?? PrintedLines(Text(attributed), box: box)
+        }
 
         var result = Text("")
+        // The same pieces for a paragraph printed line by line: `result` is
+        // left as it was built before (one `Text`, the system face's path).
+        var parts: [PrintedLines.Part] = []
         var index = attributed.startIndex
         var holdsRightToLeft: Bool?   // read once, for a source (`printedSource`)
         let pieces = InlineMathSegmenter.pieces(of: attributed)
@@ -1902,7 +1941,9 @@ enum PrintableMath {
             case .text:
                 if let end = attributed.characters.index(index, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
-                    result = result + Text(AttributedString(attributed[index..<end]))
+                    let slice = AttributedString(attributed[index..<end])
+                    result = result + Text(slice)
+                    parts.append(.text(slice))
                     index = end
                 }
             case .math(let latex):
@@ -1937,6 +1978,12 @@ enum PrintableMath {
                     // Sit the placeholder on the baseline: its own descent
                     // goes below. The formula is drawn over it as outlines.
                     result = result + Text(Image(nsImage: printed.image)).baselineOffset(-printed.descent)
+                    let image = printed.image
+                    parts.append(.picture(image, descent: printed.descent, window: FittingMathAttachment.bounds(
+                        for: image.size, capHeight: palette.fonts.appKit(size: fontSize).capHeight,
+                        availableWidth: .greatestFiniteMagnitude,
+                        alignment: image.alignmentRect.isEmpty ? CGRect(origin: .zero, size: image.size)
+                            : image.alignmentRect)))
                 } else {
                     // In the window's font: the theme's italic at the
                     // formula's size (`inlineFallback`), so a line ends
@@ -1958,10 +2005,18 @@ enum PrintableMath {
                     } else {
                         result = result + source
                     }
+                    // The same source as characters with both fonts, for
+                    // TextKit to break and a line `Text` to draw.
+                    var characters = AttributedString(printed)
+                    characters.setDualFont(size: fontSize, italic: true, fonts: palette.fonts)
+                    if let ink = linkColor ?? textInk { characters.swiftUI.foregroundColor = ink }
+                    if linkColor != nil { characters.swiftUI.underlineStyle = .single }
+                    parts.append(.text(characters))
                 }
             }
         }
-        return PrintedLines(result, box: .of(attributed))
+        return PrintedLines.windowLines(of: parts, in: attributed, dominant: dominant, face: face, column: column)
+            ?? PrintedLines(result, box: box)
     }
 
     /// The source of a formula that does not typeset (`latex`, in
@@ -2168,7 +2223,7 @@ struct PrintableTextWithFormulas: View {
 
     var body: some View {
         PrintedFormulaTextBlock(attributed: attributed, column: column) {
-            PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
+            PrintableMath.text(from: $0, palette: palette, maxWidth: $1, column: $1)
         } formula: { formula, width in
             PrintableMathBlockView(latex: formula.latex, palette: palette, column: width, fontSize: formula.fontSize,
                                    ink: formula.ink,

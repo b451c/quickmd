@@ -744,9 +744,10 @@ final class ExportOptionsTests: XCTestCase {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
         }
-        XCTAssertEqual(count(#"ground: row == nil \? palette\.formulaTableHeader : nil\)"#), 1, "header cells")
+        XCTAssertEqual(count(#"ground: row == nil \? palette\.formulaTableHeader : nil, column: printedCellWidth\)"#), 1,
+                       "header cells (at the cell's printed column, 1.17)")
         XCTAssertEqual(count(#"private var ground: NSColor \{ options\.palette\.formulaAlert\(kind\) \}"#), 1)
-        XCTAssertEqual(count(#"(?<!back)ground: ground\)"#), 3,
+        XCTAssertEqual(count(#"(?<!back)ground: ground(, column: \$1)?\)"#), 3,
                        "an alert's lines and display formulas, and the quoted formula's test (`drawsDisplayFormula`)")
         XCTAssertEqual(count(#"let ground = ground \?\? palette\.formulaPage"#), 1, "text: the page by default")
         // Every display formula — a `$$` block, a quote's, an alert's, a

@@ -3062,6 +3062,11 @@ final class PrintedLinePitchTests: XCTestCase {
 
     /// `view` drawn into a PDF page at the page's column, its `tag` lines' pitches.
     private static func renderedPitches<V: View>(_ view: V, tag: String) throws -> [CGFloat] {
+        paperLines(try renderedPDF(view), tag).flatMap(pitches)
+    }
+
+    /// `view` drawn into a one-page PDF at the page's column.
+    private static func renderedPDF<V: View>(_ view: V) throws -> PDFDocument {
         let renderer = ImageRenderer(content: view.frame(width: PrintableMath.columnWidth, alignment: .leading))
         let data = NSMutableData()
         renderer.render { size, draw in
@@ -3073,7 +3078,446 @@ final class PrintedLinePitchTests: XCTestCase {
             context.endPDFPage()
             context.closePDF()
         }
-        let pdf = try XCTUnwrap(PDFDocument(data: data as Data))
-        return paperLines(pdf, tag).flatMap(pitches)
+        return try XCTUnwrap(PDFDocument(data: data as Data))
+    }
+}
+
+// MARK: - A mixed paragraph, line by line (1.17)
+
+/// A paragraph whose lines are not all its face's — inline code, a formula,
+/// a link, bold and italic, an emoji, Chinese — in a face whose line
+/// TextKit and SwiftUI make differently prints line by line as TextKit
+/// breaks it at the printed column (`PrintedLines.windowLines`): until then
+/// one `Text` in the face's box printed a Helvetica line with inline code
+/// 2 pt taller than the window's and an emoji line 6 pt shorter. Each line
+/// on the window's line, the PDF's text as the one `Text` gave it, a
+/// wrapped link clickable on both pieces, the page cut between lines, the
+/// block exactly as tall as its lines.
+extension PrintedLinePitchTests {
+
+    /// The kinds a paragraph prints in, each a letter of its words' tag:
+    /// p paragraph, i item, q quote, a alert, n note, d definition, c cell.
+    private static let mixedKinds: [Character] = ["p", "i", "q", "a", "n", "d", "c"]
+
+    /// What makes a line other than the face's own: c inline code,
+    /// f formula, l link, b bold and italic, e emoji, j Chinese.
+    private static let mixedContents: [Character] = ["c", "f", "l", "b", "e", "j"]
+
+    private static func mixedPiece(_ content: Character, _ tag: String) -> String {
+        switch content {
+        case "c": return "`code`"
+        case "f": return "$x^2$"
+        case "l": return "[\(tag) \(tag)](https://example.com/\(tag))"
+        case "b": return "**\(tag)** *\(tag)*"
+        case "e": return "😀"
+        default: return "漢字"
+        }
+    }
+
+    /// Nine groups of five `tag` words, the piece after the fourth.
+    private static func mixedText(_ tag: String, _ content: Character) -> String {
+        (0..<9).map { _ in "\(words(tag, 4)) \(mixedPiece(content, tag)) \(tag)" }.joined(separator: " ")
+    }
+
+    /// How many words `tag` prints (a link's address is not printed).
+    private static func mixedWordCount(_ content: Character) -> Int {
+        9 * (content == "l" || content == "b" ? 7 : 5)
+    }
+
+    /// Every kind with every content, one paragraph each, tagged
+    /// kind-and-content (`Hqe`: a quote with emoji).
+    private static var mixedDocument: String {
+        var blocks: [String] = [], notes: [String] = []
+        for kind in mixedKinds {
+            for content in mixedContents {
+                let tag = "H\(kind)\(content)"
+                let text = mixedText(tag, content)
+                switch kind {
+                case "p": blocks.append(text)
+                case "i": blocks.append("- " + text)
+                case "q": blocks.append("> " + text)
+                case "a": blocks.append("> [!NOTE]\n> " + text)
+                case "n":
+                    let number = notes.count + 1
+                    blocks.append("Note \(number)[^\(number)].")
+                    notes.append("[^\(number)]: " + text)
+                case "d": blocks.append("Term\n: " + text)
+                default: blocks.append("| Column | Two |\n|---|---|\n| \(text) | x |")
+                }
+            }
+        }
+        return (blocks + notes).joined(separator: "\n\n")
+    }
+
+    private static var mixedTags: [String] {
+        mixedKinds.flatMap { kind in mixedContents.map { "H\(kind)\($0)" } }
+    }
+
+    /// The baselines of each tag's lines in the Compact window's strings
+    /// (the measurer's) as TextKit breaks them at the column print breaks
+    /// them at: the window's own width where print's is the same
+    /// (paragraphs, items, notes, definitions, alerts), print's where the
+    /// standard look prints narrower by design — a quote in its box (8 pt
+    /// less than the window's), a cell in its equal column (the cell's
+    /// paragraph alone, as print lays it out).
+    private static func windowLinesAtPrintColumns(_ markdown: String, fonts: DocumentFonts,
+                                                  tags: [String]) -> [String: [CGFloat]] {
+        let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: fonts).withSpacing(.compact)
+        let width = PrintableMath.columnWidth
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                   math: .swiftMath)
+        var lines: [String: [CGFloat]] = [:]
+        for block in blocks {
+            var column = width - BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: width)
+            switch block.content {
+            case .blockquote(_, let level): column = PrintableQuotedFormula.bodyWidth(level: level)
+            case .alert: column = BlockLayout.Alert.bodyWidth(contentWidth: width)
+            default: break
+            }
+            if let string = measured.converted[block.id] {
+                // Print drops a note's back link (`FootnoteLinks.removingBackLinks`).
+                let text = NSMutableAttributedString(attributedString: string)
+                text.mutableString.replaceOccurrences(of: FootnoteLinks.backLinkText, with: "", options: [],
+                                                      range: NSRange(location: 0, length: text.length))
+                for tag in tags where lines[tag] == nil && text.string.contains(tag) {
+                    lines[tag] = textKitLines(text, width: column, tag: tag)
+                }
+            }
+            if let table = measured.tables[block.id] {
+                let all = table.string.string as NSString
+                for tag in tags where lines[tag] == nil && all.contains(tag) {
+                    let cell = NSMutableAttributedString(
+                        attributedString: table.string.attributedSubstring(from: all.paragraphRange(for: all.range(of: tag))))
+                    cell.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: cell.length))
+                    lines[tag] = textKitLines(cell, width: PrintedGrid<Text>.cellTextWidth(width: width, columns: 2),
+                                              tag: tag)
+                }
+            }
+        }
+        return lines
+    }
+
+    /// Every tag's printed lines are the window's lines (as many, each
+    /// pitch within half a point, page by page: a page break takes one
+    /// pitch away) and every word of it is printed exactly once — none lost,
+    /// none twice where a page is cut.
+    private func assertPrintedOnTheWindowsLines(_ face: Face, file: StaticString = #filePath,
+                                                line: UInt = #line) async throws {
+        XCTAssertEqual(BlockLayout.Alert.bodyWidth(contentWidth: PrintableMath.columnWidth),
+                       PrintableQuotedFormula.bodyWidth(level: 0), "an alert prints at the window's width",
+                       file: file, line: line)
+        let markdown = Self.mixedDocument
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard(fonts: face.fonts))
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))),
+                                file: file, line: line)
+        XCTAssertGreaterThan(pdf.pageCount, 1, "\(face.label): the document crosses pages", file: file, line: line)
+        let window = Self.windowLinesAtPrintColumns(markdown, fonts: face.fonts, tags: Self.mixedTags)
+        for tag in Self.mixedTags {
+            let expected = window[tag] ?? []
+            let pages = Self.paperLines(pdf, tag)
+            let label = "\(face.label), \(tag): window \(Self.pitches(expected)), paper \(pages.map(Self.pitches))"
+            XCTAssertGreaterThan(expected.count, 1, "\(label): the paragraph wraps", file: file, line: line)
+            XCTAssertEqual(pages.map(\.count).reduce(0, +), expected.count, "\(label): its lines",
+                           file: file, line: line)
+            let windowPitches = Self.pitches(expected)
+            var first = 0
+            for page in pages where !page.isEmpty {
+                for (index, pitch) in Self.pitches(page).enumerated() where first + index < windowPitches.count {
+                    XCTAssertEqual(pitch, windowPitches[first + index], accuracy: 0.5,
+                                   "\(label): line \(first + index + 2)", file: file, line: line)
+                }
+                first += page.count
+            }
+            let content = try XCTUnwrap(tag.last, file: file, line: line)
+            XCTAssertEqual(pdf.findString(tag, withOptions: [.literal]).count, Self.mixedWordCount(content),
+                           "\(face.label), \(tag): every word printed once", file: file, line: line)
+        }
+    }
+
+    func testAMixedParagraphOfEveryKindInAFaceTextKitGivesAFewPointsMorePrintsOnTheWindowsLines() async throws {
+        try await assertPrintedOnTheWindowsLines(try Self.fewMore())
+    }
+
+    func testAMixedParagraphOfEveryKindInAFaceTextKitGivesMuchMorePrintsOnTheWindowsLines() async throws {
+        try await assertPrintedOnTheWindowsLines(try Self.muchMore())
+    }
+
+    func testAMixedParagraphOfEveryKindInAFaceWithoutLatinLettersPrintsOnTheWindowsLines() async throws {
+        try await assertPrintedOnTheWindowsLines(try Self.withoutLatin())
+    }
+
+    func testAMixedParagraphOfEveryKindInAFaceTextKitGrowsForChinesePrintsOnTheWindowsLines() async throws {
+        try await assertPrintedOnTheWindowsLines(try Self.growsForChinese())
+    }
+
+    // MARK: Which paragraph prints line by line
+
+    /// `markdown`'s first block, a paragraph, as print makes it in `fonts`
+    /// (`PrintableMath.text`), broken at `column` (nil: one `Text`).
+    private static func printedParagraph(_ markdown: String, fonts: DocumentFonts,
+                                         column: CGFloat? = PrintableMath.columnWidth) throws -> PrintedLines {
+        let options = ExportOptions.standard(fonts: fonts)
+        let block = try XCTUnwrap(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(markdown).first)
+        guard case .text(let attributed) = block.content else {
+            XCTFail("not a paragraph: \(markdown)")
+            throw CancellationError()
+        }
+        return PrintableMath.text(from: PrintedText.naturalLines(attributed), palette: options.palette,
+                                  maxWidth: column ?? PrintableMath.columnWidth, column: column)
+    }
+
+    /// Line by line only where one `Text` in the box cannot give the
+    /// window's lines, and never for the system face (its PDFs stay as they
+    /// were), for right-to-left script (its own path) or without a column.
+    func testOnlyAParagraphOneBoxCannotPrintGoesLineByLine() throws {
+        let face = try Self.fewMore()
+        let formula = Self.words("Hlx", 30) + " $x^2$ " + Self.words("Hlx", 30)
+        let mixed = Self.mixedContents.map { Self.mixedPiece($0, "Hlx") + " " + Self.words("Hlx", 6) }
+            .joined(separator: " ")
+        let lines = try Self.printedParagraph(formula, fonts: face.fonts).printedLines
+        XCTAssertGreaterThan(lines?.count ?? 0, 1, "\(face.label): a paragraph with a formula, line by line")
+        XCTAssertNil(try Self.printedParagraph(formula, fonts: face.fonts, column: nil).printedLines,
+                     "\(face.label): without a column, one Text")
+        XCTAssertNil(try Self.printedParagraph(Self.words("Hlx", 60), fonts: face.fonts).printedLines,
+                     "\(face.label): its own words only, one Text in the box")
+        XCTAssertNil(try Self.printedParagraph(formula + " שלום " + mixed, fonts: face.fonts).printedLines,
+                     "\(face.label): right-to-left script keeps its path")
+        XCTAssertNil(try Self.printedParagraph(formula, fonts: .system).printedLines,
+                     "the system face: a formula, one Text as before")
+        XCTAssertNil(try Self.printedParagraph(mixed, fonts: .system).printedLines,
+                     "the system face: code, a link, bold, an emoji, Chinese, one Text as before")
+    }
+
+    /// Negative control of the line-by-line pins: the same mixed paragraph
+    /// as one `Text` in the face's box (no column) prints a line a point or
+    /// more off the window's — an emoji line is taller in the window —
+    /// while line by line every line is the window's.
+    func testOneTextInTheBoxMissesTheWindowsLinesOfAMixedParagraph() throws {
+        let face = try Self.fewMore()
+        // Emoji in the first half only: the window's lines are not all alike.
+        let markdown = (0..<4).map { _ in Self.words("Hne", 5) + " 😀" }.joined(separator: " ")
+            + " " + Self.words("Hne", 60)
+        let window = Self.pitches(Self.windowLinesAtPrintColumns(markdown, fonts: face.fonts, tags: ["Hne"])["Hne"] ?? [])
+        XCTAssertGreaterThan((window.max() ?? 0) - (window.min() ?? 0), 1, "\(face.label): window \(window)")
+        let lineByLine = try Self.renderedPitches(try Self.printedParagraph(markdown, fonts: face.fonts), tag: "Hne")
+        let oneText = try Self.renderedPitches(try Self.printedParagraph(markdown, fonts: face.fonts, column: nil),
+                                               tag: "Hne")
+        XCTAssertEqual(lineByLine.count, window.count, "\(face.label): line by line \(lineByLine), window \(window)")
+        XCTAssertLessThanOrEqual(zip(lineByLine, window).map { abs($0 - $1) }.max() ?? .infinity, 0.5,
+                                 "\(face.label): line by line \(lineByLine), window \(window)")
+        XCTAssertGreaterThanOrEqual(zip(oneText, window).map { abs($0 - $1) }.max() ?? 0, 1,
+                                    "\(face.label): one Text \(oneText), window \(window)")
+    }
+
+    // MARK: The PDF's text, links, height
+
+    /// The characters of each line TextKit breaks `attributed` into at
+    /// `width`, as the printed paragraph is laid out (no paragraph style).
+    private static func textKitLineStrings(_ attributed: AttributedString, width: CGFloat) throws -> [String] {
+        let string = NSMutableAttributedString(attributedString: try NSAttributedString(attributed,
+                                                                                        including: \.documentText))
+        string.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: string.length))
+        let storage = NSTextStorage(attributedString: string)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        var lines: [String] = []
+        layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(for: container)) { _, _, _, glyphs, _ in
+            let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            lines.append((string.string as NSString).substring(with: characters))
+        }
+        return withExtendedLifetime(storage) { lines }
+    }
+
+    /// A page's text with each line end a space, runs of spaces one (a
+    /// no-break space stays itself).
+    private static func flowing(_ text: String) -> String {
+        var result = ""
+        for scalar in text.unicodeScalars {
+            let space = scalar == " " || scalar == "\n" || scalar == "\r"
+            if space, result.unicodeScalars.last == " " { continue }
+            result.unicodeScalars.append(space ? " " : scalar)
+        }
+        return result.trimmingCharacters(in: .init(charactersIn: " "))
+    }
+
+    /// The PDF's text of a paragraph printed line by line is the one `Text`'s
+    /// word for word: a soft hyphen it wraps at is the same hyphen, a no-break
+    /// space the same character, and every pair of words — across a line
+    /// break too — is found as often.
+    func testAParagraphPrintedLineByLineHasTheOneTextsPDFText() throws {
+        let face = try Self.fewMore()
+        let column = PrintableMath.columnWidth
+        let options = ExportOptions.standard(fonts: face.fonts)
+        // A first line of plain words that TextKit ends at a soft hyphen; a
+        // formula (the line path) and a no-break space further on.
+        let rest = (0..<40).map { "Hsr\($0)" }.joined(separator: " ")
+        var markdown: String?
+        for count in 1..<80 {
+            let candidate = (0..<count).map { "Hsw\($0)" }.joined(separator: " ")
+                + " extra\u{AD}ordinarily " + rest + " $x^2$ one\u{A0}two " + rest
+            let block = try XCTUnwrap(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(candidate).first)
+            guard case .text(let attributed) = block.content else { continue }
+            if try Self.textKitLineStrings(attributed, width: column).first?.unicodeScalars.last?.value == 0xAD {
+                markdown = candidate
+                break
+            }
+        }
+        let text = try XCTUnwrap(markdown, "\(face.label): a first line that wraps at the soft hyphen")
+        let lineByLine = try Self.printedParagraph(text, fonts: face.fonts)
+        XCTAssertNotNil(lineByLine.printedLines, "\(face.label): printed line by line")
+        let paper = try XCTUnwrap(try Self.renderedPDF(lineByLine).page(at: 0)?.string)
+        let oneTextPDF = try Self.renderedPDF(try Self.printedParagraph(text, fonts: face.fonts, column: nil))
+        let oneText = try XCTUnwrap(oneTextPDF.page(at: 0)?.string)
+        XCTAssertEqual(Self.flowing(paper), Self.flowing(oneText), face.label)
+        XCTAssertTrue(paper.contains("extra\u{2010}") || paper.contains("extra-"), "\(face.label): \(paper)")
+        XCTAssertEqual(paper.unicodeScalars.filter { $0.value == 0xA0 }.count,
+                       oneText.unicodeScalars.filter { $0.value == 0xA0 }.count, face.label)
+        let lineByLinePDF = try Self.renderedPDF(lineByLine)
+        let words = text.split(separator: " ").map(String.init).filter { !$0.contains("$") && !$0.contains("\u{AD}") }
+        for (left, right) in zip(words, words.dropFirst()) {
+            let pair = left + " " + right
+            XCTAssertEqual(lineByLinePDF.findString(pair, withOptions: []).count,
+                           oneTextPDF.findString(pair, withOptions: []).count, "\(face.label): \"\(pair)\"")
+        }
+    }
+
+    /// A link whose words wrap is clickable on both lines, to the same
+    /// address, and its rects hold exactly its words; a link on one line
+    /// has one rect (control).
+    func testAWrappedLinkInAParagraphPrintedLineByLineIsClickableOnBothLines() async throws {
+        let face = try Self.fewMore()
+        let link = (0..<24).map { "Hlk\($0)" }.joined(separator: " ")
+        let markdown = Self.words("Hlw", 30) + " $x^2$ " + Self.words("Hlw", 8) + " [\(link)](https://example.com/wrapped) "
+            + Self.words("Hlw", 30) + "\n\n" + Self.words("Hls", 4) + " $x^2$ [short](https://example.com/short) "
+            + Self.words("Hls", 4)
+        var options = ExportOptions.standard(fonts: face.fonts)
+        options.links = true
+        let document = await PDFExportManager.prepare(documentText: markdown, options: options)
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        func rects(_ address: String) -> [CGRect] {
+            page.annotations.filter { $0.type == "Link" && $0.url?.absoluteString == address }.map(\.bounds)
+                .sorted { $0.minY > $1.minY }
+        }
+        let wrapped = rects("https://example.com/wrapped")
+        XCTAssertGreaterThanOrEqual(wrapped.count, 2, "\(face.label): \(wrapped)")
+        XCTAssertTrue(zip(wrapped, wrapped.dropFirst()).allSatisfy { $0.minY - $1.minY > 5 },
+                      "\(face.label): one rect per line \(wrapped)")
+        let under = wrapped.compactMap { page.selection(for: $0.insetBy(dx: 0.5, dy: 2))?.string }.joined(separator: " ")
+        XCTAssertEqual(under.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " "), link,
+                       face.label)
+        XCTAssertEqual(rects("https://example.com/short").count, 1, "\(face.label): a link on one line")
+    }
+
+    /// A paragraph printed line by line is measured exactly as tall as its
+    /// lines (the page generator's measure, `PrintedLayout.height`), each
+    /// line as tall as TextKit's.
+    func testAParagraphPrintedLineByLineIsAsTallAsItsLines() throws {
+        for face in [try Self.fewMore(), try Self.muchMore()] {
+            let paragraph = try Self.printedParagraph(
+                Self.words("Hmh", 30) + " $x^2$ 😀 `code` " + Self.words("Hmh", 30), fonts: face.fonts)
+            let lines = try XCTUnwrap(paragraph.printedLines, face.label)
+            XCTAssertGreaterThan(lines.count, 1, face.label)
+            XCTAssertEqual(PrintedLayout.height(of: paragraph, width: PrintableMath.columnWidth),
+                           lines.reduce(0) { $0 + $1.height }, accuracy: 0.01, face.label)
+        }
+    }
+
+    /// Where TextKit's baselines fall off whole points (a line 16.59 pt in
+    /// Times New Roman), every printed line stands on its own to a quarter
+    /// point: on SwiftUI's whole-point grid a line fell 17, 17, 16 — 0.82 pt
+    /// off the window's (`PrintedLines.linePlacementScale`). The control:
+    /// some baseline is 0.4 pt or more off a whole point, so the whole-point
+    /// grid misses the 0.3 allowed.
+    func testEveryLineOfAParagraphPrintedLineByLineStandsOnTextKitsBaselineOffTheWholePoints() throws {
+        let markdown = (0..<9).map { _ in Self.words("Hqp", 8) + " `code`" }.joined(separator: " ")
+        func textKitBaselines(_ lines: [PrintedLines.Line]) -> [CGFloat] {
+            var top: CGFloat = 0
+            let baselines = lines.map { line -> CGFloat in
+                defer { top += line.height }
+                return top + line.baseline
+            }
+            return baselines.map { $0 - (baselines.first ?? 0) }
+        }
+        let face = try Self.firstFace("a Latin face whose code-span paragraph prints line by line with a baseline "
+                                      + "0.4 pt or more off a whole point") { family in
+            guard Self.hasGlyphs(family, for: Self.latin),
+                  let lines = (try? Self.printedParagraph(markdown, fonts: DocumentFonts(body: family)))?.printedLines,
+                  lines.count > 3 else { return false }
+            return textKitBaselines(lines).contains { abs($0 - $0.rounded()) >= 0.4 }
+        }
+        let paragraph = try Self.printedParagraph(markdown, fonts: face.fonts)
+        let expected = textKitBaselines(try XCTUnwrap(paragraph.printedLines, face.label))
+        let paper = try XCTUnwrap(Self.paperLines(try Self.renderedPDF(paragraph), "Hqp").first, face.label)
+        let printed = paper.map { (paper.first ?? 0) - $0 }
+        XCTAssertEqual(printed.count, expected.count, "\(face.label): paper \(printed), TextKit \(expected)")
+        for (index, (onPaper, own)) in zip(printed, expected).enumerated() {
+            XCTAssertEqual(onPaper, own, accuracy: 0.3, "\(face.label): line \(index + 1), paper \(printed), TextKit \(expected)")
+        }
+    }
+
+    // MARK: An alert's title row
+
+    /// An alert's title row on paper follows the window's rule for it
+    /// (`Alert.titleRowHeight`: the taller of TextKit's line and the face's
+    /// rounded metrics) at print's sizes: in a face whose 12 pt semibold row
+    /// SwiftUI makes shorter, the row is the rule's (the bare row, the
+    /// control, is a point or more shorter); in the system face, where both
+    /// agree, it is SwiftUI's own row as before.
+    func testAnAlertsTitleRowOnPaperFollowsTheWindowsRule() throws {
+        func ownRow(_ fonts: DocumentFonts) -> CGFloat {
+            NSHostingView(rootView: HStack(spacing: 5) {
+                Image(systemName: AlertKind.note.symbolName)
+                    .font(.system(size: PrintableAlertView.iconSize, weight: .semibold))
+                Text(AlertKind.note.title)
+                    .font(fonts.swiftUI(size: PrintableAlertView.titleSize, weight: .semibold))
+            }.fixedSize()).fittingSize.height
+        }
+        let titles = AlertKind.allCases.map(\.title).joined()
+        let taller = try Self.firstFace("a face whose title row SwiftUI makes 1 pt or more shorter than the rule") {
+            Self.hasGlyphs($0, for: titles)
+                && PrintableAlertView.titleRowHeight(fonts: DocumentFonts(body: $0)) - ownRow(DocumentFonts(body: $0)) >= 1
+        }
+        XCTAssertEqual(PrintableAlertView.titleRowHeight(fonts: .system), ownRow(.system), accuracy: 0.01,
+                       "the system face: the rule is SwiftUI's own row")
+        for face in [Face(label: "the system face", fonts: .system), taller] {
+            let rule = PrintableAlertView.titleRowHeight(fonts: face.fonts)
+            let own = ownRow(face.fonts)
+            XCTAssertEqual(PrintedLayout.height(of: PrintableAlertView.titleRow(.note, fonts: face.fonts),
+                                                width: PrintableMath.columnWidth),
+                           max(rule, own), accuracy: 0.01, "\(face.label): the rule \(rule), SwiftUI's own \(own)")
+        }
+    }
+}
+
+// MARK: - A tall paragraph printed line by line, cut between its lines (1.17)
+
+extension PrintCutTests {
+
+    /// A paragraph that prints line by line (`PrintedLines.windowLines`:
+    /// inline code in a face whose code line is not its own) and is taller
+    /// than a page is cut between its lines as one `Text` was: every word on
+    /// exactly one page, the pages' text in order and each word once.
+    func testATallParagraphPrintedLineByLineIsCutBetweenItsLines() async throws {
+        let all = words("mk", 900)
+        let markdown = stride(from: 0, to: all.count, by: 6)
+            .map { all[$0..<min($0 + 6, all.count)].joined(separator: " ") + " `code`" }
+            .joined(separator: " ")
+        let family = try XCTUnwrap(NSFontManager.shared.availableFontFamilies.sorted().first { family in
+            guard DocumentFonts.isInstalled(family) else { return false }
+            let options = ExportOptions.standard(fonts: DocumentFonts(body: family))
+            guard let block = MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(markdown).first,
+                  case .text(let attributed) = block.content else { return false }
+            return PrintableMath.text(from: PrintedText.naturalLines(attributed), palette: options.palette,
+                                      maxWidth: PrintableMath.columnWidth,
+                                      column: PrintableMath.columnWidth).printedLines != nil
+        }, "no installed face prints the paragraph line by line")
+        try await assertEveryWordPrintedOnce("a paragraph printed line by line in \(family)", markdown, ["mk"],
+                                             count: 900, options: .standard(fonts: DocumentFonts(body: family)))
     }
 }
