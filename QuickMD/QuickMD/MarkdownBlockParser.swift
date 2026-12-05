@@ -1789,11 +1789,11 @@ struct MarkdownBlockParser: Sendable {
                     // it is escaped as before. Only its leading white space
                     // goes, as in the body's join: a hard break it ends with
                     // stays one (rev-h3: `> a⏎===  ⏎> b` drew "a === b").
-                    // Under an HTML block's text or after a line the page
-                    // takes it stands on a line of its own, as written
-                    // (`takesLazyUnderline`): the words would change what
-                    // that line is, and the body reads no underline there.
-                    // `underHTMLText`: the group's tip before this line.
+                    // After a lone tag that made the paragraph HTML or a line
+                    // the page takes it stands on a line of its own, as
+                    // written (`takesLazyUnderline`): the words would change
+                    // what that line is, and the body reads no underline
+                    // there. `underHTMLText`: the group's tip before it.
                     func appendLazyGroupLine(_ line: String, underHTMLText: Bool) {
                         if SetextUnderline(line) != nil,
                            MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) == nil,
@@ -5599,8 +5599,9 @@ struct MarkdownBlockParser: Sendable {
         /// on (`makesHTMLBlockText`): an underline under it is its text, as
         /// the body's join reads it, so a definition after it is text too.
         private var paragraphIsHTML = false
-        /// The group ends in such a paragraph: a lazy underline after it
-        /// stays a line of its own (`takesLazyUnderline`).
+        /// The group ends in such a paragraph: a lazy underline after the
+        /// lone tag that made it one stays a line of its own
+        /// (`takesLazyUnderline`).
         var endsInHTMLText: Bool { endsInParagraph && paragraphIsHTML }
         private var comment = HTMLBlockSyntax.CommentBlockReader()
         /// The group's items, read as its body is (`quoteBodyFences`): a
@@ -6464,26 +6465,34 @@ struct MarkdownBlockParser: Sendable {
     }
 
     /// Whether a lazy Setext underline goes onto the quote group line `line`
-    /// above it (the quote branch's `appendLazyGroupLine`): not under an
-    /// HTML block's text (`underHTMLText`: the group's `QuoteTip` before the
-    /// underline) nor after a line the page takes whole, an item's text too
-    /// (`takesHTMLLine`). Words after such a line change what it is to
-    /// every reader of an underline: `</div> ===` opens a block where
-    /// `</div>` was taken, `<span> ===` is no lone tag, so `> </div>⏎ ===⏎>
-    /// b⏎> ---` lost its heading "</div> === b" and `> <span>⏎ ===⏎> ---`
-    /// drew the heading `> <span>⏎> ===⏎> ---` never does (1.17 review).
+    /// above it (the quote branch's `appendLazyGroupLine`): not where words
+    /// after that line — its text, an item's text after the marker — change
+    /// what every reader of an underline takes it for:
+    /// - a lone tag (HTML block kind 7) that made the paragraph an HTML
+    ///   block's text (`underHTMLText`: the group's `QuoteTip` before the
+    ///   underline): `<span> ===` is no lone tag, so `> <span>⏎ ===⏎> ---`
+    ///   drew the heading `> <span>⏎> ===⏎> ---` never does;
+    /// - a line the page takes whole (`takesHTMLLine`) other than `<br>`
+    ///   tags: `</div> ===` opens a block where `</div>` was taken, so `>
+    ///   </div>⏎ ===⏎> b⏎> ---` lost its heading "</div> === b" (1.17
+    ///   review). `<br> ===` stays the break and the text it was.
     /// There the underline stays a line of its own, as written: the body's
     /// join reads no underline there (`ListNesting.paragraphIsHTML`, its
     /// `takesHTMLLine` guard) and draws it as the next soft-broken line —
-    /// the same text, no escape to show in a title or a code span.
+    /// the same text, no escape to show in a title or a code span. Any
+    /// other line reads the same with it (an HTML block's later line, a
+    /// kind 1 or 6 line, text), so it goes on as before.
     static func takesLazyUnderline(_ line: String, underHTMLText: Bool) -> Bool {
-        if underHTMLText { return false }
         guard line.utf8.contains(UInt8(ascii: "<")) else { return true }
         var text = line
         if let innermost = MarkdownRenderer.itemMarkers(line).last {
             text = String(line[innermost.textStart...])
         }
-        return !takesHTMLLine([text], at: 0)
+        if underHTMLText, htmlBlockStart(text, contentColumn: 0, paragraphOpen: true) == nil,
+           htmlBlockStart(text, contentColumn: 0, paragraphOpen: false) != nil {
+            return false
+        }
+        return !takesHTMLLine([text], at: 0) || HTMLBlockSyntax.lineBreakCount(text[...]) != nil
     }
 
     /// `marker` is a closing kind-1 tag (`</pre>`, `</script>`, `</style>`,

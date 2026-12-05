@@ -1049,11 +1049,13 @@ final class HeadingsInQuotesTests: XCTestCase {
     ///   where markdown-it draws one). `<hr>` (kind 6) still interrupts it;
     ///   the page, whose block loop starts a paragraph at such a line, keeps
     ///   `- a⏎<span>⏎  ===` "a" and the text "<span> ===".
-    /// - a lazy underline under an HTML block's text or after a line the
-    ///   page takes stays a line of its own (`takesLazyUnderline`): put on
-    ///   the line above it, it changed that line — `</div> ===` opens a
-    ///   block, `<span> ===` is no lone tag — so `> </div>⏎ ===⏎> deep⏎> ---`
-    ///   lost its heading and `> <span>⏎ ===⏎> ---` drew one.
+    /// - a lazy underline after a lone tag that made the paragraph HTML or
+    ///   after a line the page takes stays a line of its own
+    ///   (`takesLazyUnderline`): put on the line above it, it changed that
+    ///   line — `</div> ===` opens a block, `<span> ===` is no lone tag — so
+    ///   `> </div>⏎ ===⏎> deep⏎> ---` lost its heading and `> <span>⏎ ===⏎>
+    ///   ---` drew one. After `<br>` tags or an HTML block's later line it
+    ///   goes on that line as before (the break stays drawn).
     func testALazyLineInAQuoteGoesOnWithItsParagraph() throws {
         let headings: [(String, [String])] = [
             ("> - a\n> </pre>\n>   ===", ["a </pre>"]),
@@ -1072,6 +1074,8 @@ final class HeadingsInQuotesTests: XCTestCase {
         }
         // The same text either way: the underline drawn after a soft break.
         XCTAssertEqual(kinds("> <span>\n ===\n> ---").first?.first, "text:<span> ===")
+        // On the line above as before after `<br>` tags: their break stays.
+        XCTAssertEqual(kinds("> <br>\n==="), [["text:<br> ==="]])
         // The tip agrees: a definition after the item's heading is one.
         let defined = try XCTUnwrap(lastText("> - a\n> </pre>\n>   ===\n>   [r]: /u\n\n[a][r]"))
         XCTAssertEqual(defined.text, "a")
