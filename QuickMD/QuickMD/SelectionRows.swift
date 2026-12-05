@@ -297,13 +297,21 @@ enum SelectionRows {
 
     /// The text of a range of a table string as it copies: a cell's formula
     /// (v1.15) is its source `$…$` — `DocumentCopyBuilder.replacingAttachments`,
-    /// as in a paragraph — not the attachment character it is drawn as.
-    /// Asked once per copy: a table without formulas reads plain substrings.
+    /// as in a paragraph — not the attachment character it is drawn as; and
+    /// without the marks the window holds for its layout only
+    /// (`DocumentCopyBuilder.removeLayoutMarks`: a cell led by a source in
+    /// Hebrew text, "| $\foo{a}$ שלום |", copied a U+200F into its TSV field
+    /// across cells and in the whole table — rev-r3 on a4e1ea0; one cell
+    /// copies through the builder and never did). Asked once per copy: a
+    /// table without formulas or marks reads plain substrings.
     private static func copiedText(of string: NSAttributedString) -> (NSRange) -> String {
         let plain = string.string as NSString
-        guard string.containsAttachments else { return { plain.substring(with: $0) } }
+        let marks = DocumentCopyBuilder.holdsLayoutMarks(string)
+        guard string.containsAttachments || marks else { return { plain.substring(with: $0) } }
         return { range in
-            DocumentCopyBuilder.replacingAttachments(in: string.attributedSubstring(from: range)).string
+            let text = DocumentCopyBuilder.replacingAttachments(in: string.attributedSubstring(from: range))
+            if marks { DocumentCopyBuilder.removeLayoutMarks(from: text) }
+            return text.string
         }
     }
 
@@ -381,17 +389,20 @@ enum SelectionRows {
             guard let range = selection.range(inRow: row, rowLength: string.length) else { continue }
             covered += range.length
             guard covered <= maxLength else { return nil }
-            let ns = string.string as NSString
+            // The context is the document's text: the window's layout marks
+            // left out (`DocumentCopyBuilder.removeLayoutMarks`), as in `output`.
             if row == span.lowerBound {
                 let floor = layout.flatMap { cellText(at: range.location, in: $0) }?.location ?? 0
                 let start = max(floor, range.location - contextLength)
-                before = ns.substring(with: NSRange(location: start, length: max(0, range.location - start)))
+                before = DocumentCopyBuilder.textWithoutLayoutMarks(
+                    string, in: NSRange(location: start, length: max(0, range.location - start)))
             }
             if row == span.upperBound {
                 let end = NSMaxRange(range)
-                let ceiling = layout.flatMap { cellText(at: end - 1, in: $0) }.map(NSMaxRange) ?? ns.length
+                let ceiling = layout.flatMap { cellText(at: end - 1, in: $0) }.map(NSMaxRange) ?? string.length
                 let stop = min(ceiling, end + contextLength)
-                after = ns.substring(with: NSRange(location: end, length: max(0, stop - end)))
+                after = DocumentCopyBuilder.textWithoutLayoutMarks(
+                    string, in: NSRange(location: end, length: max(0, stop - end)))
             }
             // A front-matter table's bands are not one source line each
             // (lists span several), so it keeps the rows' own lines.
