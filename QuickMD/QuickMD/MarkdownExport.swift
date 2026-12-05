@@ -340,12 +340,14 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// One front-matter row: the key, its divider, the value.
     private func propertiesRow(_ row: [String], keyColumnWidth: CGFloat) -> some View {
         PropertiesRowLayout(keyColumnWidth: keyColumnWidth) {
-            Text(TableTextBuilder.keyCell(row.first ?? "", renderer: renderer))
+            // Both cells in the window's line box (`PrintedLines`), as the
+            // window's table lays them out.
+            PrintedLines(TableTextBuilder.keyCell(row.first ?? "", renderer: renderer))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Self.horizontalPadding)
                 .padding(.vertical, 4)
             Rectangle().fill(palette.tableBorder)
-            Text(TableTextBuilder.valueCell(row.count > 1 ? row[1] : "", renderer: renderer))
+            PrintedLines(TableTextBuilder.valueCell(row.count > 1 ? row[1] : "", renderer: renderer))
                 .foregroundColor(palette.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Self.horizontalPadding)
@@ -830,7 +832,7 @@ struct PrintableBlockquoteView: View {
                     id: \.offset) { _, line in
                 switch line {
                 case .blank:
-                    Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
+                    PrintedLines.blank(size: 12, fonts: renderer.theme.fonts)
                 case .text(let text):
                     PrintedTextBlock(attributed: text, column: maxWidth) {
                         PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
@@ -891,7 +893,7 @@ struct PrintableAlertView: View {
                     id: \.offset) { _, line in
                 switch line {
                 case .blank:
-                    Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
+                    PrintedLines.blank(size: 12, fonts: renderer.theme.fonts)
                 case .text(let text):
                     PrintedTextBlock(attributed: text,
                                      column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)) {
@@ -1879,14 +1881,16 @@ enum PrintableMath {
     /// what the formulas are printed on (`MathGround`: an author's colour
     /// too faint on it gets a readable shade); nil = the page
     /// (`PrintPalette.formulaPage`).
+    /// The `Text` comes in the window's line box of its font
+    /// (`PrintedLines`, 1.17): every printed kind of text but code passes here.
     static func text(from source: AttributedString, palette: PrintPalette, fontSize: CGFloat? = nil,
-                     maxWidth: CGFloat = columnWidth, ground: NSColor? = nil) -> Text {
+                     maxWidth: CGFloat = columnWidth, ground: NSColor? = nil) -> PrintedLines {
         let ground = ground ?? palette.formulaPage
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
         // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
         let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
-        guard BlockTextConverter.containsInlineMath(attributed) else { return Text(attributed) }
+        guard BlockTextConverter.containsInlineMath(attributed) else { return PrintedLines(attributed) }
 
         var result = Text("")
         var index = attributed.startIndex
@@ -1957,7 +1961,7 @@ enum PrintableMath {
                 }
             }
         }
-        return result
+        return PrintedLines(result, box: .of(attributed))
     }
 
     /// The source of a formula that does not typeset (`latex`, in

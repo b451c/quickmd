@@ -3614,9 +3614,11 @@ class DocumentCellTextView: NSTextView {
 /// first baseline — the marker's centre on the middle of the caption's
 /// first-line capitals, the screen's rule (`printedMarkerBaseline`). Here
 /// rather than in the export's file so the unit tests draw the very view.
-/// SwiftUI `Text`, no representable: the HStack is safe.
+/// SwiftUI `Text`, no representable: the HStack is safe. The caption is
+/// print's lines (`PrintableMath.text`: in the window's line box,
+/// `PrintedLines`), so its first baseline is the window's.
 struct PrintedContainerSummary: View {
-    let caption: Text
+    let caption: PrintedLines
     /// The caption's first font (`captionFont(of:fallback:)`).
     let captionFont: NSFont
     /// The marker's colour and the caption's where its runs carry none: the

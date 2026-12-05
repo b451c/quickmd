@@ -183,11 +183,11 @@ final class PrintedListTests: XCTestCase {
     /// both passes of the page generator frame it (`ExportOptions
     /// .printedBlock`): moved in by its item's printed indent, in the column
     /// that leaves. `PrintableMath.text` without a formula is
-    /// `Text(printedLines(_:))`.
+    /// `PrintedLines(printedLines(_:))` (its `Text` in the window's line box).
     @MainActor
     static func printed(_ block: MarkdownBlock, background: Color = .white, ink: Color = .black,
-                        text: @escaping (AttributedString, CGFloat) -> Text = { attributed, _ in
-                            Text(MarkdownRenderer.printedLines(attributed))
+                        text: @escaping (AttributedString, CGFloat) -> PrintedLines = { attributed, _ in
+                            PrintedLines(MarkdownRenderer.printedLines(attributed))
                         }) -> some View {
         guard case .text(let attributed) = block.content else { preconditionFailure("a text block") }
         let indent = MarkdownRenderer.printedListIndent(block.listIndent)
@@ -234,10 +234,10 @@ final class PrintedListTests: XCTestCase {
         }
     }
 
-    /// The same, each `Text` built by `text` (print's own: `PrintableMath.text`).
+    /// The same, each piece's lines built by `text` (print's own: `PrintableMath.text`).
     @MainActor
     static func printedInk(_ block: MarkdownBlock,
-                           text: @escaping (AttributedString, CGFloat) -> Text) throws -> [InkLine] {
+                           text: @escaping (AttributedString, CGFloat) -> PrintedLines) throws -> [InkLine] {
         try autoreleasepool {
             inkLines(try image(printed(block, background: .white, text: text)), background: .white)
         }

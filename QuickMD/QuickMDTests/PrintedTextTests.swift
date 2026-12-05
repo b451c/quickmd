@@ -1702,12 +1702,15 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
-    /// A font whose lines' ink touches (Hoefler Text: SwiftUI gives it a line
-    /// of exactly its type, a descender meets the next line's ascender) has
-    /// no gap to cut in: the cut goes through the hairline where the inks
-    /// meet, never through the middle of a line, so every word is still
-    /// printed on one page (the two lines at the cut are in both pages'
-    /// text: the recorded limit).
+    /// A font whose lines' ink touches (Hoefler Text until 1.17: SwiftUI gave
+    /// it a line of exactly its type, a descender met the next line's
+    /// ascender) has no gap to cut in: the cut goes through the hairline
+    /// where the inks meet, never through the middle of a line, so every word
+    /// is still printed on one page (the two lines at the cut are in both
+    /// pages' text: the recorded limit). Since 1.17 print sets the window's
+    /// line (`PrintedLineBox`), 3 pt taller for this face, and no installed
+    /// face's Latin lines touch in it (measured 2026-12-05): the test now
+    /// keeps that face's cut whole.
     func testAFontWhoseLinesTouchIsCutWhereTheirInkMeets() async throws {
         let tokens = words("lp", 1000)
         let pdf = try await exported(tokens.joined(separator: " "),
@@ -2561,5 +2564,516 @@ final class PrintCutTests: XCTestCase {
 
         let plain = PrintRhythm.Block(height: 1500, spacingAbove: 0, keepsWithNext: false)
         XCTAssertEqual(PrintRhythm.paginate([plain], pageHeight: 700).first?.height, 700, "no gaps: the room's end")
+    }
+}
+
+// MARK: - The window's line pitch on paper (1.17)
+
+/// Print sets every line of text at the Compact window's pitch, whatever the
+/// body face (`PrintedLineBox`, `PrintedLines`): until 1.17 a face TextKit
+/// gives a taller line than SwiftUI (Helvetica, Palatino: 17 and 19 pt at
+/// 14 pt in the window, 14 and 16 on paper) printed every line, and the space
+/// around every block, closer than the window it was measured for. Faces are
+/// found by their metrics on this Mac, never by name: the system face (both
+/// boxes agree), the first installed face TextKit gives a few points more,
+/// the first it gives much more, the first without Latin letters (TextKit
+/// borrows a face for them and grows the line, SwiftUI keeps its own), and
+/// the first Latin face TextKit grows for Chinese. The window's pitches are
+/// read off TextKit layouts of the strings the measurer built for the
+/// Compact window at the page's column; the printed ones off the exported
+/// PDF (the bottom of each found word's box, per page).
+@MainActor
+final class PrintedLinePitchTests: XCTestCase {
+
+    override class func setUp() {
+        super.setUp()
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+    }
+
+    override class func tearDown() {
+        MathFontsBundle.overrideURL = nil
+        super.tearDown()
+    }
+
+    private static let bodySize = BlockLayout.Spacing.bodySize
+
+    private static func words(_ tag: String, _ count: Int) -> String {
+        Array(repeating: tag, count: count).joined(separator: " ")
+    }
+
+    /// Every printed kind of text, each in words of its own tag, long enough
+    /// to wrap: front matter, two paragraphs, an item, an H1, an H2, a quote,
+    /// an alert, a table cell, a code block (the code face) and a note.
+    private static var everyKind: String {
+        """
+        ---
+        title: \(words("Hfm", 40))
+        ---
+
+        \(words("Hpa", 60))
+
+        \(words("Hpb", 60))
+
+        - \(words("Hit", 60))
+
+        # \(words("Hha", 16))
+
+        ## \(words("Hhb", 18))
+
+        > \(words("Hqu", 60))
+
+        > [!NOTE]
+        > \(words("Hal", 60))
+
+        | Column | Two |
+        |---|---|
+        | \(words("Hce", 30)) | x |
+
+        ```
+        Hco one
+        Hco two
+        Hco three
+        Hco four
+        ```
+
+        Text with a note[^1].
+
+        [^1]: \(words("Hfn", 60))
+        """
+    }
+
+    private static let kindTags = ["Hfm", "Hpa", "Hpb", "Hit", "Hha", "Hhb", "Hqu", "Hal", "Hce", "Hco", "Hfn"]
+
+    /// The letters of `everyKind`'s text.
+    private static let latin = "HfmpabitqulcefmnoCwxT"
+
+    // MARK: Faces, by their metrics
+
+    private struct Face {
+        let label: String
+        let fonts: DocumentFonts
+    }
+
+    /// TextKit's pitch less SwiftUI's own for a line of `fonts`' body face
+    /// (a space, and the face lending `borrowing` beside it) at the body size.
+    private static func extra(_ fonts: DocumentFonts, borrowing: String = "") -> CGFloat {
+        PrintedLineBox.textKitLine(fonts.appKit(size: bodySize), line: " " + borrowing).pitch
+            - PrintedLineBox.swiftUILine(fonts.swiftUI(size: bodySize)).pitch
+    }
+
+    /// Whether `family`'s body face has a glyph of its own for every
+    /// character of `text`.
+    private static func hasGlyphs(_ family: String, for text: String) -> Bool {
+        let units = Array(text.utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        return CTFontGetGlyphsForCharacters(DocumentFonts(body: family).appKit(size: bodySize) as CTFont,
+                                            units, &glyphs, units.count)
+    }
+
+    private static func hasNone(_ family: String, of text: String) -> Bool {
+        !text.unicodeScalars.contains { hasGlyphs(family, for: String($0)) }
+    }
+
+    private static var found: [String: Face] = [:]
+
+    /// The first installed family (in name order) that `test` accepts.
+    private static func firstFace(_ role: String, where test: (String) -> Bool) throws -> Face {
+        if let known = found[role] { return known }
+        let family = try XCTUnwrap(NSFontManager.shared.availableFontFamilies.sorted().first {
+            DocumentFonts.isInstalled($0) && test($0)
+        }, "no installed face is \(role)")
+        let face = Face(label: "\(role) (\(family))", fonts: DocumentFonts(body: family))
+        found[role] = face
+        return face
+    }
+
+    private static func fewMore() throws -> Face {
+        try firstFace("a Latin face TextKit gives 1 to 4.5 pt more a line") {
+            hasGlyphs($0, for: latin) && (1..<4.5).contains(extra(DocumentFonts(body: $0)))
+        }
+    }
+
+    private static func muchMore() throws -> Face {
+        try firstFace("a Latin face TextKit gives 5 pt or more a line") {
+            hasGlyphs($0, for: latin) && extra(DocumentFonts(body: $0)) >= 5
+        }
+    }
+
+    private static func withoutLatin() throws -> Face {
+        try firstFace("a face without Latin letters whose line TextKit grows by 1 pt or more for them") {
+            hasGlyphs($0, for: " ") && hasNone($0, of: latin) && extra(DocumentFonts(body: $0), borrowing: "H") >= 1
+        }
+    }
+
+    /// The code face is a setting of its own: a fixed-pitch face whose line
+    /// TextKit makes taller than SwiftUI's at print's code size, by more than
+    /// the half point the comparison allows.
+    private static func codeFewMore() throws -> Face {
+        let size = BlockLayout.PrintedCode.fontSize
+        let role = "a fixed-pitch face TextKit gives 0.6 pt or more a line at print's code size"
+        let face = try firstFace(role) { family in
+            let fonts = DocumentFonts(code: family)
+            let font = fonts.appKit(size: size, monospaced: true)
+            return font.isFixedPitch && hasGlyphs(family, for: latin)
+                && PrintedLineBox.textKitLine(font).pitch
+                    - PrintedLineBox.swiftUILine(fonts.swiftUI(size: size, monospaced: true)).pitch >= 0.6
+        }
+        return Face(label: face.label, fonts: DocumentFonts(code: face.fonts.body))
+    }
+
+    private static func growsForChinese() throws -> Face {
+        try firstFace("a Latin face without Chinese whose line TextKit grows by 1 pt or more for it") {
+            hasGlyphs($0, for: latin) && hasNone($0, of: "漢字かな")
+                && extra(DocumentFonts(body: $0), borrowing: "漢") - extra(DocumentFonts(body: $0)) >= 1
+        }
+    }
+
+    // MARK: Reading lines
+
+    /// The baselines `tag`'s words stand on in `pdf`, top to bottom, per page
+    /// (PDF space), read off the INK: the bottom edge of each found word's
+    /// first letter (an H, which stands on the baseline), to a fraction of a
+    /// pixel at 4 px per point. PDFKit's word box is not used: it is the
+    /// height of the word's whole text line, which a glyph of another face
+    /// on it moves (a note's number in Al Tarikh's own digits beside its
+    /// borrowed Latin letters: the first line read 2.6 pt low). Words within
+    /// a point of each other are one line.
+    private static func paperLines(_ pdf: PDFDocument, _ tag: String) -> [[CGFloat]] {
+        var lines = [[CGFloat]](repeating: [], count: pdf.pageCount)
+        var rasters: [Int: Raster] = [:]
+        for selection in pdf.findString(tag, withOptions: [.literal]) {
+            guard let page = selection.pages.first else { continue }
+            let index = pdf.index(for: page)
+            if rasters[index] == nil { rasters[index] = Raster(page) }
+            guard let baseline = rasters[index]?.baseline(under: selection.bounds(for: page)) else { continue }
+            lines[index].append(baseline)
+        }
+        return lines.map { merged($0.sorted(by: >)) }
+    }
+
+    /// A PDF page drawn in grey at 4 px per point.
+    private struct Raster {
+        let pixels: [UInt8]
+        let width: Int
+        let height: Int
+        let bytesPerRow: Int
+        let origin: CGPoint
+        let scale: CGFloat = 4
+
+        init?(_ page: PDFPage) {
+            let box = page.bounds(for: .mediaBox)
+            width = Int((box.width * scale).rounded(.up))
+            height = Int((box.height * scale).rounded(.up))
+            origin = box.origin
+            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.scaleBy(x: scale, y: scale)
+            context.translateBy(x: -box.minX, y: -box.minY)
+            page.draw(with: .mediaBox, to: context)
+            guard let data = context.data else { return nil }
+            bytesPerRow = context.bytesPerRow
+            pixels = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self),
+                                               count: bytesPerRow * height))
+        }
+
+        /// The darkest and the lightest pixel of row `y` (pixels from the
+        /// page's bottom) between columns `xs`.
+        private func extremes(_ y: Int, _ xs: ClosedRange<Int>) -> (dark: CGFloat, light: CGFloat) {
+            let row = (height - 1 - y) * bytesPerRow
+            var dark: UInt8 = 255, light: UInt8 = 0
+            for x in xs {
+                dark = min(dark, pixels[row + x])
+                light = max(light, pixels[row + x])
+            }
+            return (CGFloat(dark), CGFloat(light))
+        }
+
+        /// The bottom edge of the ink of the first quarter of `word` (its
+        /// first letter's left stem): from the word's middle down, row by
+        /// row while there is ink (a tenth of the way from the ground to the
+        /// stem's darkness), then the last row's covered part. Never past the
+        /// gap under the baseline, so the next line's ink is never read.
+        func baseline(under word: CGRect) -> CGFloat? {
+            let left = max(0, Int(((word.minX - origin.x) * scale).rounded(.down)))
+            let right = min(width - 1, Int(((word.minX + word.width / 4 - origin.x) * scale).rounded(.up)))
+            let bottom = max(0, Int(((word.minY - origin.y) * scale).rounded(.down)))
+            var y = min(height - 1, Int(((word.midY - origin.y) * scale).rounded()))
+            guard left < right, bottom < y else { return nil }
+            let (dark, ground) = extremes(y, left...right)
+            guard ground - dark > 64 else { return nil }
+            func ink(_ y: Int) -> CGFloat { (ground - extremes(y, left...right).dark) / (ground - dark) }
+            while y - 1 >= bottom, ink(y - 1) >= 0.1 { y -= 1 }
+            let covered = min(1, max(0, ink(y)))
+            return origin.y + (CGFloat(y) + 1 - covered) / scale
+        }
+    }
+
+    private static func merged(_ sorted: [CGFloat]) -> [CGFloat] {
+        var lines: [[CGFloat]] = []
+        for y in sorted {
+            if let last = lines.last?.last, abs(last - y) < 1 {
+                lines[lines.count - 1].append(y)
+            } else {
+                lines.append([y])
+            }
+        }
+        return lines.map { $0.reduce(0, +) / CGFloat($0.count) }
+    }
+
+    private static func pitches(_ lines: [CGFloat]) -> [CGFloat] {
+        zip(lines, lines.dropFirst()).map { abs($1 - $0) }
+    }
+
+    /// The baselines of the lines `tag`'s words stand on in `string`, laid
+    /// out `width` wide by TextKit 1 as the window's text views do, top to
+    /// bottom.
+    private static func textKitLines(_ string: NSAttributedString, width: CGFloat, tag: String) -> [CGFloat] {
+        let storage = NSTextStorage(attributedString: string)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        let ns = string.string as NSString
+        var baselines: [CGFloat] = []
+        var range = ns.range(of: tag)
+        while range.location != NSNotFound {
+            let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
+            baselines.append(layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+                             + layoutManager.location(forGlyphAt: glyph).y)
+            let next = NSMaxRange(range)
+            range = ns.range(of: tag, options: [], range: NSRange(location: next, length: ns.length - next))
+        }
+        return withExtendedLifetime(storage) { merged(baselines.sorted()) }
+    }
+
+    /// The Compact window's lines of each tag at the page's column (the
+    /// strings the measurer built, laid out by TextKit), and the distance
+    /// from the last baseline of `Hpa`'s paragraph to the first of `Hpb`'s.
+    private static func window(_ markdown: String, fonts: DocumentFonts,
+                               tags: [String]) -> (lines: [String: [CGFloat]], paragraphs: CGFloat?) {
+        let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: fonts).withSpacing(.compact)
+        let width = PrintableMath.columnWidth
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                   math: .swiftMath)
+        var lines: [String: [CGFloat]] = [:]
+        var paragraphs: CGFloat?
+        var firstParagraph: (row: Int, below: CGFloat)?
+        for (row, block) in blocks.enumerated() {
+            let inset = BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: width)
+            var strings: [(NSAttributedString, CGFloat)] = []
+            if let string = measured.converted[block.id] { strings.append((string, width - inset)) }
+            if let table = measured.tables[block.id] { strings.append((table.string, width)) }
+            for (string, stringWidth) in strings {
+                // Print drops a note's back link (`FootnoteLinks.removingBackLinks`), a glyph of a borrowed face.
+                let text = NSMutableAttributedString(attributedString: string)
+                text.mutableString.replaceOccurrences(of: FootnoteLinks.backLinkText, with: "", options: [],
+                                                      range: NSRange(location: 0, length: text.length))
+                for tag in tags where lines[tag] == nil && text.string.contains(tag) {
+                    let found = textKitLines(text, width: stringWidth, tag: tag)
+                    lines[tag] = found
+                    if tag == "Hpa", let last = found.last {
+                        firstParagraph = (row, measured.table.heights[row] - last)
+                    }
+                    if tag == "Hpb", let first = found.first, let previous = firstParagraph, previous.row == row - 1 {
+                        // Both rows' text views have the same top inset: it cancels.
+                        paragraphs = previous.below + measured.table.spacing(row) + first
+                    }
+                }
+            }
+        }
+        if tags.contains("Hco") {
+            // The window's code is 13 pt, print's 11 by design: the code face's TextKit lines at print's size.
+            let code = NSAttributedString(string: "Hco one\nHco two\nHco three\nHco four", attributes: [
+                .font: fonts.appKit(size: BlockLayout.PrintedCode.fontSize, monospaced: true)
+            ])
+            lines["Hco"] = textKitLines(code, width: 1000, tag: "Hco")
+        }
+        return (lines, paragraphs)
+    }
+
+    /// Every tag's printed pitch is the window's within half a point (code:
+    /// TextKit's at print's size, or SwiftUI's own where that is taller —
+    /// print never sets lines closer than SwiftUI's own), and so is the
+    /// distance between the two paragraphs (the space around a block).
+    private func assertPrintedAtTheWindowsPitch(_ markdown: String, tags: [String], face: Face,
+                                                file: StaticString = #filePath, line: UInt = #line) async throws {
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard(fonts: face.fonts))
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))),
+                                file: file, line: line)
+        let window = Self.window(markdown, fonts: face.fonts, tags: tags)
+        let ownCodePitch = PrintedLineBox.swiftUILine(
+            face.fonts.swiftUI(size: BlockLayout.PrintedCode.fontSize, monospaced: true)).pitch
+        for tag in tags {
+            var expected = Self.pitches(window.lines[tag] ?? [])
+            if tag == "Hco" { expected = expected.map { max($0, ownCodePitch) } }
+            let printed = Self.paperLines(pdf, tag).flatMap(Self.pitches)
+            guard let pitch = expected.first, !printed.isEmpty else {
+                XCTFail("\(face.label), \(tag): no lines to compare (window \(expected), paper \(printed))",
+                        file: file, line: line)
+                continue
+            }
+            XCTAssertLessThanOrEqual(expected.map { abs($0 - pitch) }.max() ?? 0, 0.5,
+                                     "\(face.label), \(tag): the window's lines are even \(expected)", file: file, line: line)
+            XCTAssertLessThanOrEqual(printed.map { abs($0 - pitch) }.max() ?? 0, 0.5,
+                                     "\(face.label), \(tag): printed \(printed), window \(expected)", file: file, line: line)
+        }
+        guard tags.contains("Hpa"), tags.contains("Hpb") else { return }
+        let first = Self.paperLines(pdf, "Hpa"), second = Self.paperLines(pdf, "Hpb")
+        let windowGap = try XCTUnwrap(window.paragraphs, "\(face.label): the window's paragraphs", file: file, line: line)
+        let page = try XCTUnwrap(first.lastIndex { !$0.isEmpty }, file: file, line: line)
+        XCTAssertEqual(second.firstIndex { !$0.isEmpty }, page, "\(face.label): both paragraphs on one page",
+                       file: file, line: line)
+        let printedGap = try XCTUnwrap(first[page].last, file: file, line: line)
+            - (try XCTUnwrap(second[page].first, file: file, line: line))
+        XCTAssertEqual(printedGap, windowGap, accuracy: 0.5, "\(face.label): paragraph to paragraph",
+                       file: file, line: line)
+    }
+
+    // MARK: Every kind, every face
+
+    func testTheSystemFacePrintsEveryKindAtTheWindowsPitch() async throws {
+        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTags,
+                                                 face: Face(label: "the system face", fonts: .system))
+    }
+
+    func testAFaceTextKitGivesAFewPointsMorePrintsEveryKindAtTheWindowsPitch() async throws {
+        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTags, face: try Self.fewMore())
+    }
+
+    func testAFaceTextKitGivesMuchMorePrintsEveryKindAtTheWindowsPitch() async throws {
+        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTags, face: try Self.muchMore())
+    }
+
+    /// A chosen code face: its code at TextKit's pitch, every other kind in
+    /// the system face as before.
+    func testAChosenCodeFacePrintsItsCodeAtTheWindowsPitch() async throws {
+        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTags, face: try Self.codeFewMore())
+    }
+
+    /// Latin text in a face that has no Latin letters: the window's lines
+    /// are as tall as the borrowed face makes them, and so are the printed.
+    func testLatinTextInAFaceWithoutLatinLettersPrintsEveryKindAtTheWindowsPitch() async throws {
+        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTags, face: try Self.withoutLatin())
+    }
+
+    /// A paragraph mostly in Chinese in a Latin face: every window line holds
+    /// the borrowed face, and every printed one is as tall; in the system
+    /// face (whose lines TextKit keeps for Chinese too) nothing moves.
+    func testTextMostlyInABorrowedFacePrintsAtTheWindowsPitch() async throws {
+        let chinese = (0..<40).map { _ in "Hcj 漢字かな漢字" }.joined(separator: " ")
+        try await assertPrintedAtTheWindowsPitch(chinese, tags: ["Hcj"], face: try Self.growsForChinese())
+        try await assertPrintedAtTheWindowsPitch(chinese, tags: ["Hcj"], face: Face(label: "the system face", fonts: .system))
+    }
+
+    /// One borrowed glyph in a paragraph (an emoji) grows one window line,
+    /// not all of them: the paragraph keeps its face's own box. Text mostly
+    /// borrowed takes the borrowed face's taller one.
+    func testOneBorrowedGlyphKeepsTheFacesOwnBoxAndMostlyBorrowedTextTakesTheBorrowedOne() throws {
+        let face = try Self.fewMore()
+        func box(_ text: String) -> PrintedLineBox {
+            var attributed = AttributedString(text)
+            attributed.setDualFont(size: Self.bodySize, fonts: face.fonts)
+            return PrintedLineBox.of(attributed)
+        }
+        let own = box(Self.words("Hng", 60))
+        XCTAssertNotEqual(own, .none, "\(face.label): TextKit's own box is the taller one")
+        XCTAssertEqual(box(Self.words("Hng", 30) + " 😀 " + Self.words("Hng", 30)), own, face.label)
+        XCTAssertGreaterThan(box(String(repeating: "😀", count: 40) + " Hng").spacing, own.spacing, face.label)
+    }
+
+    /// A line with nothing of the face's own on it — a thematic break's
+    /// dashes in a face without box drawing — is in the window as tall as
+    /// the lending face alone makes it, and never prints taller (nor shorter
+    /// than SwiftUI's own line, which it cannot). In the system face that
+    /// window line is the shorter one (16.4 pt against 17 at 14 pt, measured
+    /// 2026-12-05), so the rule prints as before. Negative control: the
+    /// lending face beside a space of the face's own (the line of a text
+    /// that has a letter of its own) is the taller line; that box printed
+    /// the system face's rule 0.4 pt lower.
+    func testALineOfOnlyBorrowedCharactersPrintsNoTallerThanTheWindowsLine() throws {
+        let rule = String(repeating: "─", count: 32)
+        let dash = Array("─".utf16)
+        var lendingFaces = 0
+        for face in [Face(label: "the system face", fonts: .system), try Self.fewMore(), try Self.muchMore()] {
+            let font = face.fonts.appKit(size: Self.bodySize)
+            var attributed = AttributedString(rule)
+            attributed.setDualFont(size: Self.bodySize, fonts: face.fonts)
+            let window = Self.windowPitch(rule, font: font)
+            let paper = PrintedLineBox.swiftUILine(face.fonts.swiftUI(size: Self.bodySize)).pitch
+            let printed = paper + PrintedLineBox.of(attributed).spacing
+            XCTAssertEqual(printed, max(window, paper), accuracy: 0.01,
+                           "\(face.label): the rule's window line \(window), SwiftUI's \(paper)")
+            var glyphs = [CGGlyph](repeating: 0, count: dash.count)
+            guard !CTFontGetGlyphsForCharacters(font as CTFont, dash, &glyphs, dash.count) else { continue }
+            lendingFaces += 1
+            let beside = PrintedLineBox.textKitLine(font, line: " ─").pitch
+            XCTAssertGreaterThan(beside, window + 0.1, "\(face.label): a space of its own beside the lent dash")
+        }
+        XCTAssertGreaterThan(lendingFaces, 0, "a face without box drawing among the faces tried")
+        var system = AttributedString(rule)
+        system.setDualFont(size: Self.bodySize, fonts: .system)
+        XCTAssertEqual(PrintedLineBox.of(system), .none, "the system face's rule prints as before")
+    }
+
+    /// The distance between two lines of `text` set in `font`, as TextKit
+    /// lays them out at a width they fit.
+    private static func windowPitch(_ text: String, font: NSFont) -> CGFloat {
+        let storage = NSTextStorage(string: text + "\n" + text, attributes: [.font: font])
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 2000, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        let first = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+        let second = layoutManager.lineFragmentRect(
+            forGlyphAt: layoutManager.glyphIndexForCharacter(at: (text as NSString).length + 1), effectiveRange: nil)
+        return second.minY - first.minY
+    }
+
+    // MARK: Negative control
+
+    /// The reading above tells SwiftUI's own lines from the window's: a bare
+    /// `Text` of a face TextKit gives more prints at SwiftUI's pitch, a point
+    /// or more off the window's; the same text in `PrintedLines` prints at
+    /// the window's.
+    func testTheReadingTellsSwiftUIsOwnLinesFromTheWindows() throws {
+        for face in [try Self.fewMore(), try Self.muchMore()] {
+            var attributed = AttributedString(Self.words("Hng", 80))
+            attributed.setDualFont(size: Self.bodySize, fonts: face.fonts)
+            let window = PrintedLineBox.textKitLine(face.fonts.appKit(size: Self.bodySize)).pitch
+            let boxed = try Self.renderedPitches(PrintedLines(attributed), tag: "Hng")
+            let bare = try Self.renderedPitches(Text(attributed), tag: "Hng")
+            XCTAssertFalse(boxed.isEmpty || bare.isEmpty, "\(face.label): lines read (\(boxed), \(bare))")
+            XCTAssertLessThanOrEqual(boxed.map { abs($0 - window) }.max() ?? .infinity, 0.5,
+                                     "\(face.label): in its line box \(boxed), window \(window)")
+            XCTAssertGreaterThanOrEqual(bare.map { abs($0 - window) }.min() ?? 0, 1,
+                                        "\(face.label): a bare Text \(bare), window \(window)")
+        }
+    }
+
+    /// `view` drawn into a PDF page at the page's column, its `tag` lines' pitches.
+    private static func renderedPitches<V: View>(_ view: V, tag: String) throws -> [CGFloat] {
+        let renderer = ImageRenderer(content: view.frame(width: PrintableMath.columnWidth, alignment: .leading))
+        let data = NSMutableData()
+        renderer.render { size, draw in
+            var box = CGRect(origin: .zero, size: size)
+            guard let consumer = CGDataConsumer(data: data as CFMutableData),
+                  let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return }
+            context.beginPDFPage(nil)
+            draw(context)
+            context.endPDFPage()
+            context.closePDF()
+        }
+        let pdf = try XCTUnwrap(PDFDocument(data: data as Data))
+        return paperLines(pdf, tag).flatMap(pitches)
     }
 }

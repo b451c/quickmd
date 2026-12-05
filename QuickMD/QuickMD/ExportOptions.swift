@@ -511,11 +511,16 @@ enum PrintedCode {
     /// The code text of a printed code box (`PrintableCodeBlockView`): the
     /// coloured string when there is one, else `code` as before — both in
     /// the options' code font and the palette's code colour, which the
-    /// tokens' own colours override.
+    /// tokens' own colours override. In the window's line box of that font
+    /// at print's size (`PrintedLines`, 1.17), as every printed text — with
+    /// the face TextKit borrows for most of the code, if it borrows for most.
     static func codeText(_ code: String, colours: AttributedString?, options: ExportOptions) -> some View {
-        (colours.map { Text($0) } ?? Text(code))
-            .font(options.theme.fonts.swiftUI(size: BlockLayout.PrintedCode.fontSize, monospaced: true))
-            .foregroundColor(options.palette.codeText)
+        let size = BlockLayout.PrintedCode.fontSize
+        let font = options.theme.fonts.swiftUI(size: size, monospaced: true)
+        let box = PrintedLineBox.of(appKit: options.theme.fonts.appKit(size: size, monospaced: true), swiftUI: font,
+                                    text: String(code.unicodeScalars.prefix(PrintedLineBox.scanLimit)))
+        return PrintedLines((colours.map { Text($0) } ?? Text(code)).font(font).foregroundColor(options.palette.codeText),
+                            box: box)
     }
 }
 
