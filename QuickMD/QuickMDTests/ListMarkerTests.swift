@@ -676,6 +676,232 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertFalse(try lastBlockDefinesX("- a\n\n  b\n--\n[x]: http://e.com\n\n[x]"))
     }
 
+    /// Inside an item's OWN paragraph only a bullet or an item numbered 1
+    /// may start a nested list (CommonMark: it would interrupt the
+    /// paragraph; markdown-it-py `<li>a 2. b</li>`): `1. a⏎   2. b` is the
+    /// item "a 2. b", as `a⏎2. b` is a paragraph and an item's later
+    /// paragraph already read it; until the fix/parser-small review a nested
+    /// item "2. b". Left of the item's text it is the next item; a bullet
+    /// and `1.` still nest; an empty item stays text.
+    func testAnItemsOwnParagraphIsInterruptedOnlyByABulletOrOne() throws {
+        XCTAssertEqual(try rows("1. a\n   2. b"), ["1. a 2. b"])
+        XCTAssertEqual(try rows("- a\n  2. b"), ["• a 2. b"])
+        XCTAssertEqual(try rows("- a\n    2. b"), ["• a 2. b"])
+        XCTAssertEqual(try rows("- a\n  2) b"), ["• a 2) b"])
+        XCTAssertEqual(try rows("1. a\n   2. b\n   3. c"), ["1. a 2. b 3. c"])
+        XCTAssertEqual(try rows("1. a\n\n   b\n   2. c"), ["1. a", "b 2. c"])
+        XCTAssertEqual(try rows("- a\n  1."), ["• a 1."])
+        XCTAssertEqual(try rows("1. a\n2. b"), ["1. a | 2. b"])
+        XCTAssertEqual(try rows("- a\n  - b"), ["• a | • b"])
+        XCTAssertEqual(try rows("1. a\n   1. b"), ["1. a | 1. b"])
+        // The number after it counts on: the text is no item.
+        XCTAssertEqual(try rows("1. a\n   2. b\n2. c"), ["1. a 2. b | 2. c"])
+        // What owns the lines after it is item 1 (`ListNesting`): four
+        // columns past its text is its code (markdown-it-py `<pre><code>x`
+        // inside the `<li>`), never a paragraph of a nested item.
+        XCTAssertEqual(try rows("1. a\n   2. b\n\n       x"), ["1. a 2. b", "C>:x"])
+    }
+
+    /// rev-p5 4d: a link definition that is an item's FIRST content — on
+    /// the marker line, its destination there or on the next line — is
+    /// defined, in both passes, and not drawn: the item stays, empty, or
+    /// with the text its paragraph goes on with (markdown-it-py
+    /// `<li></li>`, `<li>more text</li>`, `<li>===</li>`; GitHub). Until
+    /// rev-p5 it was the item's text and `[x]` stayed unresolved. An item
+    /// with a definition may interrupt a paragraph as any item with text
+    /// (`a⏎- [x]: u` is no heading), one that may not stays the paragraph's
+    /// text; a footnote's definition there and a line with more after its
+    /// destination are the item's text as before.
+    func testALinkDefinitionOnTheMarkerLineIsDefinedAndNotDrawn() throws {
+        let cases: [(String, [String])] = [
+            ("1. [x]: http://u\n\n[x]", ["1.", "x"]),
+            ("- [x]: http://u\n\n[x]", ["•", "x"]),
+            ("- [x]: <http://u> \"t\"\n\n[x]", ["•", "x"]),
+            ("1. [x]:\n   http://u\n   2. b\n\n[x]", ["1. | 2. b", "x"]),
+            ("- [x]:\nhttp://u\n\n[x]", ["•", "x"]),
+            ("- a\n- [x]: http://u\n- b\n\n[x]", ["• a | • | • b", "x"]),
+            ("1. a\n2. [x]: http://u\n3. c\n\n[x]", ["1. a | 2. | 3. c", "x"]),
+            ("a\n- [x]: http://u\n\n[x]", ["a", "•", "x"]),
+            ("1. [x]: http://u\n   more text\n\n[x]", ["1. more text", "x"]),
+            ("1. [x]: http://u\n   ===\n\n[x]", ["1. ===", "x"]),
+            ("- - [x]: http://u\n\n[x]", ["• •", "x"]),
+            // A hard break ends the definition, not a line of the item's
+            // text: no break is drawn (rev-p6 A). Two spaces after the
+            // destination or the title, on the marker line or the next…
+            ("- [x]: http://u  \n  more\n\n[x]", ["• more", "x"]),
+            ("- [x]: http://u \"t\"  \n  more\n\n[x]", ["• more", "x"]),
+            ("1. [x]: http://u  \n   more\n\n[x]", ["1. more", "x"]),
+            ("1. [x]:\n   http://u  \n   more\n\n[x]", ["1. more", "x"]),
+            ("- a\n  - [x]: http://u  \n    more\n\n[x]", ["• a | • more", "x"]),
+            ("- [x]: http://u  \n- b\n\n[x]", ["• | • b", "x"]),
+            // …and a backslash, which is the destination's (rev-p6 B: the
+            // definition was drawn, "• x: http://u⏎more", while x was defined).
+            ("- [x]: http://u\\\n  more\n\n[x]", ["• more", "x"]),
+            ("1. [x]: http://u\\\n   more\n\n[x]", ["1. more", "x"]),
+            ("1. [x]:\n   http://u\\\n   more\n\n[x]", ["1. more", "x"]),
+            ("- a\n  - [x]: http://u\\\n    more\n\n[x]", ["• a | • more", "x"]),
+            // A break of the next line's own (`<br>`) stays, as before.
+            ("- [x]: http://u\n<br>\nmore\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            // Both: the definition's own break goes, the `<br>` line's stays
+            // (markdown-it-py `<li><br>more</li>`; rev-p7: two breaks, with
+            // the backslash the definition drawn while x was defined) — two
+            // spaces and a backslash, plain, nested, unindented, ordered…
+            ("- [x]: http://u  \n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\\\n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- a\n  - [x]: http://u  \n    <br>\n    more\n\n[x]", ["• a | • \u{2028}more", "x"]),
+            ("- a\n  - [x]: http://u\\\n    <br>\n    more\n\n[x]", ["• a | • \u{2028}more", "x"]),
+            ("- [x]: http://u  \n<br>\nmore\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\\\n<br>\nmore\n\n[x]", ["• \u{2028}more", "x"]),
+            ("1. [x]: http://u  \n   <br>\n   more\n\n[x]", ["1. \u{2028}more", "x"]),
+            ("1. [x]:\n   http://u  \n   <br>\n   more\n\n[x]", ["1. \u{2028}more", "x"]),
+            // …and each `<br>` of the line's own is a break (`<br><br>`, two lines).
+            ("- [x]: http://u  \n  <br><br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
+            ("- [x]: http://u\\\n  <br>\n  <br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
+            ("- [x]: http://u  \n  <br> more\n\n[x]", ["• \u{2028}more", "x"]),
+            // Inside an HTML block that runs on (`<div>` to the blank line)
+            // the definition is the block's text in both passes, as its plain
+            // twin's: drawn, x undefined (rev-p6; markdown-it-py and GitHub
+            // keep both raw). After a blank line it is taken again.
+            ("<div>\n- [x]: http://u\n</div>\n\n[x]", ["• [x]: http://u", "[x]"]),
+            ("<div>\n[x]: http://u\n</div>\n\n[x]", ["[x]: http://u", "[x]"]),
+            ("<div>\n\n- [x]: http://u\n\n</div>\n\n[x]", ["•", "x"]),
+            // Not a definition, or not an item: the text, as before.
+            ("1. [x]: http://u more\n\n[x]", ["1. [x]: http://u more", "[x]"]),
+            ("a\n2. [x]: http://u\n\n[x]", ["a 2. [x]: http://u", "[x]"]),
+            ("1.     [x]: http://u\n\n[x]", ["1.     [x]: http://u", "[x]"]),
+            ("1. [^n]: note\n   2. b", ["1. [^n]: note | 2. b"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)
+            // Both nestings read the same lines and own each alike.
+            let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
+            XCTAssertEqual(trace.loop.count, trace.prePass.count, markdown.debugDescription)
+            XCTAssertNil(trace.loop.keys.sorted().first { line in
+                trace.prePass[line].map { $0 != trace.loop[line] } ?? true
+            }, markdown.debugDescription)
+        }
+        // The link goes where the definition points.
+        let blocks = parse("- [x]: http://u\n\n[x]")
+        guard case .text(let text) = blocks.last?.content else { return XCTFail("\(blocks.map(\.content))") }
+        XCTAssertEqual(text.runs.compactMap(\.link).first?.absoluteString, "http://u")
+    }
+
+    /// That rule holds only where a paragraph is open under the item line:
+    /// an item holding a quote, a rule, indented code, a link or footnote
+    /// definition or a comment holds a block that ends on its line
+    /// (`MarkdownBlockParser.itemTextEndsBlock`, asked by the join, the list
+    /// nesting in both passes and a quote's reading), so `2. b` under it is
+    /// a nested list from 2 (markdown-it-py; GitHub; the release) — QuickMD
+    /// draws that block as the item's text; a link's definition since rev-p5
+    /// as nothing (it is defined: `markerLinkDefinition`), the item empty. rev-p4: since the rule above
+    /// every such item joined `2. b` into its text ("1. > q 2. b"). A task's
+    /// text, a picture, a formula and an HTML tag go on into the next line
+    /// (markdown-it-py's `<li>` holds "… 2. b"): joined, as since the rule.
+    func testAnItemHoldingABlockNestsTheItemsUnderIt() throws {
+        let nested: [(String, [String])] = [
+            ("1. > q\n   2. b", ["1. > q | 2. b"]),
+            ("- > q\n  2. b", ["• > q | 2. b"]),
+            ("1. ***\n   2. b", ["1. *** | 2. b"]),
+            ("1. ---\n   2. b", ["1. --- | 2. b"]),
+            ("- ***\n  2. b", ["• *** | 2. b"]),
+            ("1.     code\n   2. b", ["1.     code | 2. b"]),
+            ("1. [x]: http://u\n   2. b", ["1. | 2. b"]),
+            ("1. [^n]: note\n   2. b", ["1. [^n]: note | 2. b"]),
+            ("1. <!-- c -->\n   2. b", ["1. | 2. b"]),
+            ("1. > q\n   more\n   2. b", ["1. > q more | 2. b"]),
+            // An HTML block of kinds 1 and 3-5 closed on its line (rev-p4
+            // re-check: joined since the rule), a closer of another kind-1
+            // tag included (CommonMark), and a link definition whose
+            // destination is on the next line, lazy or not (markdown-it-py).
+            ("1. <pre>x</pre>\n   2. b", ["1. <pre>x</pre> | 2. b"]),
+            ("1. <script>x</script>\n   2. b", ["1. <script>x</script> | 2. b"]),
+            ("1. <pre>x</style> y\n   2. b", ["1. <pre>x</style> y | 2. b"]),
+            ("1. <?php x ?>\n   2. b", ["1. <?php x ?> | 2. b"]),
+            ("1. <!DOCTYPE html>\n   2. b", ["1. <!DOCTYPE html> | 2. b"]),
+            ("1. <![CDATA[x]]>\n   2. b", ["1. <![CDATA[x]]> | 2. b"]),
+            ("1. [x]:\n   http://u\n   2. b", ["1. | 2. b"]),
+            ("1. [x]:\nhttp://u\n   2. b", ["1. | 2. b"]),
+            ("1. [x]:\n   http://u \"t\"\n   2. b", ["1. | 2. b"]),
+        ]
+        for (markdown, expected) in nested {
+            XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)
+        }
+        // Left open, or no such block, the text goes on (markdown-it-py's
+        // `<li>` holds "… 2. b"): `[x]:` with no destination under it, one
+        // with more than a title after it, a tag that only begins like one.
+        let joined: [(String, [String])] = [
+            ("1. <pre>\n   2. b", ["1. <pre> 2. b"]),
+            ("1. <?php x\n   2. b", ["1. <?php x 2. b"]),
+            ("1. <![CDATA[x\n   2. b", ["1. <![CDATA[x 2. b"]),
+            ("1. <prex>x</pre>\n   2. b", ["1. <prex>x</pre> 2. b"]),
+            ("1. [x]:\n   2. b", ["1. [x]: 2. b"]),
+            ("1. [x]:\n   http://u t\n   2. b", ["1. [x]: http://u t 2. b"]),
+            // A blank label defines nothing (rev-p5): its text is the
+            // paragraph (markdown-it-py `<li>[ ]: http://u 2. b</li>`).
+            ("1. [ ]:\n   http://u\n   2. b", ["1. [ ]: http://u 2. b"]),
+            ("1. [ ]: http://u\n   2. b", ["1. [ ]: http://u 2. b"]),
+            ("- [  ]:\n  http://u\n  2. b", ["• [  ]: http://u 2. b"]),
+            // `<!` opens an HTML block only before an upper-case letter
+            // (cmark-gfm, rev-p5; CommonMark 0.30 takes any letter).
+            ("1. <!x>\n   2. b", ["1. <!x> 2. b"]),
+            ("1. <!doctype html>\n   2. b", ["1. <!doctype html> 2. b"]),
+        ]
+        for (markdown, expected) in joined {
+            XCTAssertEqual(try rows(markdown), expected, markdown.debugDescription)
+        }
+        // The nested list counts from 2 and its item is item 1's child.
+        let blocks = parse("1. > q\n   2. b\n   3. c")
+        XCTAssertEqual(try rows("1. > q\n   2. b\n   3. c"), ["1. > q | 2. b | 3. c"])
+        XCTAssertEqual(blocks.count, 1)
+        // A paragraph's text still takes it, and so does text that goes on.
+        XCTAssertEqual(try rows("- [ ] t\n  2. b"), ["☐ t 2. b"])
+        XCTAssertEqual(try rows("1. ![x](y.png)\n   2. b"), ["1. [Image: x] 2. b"])
+        XCTAssertEqual(try rows("1. <img src=\"x.png\">\n   2. b"), ["1. <img src=\"x.png\"> 2. b"])
+        XCTAssertEqual(try rows("1. <details>\n   2. b"), ["1. <details> 2. b"])
+        XCTAssertEqual(try rows("1. $$\n   x\n   $$\n   2. b"), ["1. $$ x $$ 2. b"])
+        XCTAssertEqual(try rows("1. a\n   - b\n     2. c"), ["1. a | • b 2. c"])
+        XCTAssertEqual(try rows("1. a\n   - > q\n     2. c"), ["1. a | • > q | 2. c"])
+        // In a quote's body, read by the quote (`QuoteTip.readsAsItem`) and
+        // drawn by the join alike.
+        let quote = try XCTUnwrap(parse("> 1. > q\n>    2. b").compactMap { block -> String? in
+            if case .blockquote(let body, _) = block.content { return body }
+            return nil
+        }.first)
+        let drawn = String(MarkdownRenderer(theme: theme).renderQuotedBody(quote).characters)
+        XCTAssertEqual(drawn.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) },
+                       ["1. > q", "2. b"])
+        for (markdown, first) in [("> 1. <pre>x</pre>\n>    2. b", "1. <pre>x</pre>"),
+                                  ("> 1. [x]:\n>    http://u\n>    2. b", "1. [x]: http://u")] {
+            let body = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
+                if case .blockquote(let body, _) = block.content { return body }
+                return nil
+            }.first)
+            let lines = String(MarkdownRenderer(theme: theme).renderQuotedBody(body).characters)
+                .components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            XCTAssertEqual(lines, [first, "2. b"], markdown.debugDescription)
+        }
+        XCTAssertEqual(String(MarkdownRenderer(theme: theme).renderQuotedBody("1. a\n   2. b").characters)
+                        .trimmingCharacters(in: .whitespaces), "1. a 2. b")
+        // What owns the lines after it is the nested item (markdown-it-py
+        // `<li><p>b</p><p>x</p></li>`), in the list nesting of both passes and
+        // in a quote, where a tab after `2.` places its text: x is item 2's
+        // paragraph at its text, never item 1's code.
+        XCTAssertEqual(try rows("1. > q\n   2. b\n\n       x"), ["1. > q | 2. b", "x"])
+        XCTAssertEqual(try rows("1. <pre>x</pre>\n   2. b\n\n       x"), ["1. <pre>x</pre> | 2. b", "x"])
+        XCTAssertEqual(try rows("1. [x]:\n   http://u\n   2. b\n\n       x"), ["1. | 2. b", "x"])
+        for markdown in ["> 1. > q\n>    2.\tb\n>\n>        x", "> 1. > q\n>    2. b\n>\n>        x"] {
+            let body = try XCTUnwrap(parse(markdown).compactMap { block -> String? in
+                if case .blockquote(let body, _) = block.content { return body }
+                return nil
+            }.first)
+            let lines = String(MarkdownRenderer(theme: theme).renderQuotedBody(body).characters)
+                .components(separatedBy: "\n")
+            XCTAssertEqual(lines.first, "1. > q", markdown.debugDescription)
+            XCTAssertEqual(lines.last, "        x", markdown.debugDescription)
+        }
+    }
+
     /// A line with a rule's shape (`***`, `---`, `___`, `- - -`) indented
     /// four or more columns past the column its container's content starts
     /// at is no rule (CommonMark: a thematic break is indented three columns

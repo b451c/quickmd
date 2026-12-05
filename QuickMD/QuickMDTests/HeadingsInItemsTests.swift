@@ -309,33 +309,199 @@ final class HeadingsInItemsTests: XCTestCase {
         // `<p>q<br>===<br>[x]: https://e.com</p>`), and `[x]` stays unresolved.
         let quoted = parse("- > q\n  ===\n  [x]: https://e.com\n\n  see [x]")
         XCTAssertEqual(shown(quoted).last, "    see [x]")
+        // Indented code after the marker (five columns or more) is no
+        // paragraph either: `<ol><li><pre><code>code</code></pre><hr></li></ol>`
+        // (markdown-it-py; rev-p4: a heading row "code"). Its text as 1.16
+        // drew it, then the item's rule.
+        for markdown in ["1.     code\n   ---", "-     code\n  ===", "1.     code\n   ---\n   b"] {
+            XCTAssertEqual(headings(markdown), [], markdown)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).count, 0, markdown)
+        }
+        XCTAssertEqual(shown(parse("1.     code\n   ---")), ["1.     code", "    " + String(repeating: "─", count: 32)])
     }
 
     /// rev-t5a 1, its last part: an item line whose text is a DEFINITION —
     /// a link's (`- [r]: https://e.com`) or a footnote's (`- [^1]: n`) — is
     /// no paragraph either, so an underline under it makes no heading row.
-    /// GitHub's item holds the definition and then the underline as text
-    /// (`<ul><li><p>===</p></li></ul>`); QuickMD takes no definition from a
-    /// marker line (as in 1.16, both passes): the line and the underline are
-    /// the item's text. Pinned both ways — the block loop draws no heading
-    /// and keeps the definition line as text; the pre-pass defines nothing
-    /// there and reads the paragraph on past the underline, so a definition
-    /// right after it is text too and `[x][r]`, `[y][s]` stay unresolved.
+    /// The item holds the definition and then the underline as text, and a
+    /// definition right after that is the underline's lazy text
+    /// (markdown-it-py `<ul><li>=== [s]: https://e.com</li></ul>`, GitHub).
+    /// Since rev-p5 a LINK's definition on the marker line is defined in
+    /// both passes and not drawn (`markerLinkDefinition`): `[x][r]` is a
+    /// link, `[y][s]` stays unresolved. A footnote's is the item's text, as
+    /// in 1.16: drawn, nothing defined.
     func testAnUnderlineUnderAnItemsDefinitionLineMakesNoHeadingRow() throws {
-        for (markdown, definition, underline) in [
-            ("- [r]: https://e.com\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s]", "[r]: https://e.com", "==="),
-            ("- [^1]: n\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s] z[^1]", "[^1]: n", "==="),
-            ("1. [r]: https://e.com\n   --\n   [s]: https://e.com\n\n[x][r] [y][s]", "[r]: https://e.com", "--"),
+        for (markdown, drawnItem, last) in [
+            ("- [r]: https://e.com\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s]",
+             "• === [s]: https://e.com", "x [y][s]"),
+            ("- [^1]: n\n  ===\n  [s]: https://e.com\n\n[x][r] [y][s] z[^1]",
+             "• [^1]: n === [s]: https://e.com", "[x][r] [y][s] z[^1]"),
+            ("1. [r]: https://e.com\n   --\n   [s]: https://e.com\n\n[x][r] [y][s]",
+             "1. -- [s]: https://e.com", "x [y][s]"),
         ] {
             let blocks = parse(markdown)
             XCTAssertEqual(headings(markdown), [], markdown)
             let texts = shown(blocks).compactMap { $0 }
-            let item = try XCTUnwrap(texts.first, markdown)
-            XCTAssertTrue(item.contains(definition) && item.contains(underline) && item.contains("[s]: https://e.com"),
-                          "\(markdown): \(texts)")
-            XCTAssertEqual(texts.last, String(markdown.split(separator: "\n").last ?? ""), markdown)
+            XCTAssertEqual(texts.first, drawnItem, markdown)
+            XCTAssertEqual(texts.last, last, markdown)
             XCTAssertFalse(blocks.contains(where: \.isFootnoteList), markdown)
         }
+    }
+
+    /// rev-p5 5: a TASK item whose text is underlined (`- [ ] x⏎  ===`,
+    /// `- [x] done⏎  ---`) is a heading row that draws its box, then the
+    /// title — the text after the box: "☐ x". Until rev-p5 the row drew
+    /// "☐ [ ] x", and Contents, the anchor and the PDF outline read
+    /// "[ ] x" (GitHub: `<h1>[ ] x</h1>` with no box; the lead's call: the
+    /// box stays). The heading's source line is the item line, so the
+    /// section around it copies the source as it is. The ATX form
+    /// (`- [ ] # x`) is the task's text, as on GitHub.
+    func testATaskItemsHeadingRowDrawsItsBoxThenTheTitle() throws {
+        // A box takes no title (rev-p6): `- [ ] ⏎  ===` is the h1 "[ ]" under
+        // a bullet, as `- [ ]⏎  ===` (markdown-it-py `<li><h1>[ ]</h1></li>`),
+        // never a box over an empty title (Contents, anchor and outline "").
+        for (markdown, level, drawn, title) in [("- [ ] x\n  ===", 1, "☐ x", "x"),
+                                                ("- [x] done\n  ---", 2, "☑ done", "done"),
+                                                ("- [ ] a\n  b\n  ===", 1, "☐ a b", "a b"),
+                                                ("- [ ] \n  b\n  ===", 1, "☐ b", "b"),
+                                                ("- [ ] \n  ===", 1, "• [ ]", "[ ]"),
+                                                ("- [x]\t\n  ---", 2, "• [x]", "[x]"),
+                                                ("1. [ ] \n   ===", 1, "1. [ ]", "[ ]"),
+                                                ("- [ ]\n  ===", 1, "• [ ]", "[ ]")] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(blocks.count, 1, markdown)
+            guard case .heading(level, _, 0) = blocks[0].content else {
+                XCTFail("\(markdown): \(blocks.map(\.content))")
+                continue
+            }
+            XCTAssertEqual(try converted(blocks, 0).string, drawn, markdown)
+            XCTAssertEqual(ToCEntry.entries(of: blocks).map(\.title), [title], markdown)
+            XCTAssertEqual(PDFOutlinePlan.headings(of: blocks, renderer: renderer).map(\.title), [title], markdown)
+        }
+        for (markdown, anchor) in [("- [ ] x\n  ===", "x"), ("- [x] done\n  ---", "done")] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(HeadingAnchors.ids(for: HeadingAnchors.headings(of: blocks, renderer: renderer).map(\.text)),
+                           [anchor], markdown)
+            let id = try XCTUnwrap(blocks.first?.id)
+            XCTAssertEqual(HeadingAnchors.headingId(forFragment: anchor,
+                                                    in: HeadingAnchors.headings(of: blocks, renderer: renderer)), id)
+        }
+        XCTAssertEqual(HeadingAnchors.headings(of: parse("- [ ] \n  ==="), renderer: renderer).map(\.text), ["[ ]"])
+        let document = "# Top\n\n- [ ] x\n  ===\n\nafter"
+        let blocks = parse(document)
+        let entries = ToCEntry.entries(of: blocks)
+        XCTAssertEqual(entries.map(\.title), ["Top", "x"])
+        XCTAssertEqual(entries.map(\.sourceLine), [0, 2])
+        XCTAssertEqual(entries.map(\.opensSection), [true, false])
+        XCTAssertEqual(SectionExtractor.extractSection(from: document, entry: entries[0], blocks: blocks), document)
+        // The ATX form: the task's text (`<li>[ ] # x</li>`, GitHub).
+        XCTAssertEqual(headings("- [ ] # x"), [])
+        XCTAssertEqual(try converted(parse("- [ ] # x"), 0).string, "☐ # x")
+    }
+
+    /// rev-p6 3 (the lead's decision): a task's heading row draws the
+    /// task's box — tagged for the line rule (`TaskBoxAttribute`), in the
+    /// checkbox colour when checked, as a task item line's (`renderItemLine`)
+    /// — and a checked task's title struck through in the secondary colour,
+    /// as a checked task's text. The title stays the heading's: its size and
+    /// weight, its Contents entry and outline title. An open task's title is
+    /// the plain heading's, attribute for attribute. Until rev-p6 the box was
+    /// in the text colour, untagged, and a checked title drawn as an open
+    /// one. Every view takes this one string (`renderHeading`): the measurer
+    /// hands the view its conversion, which lays out with the line rule as
+    /// the measurer does (measured = drawn), and print hangs the box in its
+    /// marker column with the struck title beside it.
+    func testATaskHeadingRowDrawsTheTasksBoxAndStrikesACheckedTitle() throws {
+        for (markdown, level, title, checked) in [("- [ ] x\n  ===", 1, "x", false),
+                                                  ("- [x] x\n  ===", 1, "x", true),
+                                                  ("- [x] done\n  ---", 2, "done", true),
+                                                  ("- [ ] open\n  ---", 2, "open", false),
+                                                  ("1. a\n   - [x] done\n     ---", 2, "done", true)] {
+            let (block, row) = try headingRow(markdown)
+            let box = checked ? "☑" : "☐"
+            let tagged = row.runs.filter { $0[TaskBoxAttribute.self] == true }
+            XCTAssertEqual(tagged.map { String(row[$0.range].characters) }, [box], markdown)
+            let boxColor = checked ? theme.checkboxColor : theme.textColor
+            XCTAssertEqual(tagged.first?.foregroundColor, boxColor, markdown)
+            XCTAssertEqual(tagged.first?[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self],
+                           NSColor(boxColor), markdown)
+            // The title: the plain heading's, struck in the secondary colour
+            // when checked.
+            let plain = renderer.renderHeading(title, level: level, row: nil)
+            let range = try XCTUnwrap(row.range(of: title, options: .backwards), markdown)
+            XCTAssertEqual(range.upperBound, row.endIndex, markdown)
+            let shown = AttributedString(row[range])
+            if checked {
+                for run in shown.runs {
+                    XCTAssertEqual(run.strikethroughStyle, .single, markdown)
+                    XCTAssertEqual(run[AttributeScopes.AppKitAttributes.StrikethroughStyleAttribute.self], .single,
+                                   markdown)
+                    XCTAssertEqual(run.foregroundColor, theme.secondaryTextColor, markdown)
+                    XCTAssertEqual(run[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self],
+                                   NSColor(theme.secondaryTextColor), markdown)
+                }
+                var struck = plain
+                struck.setDualStrikethrough()
+                struck.setDualForeground(theme.secondaryTextColor)
+                XCTAssertEqual(look(shown), look(struck), markdown)
+            } else {
+                XCTAssertEqual(look(shown), look(plain), markdown)
+            }
+            let blocks = parse(markdown)
+            XCTAssertEqual(ToCEntry.entries(of: blocks).map(\.title), [title], markdown)
+            XCTAssertEqual(PDFOutlinePlan.headings(of: blocks, renderer: renderer).map(\.title), [title], markdown)
+            // The window: the measurer's string, tagged, laid out with the
+            // line rule by the view's stacks and the measurer alike.
+            let converted = try XCTUnwrap(BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                                      contentWidth: 700, math: nil)
+                .converted[block.id], markdown)
+            let at = (converted.string as NSString).range(of: box).location
+            XCTAssertEqual(converted.attribute(.taskBox, at: at, effectiveRange: nil) as? Bool, true, markdown)
+            XCTAssertTrue(TaskBoxLine.needsRule(converted), markdown)
+            for width in [CGFloat(60), 300, 700] {
+                XCTAssertEqual(try viewHeight(converted, width: width),
+                               BlockHeightMeasurer.textInk(text: converted, width: width).height,
+                               "\(markdown) at \(width)")
+            }
+            // Print: the box in the marker column, the title beside it.
+            let pieces = try XCTUnwrap(PrintedText.pieces(of: row), markdown)
+            guard pieces.count == 1, case .hanging(let hanging) = pieces[0] else {
+                XCTFail("\(markdown): \(pieces)")
+                continue
+            }
+            XCTAssertEqual(String(hanging.prefix.characters), block.itemHeading?.glyphs, markdown)
+            XCTAssertTrue(String(hanging.prefix.characters).hasSuffix(box + " "), markdown)
+            XCTAssertEqual(look(hanging.text), look(shown), markdown)
+        }
+    }
+
+    /// How `text` looks, character by character: the character, its font
+    /// and colour in both scopes and its strikethrough in both (a row's
+    /// paragraph style and print's counts left out).
+    private func look(_ text: AttributedString) -> [String] {
+        text.runs.flatMap { run -> [String] in
+            let attributes = [String(describing: run.font),
+                              String(describing: run[AttributeScopes.AppKitAttributes.FontAttribute.self]),
+                              String(describing: run.foregroundColor),
+                              String(describing: run[AttributeScopes.AppKitAttributes.ForegroundColorAttribute.self]),
+                              String(describing: run.strikethroughStyle),
+                              String(describing: run[AttributeScopes.AppKitAttributes.StrikethroughStyleAttribute.self])]
+                .joined(separator: "|")
+            return text[run.range].characters.map { "\($0)|" + attributes }
+        }
+    }
+
+    /// The height a row's text view lays `string` out at, `width` wide: its
+    /// display stack, configured and installed as `BlockTextView` does.
+    private func viewHeight(_ string: NSAttributedString, width: CGFloat) throws -> CGFloat {
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        view.configureForSelfSizing()
+        view.installDocumentSelectionLayoutManager()
+        view.textStorage?.setAttributedString(string)
+        let layoutManager = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        layoutManager.ensureLayout(for: container)
+        return ceil(layoutManager.usedRect(for: container).height)
     }
 
     /// The code blocks of a document, with their language.
@@ -389,6 +555,61 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(code(parse("para\n2. ```js\nx")), [])
         XCTAssertEqual(code(parse("- ```getLength()``` x")), [])
         XCTAssertEqual(shown(parse("- ```getLength()``` x")), ["• getLength() x"])
+    }
+
+    /// A table whose header row is ON an item's marker line is the table the
+    /// item holds (`<ol><li><table>…</table><ol start="2"><li>b</li></ol></li></ol>`,
+    /// markdown-it-py), read as `1.⏎   | a | b |⏎   |---|---|` is: the marker
+    /// alone on its row, then the table with the item's cells, and what the
+    /// item holds after it nests (`markerTable`). rev-p4 re-check: the
+    /// header took the whole line, so the marker was lost (a cell "1." in
+    /// the table) and `2. b` under it was a list at the margin; the release
+    /// drew it so too. A line that is paragraph text (`x⏎2. | a | b |`) and
+    /// one with indented code after the marker are read as before.
+    func testATableOnTheMarkerLineIsTheItemsTable() throws {
+        func tables(_ blocks: [MarkdownBlock]) -> [[String]] {
+            blocks.compactMap { block in
+                guard case .table(let headers, let rows, _, _) = block.content else { return nil }
+                return ([headers] + rows).map { $0.joined(separator: "|") }
+            }
+        }
+        let pairs = [
+            ("1. | a | b |\n   |---|---|\n   2. b", "1.\n   | a | b |\n   |---|---|\n   2. b"),
+            ("- | a | b |\n  |---|---|\n  | 1 | 2 |\n- c", "-\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n- c"),
+            ("1. a\n2. | a | b |\n   |---|---|\n3. c", "1. a\n2.\n   | a | b |\n   |---|---|\n3. c"),
+            ("1. | a | b |\n   |---|---|\n   2. b\n\n       x", "1.\n   | a | b |\n   |---|---|\n   2. b\n\n       x"),
+            // The definitions pre-pass reads the item too: a note or a link
+            // definition the item holds after its table is one.
+            ("1. | a | b |\n   |---|---|\n\n    [^1]: note\n\nx[^1]",
+             "1.\n   | a | b |\n   |---|---|\n\n    [^1]: note\n\nx[^1]"),
+            ("1. | a | b |\n   |---|---|\n\n    [x]: http://u\n\n[a][x]",
+             "1.\n   | a | b |\n   |---|---|\n\n    [x]: http://u\n\n[a][x]"),
+        ]
+        for (onMarker, alone) in pairs {
+            let blocks = parse(onMarker)
+            XCTAssertEqual(shown(blocks), shown(parse(alone)), onMarker.debugDescription)
+            XCTAssertEqual(tables(blocks), tables(parse(alone)), onMarker.debugDescription)
+        }
+        XCTAssertEqual(shown(parse(pairs[0].0)), ["1. ", nil, "    2. b"])
+        XCTAssertEqual(tables(parse(pairs[0].0)), [["a|b"]])
+        XCTAssertEqual(shown(parse(pairs[5].0)).last, "a")
+        // Nested (`- x⏎  -` would be an underline: no twin to compare with).
+        let nested = parse("- x\n  - | a | b |\n    |---|---|\n  - y")
+        XCTAssertEqual(shown(nested), ["• x\n    • ", nil, "    • y"])
+        XCTAssertEqual(tables(nested), [["a|b"]])
+        // As before: paragraph text, and indented code after the marker.
+        XCTAssertEqual(shown(parse("x\n2. | a | b |\n|---|---|")), ["x", nil])
+        XCTAssertEqual(tables(parse("1.     | a | b |\n   |---|---|")).count, 1)
+        XCTAssertEqual(shown(parse("1.     | a | b |\n   |---|---|")), [nil])
+        // A task item's line is never a header row (rev-p5): it is the
+        // task's text, its box drawn (markdown-it-py `<li>[ ] | a | b |
+        // |---|---|</li>`; GitHub draws a table under a bare bullet).
+        for (markdown, drawn) in [("- [ ] | a | b |\n  |---|---|", ["☐ | a | b | |---|---|"]),
+                                  ("- [x] | a |\n  |---|", ["☑ | a | |---|"]),
+                                  ("- x\n  - [ ] | a | b |\n    |---|---|", ["• x\n    ☐ | a | b | |---|---|"])] {
+            XCTAssertEqual(tables(parse(markdown)), [], markdown)
+            XCTAssertEqual(shown(parse(markdown)), drawn, markdown)
+        }
     }
 
     /// A fence on a marker line that is never closed ends where its item
@@ -959,10 +1180,11 @@ final class HeadingsInItemsTests: XCTestCase {
         return (block, renderer.renderHeading(title, level: level, row: block.itemHeading))
     }
 
-    /// A heading row holds no mark of the line rule (`TaskBoxLine.marks`: a
-    /// task item is never a heading row, `itemHeading`), so every stack
-    /// lays it out without the rule — and with it, it would be exactly as
-    /// tall: the measured row is the drawn one in a task list too.
+    /// A plain item's heading row holds no mark of the line rule
+    /// (`TaskBoxLine.marks`; a task's row holds its box since rev-p6 and
+    /// takes the rule in every stack: the test above), so every stack lays
+    /// it out without the rule — and with it, it would be exactly as tall:
+    /// the measured row is the drawn one in a task list too.
     func testAHeadingRowNeedsNoLineRule() throws {
         for markdown in ["- [ ] task\n- # Hnnn", "1. ## Hnnn\n2. [x] done", "- a\n  - ### Hnnn"] {
             let (_, row) = try headingRow(markdown)
@@ -1203,13 +1425,15 @@ final class HeadingsInItemsTests: XCTestCase {
             bytes = data
         }
 
-        /// The top and bottom of the dark ink inside `rect` (a word's box).
-        func extent(of rect: CGRect) -> (top: CGFloat, bottom: CGFloat)? {
+        /// The top and bottom of the dark ink inside `rect` (a word's box):
+        /// pixels whose green is under `threshold` (a checked task's grey
+        /// title needs a lighter one than black text).
+        func extent(of rect: CGRect, threshold: UInt8 = 128) -> (top: CGFloat, bottom: CGFloat)? {
             var top: Int?, bottom: Int?
             let columns = max(0, Int(rect.minX * Self.scale))...min(width - 1, Int(rect.maxX * Self.scale))
             let rows = max(0, height - Int(rect.maxY * Self.scale))...min(height - 1, height - Int(rect.minY * Self.scale))
             for row in rows {
-                for column in columns where bytes[(row * width + column) * 4 + 1] < 128 {
+                for column in columns where bytes[(row * width + column) * 4 + 1] < threshold {
                     if top == nil { top = row }
                     bottom = row
                     break
@@ -1312,6 +1536,77 @@ final class HeadingsInItemsTests: XCTestCase {
         }
     }
 
+    /// A task row sits on paper where the window puts it, unchecked and
+    /// checked, after a paragraph, an H1, an H2, a plain item, another task
+    /// and as a nested item, and so does the line after it (a paragraph, a
+    /// heading, an item): the distance from the line above's baseline to the
+    /// next line's baseline is the window's.
+    /// - Paper: from the page's ink (4 px per point), the bottom of a word
+    ///   with no descender on each line.
+    /// - The window in Compact: paper is Compact whatever the window shows
+    ///   (`ExportOptions`), so Comfortable's taller lines are never paper's.
+    ///   Read from the measurer that sizes the rows, at the printed column's
+    ///   width: across two rows the line above's ink below, the space
+    ///   between, the lower row's ink above and its first cap height (its
+    ///   first baseline); inside one list the text's own lines
+    ///   (`BlockHeightMeasurer.textInk`, last minus first baseline).
+    /// The box is drawn from a fallback font taller than the text, which
+    /// the window's line rule (`TaskBoxLine`) takes out of the line and print
+    /// (SwiftUI `Text`) never counts: without the rule the window's task line
+    /// is taller than paper's (the line after it 2 pt lower).
+    @MainActor
+    func testAPrintedTaskRowSitsWhereTheWindowPutsIt() async throws {
+        let cases = ["Nnna above\n\n- [ ] Nnnb task", "Nnna above\n\n- [x] Nnnb task",
+                     "Nnna above\n- [ ] Nnnb task",
+                     "# Nnna\n\n- [ ] Nnnb task", "# Nnna\n\n- [x] Nnnb task",
+                     "## Nnna\n\n- [ ] Nnnb task", "## Nnna\n\n- [x] Nnnb task",
+                     "- Nnna item\n- [ ] Nnnb task", "- Nnna item\n- [x] Nnnb task",
+                     "- [ ] Nnna task\n- [x] Nnnb task", "- [x] Nnna task\n- [ ] Nnnb task",
+                     "- Nnna item\n  - [ ] Nnnb task",
+                     // The line after a task row.
+                     "- [ ] Nnna task\n\nNnnb after", "- [x] Nnna task\n\nNnnb after",
+                     "- [ ] Nnna task\n\n## Nnnb", "- [x] Nnna task\n\n# Nnnb",
+                     "- [ ] Nnna task\n- Nnnb item", "- [x] Nnna task\n- Nnnb item"]
+        let compact = theme.withSpacing(.compact)
+        let width = PrintedText.columnWidth
+        for markdown in cases {
+            let label = markdown.debugDescription
+            let (words, ink) = try await printed(markdown)
+            func baseline(_ word: String) throws -> CGFloat {
+                let printed = try XCTUnwrap(words.first { $0.text == word }, "\(label): \(word)")
+                return try XCTUnwrap(ink.extent(of: printed.box, threshold: 200), "\(label): \(word)").bottom
+            }
+            let paper = try baseline("Nnna") - baseline("Nnnb")
+            let blocks = MarkdownBlockParser(theme: compact).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: compact, fontScale: 1,
+                                                       contentWidth: width, math: nil)
+            func row(of word: String) throws -> Int {
+                try XCTUnwrap(blocks.firstIndex { block in
+                    switch block.content {
+                    case .heading(_, let title, _): return title.contains(word)
+                    case .text(let text): return String(text.characters).contains(word)
+                    default: return false
+                    }
+                }, "\(label): \(word)")
+            }
+            let (above, below) = (try row(of: "Nnna"), try row(of: "Nnnb"))
+            let window: CGFloat
+            if above == below {
+                let text = try XCTUnwrap(measured.converted[blocks[below].id], label)
+                XCTAssertEqual(text.string.components(separatedBy: "\n").count, 2, "\(label): two lines")
+                let lines = BlockHeightMeasurer.textInk(text: text, width: width)
+                window = lines.lastBaseline - lines.firstBaseline
+            } else {
+                XCTAssertEqual(below, above + 1, label)
+                let text = try XCTUnwrap(measured.converted[blocks[below].id], label)
+                window = measured.rhythm[above].edges.inkBelow + measured.table.spacingAbove[below]
+                    + measured.rhythm[below].edges.inkAbove
+                    + BlockHeightMeasurer.textInk(text: text, width: width).firstCapHeight
+            }
+            XCTAssertEqual(paper, window, accuracy: 0.5, "\(label): paper \(paper) pt, window \(window) pt")
+        }
+    }
+
     // MARK: - Hard breaks (release's one drawn break, T5p)
 
     /// What block `index` draws, line by line (`DrawnLines`: the role of a
@@ -1360,6 +1655,15 @@ final class HeadingsInItemsTests: XCTestCase {
 /// indent (a lazy line).
 private enum NestingMix {
     static let fixtures = [
+        // fix/parser-small review: a non-1 item inside an item's own text is
+        // that text (both passes, the definitions under it too), and aligned
+        // notes under items and a definition.
+        "1. a\n   2. b\n   [x]: http://u\n   3. c\n\n[x]\n\n- a\n  2. b\n  [^n]: note\n\nz[^n]\n\n> 1. a\n>    2.\tb\n>\n>    c\n>    2.\td",
+        "x[^a][^b]\n\n- i\n  - j\n\n    [^a]: A\n    [^b]: B\n\nTerm\n: def\n    [^c]: C\n    [^d]: D\n\ny[^c][^d]",
+        // rev-p4: an item holding a block, not a paragraph, nests a non-1
+        // item (and what follows it) in both passes.
+        "1. > q\n   2. b\n   [x]: http://u\n\n[x]\n\n- ***\n  2. b\n  [^n]: note\n\nz[^n]\n\n1.     code\n   2. b\n\n"
+            + "1. <!-- c -->\n   2. b\n   [y]: http://v\n\n[y]\n\n> 1. > q\n>    2. b\n>    [^m]: m\n\nw[^m]",
         "- a\n\n  | x | y |\n  |---|---|\n  | 1 | 2 |\nlazy\n  ```\n  code\ntop text\n  more code\n  ```\n\n# Next section\n\nbody",
         "1. ```bash\n   # clone the repo\n   git clone x\n   ```\n2. next",
         "9. ```text / plaintext blocks\n   kept\n\n   kept too\n10. next item\n\n## After\n\n[x]: https://e.com\n\nsee [x]",
@@ -1436,6 +1740,12 @@ private enum NestingMix {
         "- i\n  > ```\n  > x\n[r]: http://lz\n  > y\n- j",
         "- o\n  - i\n    > ```\n    > x\n  [r]: http://lz\n    > y\n  - j",
         "- i\n  > ```\n  > x\n[^n]: N\n  > y\n- j\n\nc[^n]",
+        // A footnote definition four or more columns past its container is
+        // no block start: lazy text of the paragraph before it.
+        "> a\n    [^n]: N\n> b\n- x\n\nc[^n]",
+        "- i\n  > a\n      [^n]: N\n  > b\n- j\n\nc[^n]",
+        "a\n    [^n]: N\nb\n- x\n  y\n      [^m]: M\n  z",
+        ">     [^n]: N\n> - a\n>\n>       [r]: https://e.com\n>   b\n- c\n\nd[^n][x][r]",
         // A quoted item's fence ends where its item does (R3).
         "> - a\n>   ```\n>   x\n> b\n- c\n  > - d\n  >   ```\n  > e\n  - f",
     ]

@@ -98,6 +98,25 @@ struct ListNesting {
     /// line reached (0: no item): what an empty item line is measured by
     /// (`MarkdownRenderer.emptyItemContinuesParagraph`).
     private var paragraphItemColumn = 0
+    /// The item line whose text the open paragraph started with; nil for a
+    /// plain paragraph, an empty item's first text and a definition's
+    /// paragraph (`paragraphTakesItems`).
+    private var paragraphItemLine: String? {
+        didSet {
+            paragraphItemEndsBlock = nil
+            paragraphItemAwaitsDestination = false
+        }
+    }
+    /// `MarkdownBlockParser.itemTextEndsBlock(paragraphItemLine)` once asked:
+    /// a list of 20 000 `2. b` lines under `1. a` asks it once, not per line.
+    private var paragraphItemEndsBlock: Bool?
+    /// The open paragraph's item text is a link label alone (`1. [x]:`) and
+    /// its next line is still to come: that line may hold the definition's
+    /// destination (`1. [x]:⏎   http://u`), so the answer above is taken
+    /// again with it (`itemTextEndsBlock(_:next:)`). A flag, not the line:
+    /// this struct is copied per line read, a stored string costs every
+    /// copy (+1 % on a long definition list).
+    private var paragraphItemAwaitsDestination = false
     /// The source line the open paragraph started on (an item's: its item
     /// line).
     private var paragraphStart = 0
@@ -117,8 +136,12 @@ struct ListNesting {
     /// <picture>⏎    <source …>` stays a picture, `<details>⏎    x` and an
     /// MDX `<Card …>⏎    text` stay as they were (GitHub keeps the raw
     /// lines). Set by `readIndentedCode`
-    /// (`MarkdownBlockParser.htmlBlockStart`), cleared by `blank`.
-    private var htmlBlockOpen = false
+    /// (`MarkdownBlockParser.htmlBlockStart`), cleared by `blank`. Read by
+    /// the definitions pre-pass too: a link definition that is an item's
+    /// first content inside such a block is the block's raw text, never
+    /// defined (`<div>⏎- [x]: u⏎</div>`, as its plain twin; GitHub,
+    /// markdown-it-py keep both raw; rev-p6).
+    private(set) var htmlBlockOpen = false
 
     /// The last line `readIndentedCode` read starts an HTML block right
     /// under paragraph text, which ends that paragraph (CommonMark kinds 1
@@ -195,6 +218,7 @@ struct ListNesting {
             plainParagraph = false
             paragraphOwner = awaiting.owner
             paragraphItemColumn = awaiting.contentColumn
+            paragraphItemLine = nil
             paragraphStart = awaiting.sourceLine
             return paragraphOwner
         }
@@ -203,10 +227,13 @@ struct ListNesting {
             isItem = outer.isEmpty
                 ? !MarkdownRenderer.emptyItemContinuesParagraph(indent: indent, inParagraph: paragraphOpen,
                                                                 ownerColumn: paragraphItemColumn)
-                // Only a bullet or an item numbered 1 may interrupt a plain
-                // paragraph — one the line is inside (`itemLeavesParagraph`).
-                : !(paragraphOpen && plainParagraph && indent >= paragraphItemColumn
-                    && !MarkdownRenderer.canInterruptParagraph(line))
+                // Only a bullet or an item numbered 1 may interrupt a
+                // paragraph the line is inside (`itemLeavesParagraph`) — a
+                // plain one or an item's own (`1. a⏎   2. b` is "a 2. b",
+                // CommonMark; the joining reads it so too) — if it is one
+                // (`paragraphTakesItems`: `1. > q⏎   2. b` nests).
+                : !(paragraphOpen && indent >= paragraphItemColumn
+                    && !MarkdownRenderer.canInterruptParagraph(line) && readParagraphTakesItems())
         } else {
             isItem = false
         }
@@ -234,16 +261,26 @@ struct ListNesting {
                 plainParagraph = false
                 paragraphOwner = owner
                 paragraphItemColumn = innermost.contentColumn
+                paragraphItemLine = line
+                paragraphItemAwaitsDestination = MarkdownBlockParser.itemTextIsLabelAlone(
+                    line, textStart: innermost.textStart)
                 paragraphStart = sourceLine
             }
             return nil
         }
-        if paragraphOpen { return paragraphOwner }
+        if paragraphOpen {
+            if paragraphItemAwaitsDestination, let itemLine = paragraphItemLine {
+                paragraphItemAwaitsDestination = false
+                paragraphItemEndsBlock = MarkdownBlockParser.itemTextEndsBlock(itemLine, next: line)
+            }
+            return paragraphOwner
+        }
         close(deeperThan: indent)
         paragraphOpen = true
         plainParagraph = true
         paragraphOwner = items.last?.owner
         paragraphItemColumn = items.last?.contentColumn ?? 0
+        paragraphItemLine = nil
         paragraphStart = sourceLine
         return paragraphOwner
     }
@@ -277,6 +314,16 @@ struct ListNesting {
         return (owner.line, reading.paragraphItemColumn)
     }
 
+    /// Whether `line` (on `sourceLine`, read next) is an item line — no
+    /// text of the open paragraph (`1. a⏎   2. b`), no rule: what the table
+    /// branch and the definitions pre-pass ask before reading a header row on
+    /// an item's line as that item's table (`MarkdownBlockParser
+    /// .markerTable`). Asks only: reads `line` on a copy.
+    func opensItem(_ line: String, sourceLine: Int) -> Bool {
+        var reading = self
+        return reading.text(line, sourceLine: sourceLine) == nil && reading.itemDepth != nil
+    }
+
     /// The open paragraph became a heading (an item's first paragraph over
     /// its underline, T5b): it is over, the item goes on.
     mutating func headingEndsParagraph() {
@@ -288,6 +335,30 @@ struct ListNesting {
     /// it must reach (`MarkdownBlockParser.SetextUnderline`; the definitions
     /// pre-pass asks before it reads the line).
     var openParagraphColumn: Int { paragraphOpen ? paragraphItemColumn : 0 }
+
+    /// Whether an item that may not interrupt a paragraph (`2. b`), at the
+    /// open paragraph's item text or right of it, is that paragraph's text
+    /// (`1. a⏎   2. b` is "a 2. b", CommonMark): not when the item line's
+    /// text is a block that ends on its line (`MarkdownBlockParser
+    /// .itemTextEndsBlock`, the one test the soft-break join and a quote's
+    /// reading ask too). After `1. > q`, `1. ***`, `1.     code`,
+    /// `1. [x]: u`, `1. [^n]: n` or `1. <!-- c -->` no paragraph is open:
+    /// `   2. b` is a nested list from 2 (GitHub, markdown-it-py; rev-p4),
+    /// though QuickMD draws that block as the item's text. Asked only of
+    /// such an item line; true when no paragraph is open (nothing for the
+    /// item to be the text of).
+    var paragraphTakesItems: Bool {
+        guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
+        return !(paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine))
+    }
+
+    /// `paragraphTakesItems`, keeping the answer for the next line.
+    private mutating func readParagraphTakesItems() -> Bool {
+        guard paragraphOpen, let itemLine = paragraphItemLine else { return true }
+        let endsBlock = paragraphItemEndsBlock ?? MarkdownBlockParser.itemTextEndsBlock(itemLine)
+        paragraphItemEndsBlock = endsBlock
+        return !endsBlock
+    }
 
     /// Whether `line` is an item that may not interrupt a paragraph (an
     /// empty one, or one numbered other than 1) and that the open PLAIN
@@ -366,6 +437,7 @@ struct ListNesting {
         plainParagraph = true
         paragraphOwner = items.last?.owner
         paragraphItemColumn = items.last?.contentColumn ?? 0
+        paragraphItemLine = nil
         paragraphStart = sourceLine
     }
 

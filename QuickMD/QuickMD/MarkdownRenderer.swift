@@ -549,6 +549,29 @@ struct MarkdownRenderer: Sendable {
         // The content column of the item whose OWN paragraph is open (the
         // innermost marker of its line): what an empty item is measured by.
         var itemColumn = 0
+        // That item's line (nil: an empty item's first text opened the
+        // paragraph): unless its text is a block that ends on its line, an
+        // item it may not be interrupted by joins it
+        // (`ListNesting.paragraphTakesItems`). Asked once per item line.
+        var paragraphItemLine: String? {
+            didSet { paragraphItemNextLine = nil }
+        }
+        // The paragraph's line after it, once joined: a link definition's
+        // destination may stand there (`1. [x]:⏎   http://u`).
+        var paragraphItemNextLine: String? {
+            didSet { paragraphItemEndsBlock = nil }
+        }
+        var paragraphItemEndsBlock: Bool?
+        func itemTextEndsBlock() -> Bool {
+            guard let itemLine = paragraphItemLine else { return false }
+            let endsBlock = paragraphItemEndsBlock
+                ?? MarkdownBlockParser.itemTextEndsBlock(itemLine, next: paragraphItemNextLine)
+            paragraphItemEndsBlock = endsBlock
+            return endsBlock
+        }
+        func joinedParagraphLine(_ line: String) {
+            if paragraphItemLine != nil, paragraphItemNextLine == nil { paragraphItemNextLine = line }
+        }
         // The last joined line is an empty item and nothing came after it
         // yet: its content column.
         var emptyItemColumn: Int?
@@ -560,8 +583,15 @@ struct MarkdownRenderer: Sendable {
         let fences = quoteBody ? bodyFences ?? quoteBodyFenceEdges(lines) : (opens: [], closes: [])
         // `fencesAreBlocks`: inside a fenced block, after its opening line.
         var inBlock = false
+        // The last joined line ends in a backslash hard break: its backslash
+        // comes off only when the paragraph goes on after it (CommonMark: a
+        // backslash at a paragraph's end, or a block's last line, is a
+        // literal `\`).
+        var backslashBreak = false
 
         for (index, line) in lines.enumerated() {
+            let breaksAfterBackslash = backslashBreak
+            backslashBreak = false
             if inBlock {
                 // The block's code: no line of the join (`fencesAreBlocks`).
                 if fences.closes[index] { inBlock = false }
@@ -640,7 +670,17 @@ struct MarkdownRenderer: Sendable {
             let hardBreak = endsWithHardBreak(line)
             var text = line
             while text.last == " " || text.last == "\t" { text.removeLast() }
-            if hardBreak && text.hasSuffix("\\") { text.removeLast() }
+            // The break is the backslash itself (the line ends in it, no white
+            // space after): kept until a line of the paragraph follows. After
+            // white space it is a literal `\` before a two-space break.
+            let endsInBackslashBreak = hardBreak && line.hasSuffix("\\")
+            /// The joined line before goes on after its hard break: a
+            /// backslash break's backslash comes off.
+            func continueAfterBreak() {
+                if breaksAfterBackslash, joined[joined.count - 1].line.hasSuffix("\\") {
+                    joined[joined.count - 1].line.removeLast()
+                }
+            }
 
             if kind == .paragraph, let column = awaitingText, MarkdownBlockParser.indentColumns(line) >= column {
                 // The empty item's first text: on the marker's line, the
@@ -648,6 +688,7 @@ struct MarkdownRenderer: Sendable {
                 joined[joined.count - 1].line += " " + continuationText(text)
                 inPlainParagraph = false
                 itemColumn = column
+                paragraphItemLine = nil
             } else if kind == .listItem, let outer = markers.first {
                 // A plain paragraph takes every empty item and every item it
                 // may not be interrupted by, unless the line is outside the
@@ -658,15 +699,26 @@ struct MarkdownRenderer: Sendable {
                     // CommonMark: only a bullet or an ordered item numbered 1
                     // may interrupt a paragraph. `1984. A year` after
                     // paragraph text is more of that text — drawn, copied and
-                    // searched as such.
-                    : inPlainParagraph && !canInterruptParagraph(line)
+                    // searched as such — and so is `2. b` inside an item's
+                    // own paragraph (`1. a⏎   2. b` is "a 2. b": a nested
+                    // list would interrupt it; until the review a nested
+                    // item). Left of that item's text it is the next item;
+                    // after an item whose text is a block that ends on its
+                    // line (`1. > q`, `1. ***`) it nests, as `ListNesting`
+                    // reads it.
+                    : (inPlainParagraph || (inParagraph && outer.column >= itemColumn))
+                        && !canInterruptParagraph(line)
+                        && (inPlainParagraph || !itemTextEndsBlock())
                 if isText {
                     if openParagraph {
+                        joinedParagraphLine(line)
                         joined[joined.count - 1].line += " " + continuationText(text)
                     } else if inParagraph {
+                        joinedParagraphLine(line)
                         // After a hard break: the next line of the SAME
                         // paragraph, still text, its leading white space
                         // dropped (`paragraphLine`).
+                        continueAfterBreak()
                         joined[joined.count - 1].line += Self.hardBreakJoin
                             + paragraphLine(text, first: false, quoteBody: quoteBody)
                         tookHardBreak?(index - 1)
@@ -678,6 +730,7 @@ struct MarkdownRenderer: Sendable {
                     inPlainParagraph = false
                     let innermost = markers.last ?? outer
                     itemColumn = innermost.contentColumn
+                    paragraphItemLine = line
                     if innermost.isEmpty {
                         // No paragraph: no lazy line, and trailing spaces on
                         // the marker are no hard break.
@@ -688,8 +741,10 @@ struct MarkdownRenderer: Sendable {
                     }
                 }
             } else if openParagraph {
+                joinedParagraphLine(line)
                 joined[joined.count - 1].line += " " + continuationText(text)
             } else if inParagraph {
+                joinedParagraphLine(line)
                 // A line after a hard break is more of the SAME paragraph: an
                 // item's stays the item's, so `2. b` after it is the next
                 // item (GitHub), not text (`ListNesting` reads it so too).
@@ -697,6 +752,7 @@ struct MarkdownRenderer: Sendable {
                 // it starts with (`paragraphLine`): the parser's cut may
                 // start a row with it, which `renderLine` reads (`␣␣␣␣# x`
                 // is no heading there).
+                continueAfterBreak()
                 joined[joined.count - 1].line += Self.hardBreakJoin
                     + paragraphLine(text, first: false, quoteBody: quoteBody)
                 tookHardBreak?(index - 1)
@@ -707,6 +763,7 @@ struct MarkdownRenderer: Sendable {
             }
             inParagraph = true
             openParagraph = !hardBreak
+            backslashBreak = endsInBackslashBreak
         }
 
         return joined
@@ -2392,6 +2449,10 @@ struct MarkdownRenderer: Sendable {
         /// character (`markerKern`) moves it there.
         let textX: CGFloat
         let markerKern: CGFloat
+        /// The item is a task (its box is the last of `glyphs`): whether it is
+        /// checked; nil for any other item. The box is drawn as a task item
+        /// line's box and a checked task's title as its text (rev-p6).
+        var task: Bool? = nil
     }
 
     /// The row an item whose first content is a heading of `level` draws
@@ -2412,8 +2473,10 @@ struct MarkdownRenderer: Sendable {
         let natural = layout.starts[0] + width(of: spaces) + layout.leadKern
             + (String(glyphs) as NSString).size(withAttributes: [.font: headerAppKitFont(level: level)]).width
         let textX = max(layout.textXs[layout.textXs.count - 1], natural)
+        let last = markers[markers.count - 1]
         return ItemHeadingRow(glyphs: joined, lead: layout.starts[0], leadKern: layout.leadKern, textX: textX,
-                              markerKern: textX - natural > 0.01 ? textX - natural : 0)
+                              markerKern: textX - natural > 0.01 ? textX - natural : 0,
+                              task: last.kind == .bullet ? Self.taskBox(line, after: last)?.checked : nil)
     }
 
     /// A heading as drawn: a plain one (`renderHeader`), or an item's
@@ -2424,8 +2487,13 @@ struct MarkdownRenderer: Sendable {
     /// draws it, right after the marker and its space — never left of the
     /// item's text x (the other items' text; a bold marker at a heading size
     /// reaches past it in the bundled faces, so that is a guard); wrapped
-    /// title lines stand under its first. Every view of a heading asks this:
-    /// its row, the measurer, print, search and copy.
+    /// title lines stand under its first. A task's box is a task item line's
+    /// box (`renderItemLine`): the checkbox colour when checked, tagged for
+    /// `TaskBoxLine`; a checked task's title is struck through in the
+    /// secondary colour, as its text would be — still the heading's size,
+    /// weight, Contents entry and outline (rev-p6, the lead's decision).
+    /// Every view of a heading asks this: its row, the measurer, print,
+    /// search and copy.
     func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
         guard let row else { return renderHeader(title, level: level) }
         let spaces = String(row.glyphs.prefix(while: { $0 == " " }))
@@ -2441,8 +2509,20 @@ struct MarkdownRenderer: Sendable {
         if row.markerKern > 0, let last = marks.characters.indices.last {
             marks.setDualKern(row.markerKern, in: last..<marks.endIndex)
         }
+        if let checked = row.task {
+            let box: Character = checked ? "☑" : "☐"
+            if checked, let index = marks.characters.lastIndex(of: box) {
+                marks.setDualForeground(theme.checkboxColor, in: index..<marks.characters.index(after: index))
+            }
+            tagTaskBox(&marks, box: box)
+        }
         attr.append(marks)
-        attr.append(renderHeader(title, level: level))
+        var heading = renderHeader(title, level: level)
+        if row.task == true {
+            heading.setDualStrikethrough()
+            heading.setDualForeground(theme.secondaryTextColor)
+        }
+        attr.append(heading)
         // The marker and the spaces placing it are what only the first line
         // carries: counted, so print hangs the row as its list
         // (`PrintedText`: the marker in its column, the title at `textX`).
@@ -3501,15 +3581,40 @@ struct MarkdownRenderer: Sendable {
     /// break (`CopiedLineLeadAttribute`, `DocumentCopyBuilder`): the line
     /// after a hard break pastes under the item's text, as it did when a
     /// hard break was a new paragraph that started with them (before T5p).
-    private static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {
+    ///
+    /// One walk over the text's scalars, the marked text built by appending
+    /// (a break is a scalar of its own, always between characters): a
+    /// search per break made a String of the rest of the text each time —
+    /// 40 000 `<br>` lines under an item or a definition cost seconds
+    /// (rev-p5). Not private: its cost is pinned on its own
+    /// (`LineBreakTagTests`), as a whole parse in a Debug test spends its time
+    /// elsewhere and hides the search's quadratic share.
+    static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {
+        let scalars = content.unicodeScalars
         let copied = String(lead.characters)
-        var index = content.startIndex
-        while let found = content[index...].range(of: lineBreak) {
-            content[found][PrintedLineLeadAttribute.self] = lead
-            content[found][CopiedLineLeadAttribute.self] = copied
-            index = found.upperBound
+        var marked: AttributedString?
+        var start = scalars.startIndex
+        var index = start
+        while index < scalars.endIndex {
+            let next = scalars.index(after: index)
+            if scalars[index] == lineBreakScalar {
+                var mark = AttributedString(content[index..<next])
+                mark[PrintedLineLeadAttribute.self] = lead
+                mark[CopiedLineLeadAttribute.self] = copied
+                marked = marked ?? AttributedString()
+                marked?.append(content[start..<index])
+                marked?.append(mark)
+                start = next
+            }
+            index = next
         }
+        guard var marked else { return }
+        marked.append(content[start...])
+        content = marked
     }
+
+    /// `lineBreak` as the one scalar it is.
+    private static let lineBreakScalar: Unicode.Scalar = "\u{2028}"
 
     /// `attributed` as print writes it (`PrintableMath.text`): after every
     /// break `markBreaks` marked, the characters it carries, as they are: a
