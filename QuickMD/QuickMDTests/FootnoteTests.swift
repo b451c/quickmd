@@ -713,6 +713,247 @@ final class FootnoteTests: XCTestCase {
         }
     }
 
+    /// Definitions written one under another under a list item are each a
+    /// note, as at the top level: a line left of the open note's text is
+    /// that note's lazy text only when no definition starts on it, counted
+    /// from the note's own container (`FootnoteDefinitionBody.take`). Since
+    /// fix/parser-small counted it from the margin, the second of two
+    /// aligned definitions under an item was the first one's text
+    /// (`x¹[^b]`, one note "A [^b]: B"; the release and GitHub: `x¹²`).
+    func testAlignedFootnoteDefinitionsUnderAnItemAreEachANote() {
+        for markdown in ["x[^a][^b]\n\n- i\n  - j\n\n    [^a]: A\n    [^b]: B",
+                         "x[^a][^b]\n\n- i\n\n    [^a]: A\n    [^b]: B",
+                         "x[^a][^b]\n\n1.  i\n\n    [^a]: A\n    [^b]: B",
+                         "x[^a][^b]\n\n- i\n  [^a]: A\n    [^b]: B"] {
+            let shown = drawnBlocks(markdown)
+            XCTAssertEqual(shown.first, "x¹²", markdown.debugDescription)
+            XCTAssertEqual(shown.last, String(repeating: "─", count: 32) + "\n1. A\n2. B", markdown.debugDescription)
+        }
+        // The other readers of a line under an item's note or paragraph
+        // count from the item too (checked in the review: as the release).
+        let note = String(repeating: "─", count: 32) + "\n1. A"
+        for markdown in ["x[^a]\n\n- i\n  - j\n\n    para\n    [^a]: A",
+                         "x[^a]\n\n- i\n  - j\n\n    > q\n    [^a]: A",
+                         "x[^a]\n\n- i\n  - j\n\n    [y]:\n    [^a]: A\n\n[y]",
+                         "x[^a]\n\n> - i\n>   - j\n>\n>     para\n>     [^a]: A"] {
+            let shown = drawnBlocks(markdown)
+            XCTAssertEqual(shown.first, "x¹", markdown.debugDescription)
+            XCTAssertEqual(shown.last, note, markdown.debugDescription)
+        }
+        let lazy = drawnBlocks("x[^a][^b]\n\n- i\n  - j\n\n    [^a]: A\n    lazy\n    [^b]: B")
+        XCTAssertEqual(lazy.last, String(repeating: "─", count: 32) + "\n1. A lazy\n2. B")
+    }
+
+    /// A definition's text column counts only while the lines reach it: the
+    /// first line after a blank one left of it ends it, so an indented
+    /// footnote definition under a later paragraph is that paragraph's lazy
+    /// text (`x [^1]: n`, as without the list above), not a note.
+    func testADefinitionsColumnEndsWithItsLines() {
+        XCTAssertEqual(drawnBlocks("Term\n:   def\n\nx\n    [^1]: n\n\ny[^1]").dropFirst().first, "x [^1]: n")
+        XCTAssertEqual(drawnBlocks("Term\n: def\n\nx\n    [^1]: n\n\ny[^1]").dropFirst().first, "x [^1]: n")
+        XCTAssertEqual(drawnBlocks("x\n    [^1]: n\n\ny[^1]").first, "x [^1]: n", "without the list")
+        // Still the definition's while its lines reach it.
+        XCTAssertEqual(drawnBlocks("x[^1]\n\nTerm\n:   def\n    more\n    [^1]: n").last,
+                       String(repeating: "─", count: 32) + "\n1. n")
+    }
+
+    /// A hidden comment changes nothing around it: among a definition's
+    /// lines a line of nothing but a comment (one line or several) is read
+    /// through, so each document draws as its twin without the comment —
+    /// right under the definition a note, after a blank line indented code,
+    /// after a blank line and text at the margin that text's lazy line.
+    /// rev-p4: the comment counted as a line of text above, which made the
+    /// second and third shapes a note and the last one a note too. Under an
+    /// item the comment at the margin ends the list, as for every line after
+    /// it (`- a⏎<!-- c -->⏎  b` draws b outside the item; GitHub): the
+    /// footnote's line is top-level indented code there, as in the release.
+    func testAHiddenCommentAmongADefinitionsLinesChangesNothing() {
+        let note = ["Term\n    def", "y¹", String(repeating: "─", count: 32) + "\n1. n"]
+        let code = ["Term\n    def", "code: [^1]: n", "y[^1]"]
+        let twins: [(String, [String])] = [
+            ("Term\n:   def\n<!-- c -->\n    [^1]: n\n\ny[^1]", note),
+            ("Term\n:   def\n<!--\nc\n-->\n    [^1]: n\n\ny[^1]", note),
+            ("Term\n:   def\n\n<!-- c -->\n    [^1]: n\n\ny[^1]", code),
+            ("Term\n:   def\n\n<!--\nc\n-->\n    [^1]: n\n\ny[^1]", code),
+            ("Term\n:   def\n\n<!-- c -->\nx\n    [^1]: n\n\ny[^1]", ["Term\n    def", "x [^1]: n", "y[^1]"]),
+        ]
+        for (markdown, expected) in twins {
+            XCTAssertEqual(drawnBlocks(markdown).filter { !$0.isEmpty }, expected, markdown.debugDescription)
+            // The twin without the comment draws the same.
+            let without = markdown.replacingOccurrences(of: "<!-- c -->\n", with: "")
+                .replacingOccurrences(of: "<!--\nc\n-->\n", with: "")
+            XCTAssertEqual(drawnBlocks(without).filter { !$0.isEmpty }, expected, without.debugDescription)
+        }
+        XCTAssertEqual(drawnBlocks("- a\n<!-- c -->\n    [^1]: n\n\ny[^1]").filter { !$0.isEmpty },
+                       ["• a", "code: [^1]: n", "y[^1]"])
+    }
+
+    /// The line above a definition's line, past the hidden comments, is one
+    /// lookup however long the run of comments is: rev-p4 measured the walk
+    /// back over the run, asked once per comment line, at 7.5 s for 20 000
+    /// one-line comments under a definition (0.6 s in the release). Both
+    /// comment forms; linear work costs ~8x at 8n, the walk 30-40x here.
+    func testALongRunOfHiddenCommentsUnderADefinitionCostsLinearTime() {
+        for (comment, small) in [("<!-- c -->\n", 2_000), ("<!--\nc\n-->\n", 1_000)] {
+            let cost = CostScaling.compare(small: small, limit: 24) { n in
+                let markdown = "Term\n: def\n" + String(repeating: comment, count: n)
+                return { _ = MarkdownBlockParser(theme: self.theme).parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(comment.debugDescription): \(cost)")
+        }
+    }
+
+    /// A note's lazy lines cost linear time: each one was taken by a copy
+    /// of the open note, which copied the note's lines every line — 0.8 s
+    /// for 20 000 plain lazy lines, 3.7 s for 40 000 `<br>` lines (rev-p5),
+    /// in the parse and in the definition list's reading alike (a `<br>`
+    /// line is taken by the same step). Linear work costs ~8x at 8n, the
+    /// copies ~25x here.
+    func testANoteWithManyLazyLinesCostsLinearTime() {
+        for inList in [false, true] {
+            let line = "more text of the note\n"
+            let cost = CostScaling.compare(small: 3_000, limit: 16) { n in
+                let note = "[^1]: a\n" + String(repeating: line, count: n)
+                let markdown = inList ? "Term\n: def[^1]\n\n" + note : "x[^1]\n\n" + note
+                return { _ = MarkdownBlockParser(theme: self.theme).parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 16, "\(line.debugDescription) \(inList): \(cost)")
+        }
+    }
+
+    /// The sweep behind the pin above: three definitions written one under
+    /// another at every indent 0…8 under every container — the top level,
+    /// an item, a nested item, an ordered item whose text is 4 columns in,
+    /// a quote, a quote in an item, an alert, a definition list's
+    /// definition. Wherever the rule calls the first line a definition
+    /// (within three columns of the deepest container its indent reaches,
+    /// `startsWithinContainer`; generated here, not written by hand) all
+    /// three are notes, listed and numbered as the release (360b46b) lists
+    /// them: "x¹²³" and notes 1-3.
+    func testDefinitionsOneUnderAnotherAreEachANoteUnderEveryContainer() {
+        // name, the lines before the definitions, each definition line's
+        // prefix, and the content columns (after the prefix) from outer to
+        // inner a definition's indent may reach.
+        let containers: [(String, String, String, [Int])] = [
+            ("top level", "", "", [0]),
+            ("item", "- i\n\n", "", [0, 2]),
+            ("nested item", "- i\n  - j\n\n", "", [0, 2, 4]),
+            ("ordered item, text at 4", "1.  i\n\n", "", [0, 4]),
+            ("quote", "> q\n>\n", "> ", [0]),
+            ("quote in an item", "- i\n\n  > q\n  >\n", "  > ", [0]),
+            ("alert", "> [!NOTE]\n> a\n>\n", "> ", [0]),
+            // Right under the definition: after a blank line, its text
+            // indented 4+ is code (a recorded limit), not its paragraph. (The
+            // release lost the second and third note at 4 and 5 here too.)
+            ("definition list", "Term\n: def\n", "", [0, 2]),
+        ]
+        var checked = 0
+        for (name, head, prefix, columns) in containers {
+            for indent in 0...8 {
+                let owner = columns.last { $0 <= indent } ?? 0
+                guard MarkdownBlockParser.startsWithinContainer(String(repeating: " ", count: indent) + "[^a]: A",
+                                                                containerColumn: owner) else { continue }
+                let pad = prefix + String(repeating: " ", count: indent)
+                let markdown = "x[^a][^b][^c]\n\n" + head + pad + "[^a]: A\n" + pad + "[^b]: B\n" + pad + "[^c]: C"
+                let shown = drawnBlocks(markdown)
+                XCTAssertEqual(shown.first, "x¹²³", "\(name), indent \(indent): \(markdown.debugDescription)")
+                XCTAssertEqual(shown.last, String(repeating: "─", count: 32) + "\n1. A\n2. B\n3. C",
+                               "\(name), indent \(indent): \(markdown.debugDescription)")
+                checked += 1
+            }
+        }
+        XCTAssertGreaterThan(checked, 30)
+    }
+
+    /// Every block as drawn (the measurer's string), without the footnote
+    /// back links and word joiners, trimmed; a code block as "code: …".
+    private func drawnBlocks(_ markdown: String) -> [String] {
+        let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: nil)
+        return blocks.map { block in
+            if case .codeBlock(let code, _) = block.content { return "code: " + code }
+            return FootnoteLinks.removingBackLinks(measured.converted[block.id].map { AttributedString($0) }
+                ?? AttributedString()).characters.map(String.init).joined()
+                .replacingOccurrences(of: "\u{2060}", with: "")
+                .trimmingCharacters(in: .whitespaces)
+        }
+    }
+
+    /// A footnote definition starts only within three columns of its
+    /// container (GFM, as every block start): four or more columns in it is
+    /// a paragraph's lazy text — `[^n]` then undefined, its reference as
+    /// written — or indented code without a paragraph. Until fix/parser-
+    /// small any indent was a definition: `a⏎␣␣␣␣[^n]: N⏎b` drew "a" and the
+    /// note "N b" (the paragraph's next line taken as its text), and its
+    /// quote twin a quote "a", indented code "[^n]: N" and a quote "b" (the
+    /// passes disagreed: the lazy-line rule took the line as a block start,
+    /// the pre-pass as no definition). Unchanged: 1-3 columns at the top
+    /// level, a definition at a list item's text (indented under it), the
+    /// definition's own indented lines, indented code before it. Among a
+    /// definition list's lines the container is the last definition's
+    /// text (`: def` → column 2, `:   def` → 4): up to three columns past
+    /// it a note, as before; further in the definition's lazy text. On a
+    /// quote line the container is the quote's content, or its item's text:
+    /// further in, the line reads as its indented-code twin does (and so
+    /// does a link definition there, which was taken at any indent too).
+    func testAFootnoteDefinitionStartsWithinThreeColumnsOfItsContainer() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.map { block in
+                if case .codeBlock(let code, _) = block.content { return "code: " + code }
+                return FootnoteLinks.removingBackLinks(measured.converted[block.id].map { AttributedString($0) }
+                    ?? AttributedString()).characters.map(String.init).joined()
+                    .replacingOccurrences(of: "\u{2060}", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+            }
+        }
+        let rule = String(repeating: "─", count: 32)
+        let cases: [(String, [String])] = [
+            ("a\n    [^n]: N\nb\n\nc[^n]", ["a [^n]: N b", "c[^n]"]),
+            ("> a\n    [^n]: N\n> b\n\nc[^n]", ["a [^n]: N b", "c[^n]"]),
+            ("x\n\n    [^n]: N\n\nc[^n]", ["x", "code: [^n]: N", "c[^n]"]),
+            ("\n    [^n]: N", ["code: [^n]: N"]),
+            ("   [^n]: N\n\nc[^n]", ["c¹", rule + "\n1. N"]),
+            ("a\n   [^n]: N\nb\n\nc[^n]", ["a", "c¹", rule + "\n1. N b"]),
+            ("- a\n\n  [^n]: N\n\nc[^n]", ["• a", "c¹", rule + "\n1. N"]),
+            ("- a\n    [^n]: N\n\nc[^n]", ["• a", "c¹", rule + "\n1. N"]),
+            ("- a\n\n      [^n]: N\n\nc[^n]", ["• a", "code: [^n]: N", "c[^n]"]),
+            ("[^n]: first\n    more\n\nc[^n]", ["c¹", rule + "\n1. first more"]),
+            ("Term\n: def\n     [^n]: N\n\nc[^n]", ["Term\n    def", "c¹", rule + "\n1. N"]),
+            ("Term\n: def\n      [^n]: N\n\nc[^n]", ["Term\n    def [^n]: N", "c[^n]"]),
+            ("Term\n:   def\n      [^n]: N\n\nc[^n]", ["Term\n    def", "c¹", rule + "\n1. N"]),
+            ("- a\n  Term\n  : def\n       [^n]: N\n\nc[^n]", ["• a", "Term\n    def", "c¹", rule + "\n1. N"]),
+            ("- a\n  Term\n  : def\n        [^n]: N\n\nc[^n]", ["• a", "Term\n    def [^n]: N", "c[^n]"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+        let quoted: [(String, [String])] = [
+            ("> a\n>     [^n]: N\n\nc[^n]", ["a [^n]: N", "c[^n]"]),
+            (">    [^n]: N\n\nc[^n]", ["c¹", rule + "\n1. N"]),
+            ("> - a\n>     [^n]: N\n\nc[^n]", ["• a", "c¹", rule + "\n1. N"]),
+            ("> - a\n>   [^n]: N\n\nc[^n]", ["• a", "c¹", rule + "\n1. N"]),
+            (">    [r]: https://e.com\n\n[x][r]", ["x"]),
+        ]
+        for (markdown, expected) in quoted {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+        for twin in [">     code", "> x\n>\n>     code", "> - a\n>\n>       code", "> 1. a\n>\n>        code",
+                     "> [!NOTE]\n>     code"] {
+            let note = drawn(twin.replacingOccurrences(of: "code", with: "[^n]: N") + "\n\nc[^n]")
+            XCTAssertEqual(note.first?.replacingOccurrences(of: "[^n]: N", with: "code"), drawn(twin).first, twin)
+            XCTAssertEqual(note.last, "c[^n]", twin)
+            let link = drawn(twin.replacingOccurrences(of: "code", with: "[r]: https://e.com") + "\n\n[x][r]")
+            XCTAssertEqual(link.first?.replacingOccurrences(of: "[r]: https://e.com", with: "code"), drawn(twin).first,
+                           twin)
+            XCTAssertEqual(link.last, "[x][r]", twin)
+        }
+    }
+
     /// A note's text is ONE soft-break join with its formula paragraphs
     /// standing in it (`joinedAroundBlocks`, as a quote's body): the lines
     /// after a blank line read with the note's items as the same note

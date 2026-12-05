@@ -67,7 +67,8 @@ enum PrintedText {
     /// One piece of a printed text block, top to bottom.
     enum Piece {
         /// Paragraphs that do not hang, as one `Text` — as they printed
-        /// before (their newlines inside).
+        /// before (their newlines inside), every line after a hard break in
+        /// the window's direction (`naturalLines`).
         case lines(AttributedString)
         case hanging(Hanging)
         /// A paragraph that runs right to left and has an indent style (an
@@ -103,7 +104,7 @@ enum PrintedText {
         func endRun() {
             guard let range = run else { return }
             run = nil
-            pieces.append(.lines(lines(attributed, range)))
+            pieces.append(.lines(naturalLines(lines(attributed, range))))
         }
         for (paragraph, layout) in layouts {
             switch layout {
@@ -286,9 +287,12 @@ enum PrintedText {
     /// Anything else is `.plain`: it prints as it always did. A paragraph
     /// with an indent style that runs RIGHT TO LEFT (`runsRightToLeft`) is
     /// never split: the [prefix column][text] split lays it out from the left
-    /// edge, while the window puts an Arabic note's "1." at the line's right
-    /// end (rev-t2 on f5f794e) and takes its indents off the line's right
-    /// side; it prints line by line as the window lays it out (`windowLines`).
+    /// edge, while the window takes its indents off the line's right side
+    /// (rev-t2 on f5f794e: an Arabic note's "1." at the line's right end,
+    /// before notes and items ran left to right in 1.17); it prints line by
+    /// line as the window lays it out (`windowLines`). Since then only a
+    /// paragraph that keeps the natural direction takes it (a code line of a
+    /// quote's box that starts in Arabic).
     /// Either shape keeps the style's line break mode: a clipped paragraph
     /// (a rule) is one line on paper as in the window (`Hanging.wraps`).
     private static func layout(_ paragraph: AttributedSubstring, style: NSParagraphStyle?) -> Layout {
@@ -300,7 +304,7 @@ enum PrintedText {
             var text = AttributedString(paragraph)
             text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
             return .hanging(Hanging(firstLineIndent: style.headIndent, textIndent: style.headIndent,
-                                    prefix: AttributedString(), text: text, wraps: wraps))
+                                    prefix: AttributedString(), text: leftToRight(text, style: style), wraps: wraps))
         }
         // The count's characters from the paragraph's start (set on the whole
         // paragraph, as its style: `HangingPrefixLengthAttribute`).
@@ -312,7 +316,202 @@ enum PrintedText {
         text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
         text[text.startIndex..<text.endIndex][HangingPrefixLengthAttribute.self] = nil
         return .hanging(Hanging(firstLineIndent: style.firstLineHeadIndent, textIndent: style.headIndent,
-                                prefix: prefix, text: text, wraps: wraps))
+                                prefix: prefix, text: leftToRight(text, style: style), wraps: wraps))
+    }
+
+    /// `text` (a hanging paragraph's text, printed by a `Text` of its own) in
+    /// the direction the window gives it. A paragraph the renderer made LEFT
+    /// TO RIGHT (every item and every note since 1.17,
+    /// `MarkdownRenderer.applyHangingIndent`, `FootnoteHang.apply`) carries
+    /// its text's direction, part by part between hard breaks
+    /// (`TextDirection.embedRightToLeft`): a right-to-left embedding where a
+    /// part reads right to left (`TextDirectionAttribute`), nothing
+    /// otherwise. A `Text` is ONE bidi paragraph, hard breaks and all, in the
+    /// direction of its first strong character (a formula's picture is
+    /// neutral; a code span's letters and an image placeholder's are not,
+    /// though the window skips them: `TextDirection.isNeutral`). So:
+    /// - every part in one direction (nearly always: one part) — the text as
+    ///   it is when its first strong character agrees, else behind a mark in
+    ///   that direction (`` `code` `` then Hebrew: a right-to-left mark;
+    ///   `` `קוד` `` then English: a left-to-right one);
+    /// - parts in different directions (Hebrew, a `<br>`, English) — every
+    ///   part in an isolate of its own direction (U+2067 / U+2066 … U+2069):
+    ///   a mark at a part's start does not turn a part of one paragraph (its
+    ///   full stop stays on the paragraph's side), and with every strong
+    ///   character inside an isolate the paragraph itself is left to right,
+    ///   as the window's.
+    /// Left-aligned lines either way, as `Text` aligns them in a
+    /// left-to-right layout: every printed line starts and ends where the
+    /// window's does. What is added takes the look of the text beside it but
+    /// never a formula's or a link's attributes: a mark inside a formula's
+    /// run became part of its source ("<RLM>$y$" printed "$y"). Any other
+    /// text is returned as it is.
+    private static func leftToRight(_ text: AttributedString, style: NSParagraphStyle) -> AttributedString {
+        guard style.baseWritingDirection == .leftToRight, !text.characters.isEmpty else { return text }
+        // With no right-to-left character there is nothing to embed and the
+        // `Text` reads left to right: every item of a left-to-right document
+        // is answered by one pass over a plain copy of its characters.
+        let plain = String(text.characters)
+        guard plain.unicodeScalars.contains(where: isStrongRightToLeft) else { return text }
+        // Parts in different directions need an embedding and a hard break.
+        let embedded = text.runs.contains { $0[TextDirectionAttribute.self] != nil }
+        let whole = text.startIndex..<text.endIndex
+        let parts = embedded && plain.contains(MarkdownRenderer.lineBreak)
+            ? TextDirection.hardBreakParts(of: text, in: whole, plain: plain) : [whole]
+        // An empty part (two breaks in a row) has no direction: the one before it.
+        var previous = false
+        let directions = zip(parts, Self.embeddedParts(text, parts)).map { part, embedded in
+            if !part.isEmpty { previous = embedded }
+            return previous
+        }
+        if directions.allSatisfy({ $0 == directions[0] }) {
+            let textRightToLeft = firstStrongIsRightToLeft(text[text.startIndex..<text.endIndex],
+                                                           skipping: isFormula) ?? false
+            guard directions[0] != textRightToLeft else { return text }
+            return control(directions[0] ? "\u{200F}" : "\u{200E}", beside: text, at: text.startIndex) + text
+        }
+        var result = AttributedString()
+        appendIsolated(parts, directions, of: text, to: &result)
+        return result
+    }
+
+    /// `parts` of `text` (the hard-break parts of ONE paragraph, in order,
+    /// the breaks between them in `text`) appended to `result`, each in an
+    /// isolate of its own direction (`directions`, one per part: U+2067 /
+    /// U+2066 … U+2069), the breaks between them as they are. The one way
+    /// print gives lines of one `Text` paragraph different directions:
+    /// items and notes (`leftToRight`) and paragraphs of the natural
+    /// direction (`naturalLines`).
+    private static func appendIsolated(_ parts: [Range<AttributedString.Index>], _ directions: [Bool],
+                                       of text: AttributedString, to result: inout AttributedString) {
+        for (index, part) in parts.enumerated() {
+            if index > 0 {
+                result += text[text.characters.index(before: part.lowerBound)..<part.lowerBound]
+            }
+            let at = part.isEmpty ? (part.lowerBound < text.endIndex ? part.lowerBound : text.startIndex)
+                : part.lowerBound
+            result += control(directions[index] ? "\u{2067}" : "\u{2066}", beside: text, at: at)
+            result += text[part]
+            result += control("\u{2069}", beside: text, at: at)
+        }
+    }
+
+    /// `text` (what one printed `Text` draws: paragraphs of the NATURAL
+    /// direction — a paragraph, a quote's or an alert's text, a heading, a
+    /// table cell, a `<details>` summary) with every line after a hard break
+    /// in the direction the window gives it. TextKit reads each line of a
+    /// natural paragraph between hard breaks (U+2028) by its own first strong
+    /// letter — a formula's picture neutral, a code span's letters not — and a
+    /// line with none left to right ("123." after a Hebrew line, a line of
+    /// only a formula); a `Text` reads the whole paragraph in the direction
+    /// of its first one ("hello<br>שלום עולם." printed its second line left
+    /// to right, the window right to left). So a paragraph whose lines read
+    /// in different directions gets every line in an isolate of its own
+    /// (`appendIsolated`, as an item's: one rule); a paragraph whose lines
+    /// all read one way is left as it is — its `Text`'s first strong letter
+    /// is the window's then (a typeset formula is a picture to both, a
+    /// source is isolated, `PrintableMath.printedSource`). A text with no
+    /// hard break or no right-to-left letter — every text of a left-to-right
+    /// document — is answered by one pass over a plain copy of its
+    /// characters and returned as it is. Linear: the breaks and the
+    /// paragraph ends found in one pass, every line's direction in one walk
+    /// over the runs (`TextDirection.firstStrong`).
+    static func naturalLines(_ text: AttributedString) -> AttributedString {
+        let plain = String(text.characters)
+        guard plain.contains(MarkdownRenderer.lineBreak),
+              plain.unicodeScalars.contains(where: isStrongRightToLeft) else { return text }
+        let paragraphs = lineParts(of: text, plain: plain)
+        let directions = TextDirection.firstStrong(text, inEachOf: paragraphs.flatMap { $0 }, neutral: isFormula)
+        var result = AttributedString()
+        var copied = text.startIndex   // what is in `result` already
+        var first = 0                  // the first direction of the paragraph
+        for parts in paragraphs {
+            let own = directions[first..<first + parts.count].map { $0 ?? false }
+            first += parts.count
+            guard let last = parts.last, own.contains(where: { $0 != own[0] }) else { continue }
+            result += text[copied..<parts[0].lowerBound]
+            appendIsolated(parts, own, of: text, to: &result)
+            copied = last.upperBound
+        }
+        guard copied > text.startIndex else { return text }
+        result += text[copied...]
+        return result
+    }
+
+    /// Every paragraph of `text` (`paragraphs(of:)`'s newlines) as its parts
+    /// between hard breaks (`TextDirection.hardBreakParts`' breaks), found in
+    /// ONE pass over `plain` — the text's characters as a `String` — each
+    /// break's index reached by moving forward from the last one. Every
+    /// break is checked where it is found, never past the text's end: a
+    /// `plain` that is not the text's characters gives the text as one
+    /// paragraph of one part (read as it is) instead of trapping, as
+    /// `TextDirection.hardBreakParts` does (rev-r3 on a4e1ea0).
+    static func lineParts(of text: AttributedString, plain: String) -> [[Range<AttributedString.Index>]] {
+        let scalars = text.unicodeScalars
+        let lineBreak = MarkdownRenderer.lineBreak.unicodeScalars.first!
+        var paragraphs: [[Range<AttributedString.Index>]] = []
+        var parts: [Range<AttributedString.Index>] = []
+        var start = text.startIndex
+        var passed = 0   // scalars from `start` to the next break
+        var previous: Unicode.Scalar?
+        for scalar in plain.unicodeScalars {
+            defer { previous = scalar }
+            let newline = scalar == "\n" && previous != "\r"
+            guard newline || scalar == lineBreak else { passed += 1; continue }
+            guard let found = scalars.index(start, offsetBy: passed, limitedBy: text.endIndex),
+                  found < text.endIndex, scalars[found] == scalar else {
+                return [[text.startIndex..<text.endIndex]]
+            }
+            parts.append(start..<found)
+            if newline {
+                paragraphs.append(parts)
+                parts = []
+            }
+            start = scalars.index(after: found)
+            passed = 0
+        }
+        parts.append(start..<text.endIndex)
+        paragraphs.append(parts)
+        return paragraphs
+    }
+
+    /// Whether each of `parts` of `text` (in order, none overlapping the
+    /// next) holds the window's right-to-left embedding
+    /// (`TextDirectionAttribute`): one walk over the runs for all of them
+    /// (a slice's runs per part cost the text's again and again, rev-r2).
+    private static func embeddedParts(_ text: AttributedString,
+                                      _ parts: [Range<AttributedString.Index>]) -> [Bool] {
+        let runs = text.runs
+        var first = runs.startIndex   // the first run that may reach into the next part
+        return parts.map { part in
+            while first < runs.endIndex, runs[first].range.upperBound <= part.lowerBound {
+                runs.formIndex(after: &first)
+            }
+            var index = first
+            while index < runs.endIndex, runs[index].range.lowerBound < part.upperBound {
+                if runs[index][TextDirectionAttribute.self] != nil { return true }
+                runs.formIndex(after: &index)
+            }
+            return false
+        }
+    }
+
+    /// `character` (a bidi mark or isolate print adds) in the look of the
+    /// character of `text` at `index`, without what would make it part of
+    /// something: a formula's run (the segmenter takes a formula's source
+    /// from its run, `InlineMathSegmenter.pieces`), a display formula's, a
+    /// link (no click target, no underline of its own).
+    private static func control(_ character: String, beside text: AttributedString,
+                                at index: AttributedString.Index) -> AttributedString {
+        var control = AttributedString(character)
+        guard index < text.endIndex, let run = text[index...].runs.first else { return control }
+        control.setAttributes(run.attributes)
+        control[InlineFormulaAttribute.self] = nil
+        control[DisplayMathAttribute.self] = nil
+        control.link = nil
+        control[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = nil
+        control[AttributeScopes.AppKitAttributes.UnderlineStyleAttribute.self] = nil
+        return control
     }
 
     /// `paragraph` (a `.rightToLeft` piece: a right-to-left paragraph with its
@@ -354,48 +553,117 @@ enum PrintedText {
 
     /// Whether `paragraph` runs right to left in the window: its style's
     /// base writing direction or, natural (the renderer's), its FIRST STRONG
-    /// character — the Unicode bidi rules P2/P3 that TextKit's natural
-    /// direction follows: a Hebrew, Arabic, Syriac, Thaana, N'Ko… letter or
-    /// a right-to-left mark before any left-to-right letter. Digits,
-    /// punctuation, spaces and markers are not strong (a note's "1. ", an
-    /// item's "• ", a task's box), nor a byte order mark or a combining mark
-    /// (a Hebrew point, an Arabic haraka: bidi BN, NSM), so what follows them
-    /// decides. (P2's skipping of isolate runs is not modelled: no renderer
-    /// output has one.)
+    /// character (`firstStrongIsRightToLeft`, the Unicode bidi rules P2/P3
+    /// that TextKit's natural direction follows), a formula's run left out:
+    /// a typeset formula is a picture in the window and on paper. (The
+    /// natural-direction paragraphs that reach here are a quote box's code
+    /// lines, which hold no formula.)
     static func runsRightToLeft(_ paragraph: AttributedSubstring, style: NSParagraphStyle) -> Bool {
         switch style.baseWritingDirection {
         case .rightToLeft: return true
         case .leftToRight: return false
-        default: break
+        default: return firstStrongIsRightToLeft(paragraph, skipping: isFormula) ?? false
         }
-        for scalar in paragraph.unicodeScalars {
-            if isStrongRightToLeft(scalar) { return true }
-            if scalar.value == 0x200E || isLeftToRightLetter(scalar) { return false }   // LRM, a letter
-        }
-        return false
     }
 
-    /// A strong right-to-left character (bidi class R or AL): a LETTER of
-    /// the right-to-left blocks, and the right-to-left and Arabic letter
-    /// marks. Nothing else in those blocks decides (rev-t2 on 32e5edd): not
-    /// their combining marks (NSM: a Hebrew point, an Arabic haraka), digits
-    /// (AN, EN), signs and punctuation, nor U+FEFF (BN), at the end of the
-    /// presentation forms. (Also `PrintedLinks`: a printed unit holding one
-    /// keeps no link.)
+    /// A formula's run: a picture on screen and on paper (its source is
+    /// still text in the string), neutral to the direction.
+    static func isFormula(_ run: AttributedString.Runs.Run) -> Bool {
+        run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil
+    }
+
+    /// The direction of the FIRST STRONG character of `text` by the Unicode
+    /// bidi rules P2/P3 (`FirstStrongScan`), the runs `skipping` says are
+    /// neutral left out whole: true right to left, false left to right, nil
+    /// when it has none. Reads the scalars of `text` itself, run by run.
+    static func firstStrongIsRightToLeft(_ text: AttributedSubstring,
+                                         skipping: (AttributedString.Runs.Run) -> Bool) -> Bool? {
+        var scan = FirstStrongScan()
+        for run in text.runs where !skipping(run) {
+            for scalar in text[run.range].unicodeScalars {
+                if let rightToLeft = scan.feed(scalar) { return rightToLeft }
+            }
+        }
+        return nil
+    }
+
+    /// One pass over the characters of a text for its first strong one, as
+    /// the Unicode bidi algorithm finds a paragraph's direction (P2/P3): a
+    /// strong right-to-left character (`isStrongRightToLeft`) or a
+    /// left-to-right letter or mark decides; what an isolate encloses
+    /// (U+2066…U+2068 to its U+2069) does not, nor its initiator; an
+    /// embedding's or an override's characters (U+202A…U+202E) are no
+    /// strong characters and what they enclose decides as any text does.
+    /// Digits, punctuation, spaces and markers are not strong (a note's
+    /// "1. ", an item's "• ", a task's box), nor a byte order mark or a
+    /// combining mark (a Hebrew point, an Arabic haraka: bidi BN, NSM).
+    struct FirstStrongScan {
+        private var isolates = 0
+
+        /// The decision `scalar` makes, if any: true right to left, false
+        /// left to right.
+        mutating func feed(_ scalar: Unicode.Scalar) -> Bool? {
+            switch scalar.value {
+            case 0x2066...0x2068:
+                isolates += 1
+                return nil
+            case 0x2069:
+                if isolates > 0 { isolates -= 1 }
+                return nil
+            default:
+                break
+            }
+            guard isolates == 0 else { return nil }
+            if PrintedText.isStrongRightToLeft(scalar) { return true }
+            if scalar.value == 0x200E || PrintedText.isLeftToRightLetter(scalar) { return false }   // LRM, a letter
+            return nil
+        }
+    }
+
+    /// A strong right-to-left character (bidi class R or AL): the
+    /// right-to-left mark, a LETTER of the right-to-left blocks, and the
+    /// signs of those blocks whose bidi class is R or AL (`rightToLeftSigns`:
+    /// the Hebrew maqaf and sof pasuq, the Arabic semicolon, question mark
+    /// and full stop, Syriac and Samaritan punctuation, N'Ko and Adlam
+    /// digits, the Arabic letter mark…). Nothing else in those blocks
+    /// decides: not their combining marks (NSM: a Hebrew point, an Arabic
+    /// haraka), their other digits (AN, EN), the Arabic comma (CS) or
+    /// percent sign (ET), nor U+FEFF (BN), at the end of the presentation
+    /// forms. (Also `PrintedLinks`: a printed unit holding one keeps no
+    /// link.)
     static func isStrongRightToLeft(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
-        case 0x200F, 0x061C: return true                                      // RLM, ALM
+        case 0x200F: return true                                              // RLM
         case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF,
-             0x10800...0x10FFF, 0x1E800...0x1EFFF: return isLetter(scalar)    // Hebrew … Arabic, presentation forms
+             0x10800...0x10FFF, 0x1E800...0x1EFFF:                            // Hebrew … Arabic, presentation forms
+            return isLetter(scalar) || rightToLeftSigns.contains { $0.contains(scalar.value) }
         default: return false
         }
     }
 
-    /// A left-to-right letter, as far as `runsRightToLeft` asks (a scalar
-    /// `isStrongRightToLeft` did not take): alphabetic, but no combining
-    /// mark — Hebrew points and Arabic harakat are alphabetic in Unicode yet
-    /// take their direction from the letter they sit on.
-    private static func isLeftToRightLetter(_ scalar: Unicode.Scalar) -> Bool {
+    /// The characters of the right-to-left blocks that are no letters yet
+    /// strong right to left (bidi class R or AL), from the Unicode 15
+    /// character database (`DerivedBidiClass`). Asked only for a scalar of
+    /// those blocks that is no letter.
+    private static let rightToLeftSigns: [ClosedRange<UInt32>] = [
+        0x05BE...0x05BE, 0x05C0...0x05C0, 0x05C3...0x05C3, 0x05C6...0x05C6, 0x05F3...0x05F4, 0x0608...0x0608,
+        0x060B...0x060B, 0x060D...0x060D, 0x061B...0x061F, 0x066D...0x066D, 0x06D4...0x06D4, 0x06FD...0x06FE,
+        0x0700...0x070D, 0x070F...0x070F, 0x07C0...0x07C9, 0x07FE...0x07FF, 0x0830...0x083E, 0x085E...0x085E,
+        0x0888...0x0888, 0xFBB2...0xFBC2, 0xFDFC...0xFDFC, 0x10857...0x1085F, 0x10877...0x1087F, 0x108A7...0x108AF,
+        0x108FB...0x108FF, 0x10916...0x1091B, 0x1093F...0x1093F, 0x109BC...0x109BD, 0x109C0...0x109CF,
+        0x109D2...0x109FF, 0x10A40...0x10A48, 0x10A50...0x10A58, 0x10A7D...0x10A7F, 0x10A9D...0x10A9F,
+        0x10AC8...0x10AC8, 0x10AEB...0x10AF6, 0x10B58...0x10B5F, 0x10B78...0x10B7F, 0x10B99...0x10B9C,
+        0x10BA9...0x10BAF, 0x10CFA...0x10CFF, 0x10EAD...0x10EAD, 0x10F1D...0x10F26, 0x10F51...0x10F59,
+        0x10F86...0x10F89, 0x10FC5...0x10FCB, 0x1E8C7...0x1E8CF, 0x1E950...0x1E959, 0x1E95E...0x1E95F,
+        0x1EC71...0x1ECB4, 0x1ED01...0x1ED3D,
+    ]
+
+    /// A left-to-right letter, as far as `FirstStrongScan` and
+    /// `TextDirection.firstStrong` ask (a scalar `isStrongRightToLeft`
+    /// did not take): alphabetic, but no combining mark — Hebrew points and
+    /// Arabic harakat are alphabetic in Unicode yet take their direction from
+    /// the letter they sit on.
+    static func isLeftToRightLetter(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.properties.generalCategory {
         case .nonspacingMark, .enclosingMark: return false
         default: return scalar.properties.isAlphabetic
@@ -440,7 +708,8 @@ enum PrintedText {
 
 /// A printed `.text` block (`MarkdownPrintableBlockView`): the pieces
 /// `PrintedText` splits it into, top to bottom with no space between them,
-/// or — no paragraph hangs — its single `Text`, as before. `text` makes a
+/// or — no paragraph hangs — its single `Text`, as before (its lines after a
+/// hard break in the window's direction, `PrintedText.naturalLines`). `text` makes a
 /// piece's `Text` for the width it is drawn in (`PrintableMath.text` with the
 /// export's palette: formulas fit that width, so a formula in an item fits
 /// the item's text, not the column). `column`: the block's printed width.
@@ -457,7 +726,7 @@ struct PrintedTextBlock: View {
                 }
             }
         } else {
-            text(attributed, column)
+            text(PrintedText.naturalLines(attributed), column)
         }
     }
 
