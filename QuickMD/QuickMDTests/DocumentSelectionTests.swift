@@ -2407,7 +2407,12 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// tab and the chip's U+200C lost their neighbour in 0ad3fc4, the rest
     /// never had one). An unfilled tab between a chip and a match in a
     /// right-to-left paragraph is drawn 0 wide: they meet across it (the
-    /// release did not). Where two
+    /// release did not). A default-ignorable character TextKit draws with an
+    /// advance of its own (U+3164, U+FFA0) holds a place: a chip that starts
+    /// or ends with one meets the match beside it; a combining mark that has
+    /// no glyph property (the Devanagari i-matra, Thai U+0E34) holds none
+    /// (rev-s9 2026-12-05: a page column between them; the i-matra case as
+    /// in the release, its twin with U+093E fixed in round 5). Where two
     /// fills meet is found by POSITION: every fill's line rects, two of them
     /// touching on a line. No ink is drawn.
     @MainActor
@@ -2424,6 +2429,11 @@ final class SelectionAcrossCutTests: XCTestCase {
         // unprefixed one is). The text after the tab starts at a tab stop, so the fraction of a pixel they meet
         // on comes from the offset: four of them. The match is the right fill (drawn last, an overlap shows).
         let tabDrawnWithNoWidth = [("שלום abc\t`def` סוף", "abc"), ("שלום עולם\t`קוד` סוף", "עולם")]
+        // Default-ignorable yet drawn with an advance of its own: holds a place (rev-s9). At four zooms: where
+        // the fills meet falls on another fraction of a pixel at each (the offset moves the drawing up and down
+        // only), and the right-to-left one (a right-to-left paragraph only unprefixed) parted at 0.9 and 1.25.
+        let drawnIgnorable = [("abc xyz`\u{3164}code` end", "xyz"), ("abc xyz`\u{FFA0}code` end", "xyz"),
+                              ("שלום `קוד\u{3164}`עולם סוף", "עולם")]
         let cases: [(markdown: String, term: String?, wrapAfter: String?)] = [
             ("`chip`match then words", "match", nil),
             ("AVAVAV then words", "AV", nil),
@@ -2442,10 +2452,18 @@ final class SelectionAcrossCutTests: XCTestCase {
             ("`chip`\u{200D}match then words", "match", nil), ("`chip`\u{200C}match then words", "match", nil),
             ("`chip`\u{034F}match then words", "match", nil), ("`chiq`\u{0301}match then words", "match", nil),
             ("abc `abc קוד`\u{200D}עולם xyz", "עולם", nil), ("abc `abc קוד`\u{0301}עולם xyz", "עולם", nil),
+            // A mark with no glyph property (the i-matra, Thai U+0E34) holds no place; the twin's has one (rev-s9).
+            ("abc \u{0915}\u{093F}`code` xyz", "\u{0915}", nil), ("abc \u{0915}\u{093E}`code` xyz", "\u{0915}", nil),
+            ("`chip\u{0E01}`\u{0E34}match then words", "match", nil),
         ] + allRightToLeft.map { ($0.0, "מילה", nil) } + tabDrawnWithNoWidth.map { ($0.0, $0.1, nil) }
+            + drawnIgnorable.map { ($0.0, $0.1, nil) }
         for (markdown, term, wrapAfter) in cases {
             var met = 0
-            for prefix in ["", "i ", "W ", "mm ", "iii "] {
+            let ignorable = drawnIgnorable.contains { $0.0 == markdown }
+            for (prefix, zoom) in ["", "i ", "W ", "mm ", "iii "].flatMap({ prefix in
+                (ignorable ? [1, 0.7, 0.9, 1.25] : [1] as [CGFloat]).map { (prefix, $0) }
+            }) {
+                let renderer = zoom == 1 ? renderer : MarkdownRenderer(theme: .cached(for: .light), fontScale: zoom)
                 let text = NSMutableAttributedString(attributedString: try NSAttributedString(
                     renderer.render(markdown.hasPrefix("- ") ? "- " + prefix + markdown.dropFirst(2) : prefix + markdown),
                     including: \.appKit))
@@ -2464,7 +2482,7 @@ final class SelectionAcrossCutTests: XCTestCase {
                     met += fillsMeetOnOneColumn(view, layoutManager, text: text, term: term, width: width,
                                                 offsets: tabDrawnWithNoWidth.contains { $0.0 == markdown }
                                                     ? [0, 0.25, 0.5, 0.75] : [0, 0.5],
-                                                name: "\(prefix)\(markdown.prefix(24)) focused \(focused != nil)")
+                                                name: "\(prefix)\(markdown.prefix(24)) zoom \(zoom) focused \(focused != nil)")
                 }
             }
             XCTAssertGreaterThan(met, 0, "fills meet: \(markdown)")
@@ -2608,6 +2626,59 @@ final class SelectionAcrossCutTests: XCTestCase {
             applyNSSearchHighlight(in: view, term: term, focusedOccurrence: nil)
             met += fillsMeetOnOneColumn(view, layoutManager, text: text, term: term, width: 400,
                                         offsets: [0, 0.25, 0.5, 0.75], name: "after plain text: \(markdown)")
+        }
+        XCTAssertGreaterThan(met, 0, "fills meet")
+    }
+
+    /// A storage that takes another's place under the same layout manager
+    /// is looked at again: `replaceTextStorage` (and a storage removed and
+    /// another added) calls no `processEditing`, and a freed storage's
+    /// identity is handed out again (999 of 1000 allocations, rev-s9
+    /// 2026-12-05), so the flag holds its storage weakly. Plain text drawn
+    /// in a first storage, which is then released; the second storage's
+    /// text is not plain, and its fills meet across the unfilled tab a
+    /// right-to-left paragraph draws 0 wide, and across a joiner.
+    func testAStorageThatTakesAnothersPlaceIsLookedAtAgain() throws {
+        let renderer = MarkdownRenderer(theme: .cached(for: .light))
+        func filled(_ markdown: String) throws -> NSMutableAttributedString {
+            let text = NSMutableAttributedString(attributedString: try NSAttributedString(renderer.render(markdown),
+                                                                                           including: \.appKit))
+            let whole = NSRange(location: 0, length: text.length)
+            text.addAttribute(.foregroundColor, value: NSColor.clear, range: whole)
+            text.enumerateAttribute(.backgroundColor, in: whole) { value, range, _ in
+                if value != nil { text.addAttribute(.backgroundColor, value: Self.chipRed, range: range) }
+            }
+            return text
+        }
+        let plain = try filled("abc `abc def`ghi xyz")
+        XCTAssertTrue(DocumentSelectionLayoutManager.isPlain(plain), "the first text is plain")
+        var met = 0
+        for (markdown, term) in [("שלום עולם\t`קוד` סוף", "עולם"), ("abc `abc קוד`\u{200D}עולם xyz", "עולם")] {
+            let text = try filled(markdown)
+            let view = selectedView(text, width: 400).view
+            guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager,
+                  let container = view.textContainer else {
+                return XCTFail("no document selection layout manager")
+            }
+            layoutManager.selectionCoveredRange = nil
+            // A background pass over plain text in a first storage of its own; an empty one takes its place
+            // and the first is let go; then the second storage, made after that, takes the empty one's place
+            // (no `processEditing` on either swap).
+            let between = NSTextStorage()
+            autoreleasepool {
+                let first = NSTextStorage(attributedString: plain)
+                layoutManager.replaceTextStorage(first)
+                _ = drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: 400, offset: 0,
+                                          scale: 1) { $0.draw($0.bounds) }
+                layoutManager.replaceTextStorage(between)
+            }
+            let second = NSTextStorage(attributedString: text)
+            layoutManager.replaceTextStorage(second)
+            layoutManager.ensureLayout(for: container)
+            applyNSSearchHighlight(in: view, term: term, focusedOccurrence: nil)
+            met += fillsMeetOnOneColumn(view, layoutManager, text: text, term: term, width: 400,
+                                        offsets: [0, 0.25, 0.5, 0.75], name: "in a second storage: \(markdown)")
+            withExtendedLifetime((between, second)) {}
         }
         XCTAssertGreaterThan(met, 0, "fills meet")
     }

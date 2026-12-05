@@ -612,7 +612,18 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// the first background pass that asks and kept until the text changes
     /// (`processEditing`) — a scan of the whole text on every pass cost a
     /// paragraph of 2000 chips about 1 % more per draw (measured 2026-12-05).
-    private var plainText: (storage: ObjectIdentifier, plain: Bool)?
+    private var plainText: PlainFlag?
+
+    /// The storage is held weakly and compared by identity (`===`): a
+    /// storage that takes another's place gets no `processEditing`
+    /// (`replaceTextStorage`, or one removed and another added), and a freed
+    /// storage's `ObjectIdentifier` was handed out again in 999 of 1000
+    /// allocations (rev-s9 2026-12-05) — a freed one is nil here, never
+    /// another's.
+    private struct PlainFlag {
+        weak var storage: NSTextStorage?
+        let plain: Bool
+    }
 
     override func processEditing(for textStorage: NSTextStorage, edited editMask: NSTextStorageEditActions,
                                  range newCharRange: NSRange, changeInLength delta: Int,
@@ -631,10 +642,9 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// (measured 2026-12-05, half of it the levels read).
     private var textIsPlain: Bool {
         guard drawnLines != nil, let storage = textStorage else { return false }
-        let identity = ObjectIdentifier(storage)
-        if let known = plainText, known.storage == identity { return known.plain }
+        if let known = plainText, known.storage === storage { return known.plain }
         let found = Self.isPlain(storage)
-        plainText = (identity, found)
+        plainText = PlainFlag(storage: storage, plain: found)
         return found
     }
 
@@ -777,12 +787,14 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// line, a combining mark (its rect is its base's) stood in for the
     /// fill behind it ("abc `abc קוד`" U+200F "עולם xyz", Find "עולם": 36
     /// gaps and 42 overlaps of the reviewer's checks, rev-s7; U+200D,
-    /// U+200C, U+034F, rev-s8). A tab and a formula hold a place: the fill
-    /// a tab is part of meets its neighbours there, the fills on a formula's
-    /// two sides do not meet. A glyph that holds a place but is drawn with
-    /// no width parts nothing: it is taken (when a fill holds it) and the
-    /// walk goes on — TextKit draws a tab in a right-to-left paragraph 0
-    /// wide, and the fills on its two sides touch ("שלום `abc`" TAB "def
+    /// U+200C, U+034F, rev-s8; U+093F, rev-s9); a default-ignorable that
+    /// TextKit draws with an advance (U+3164) holds one (rev-s9). A tab and
+    /// a formula hold a place: the fill a tab is part of meets its
+    /// neighbours there, the fills on a formula's two sides do not meet. A
+    /// glyph that holds a place but is drawn with no width parts nothing:
+    /// it is taken (when a fill holds it) and the walk goes on — TextKit
+    /// draws a tab in a right-to-left paragraph 0 wide, and the fills on
+    /// its two sides touch ("שלום `abc`" TAB "def
     /// סוף", Find "def": 76 gaps and 27 overlaps in 328 checks, as in the
     /// release, measured 2026-12-05). A rect of no width is kept: the sides
     /// are compared by position (0ad3fc4 dropped them, and with its rule the
@@ -836,7 +848,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         func ends(at glyph: Int) -> Bool {
             if let known = looked[glyph] { return known }
             let property = propertyForGlyph(at: glyph), character = characterIndexForGlyph(at: glyph)
-            var result = Self.holdsAPlace(property, character: character, in: string)
+            var result = holdsAPlace(glyph, property: property, character: character, in: string)
             if result, let rects = rectsIfFilled(glyph, character: character) {
                 beside += rects
                 result = rects.contains { $0.width > 0 }
@@ -879,29 +891,38 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         return beside
     }
 
-    /// Whether a glyph holds a place of its own on its line — the one rule
+    /// Whether `glyph` holds a place of its own on its line — the one rule
     /// for a fill's neighbours and for the white space that says a line's
-    /// direction. By the CHARACTER, not by `.controlCharacter` (a tab and a
-    /// formula's U+FFFC are control glyphs and hold a place; a ZWNJ is not
-    /// and holds none). None: a null glyph (the rest of a ligature, lam-alef's
-    /// alef); a glyph of its base's cluster (`.nonBaseCharacter`: a
-    /// combining mark, a variation selector — TextKit gives it the cluster's
-    /// rect); a line's end; a character Unicode makes default-ignorable
-    /// (joiners U+200C / U+200D, U+034F, direction marks, embeddings and
-    /// isolates, U+200B, U+2060, U+FEFF, variation selectors, the soft
-    /// hyphen). One exception, measured 2026-12-05: where a line wraps after
-    /// a soft hyphen TextKit adds a glyph for it, a hyphen (not a control
-    /// glyph, 6.45 pt at 14 pt) drawn inside its run, and that one holds a
-    /// place; the soft hyphen's own control glyph, there and elsewhere, is
-    /// 0 wide.
-    static func holdsAPlace(_ property: GlyphProperty, character: Int, in string: NSString) -> Bool {
+    /// direction. By the CHARACTER and by what TextKit draws for it, not by
+    /// `.controlCharacter` (a tab and a formula's U+FFFC are control glyphs
+    /// and hold a place; a ZWNJ is not and holds none). None: a null glyph
+    /// (the rest of a ligature, lam-alef's alef); a glyph of its base's
+    /// cluster (`.nonBaseCharacter`); a line's end; and a combining mark
+    /// (general category M: Mn, Mc, Me) or a character Unicode makes
+    /// default-ignorable (joiners U+200C / U+200D, U+034F, direction marks,
+    /// embeddings and isolates, U+200B, U+2060, U+FEFF, variation
+    /// selectors, the soft hyphen) unless TextKit draws it on its own
+    /// (`drawnOnItsOwn`). A mark's glyph property does not say it: the
+    /// Devanagari i-matra U+093F and the Thai U+0E34 have none, and their
+    /// rect is their cluster's (rev-s9 2026-12-05: "abc कि`code` xyz", Find
+    /// "क", 23 gaps and 36 overlaps of 528 checks). Nor does being
+    /// default-ignorable say it is not drawn: U+3164 (11.84 pt at 14 pt),
+    /// U+FFA0, U+180E and every unassigned one (a 15.40 pt box) are drawn
+    /// with an advance of their own (rev-s9: "abc xyz`ㅤcode` end", Find
+    /// "xyz", 72 gaps and 33 overlaps of 504 — a page column between the
+    /// match and the chip). One exception, measured 2026-12-05: where a
+    /// line wraps after a soft hyphen TextKit adds a glyph for it, a hyphen
+    /// (not a control glyph, 6.45 pt at 14 pt) drawn inside its run, and
+    /// that one holds a place; the soft hyphen's own control glyph, there
+    /// and elsewhere, is 0 wide.
+    func holdsAPlace(_ glyph: Int, property: GlyphProperty, character: Int, in string: NSString) -> Bool {
         if property.contains(.null) || property.contains(.nonBaseCharacter) { return false }
         guard character < string.length else { return false }
         let unit = string.character(at: character)
         switch unit {
         case 0x0A, 0x0D, 0x85, 0x2028, 0x2029: return false   // a line's end
         case 0xAD: return !property.contains(.controlCharacter)
-        case ..<0xAD: return true   // nothing below the soft hyphen is default-ignorable
+        case ..<0x300: return true   // below U+0300 no mark, and no default-ignorable but the soft hyphen
         default: break
         }
         var value = UInt32(unit)
@@ -910,7 +931,38 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             if UTF16.isTrailSurrogate(trail) { value = 0x10000 + (UInt32(unit) - 0xD800) << 10 + (UInt32(trail) - 0xDC00) }
         }
         guard let scalar = Unicode.Scalar(value) else { return true }
-        return !scalar.properties.isDefaultIgnorableCodePoint
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark: break
+        default: guard scalar.properties.isDefaultIgnorableCodePoint else { return true }
+        }
+        return drawnOnItsOwn(glyph, property: property, character: character, in: string)
+    }
+
+    /// Whether TextKit draws the glyph of a mark or of a default-ignorable
+    /// character on its own: not a control glyph, its character begins a
+    /// composed character sequence (otherwise its rect is the cluster's —
+    /// a joiner, U+034F, a Mongolian variation selector, a mark after its
+    /// base or after a space: all hold the base's place), and its rect has a
+    /// width. Measured 2026-12-05 over every default-ignorable code point
+    /// (plane 14 sampled) between two Latin and between two Hebrew letters:
+    /// drawn so are U+180E, U+3164, U+FFA0 and the unassigned ones; no
+    /// control glyph begins a sequence with a width. A Hangul filler drawn
+    /// as a syllable's first character (U+115F U+1161) holds the syllable's
+    /// place; alone it is 0 wide. A spacing mark that must hold a place was
+    /// not found: TextKit gives Devanagari's and Myanmar's (U+093F, U+102B,
+    /// U+102C, U+103B) their cluster's rect. Read only for these characters,
+    /// and only where the walk or a line's direction asks.
+    private func drawnOnItsOwn(_ glyph: Int, property: GlyphProperty, character: Int, in string: NSString) -> Bool {
+        guard !property.contains(.controlCharacter),
+              string.rangeOfComposedCharacterSequence(at: character).location == character,
+              let container = textContainer(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
+        else { return false }
+        let one = NSRange(location: glyph, length: 1)
+        var width: CGFloat = 0
+        enumerateEnclosingRects(forGlyphRange: one, withinSelectedGlyphRange: one, in: container) { rect, _ in
+            width = max(width, rect.width)
+        }
+        return width > 0
     }
 
     /// How `line`'s glyphs stand (`DrawnLine`) as TextKit DRAWS them: the
@@ -961,7 +1013,9 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         }
         let reset = Self.resetByRuleL1(roles)
         guard reset.contains(true) else { return Self.drawnLine(levels: levels) }
-        func drawn(_ index: Int) -> Bool { Self.holdsAPlace(properties[index], character: characters[index], in: string) }
+        func drawn(_ index: Int) -> Bool {
+            holdsAPlace(line.location + index, property: properties[index], character: characters[index], in: string)
+        }
         // The paragraph's level: every level is it or higher, and it is 0 or
         // 1 — a glyph L1 leaves alone at 0 says 0 (a line's end holds no
         // place: TextKit gives it 0 even in a right-to-left paragraph).
