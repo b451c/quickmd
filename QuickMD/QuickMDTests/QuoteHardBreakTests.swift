@@ -386,23 +386,23 @@ final class QuoteHardBreakTests: XCTestCase {
     /// quote (its box at the item's text).
     /// Release alone: the fence was the paragraph's text, so the break was
     /// drawn and a code span "js x" stood on the line after it. Branch
-    /// alone: as now. The backslash form shows "intro a" — GitHub keeps a
-    /// paragraph's last backslash ("intro a\"); here it goes on every
-    /// paragraph's last line since 1.16 (`fix/trailing-backslash`, which
-    /// gives it back: this pin then reads "intro a\").
+    /// alone: as now. The backslash form shows "intro a\\": a backslash at a
+    /// paragraph's end is text (CommonMark, GitHub; fix/parser-small gave it
+    /// back — dropped there since 1.16).
     func testAHardBreakRightBeforeAQuotesFenceDrawsNothing() throws {
         for head in ["", "> [!NOTE]\n"] {
             for hard in Self.breaksAndTag {
                 let markdown = head + "> intro\n> a\(hard)\n> ```js\n> x\n> ```"
                 XCTAssertEqual(try codeBoxes(markdown), ["x"], markdown.debugDescription)
-                XCTAssertEqual(try drawn(markdown).map(\.text), ["intro a", "x"], markdown.debugDescription)
-                XCTAssertEqual(try drawn(markdown), try drawn(head + "> intro\n> a\n> ```js\n> x\n> ```"),
+                let last = hard == "\\" ? "a\\" : "a"
+                XCTAssertEqual(try drawn(markdown).map(\.text), ["intro " + last, "x"], markdown.debugDescription)
+                XCTAssertEqual(try drawn(markdown), try drawn(head + "> intro\n> \(last)\n> ```js\n> x\n> ```"),
                                "\(markdown.debugDescription): as without the break")
                 let item = head + "> - a\(hard)\n>   ```\n>   x\n>   ```"
                 XCTAssertEqual(try codeBoxes(item), ["x"], item.debugDescription)
-                XCTAssertEqual(try drawn(item), try drawn(head + "> - a\n>   ```\n>   x\n>   ```"),
+                XCTAssertEqual(try drawn(item), try drawn(head + "> - \(last)\n>   ```\n>   x\n>   ```"),
                                "\(item.debugDescription): as without the break")
-                XCTAssertEqual(try drawn(item).map(\.text), ["• a", "x"], item.debugDescription)
+                XCTAssertEqual(try drawn(item).map(\.text), ["• " + last, "x"], item.debugDescription)
             }
         }
     }
@@ -572,14 +572,18 @@ final class QuoteHardBreakTests: XCTestCase {
                     let lines = MarkdownRenderer.quotedBodyLines(try content(markdown))
                     XCTAssertEqual(lines.count, 2, markdown.debugDescription)
                     guard case .rule? = lines.last else { return XCTFail("\(markdown.debugDescription): a rule") }
-                    XCTAssertEqual(try drawn(markdown).map(\.text), ["a", Self.dashRule], markdown.debugDescription)
+                    // A backslash before the rule is the paragraph's last
+                    // character: text (CommonMark).
+                    XCTAssertEqual(try drawn(markdown).map(\.text), [hard == "\\" ? "a\\" : "a", Self.dashRule],
+                                   markdown.debugDescription)
                 }
                 let owned = try shownBody(head + "> - a\(hard)\n>   ***")
-                XCTAssertEqual(DrawnLines.of(owned).map(\.text), ["• a", Self.dashRule], hard.debugDescription)
+                let item = hard == "\\" ? "• a\\" : "• a"
+                XCTAssertEqual(DrawnLines.of(owned).map(\.text), [item, Self.dashRule], hard.debugDescription)
                 XCTAssertEqual(try XCTUnwrap(DrawnLines.x(of: "─", in: owned)),
                                try XCTUnwrap(DrawnLines.x(of: "a", in: owned)), accuracy: 0.01, "at the item's text")
                 let margin = try shownBody(head + "> - a\(hard)\n> ***")
-                XCTAssertEqual(DrawnLines.of(margin).map(\.text), ["• a", Self.dashRule], hard.debugDescription)
+                XCTAssertEqual(DrawnLines.of(margin).map(\.text), [item, Self.dashRule], hard.debugDescription)
                 XCTAssertEqual(try XCTUnwrap(DrawnLines.x(of: "─", in: margin)), 0, accuracy: 0.01, "at the margin")
             }
             for hard in Self.breaks {
@@ -595,8 +599,8 @@ final class QuoteHardBreakTests: XCTestCase {
     /// of text — GitHub's heading `<h2>a\</h2>`, which a quote does not
     /// draw (headings in quotes are a later task) — so they stay their
     /// text, "---" on a line of their own, never a rule. The line over them
-    /// shows "a": the backslash is the paragraph's last character, dropped
-    /// there since 1.16 (`fix/trailing-backslash` gives it back). The
+    /// shows "a\\": the backslash is the paragraph's last character, text
+    /// (CommonMark; dropped there from 1.16 until fix/parser-small). The
     /// release's rule for the line over an underline: it gets no trailing
     /// white space back (`keepingHardBreaks`), so two spaces never break
     /// it — `> a␣␣⏎> ---` is "a", "---" and `> a␣␣⏎> ===` the one line
@@ -609,10 +613,10 @@ final class QuoteHardBreakTests: XCTestCase {
     func testALineEndingInABackslashOverDashesInAQuote() throws {
         for head in ["", "> [!NOTE]\n"] {
             let markdown = head + "> a\\\n> ---"
-            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(markdown)), [.text("a"), .text("---")],
+            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(markdown)), [.text("a\\"), .text("---")],
                            markdown.debugDescription)
             let lines = try drawn(markdown)
-            XCTAssertEqual(lines.map(\.text), ["a", "---"], markdown.debugDescription)
+            XCTAssertEqual(lines.map(\.text), ["a\\", "---"], markdown.debugDescription)
             XCTAssertEqual(Set(lines.map(\.paragraph)).count, 2, "\(markdown.debugDescription): two paragraphs")
             XCTAssertEqual(try drawn(head + "> a  \n> ---").map(\.text), ["a", "---"])
             DrawnLines.assertBreaks(try drawn(head + "> a\\\n> ==="), ["a", "==="], head + "backslash over ===")
@@ -623,9 +627,9 @@ final class QuoteHardBreakTests: XCTestCase {
             XCTAssertNotEqual(two.last?.paragraph, two.first?.paragraph)
 
             let left = try drawn(head + "> - a\\\n> ---")
-            XCTAssertEqual(left.map(\.text), ["• a", Self.dashRule], head + "left of the item's text")
+            XCTAssertEqual(left.map(\.text), ["• a\\", Self.dashRule], head + "left of the item's text")
             let inside = try drawn(head + "> - a\\\n>   ---")
-            XCTAssertEqual(inside.map(\.text), ["• a", "---"], head + "at the item's text")
+            XCTAssertEqual(inside.map(\.text), ["• a\\", "---"], head + "at the item's text")
         }
     }
 

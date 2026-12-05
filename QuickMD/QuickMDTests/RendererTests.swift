@@ -1,4 +1,5 @@
 import XCTest
+import PDFKit
 import SwiftUI
 import AppKit
 
@@ -533,6 +534,315 @@ final class RendererTests: XCTestCase {
         let out = renderer.render("one\\\ntwo")
         DrawnLines.assertBreaks(DrawnLines.of(out), ["one", "two"])
         XCTAssertFalse(String(out.characters).contains("\\"), "hard-break backslash must be consumed")
+    }
+
+    /// Where QuickMD cuts what CommonMark calls one paragraph — a picture
+    /// line, an `<img>` or `<picture>` line, a `<br>` line (folded into a
+    /// break), a `$$` line, in a definition too — a backslash ending the
+    /// line before the cut was CommonMark's hard break before that line,
+    /// which the cut draws: it is no text (`MarkdownBlockParser
+    /// .breakBeforeCut`, at every such cut). Since the backslash at a
+    /// paragraph's end became text (9a3045c) these drew "a\"; the release
+    /// drew "a", CommonMark a break. A blank line before the picture, white
+    /// space after the backslash, `\\`, and a line that interrupts the
+    /// paragraph (an item) keep it literal, as CommonMark.
+    func testABackslashBeforeALineQuickMDCutsOffIsABreak() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.map { block in
+                if case .image = block.content { return "image" }
+                if case .mathBlock = block.content { return "formula" }
+                return measured.converted[block.id]?.string.replacingOccurrences(of: "\u{2028}", with: "⏎") ?? "?"
+            }
+        }
+        let cases: [(String, [String])] = [
+            ("Screenshot:\\\n![shot](s.png)", ["Screenshot:", "image"]),
+            ("- a\\\n  ![x](y.png)", ["• a", "image"]),
+            ("a\\\n<img src=\"x.png\">\nb", ["a", "image", "b"]),
+            ("a\\\n<picture><img src=\"x.png\"></picture>", ["a", "image"]),
+            // A `<br>` line folds in: the backslash's break and its own.
+            ("a\\\n<br>\nb", ["a⏎⏎b"]),
+            ("Term\n: def\\\n<br>\nmore", ["Term\n    def⏎⏎more"]),
+            ("a\\\n$$x$$", ["a", "formula"]),
+            // The ends of a quote and of a definition (rev-p4: "a\" here).
+            ("> a\\\n![x](y.png)", ["a", "image"]),
+            ("> [!NOTE]\n> a\\\n![x](y.png)", ["a", "image"]),
+            ("> a\\\nb\\\n![x](y.png)", ["a⏎b", "image"]),
+            ("Term\n: def\\\n  ![x](y.png)", ["Term\n    def", "image"]),
+            ("Term\n: def\\\n$$x$$", ["Term\n    def", "formula"]),
+            // Literal: the paragraph ended, or the backslash is no break.
+            ("a\\\n\n![s](s.png)", ["a\\", "image"]),
+            ("a\\  \n![s](s.png)", ["a\\", "image"]),
+            ("a\\\\\n![s](s.png)", ["a\\", "image"]),
+            ("a\\\n- b", ["a\\", "• b"]),
+            ("> a\\\n# h", ["a\\", "h"]),
+            ("Term\n: def\\\n# h", ["Term\n    def\\", "h"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+    }
+
+    /// Every hard break is one drawn break (D50), a `<br>` line folded into
+    /// the paragraph above too: after a line that ends in a break already
+    /// (`a\`, `a␣␣`), after another `<br>` line, with two tags on its line,
+    /// two breaks — as CommonMark (markdown-it-py `a<br />⏎<br>⏎b`) and as a
+    /// quote's body draws the same lines; one tag after plain text is one
+    /// break as before, a literal backslash stays text. rev-p4: the fold
+    /// drew one break for each of them, the quote two.
+    func testEachLineBreakTagIsABreakOfItsOwn() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> String? {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.first.flatMap { measured.converted[$0.id]?.string }?
+                .replacingOccurrences(of: "\u{2028}", with: "⏎")
+        }
+        let cases: [(String, String)] = [
+            ("a\\\n<br>\nb", "a⏎⏎b"), ("a  \n<br>\nb", "a⏎⏎b"), ("a\n<br>\n<br>\nb", "a⏎⏎b"),
+            ("a\n<br><br>\nb", "a⏎⏎b"), ("a\n<br>\nb", "a⏎b"), ("a\\  \n<br>\nb", "a\\⏎⏎b"),
+            ("a\\\\\n<br>\nb", "a\\⏎b"),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+            let quote = markdown.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
+            XCTAssertEqual(drawn(quote), expected, quote.debugDescription)
+        }
+        XCTAssertEqual(drawn("- a\\\n  <br>\n  b"), "• a⏎⏎b")
+        XCTAssertEqual(drawn("1. a\\\n   <br>\n   b\n2. c"), "1. a⏎⏎b\n2. c")
+        XCTAssertEqual(drawn("Term\n: def\\\n<br>\nmore"), "Term\n    def⏎⏎more")
+    }
+
+    /// A line of `<br>` tags without the container's marker or indent is a
+    /// LAZY line of a quote's, an alert's or a footnote's open paragraph, and
+    /// so is every line after it that would be one: a tag alone cannot
+    /// interrupt a paragraph (CommonMark, HTML block kind 7; markdown-it-py
+    /// `<blockquote><p>a <br> b</p>`), as in an item (`- a⏎<br>⏎b`). Each
+    /// draws as its twin with the markers / indent written out. rev-p4
+    /// re-check: the quote and the note ended at the `<br>` line, `b` a
+    /// paragraph of its own (the release drew it so too). A note's indented
+    /// `<br>` no longer closes its paragraph either. A blank line still ends
+    /// them, and a picture line is still our cut.
+    func testALineBreakLineIsALazyLineOfAQuoteOrANote() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.compactMap { measured.converted[$0.id]?.string.replacingOccurrences(of: "\u{2028}", with: "⏎") }
+        }
+        let twins: [(lazy: String, written: String, drawn: [String])] = [
+            ("> a\n<br>\nb", "> a\n> <br>\n> b", ["a⏎b"]),
+            ("> a\n<br><br>\nb", "> a\n> <br><br>\n> b", ["a⏎⏎b"]),
+            ("> a\n<br>\n<br>\nb", "> a\n> <br>\n> <br>\n> b", ["a⏎⏎b"]),
+            ("> a\\\n<br>\nb", "> a\\\n> <br>\n> b", ["a⏎⏎b"]),
+            ("> > a\n> <br>\n> b", "> > a\n> > <br>\n> > b", ["a⏎b"]),
+            ("> - a\n<br>\nb", "> - a\n>   <br>\n>   b", ["• a⏎b"]),
+            ("> [!NOTE]\n> a\n<br>\nb", "> [!NOTE]\n> a\n> <br>\n> b", ["a⏎b"]),
+        ]
+        for twin in twins {
+            XCTAssertEqual(drawn(twin.lazy), twin.drawn, twin.lazy.debugDescription)
+            XCTAssertEqual(drawn(twin.written), twin.drawn, twin.written.debugDescription)
+        }
+        // A note: the reference, then the notes list holding "a⏎b".
+        for lazy in ["x[^1]\n\n[^1]: a\n<br>\nb", "x[^1]\n\n[^1]: a\n    <br>\nb"] {
+            let notes = drawn(lazy)
+            XCTAssertEqual(notes, drawn("x[^1]\n\n[^1]: a\n    <br>\n    b"), lazy.debugDescription)
+            XCTAssertEqual(notes.count, 2, "\(notes)")
+            XCTAssertTrue(notes.last?.contains("1. a⏎b") == true, "\(notes)")
+        }
+        // The definitions pre-pass reads them so too: the list after the
+        // quote is a list (its note and link definition are its own), not
+        // more of a paragraph `b` (`DefinitionPlacement`).
+        for (lazy, written) in [
+            ("> a\n<br>\nb\n2. x\n\n    [x]: http://u\n\n[a][x]", "> a\n> <br>\n> b\n2. x\n\n    [x]: http://u\n\n[a][x]"),
+            ("> a\n<br>\nb\n2. x\n\n    [^1]: n\n\ny[^1]", "> a\n> <br>\n> b\n2. x\n\n    [^1]: n\n\ny[^1]"),
+        ] {
+            XCTAssertEqual(drawn(lazy), drawn(written), lazy.debugDescription)
+            XCTAssertEqual(drawn(lazy).prefix(3), ["a⏎b", "2. x", lazy.hasSuffix("[a][x]") ? "a" : "y¹"])
+        }
+        XCTAssertEqual(drawn("> a\n<br>\n\nb"), ["a", "b"])
+        let ended = drawn("x[^1]\n\n[^1]: a\n<br>\n\nb")
+        XCTAssertEqual(ended.count, 3, "\(ended)")
+        XCTAssertEqual(ended.dropFirst().first, "b")
+        XCTAssertEqual(drawn("> a\n<img src=\"x.png\">\nb").first, "a")
+        // Fewer markers than the quote: both passes group the `<br>` line
+        // with the inner quote (rev-p5), so a definition after it is the
+        // quote's text, as in its written-out twin, and `[t][x]` stays
+        // literal (markdown-it).
+        for (lazy, written) in [
+            ("> > a\n> <br>\n> > [x]: http://u\n\n[t][x]", "> > a\n> > <br>\n> > [x]: http://u\n\n[t][x]"),
+            ("> > a\n> <br>\n> > b", "> > a\n> > <br>\n> > b"),
+            ("> > a\n> <br><br>\n> b", "> > a\n> > <br><br>\n> > b"),
+            ("> > > a\n> <br>\n> > b", "> > > a\n> > > <br>\n> > > b"),
+        ] {
+            XCTAssertEqual(drawn(lazy), drawn(written), lazy.debugDescription)
+            for markdown in [lazy, written] {
+                // Every pair of lines both passes read into quote groups is
+                // grouped alike by both (`HeadingsInItemsTests`' check).
+                let trace = MarkdownBlockParser.tracingNesting { _ = MarkdownBlockParser(theme: theme).parse(markdown) }
+                let lines = trace.prePassQuoteGroups.keys.filter { trace.loopQuoteGroups[$0] != nil }.sorted()
+                XCTAssertEqual(lines.prefix(2), [0, 1], markdown.debugDescription)   // the `<br>` line is compared
+                for (previous, line) in zip(lines, lines.dropFirst()) {
+                    XCTAssertEqual(trace.prePassQuoteGroups[line] == trace.prePassQuoteGroups[previous],
+                                   trace.loopQuoteGroups[line] == trace.loopQuoteGroups[previous],
+                                   "\(markdown.debugDescription) line \(line)")
+                }
+            }
+        }
+        XCTAssertEqual(drawn("> > a\n> <br>\n> > [x]: http://u\n\n[t][x]"), ["a⏎[x]: http://u", "[t][x]"])
+    }
+
+    /// The same rule in every reader that ends a paragraph on its NEXT line,
+    /// generated: each container — the margin, an item and its lazy line, a
+    /// nested item, a quote and its lazy line, an alert and its lazy line, a
+    /// nested quote with its outer quote's line and without a marker, a
+    /// quoted item and its lazy line, a definition and its lazy line, a
+    /// footnote and its lazy line, the same in an item, a `<details>` body —
+    /// × each line QuickMD cuts off where CommonMark reads more of the
+    /// paragraph (`MarkdownBlockParser.cutsParagraph`: a picture, a linked
+    /// picture, `<img>`, `<br>`, `$$x$$`, a `$$` block): the backslash
+    /// ending the text is a break, never drawn. × each line that starts a
+    /// block in CommonMark too (a heading, a fence, a bullet, a rule): it
+    /// stays text. rev-p4 found a quote's lazy end and a definition's end
+    /// drawing "a\" before a cut (754ba4f); the sweep found the nested
+    /// quote's outer line, a footnote's lazy end, an `<img>` line and a
+    /// table's header at the margin under an item's text too.
+    func testEveryReaderDrawsABackslashBeforeOurCutAsABreak() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawsBackslash(_ markdown: String) -> Bool {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.contains { measured.converted[$0.id]?.string.contains("a\\") == true }
+        }
+        // A container: the document with `{X}` for the line after the text,
+        // and what goes before that line's own later lines.
+        let containers: [(template: String, prefix: String)] = [
+            ("a\\\n{X}", ""), ("- a\\\n  {X}", "  "), ("- a\\\n{X}", ""), ("1. a\\\n   {X}", "   "),
+            ("- x\n  - a\\\n    {X}", "    "),
+            ("> a\\\n> {X}", "> "), ("> a\\\n{X}", ""), ("> [!NOTE]\n> a\\\n> {X}", "> "), ("> [!NOTE]\n> a\\\n{X}", ""),
+            ("> > a\\\n> > {X}", "> > "), ("> > a\\\n> {X}", "> "), ("> > a\\\n{X}", ""),
+            ("> - a\\\n>   {X}", ">   "), ("> - a\\\n{X}", ""),
+            ("Term\n: a\\\n  {X}", "  "), ("Term\n: a\\\n{X}", ""),
+            ("x[^n]\n\n[^n]: a\\\n    {X}", "    "), ("x[^n]\n\n[^n]: a\\\n{X}", ""),
+            ("x[^n]\n\n- i\n\n  [^n]: a\\\n      {X}", "      "), ("x[^n]\n\n- i\n\n  [^n]: a\\\n{X}", ""),
+            ("<details>\n\na\\\n{X}\n\n</details>", ""),
+        ]
+        let cuts = ["![x](y.png)", "[![x](y.png)](https://e.com)", "<img src=\"x.png\">",
+                    "<a href=\"u\"><img src=\"x.png\"></a>", "<br>", "$$x$$", "$$\nx\n$$"]
+        let blockStarts = ["# h", "```\nc\n```", "- b", "***"]
+        for container in containers {
+            func document(_ next: String) -> String {
+                container.template.replacingOccurrences(
+                    of: "{X}", with: next.replacingOccurrences(of: "\n", with: "\n" + container.prefix))
+            }
+            for cut in cuts {
+                XCTAssertFalse(drawsBackslash(document(cut)), document(cut).debugDescription)
+            }
+            for start in blockStarts {
+                XCTAssertTrue(drawsBackslash(document(start)), document(start).debugDescription)
+            }
+        }
+        // A table's header at the margin under an item's text is a lazy line
+        // (no table in CommonMark: the item's text); at the item's text, or
+        // under a paragraph at the margin, it starts the table.
+        XCTAssertFalse(drawsBackslash("- a\\\n| p | q |\n|---|---|"))
+        XCTAssertTrue(drawsBackslash("- a\\\n  | p | q |\n  |---|---|"))
+        XCTAssertTrue(drawsBackslash("a\\\n| p | q |\n|---|---|"))
+        // A definition's lines are lazy ones: a line no block starts on but
+        // no term either (a pipe row, a separator row) is more of its text;
+        // a table, and any item against the document (`2. b` too), are not.
+        XCTAssertFalse(drawsBackslash("Term\n: a\\\nx | y | z"))
+        XCTAssertFalse(drawsBackslash("Term\n: a\\\n|---|---|"))
+        XCTAssertTrue(drawsBackslash("Term\n: a\\\n| p | q |\n|---|---|"))
+        XCTAssertTrue(drawsBackslash("Term\n: a\\\n2. b"))
+        // A picture in a tag that starts an HTML block which may interrupt a
+        // paragraph (kind 6) ends it in CommonMark too: the backslash stays.
+        for template in ["a\\\n{X}", "- a\\\n{X}", "> a\\\n{X}", "Term\n: a\\\n{X}", "x[^n]\n\n[^n]: a\\\n{X}"] {
+            let markdown = template.replacingOccurrences(of: "{X}", with: "<p align=\"center\"><img src=\"x.png\"></p>")
+            XCTAssertTrue(drawsBackslash(markdown), markdown.debugDescription)
+        }
+    }
+
+    /// A backslash hard break needs a line of the SAME paragraph after it
+    /// (CommonMark): at a paragraph's end — before a blank line, a fence, a
+    /// heading, a rule, a list item, a table, a quote, an HTML block, at the
+    /// document's end — and on the last line of a list item, a quote, an
+    /// alert, a footnote and a definition it is a literal `\`, drawn as
+    /// written (markdown-it-py's CommonMark output for each, 2026-12-03).
+    /// QuickMD dropped it there, in 1.16 too. A heading's and a table
+    /// cell's `\` were text already; two trailing spaces at a paragraph's
+    /// end are still no text; `\\` is one literal backslash; after white
+    /// space a `\` is literal and two spaces after it break the line
+    /// (CommonMark's rules; markdown-it-py draws `a\␣␣⏎b` without the break).
+    func testABackslashAtTheEndOfABlockIsText() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.compactMap { measured.converted[$0.id]?.string }
+                .map { $0.replacingOccurrences(of: "\u{2028}", with: "⏎") }
+        }
+        for after in ["\n\nb", "\n```\nx\n```", "\n# h", "\n***", "\n- i", "\n| x | y |\n|---|---|\n| 1 | 2 |", "\n> q",
+                      "", "\n<div>x</div>"] {
+            XCTAssertEqual(drawn("a\\" + after).first, "a\\", after.debugDescription)
+        }
+        let cases: [(String, [String])] = [
+            ("- a\\\n- b", ["• a\\\n• b"]),
+            ("- a\\", ["• a\\"]),
+            ("1. a\\\n2. b", ["1. a\\\n2. b"]),
+            ("- a\\\n\n  b\\", ["• a\\", "    b\\"]),
+            ("> a\\", ["a\\"]),
+            ("> [!NOTE]\n> a\\", ["a\\"]),
+            ("> a\\\n> b\\", ["a⏎b\\"]),
+            ("Term\n: def\\", ["Term\n    def\\"]),
+            ("# a\\", ["a\\"]),
+            ("a\\\n---", ["a\\"]),
+            ("a\\\\", ["a\\"]),
+            ("a\\ ", ["a\\"]),
+            ("a \\", ["a \\"]),
+            ("a\\  \nb", ["a\\⏎b"]),
+            ("a\\\nb", ["a⏎b"]),
+            ("a\\\n\\", ["a⏎\\"]),
+            ("a\\\nb\\", ["a⏎b\\"]),
+            ("a  \n\nb", ["a", "b"]),
+            ("a  ", ["a"]),
+            // A quote's line over its fence, its rule, its dashes (a Setext
+            // heading in CommonMark, which a quote does not draw yet).
+            ("> a\\\n> ```\n> x\n> ```", ["a\\\nx"]),
+            ("> a\\\n> ---", ["a\\\n---"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+        XCTAssertEqual(drawn("> a\\\n> ***").first?.components(separatedBy: "\n").first, "a\\")
+        XCTAssertTrue(drawn("x[^1]\n\n[^1]: note\\").last?.contains("1. note\\") == true)
+        guard case .table(let headers, let rows, _, _) = MarkdownBlockParser(theme: theme)
+            .parse("| x\\ | y |\n|---|---|\n| 1\\ | 2 |").first?.content else { return XCTFail("a table") }
+        XCTAssertEqual(headers + rows.flatMap { $0 }, ["x\\", "y", "1\\", "2"])
+        // A copy and a search read the drawn text.
+        let blocks = MarkdownBlockParser(theme: theme).parse("a\\\n\nb")
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700, math: nil)
+        let first = try XCTUnwrap(measured.converted[blocks[0].id])
+        XCTAssertEqual(DocumentCopyBuilder.build([.text(first)]).plain, "a\\")
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "a\\").matchBlockIds.count, 1)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: MarkdownBlockParser(theme: theme).parse("> q\\"), term: "q\\").matchBlockIds.count, 1)
+    }
+
+    /// Print draws the same text: the backslash at a paragraph's end is on
+    /// the page.
+    @MainActor
+    func testABackslashAtAParagraphsEndPrints() async throws {
+        let document = await PDFExportManager.prepare(documentText: "end\\\n\nnext\n", options: .standard())
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        let text = try XCTUnwrap(PDFDocument(data: data)?.string)
+        XCTAssertTrue(text.contains("end\\"), text)
     }
 
     func testEscapedTrailingBackslashIsNotHardBreak() {

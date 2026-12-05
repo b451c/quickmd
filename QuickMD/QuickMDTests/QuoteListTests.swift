@@ -944,6 +944,50 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(bodies("> -\ta\n>   ```\n>   x\n> b").first?.last, .text("b"))
     }
 
+    /// Only a line read as a list item where it stands has the tabs after
+    /// its marker expanded (`QuoteTip.readsAsItem`): `> foo⏎> 2.⇥bar` is
+    /// paragraph text — `2.` may not interrupt a paragraph (CommonMark) — and
+    /// keeps its tab, "foo 2.⇥bar", as before f585b4e (which drew "foo 2.
+    /// ␣␣␣␣bar"). A bullet or `1.` after text, a line under an item's
+    /// paragraph, a line with no paragraph open (an alert's first body line
+    /// too) and `2.` after a deeper quote (it ends that quote, as CommonMark
+    /// reads it: the outer quote's item) are items: expanded.
+    func testOnlyAQuotedItemLineHasItsMarkersTabExpanded() throws {
+        func stored(_ markdown: String) throws -> String {
+            try XCTUnwrap(parse(markdown).compactMap { block -> String? in
+                switch block.content {
+                case .blockquote(let content, _), .alert(_, let content): return content
+                default: return nil
+                }
+            }.first, markdown.debugDescription)
+        }
+        let cases: [(String, String)] = [
+            ("> foo\n> 2.\tbar", "foo\n2.\tbar"),
+            ("> foo\n> 10)\tbar", "foo\n10)\tbar"),
+            ("> foo\n> -\tbar", "foo\n- bar"),
+            ("> foo\n> 1.\tbar", "foo\n1.    bar"),
+            ("> 1. a\n> 2.\tb", "1. a\n2.    b"),
+            ("> - a\n> 2.\tb", "- a\n2.    b"),
+            ("> 2.\tbar", "2.    bar"),
+            ("> foo\n>\n> 2.\tbar", "foo\n\n2.    bar"),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(try stored(markdown), expected, markdown.debugDescription)
+        }
+        XCTAssertEqual(lines(try quoteBody("> foo\n> 2.\tbar")), ["foo 2.\tbar"])
+        XCTAssertEqual(try stored("> [!NOTE]\n> 2.\tbar"), "2.    bar")
+        // Inside an item's paragraph — a later one, or its own — `2.` is
+        // that paragraph's text too, its tab kept (fix/parser-small review:
+        // the later one's was expanded, the own one's an item).
+        XCTAssertTrue(try stored("> 1. a\n>\n>    foo\n>    2.\tbar").hasSuffix("2.\tbar"))
+        XCTAssertTrue(try stored("> 1. a\n>    2.\tb").hasSuffix("2.\tb"))
+        XCTAssertEqual(lines(try quoteBody("> 1. a\n>    2. b")), ["1. a 2. b"])
+        XCTAssertEqual(parse("> > foo\n> 2.\tbar").compactMap { block -> String? in
+            if case .blockquote(let content, _) = block.content { return content }
+            return nil
+        }, ["foo", "2.    bar"])
+    }
+
     /// The same around a paragraph drawn as display formulas: a body with
     /// one is ONE join too, the formula paragraph standing in it
     /// (`joinedAroundBlocks`), so an item's later paragraph after a blank

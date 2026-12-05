@@ -437,35 +437,79 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// side by side).
     static func onDevicePixels(_ rects: [NSRect]) -> [NSRect] {
         guard let context = NSGraphicsContext.current?.cgContext else { return rects }
+        return rects.map { onDevicePixels($0, in: context) }
+    }
+
+    /// `rects` on whole device pixels of the context being drawn into: the
+    /// top and bottom on the nearest pixel rows, as `onDevicePixels` puts the
+    /// selection's (so a fill and a selection that share an edge share its
+    /// row); the left side on the nearest column and the width rounded, as
+    /// AppKit aligns a background run on one line to a window's backing
+    /// pixels (its rect for a chip is the glyph rect so aligned: measured
+    /// 2026-12-04, a one-line chip of 43 documents drawn in 1× and 2×
+    /// windows is filled on the same pixels). Done where the rect is drawn,
+    /// so it holds wherever the view sits (a scroll position, a cached
+    /// bitmap), and for every line of a wrapped run alike
+    /// (`fillBackgroundRectArray`).
+    ///
+    /// `beside`: the rects of the glyphs of other fills right beside the
+    /// run on its lines (`glyphRectsOfFillsBeside`). A rect whose right side
+    /// meets the left side of one of them on its line ends on the column
+    /// that fill starts on (its left side rounded, as its own is): each run's
+    /// width rounded on its own, two runs that touch — a search match and
+    /// the rest of the chip it lies in, a chip and a match right after it —
+    /// left a column of the page between them, or filled one twice (rev-s5
+    /// 2026-12-04: a match and the wrapped rest of its chip, x 314 at 1×; the
+    /// release already left 37 such pixels at 1× between one-line runs).
+    /// A rect nothing touches keeps AppKit's rule exactly.
+    static func onDevicePixelGrid(_ rects: [NSRect], beside: [NSRect] = []) -> [NSRect] {
+        guard let context = NSGraphicsContext.current?.cgContext else { return rects }
         return rects.map { rect in
             let device = context.convertToDeviceSpace(rect)
-            let top = device.minY.rounded(), bottom = device.maxY.rounded()
-            let snapped = context.convertToUserSpace(CGRect(x: device.minX, y: top, width: device.width,
-                                                           height: bottom - top))
-            return NSRect(x: rect.minX, y: snapped.minY, width: rect.width, height: snapped.height)
+            let minX = device.minX.rounded(), minY = device.minY.rounded(), maxY = device.maxY.rounded()
+            var maxX = minX + device.width.rounded()
+            if let next = beside.first(where: {
+                abs($0.minX - rect.maxX) < 0.01 && $0.minY < rect.maxY && $0.maxY > rect.minY
+            }) {
+                maxX = max(minX, context.convertToDeviceSpace(next).minX.rounded())
+            }
+            return context.convertToUserSpace(CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
         }
+    }
+
+    /// One rect of `onDevicePixels`, in `context`.
+    private static func onDevicePixels(_ rect: NSRect, in context: CGContext) -> NSRect {
+        let device = context.convertToDeviceSpace(rect)
+        let top = device.minY.rounded(), bottom = device.maxY.rounded()
+        let snapped = context.convertToUserSpace(CGRect(x: device.minX, y: top, width: device.width,
+                                                       height: bottom - top))
+        return NSRect(x: rect.minX, y: snapped.minY, width: rect.width, height: snapped.height)
     }
 
     /// `fill` with each top or bottom edge that lies on an edge of one of
     /// `holes` moved to the pixel row `onDevicePixels` moves that hole's edge
     /// to; its other edges stay where they are.
     ///
-    /// Why (`fillOutsideSelection`): a chip's top and bottom are its line's,
-    /// and so its hole's. The holes are snapped; AppKit fills a background to
-    /// the whole pixel row its edge cuts into. Where the two disagreed, that
-    /// row showed the chip's colour over the selection — a line along the
-    /// top (½, ¾ of a pixel off the grid) or the bottom (¼) of every selected
-    /// chip (measured 2026-12-03 at 1× and, offset in the drawing transform,
-    /// at 2×). An edge no hole shares — a table cell's band, whose holes are
-    /// its text lines inside the padding — stays AppKit's: snapped, a selected
-    /// header band lost or gained a pixel row against the unselected one
-    /// (measured: up to the table's whole width at ¼, ½, ¾).
+    /// Why (`fillOutsideSelection`): a fill whose top or bottom is its line's
+    /// shares it with its hole. The holes are snapped; AppKit fills a
+    /// background to the whole pixel row its edge cuts into. Where the two
+    /// disagreed, that row showed the fill's colour over the selection — a
+    /// line along the top (½, ¾ of a pixel off the grid) or the bottom (¼) of
+    /// every selected chip (measured 2026-12-03 at 1× and, offset in the
+    /// drawing transform, at 2×). A chip's and a match's line rects come here
+    /// already on their rows (`fillBackgroundRectArray`); this keeps any fill
+    /// AppKit computed itself from crossing a hole's row. An edge no hole
+    /// shares — a table cell's band, whose holes are its text lines inside
+    /// the padding — stays AppKit's: snapped, a selected header band lost or
+    /// gained a pixel row against the unselected one (measured: up to the
+    /// table's whole width at ¼, ½, ¾).
     static func onHolePixelRows(_ fill: NSRect, holes: [NSRect]) -> NSRect {
         func onAHoleEdge(_ y: CGFloat) -> Bool {
             holes.contains { abs($0.minY - y) < 0.001 || abs($0.maxY - y) < 0.001 }
         }
         let top = onAHoleEdge(fill.minY), bottom = onAHoleEdge(fill.maxY)
-        guard top || bottom, let snapped = onDevicePixels([fill]).first else { return fill }
+        guard top || bottom, let context = NSGraphicsContext.current?.cgContext else { return fill }
+        let snapped = onDevicePixels(fill, in: context)
         let minY = top ? snapped.minY : fill.minY, maxY = bottom ? snapped.maxY : fill.maxY
         return NSRect(x: fill.minX, y: minY, width: fill.width, height: max(0, maxY - minY))
     }
@@ -487,7 +531,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     }
 
     /// The ONE per-line walker for what is filled behind its own glyphs —
-    /// a wrapped `code` chip and a wrapped search match
+    /// a `code` chip and a search match, wrapped or not
     /// (`wrappedBackgroundRects`, T5g / S1) and the footnote landing mark
     /// (`landingMarkRects`, T2d): per line fragment, the rect of `glyphs` on
     /// that line alone, exactly what AppKit fills for a range on one line —
@@ -610,22 +654,22 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
     }
 
-    /// A background run that wraps — an inline `code` chip (the text's
-    /// `.backgroundColor`) or a search match (the find bar's TEMPORARY
-    /// `.backgroundColor`, the focused match's orange too): AppKit computes
-    /// its rects as it computes a SELECTION's, so every line but the last
-    /// runs on to the container's right edge and every line but the first
-    /// starts at its left edge, under a list item's hang (T5g, since 1.11;
-    /// S1 for matches). Here each line fragment gets the rects of the run's
-    /// glyphs on that line alone (`lineGlyphRects`) — exactly what AppKit
-    /// fills for a run that fits on one line, which is left as AppKit draws
-    /// it (one rect, never asked here). A space the line ends with is a
-    /// glyph of the run and stays covered, as print (SwiftUI `Text`) covers
-    /// it. A line break (`MarkdownRenderer.lineBreak`) the line ends with is
-    /// NOT: a search match may run across a `<br>` (B7), and AppKit's rect
-    /// for the break runs on to the right edge, as a selected line end's
-    /// does — so a run on one line that ends with a break is asked here too,
-    /// and a run that is nothing but a break draws nothing.
+    /// The line rects of a background run — an inline `code` chip (the
+    /// text's `.backgroundColor`) or a search match (the find bar's
+    /// TEMPORARY `.backgroundColor`, the focused match's orange too). For a
+    /// run that wraps AppKit computes its rects as it computes a SELECTION's,
+    /// so every line but the last runs on to the container's right edge and
+    /// every line but the first starts at its left edge, under a list item's
+    /// hang (T5g, since 1.11; S1 for matches). Here each line fragment gets
+    /// the rects of the run's glyphs on that line alone (`lineGlyphRects`) —
+    /// exactly what AppKit fills for a run that fits on one line, which comes
+    /// here too since 1.17 (`fillBackgroundRectArray` puts every run's rects
+    /// on device pixel rows). A space the line ends with is a glyph of the
+    /// run and stays covered, as print (SwiftUI `Text`) covers it. A line
+    /// break (`MarkdownRenderer.lineBreak`) the line ends with is NOT: a
+    /// search match may run across a `<br>` (B7), and AppKit's rect for the
+    /// break runs on to the right edge, as a selected line end's does; a run
+    /// that is nothing but a break draws nothing.
     ///
     /// Nil — draw AppKit's rects — when the fill is not one such run over
     /// all of `charRange` (a table cell's block background has no background
@@ -651,37 +695,108 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         return walked.rects.isEmpty && !walked.leftOutLineEnd ? nil : walked.rects
     }
 
-    /// `MarkdownRenderer.lineBreak` as the one UTF-16 unit it is.
-    private static let lineBreakUnit = (MarkdownRenderer.lineBreak as NSString).character(at: 0)
-
-    /// Whether the run `charRange` ends with a line break: AppKit's single
-    /// rect for it would run to the right edge (see `wrappedBackgroundRects`).
-    private func endsWithLineBreak(_ charRange: NSRange) -> Bool {
-        guard charRange.length > 0, let storage = textStorage, NSMaxRange(charRange) <= storage.length else {
-            return false
+    /// The rects of the glyphs right beside `charRange` — the one before
+    /// and the one after its part on each of its lines, on that same line —
+    /// that carry a background of their own (a search match, the text's
+    /// background: another chip, the rest of the chip a match lies in), as
+    /// `lineGlyphRects` gives them: another fill starts or ends there
+    /// (`onDevicePixelGrid(_:beside:)`). Glyphs beside the run in the
+    /// characters' order, compared by position: in a right-to-left line the
+    /// fill on the run's right comes BEFORE it. Empty — the common case —
+    /// when no fill touches the run. Drawing only, no layout: two glyphs per
+    /// line of the run.
+    func glyphRectsOfFillsBeside(_ charRange: NSRange, origin: NSPoint) -> [NSRect] {
+        guard let storage = textStorage else { return [] }
+        let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        var rects: [NSRect] = []
+        var index = glyphs.location
+        while index < NSMaxRange(glyphs) {
+            var line = NSRange()
+            _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
+            let part = NSIntersectionRange(glyphs, line)
+            guard part.length > 0 else { break }
+            for glyph in [part.location - 1, NSMaxRange(part)] where NSLocationInRange(glyph, line) {
+                let character = characterIndexForGlyph(at: glyph)
+                guard character < storage.length, !NSLocationInRange(character, charRange),
+                      temporaryAttribute(.backgroundColor, atCharacterIndex: character, effectiveRange: nil) != nil
+                        || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil else { continue }
+                rects += lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
+            }
+            index = NSMaxRange(line)
         }
-        return (storage.string as NSString).character(at: NSMaxRange(charRange) - 1) == Self.lineBreakUnit
+        return rects
     }
 
     override func fillBackgroundRectArray(_ rectArray: UnsafePointer<NSRect>, count rectCount: Int,
                                           forCharacterRange charRange: NSRange, color: NSColor) {
-        // A run on one line is ONE rect: AppKit's own, untouched — unless it
-        // ends with a line break, whose rect runs to the right edge. A
-        // wrapped run's line rects are NOT snapped here (as the landing
-        // mark's are): AppKit fills the list on whole pixel rows itself,
-        // each edge out to the row it cuts into, as one fill (no row covered
-        // twice where two lines meet) — snapped to the nearest row, a wrapped
-        // chip started a row below a one-line chip on the same line
-        // (measured 2026-12-03, 1× ½ / ¾ pt, 2× ¼ / ¾ pt).
-        if rectCount > 1 || endsWithLineBreak(charRange),
-           let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
-            rects.withUnsafeBufferPointer { buffer in
+        // Every chip and every search match — on one line or wrapped — is
+        // filled line by line behind its own glyphs (`wrappedBackgroundRects`;
+        // on one line that is the run's glyph rect, unless it ends with a
+        // line break, whose rect runs to the right edge), on whole device
+        // pixels (`onDevicePixelGrid`): its rows the nearest ones, as the
+        // selection's and the landing mark's, its columns as AppKit aligns a
+        // one-line run in a window. One rule for all we fill (on the grid a
+        // one-line chip is drawn as before: 43 documents in 1× and 2×
+        // windows, no pixel apart). AppKit aligns a one-line run to the
+        // view's backing pixels when it lays out, not where it draws, and
+        // fills whatever it is given out to every pixel its sides cut into:
+        // a chip on the line next to a selection's edge covered the
+        // selection's edge row in the chip's colour (Compact lists, `<br>`
+        // lines: 34 configurations, rev-s3 2026-12-04), and a one-line run
+        // and a wrapped one on one line sat a row apart. Off the grid a side
+        // moves by less than a pixel. A wrapped run's lines, filled out to
+        // every column their sides cut into until 1.17, are aligned as a
+        // one-line run is. A table cell's band is not such a run (nil):
+        // AppKit's. Two runs that touch on a line share the column where they
+        // meet (`onDevicePixelGrid(_:beside:)`).
+        if let rects = wrappedBackgroundRects(forCharacterRange: charRange, origin: backgroundOrigin) {
+            let snapped = Self.onDevicePixelGrid(rects, beside: glyphRectsOfFillsBeside(charRange,
+                                                                                      origin: backgroundOrigin))
+            snapped.withUnsafeBufferPointer { buffer in
                 guard let first = buffer.baseAddress else { return }
                 fillOutsideSelection(first, count: buffer.count, forCharacterRange: charRange, color: color)
             }
             return
         }
         fillOutsideSelection(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+    }
+
+    /// `hole` with each left or right side that lies within a device pixel
+    /// of a left or right side of one of `fills` moved onto that side; its
+    /// other sides stay.
+    ///
+    /// Why: a hole over a fill's characters has the fill's sides — before
+    /// the fill is put on whole device columns. A chip AppKit filled out to
+    /// the column its side cut into, and the hole cut that column only in
+    /// part: a column of the chip's colour showed at each end of every
+    /// selected chip (rev-s3 2026-12-04: x 110 and 158 at 1×, 221 and 317 at
+    /// 2×, f2f2f2 in dcdcdc). On the fill's side, the hole takes exactly the
+    /// columns the fill covers, and the selection shows there as it does with
+    /// no chip. A side inside the fill — where a selection starts or ends
+    /// within a chip, a character or more from its sides — stays: the
+    /// selection's own edge cuts that column, and the chip's colour beside
+    /// it belongs to the unselected part. Right-to-left runs alike: sides are
+    /// compared, not the order of the characters. Only the fill's lines on
+    /// the hole's rows count: a wrapped chip's next line ending within a
+    /// pixel of a selection's edge on the line above moved that edge, and
+    /// the column it cuts showed the selection where the chip's unselected
+    /// part belongs (rev-s5 2026-12-04: x 289 at 2×).
+    static func onFillSides(_ hole: NSRect, fills: UnsafeBufferPointer<NSRect>, in context: CGContext) -> NSRect {
+        func fillSide(near x: CGFloat) -> CGFloat? {
+            var nearest: (side: CGFloat, distance: CGFloat)?
+            func consider(_ side: CGFloat) {
+                let distance = abs(context.convertToDeviceSpace(CGSize(width: side - x, height: 0)).width)
+                if distance < 1, distance < nearest?.distance ?? .infinity { nearest = (side, distance) }
+            }
+            for fill in fills where fill.minY < hole.maxY && fill.maxY > hole.minY {
+                consider(fill.minX)
+                consider(fill.maxX)
+            }
+            return nearest?.side
+        }
+        let minX = fillSide(near: hole.minX) ?? hole.minX, maxX = fillSide(near: hole.maxX) ?? hole.maxX
+        guard minX != hole.minX || maxX != hole.maxX else { return hole }
+        return NSRect(x: minX, y: hole.minY, width: max(0, maxX - minX), height: hole.height)
     }
 
     /// AppKit's fill of `rectArray`, minus the document selection's rects.
@@ -709,13 +824,17 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         // around the whole view, the selection rects as holes).
         context.saveGraphicsState()
         let outside = NSBezierPath(rect: textView.bounds.insetBy(dx: -1_000, dy: -1_000))
-        // The holes where the selection is drawn: on its device pixels.
-        for rect in Self.onDevicePixels(selected) { outside.appendRect(rect) }
+        // The holes where the selection is drawn: on its device pixels, and
+        // a hole's side that is the fill's own on the fill's column
+        // (`onFillSides`).
+        let fillRects = UnsafeBufferPointer(start: rectArray, count: rectCount)
+        for rect in Self.onDevicePixels(selected) {
+            outside.appendRect(Self.onFillSides(rect, fills: fillRects, in: context.cgContext))
+        }
         outside.windingRule = .evenOdd
         outside.addClip()
         // An edge the fill shares with a hole on the hole's pixel row
-        // (`onHolePixelRows`). Only here, where the selection clips: an
-        // unselected fill stays AppKit's to the pixel.
+        // (`onHolePixelRows`; a chip's or a match's rects are there already).
         let fills = (0..<rectCount).map { Self.onHolePixelRows(rectArray[$0], holes: selected) }
         fills.withUnsafeBufferPointer { buffer in
             guard let first = buffer.baseAddress else { return }
@@ -930,6 +1049,39 @@ enum DocumentCopyBuilder {
         return plain
     }
 
+    /// The characters the window holds for its layout only
+    /// (`NSAttributedString.Key.layoutOnlyMark`): not the document's text.
+    /// Every reader that hands a window string's text on — ⌘C, Services
+    /// and Speech (this builder), a table's cells (`SelectionRows`), Source
+    /// Edit's carry-over — leaves them out; Find reads across them
+    /// (`ReadText`).
+    static func removeLayoutMarks(from text: NSMutableAttributedString) {
+        var ranges: [NSRange] = []
+        text.enumerateAttribute(.layoutOnlyMark, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if value != nil { ranges.append(range) }
+        }
+        for range in ranges.reversed() { text.deleteCharacters(in: range) }
+    }
+
+    /// Whether `text` holds a character for the window's layout only
+    /// (`removeLayoutMarks`): one walk over its attribute runs.
+    static func holdsLayoutMarks(_ text: NSAttributedString) -> Bool {
+        var found = false
+        text.enumerateAttribute(.layoutOnlyMark, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            if value != nil { found = true; stop.pointee = true }
+        }
+        return found
+    }
+
+    /// `range` of `text` as plain text without the window's layout marks
+    /// (`removeLayoutMarks`).
+    static func textWithoutLayoutMarks(_ text: NSAttributedString, in range: NSRange) -> String {
+        guard range.length > 0 else { return "" }
+        let part = NSMutableAttributedString(attributedString: text.attributedSubstring(from: range))
+        removeLayoutMarks(from: part)
+        return part.string
+    }
+
     private static func attributed(for piece: SelectionPiece) -> NSAttributedString {
         switch piece {
         case .text(let text):
@@ -937,6 +1089,7 @@ enum DocumentCopyBuilder {
             holdEmptyLines(cleaned)
             // A note's ↩ is the view's way back, not the note's text (v1.17).
             FootnoteLinks.removeBackLinks(from: cleaned)
+            removeLayoutMarks(from: cleaned)
             trimBlankLines(cleaned)
             emptyWhitespaceLines(cleaned)
             collapseBlankLineRuns(cleaned)

@@ -698,7 +698,8 @@ final class ListContentTests: XCTestCase {
 
     /// Kept deviations from GitHub (footnotes draw list lines literally —
     /// quotes and alerts did until 1.17, checked last; a nested ordered item
-    /// may interrupt its parent's text; an item line two or more columns
+    /// interrupted its parent's text until the fix/parser-small review, now
+    /// as GitHub; an item line two or more columns
     /// right of an item's marker is drawn nested under it even when it is
     /// short of the item's text — under an ordered item or a bullet with a
     /// wide gap). Until 1.17 a level was 2 columns of indentation: one-column
@@ -721,16 +722,17 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(try markers("-   a\n  - b\n-   c"), "• [•] •")
         XCTAssertEqual(try markers("-\ta\n  - b\n-\tc"), "• [•] •")
         XCTAssertEqual(try markers("-   a\n   - b"), "• [•]")
-        // GitHub `<ol start="2"><li>a<br>5. x<br>5. y</li><li>b</li></ol>`; QuickMD nests them.
-        XCTAssertEqual(try markers("2. a\n   5. x\n   5. y\n3. b"), "2 [5 6] 3")
+        // As GitHub since the fix/parser-small review (a nested list may
+        // interrupt an item's own text only with a bullet or `1.`):
+        // `<ol start="2"><li>a<br>5. x<br>5. y</li><li>b</li></ol>`.
+        XCTAssertEqual(try markers("2. a\n   5. x\n   5. y\n3. b"), "2 3")
         // GitHub draws checkboxes (`<li><input type="checkbox" disabled=""> a</li>…<li>c</li>`);
         // QuickMD's task items are bullets only, so these stay ordered items with literal text.
         let task = try parse("1. [ ] a\n1. [x] b\n1. c").flatMap { try paragraphs($0) }.map(\.text)
         XCTAssertEqual(task, ["1. [ ] a", "2. [x] b", "3. c"])
-        // GitHub `<ul><li>a<br>3. x<br>3. y</li><li>b<br>3. z</li></ul>` (a nested
-        // list may interrupt the item's paragraph only when it starts at 1);
-        // QuickMD draws nested ordered items counting from 3.
-        XCTAssertEqual(try markers("- a\n  3. x\n  3. y\n- b\n  3. z"), "• [3 4] • [3]")
+        // As GitHub since the same review: `<ul><li>a<br>3. x<br>3. y</li><li>b<br>3. z</li></ul>`
+        // (a nested list may interrupt the item's paragraph only when it starts at 1).
+        XCTAssertEqual(try markers("- a\n  3. x\n  3. y\n- b\n  3. z"), "• •")
         // As GitHub since 1.17: `<blockquote><ol start="7">…`, counted (`QuoteListTests`).
         guard case .blockquote(let quote, _) = try XCTUnwrap(parse("> 7. a\n> 7. b").first).content
         else { return XCTFail("quote") }

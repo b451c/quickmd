@@ -527,6 +527,19 @@ enum PrintedFormula {
         var bridgesToNext = false
         /// The space before the formula is the one `bridgesToNext` names.
         var bridgedFromPrevious = false
+        /// Whether the formula reads right to left where it stands
+        /// (`Reading.formula`): the text before it is then on its RIGHT.
+        let rightToLeft: Bool
+        /// Whether the words right before / after the formula in its text
+        /// read right to left (`Reading.before` / `.after`): where they do,
+        /// PDFKit's boxes of them fall short (`rect`).
+        let wordsBeforeRightToLeft: Bool
+        let wordsAfterRightToLeft: Bool
+        /// Whether the run of text `Text` lays out right before / after the
+        /// formula reads right to left (`Reading.runBefore` / `.runAfter`):
+        /// `Text` stops a run's line short at the run's END.
+        let runBeforeRightToLeft: Bool
+        let runAfterRightToLeft: Bool
         /// The size the formula is typeset at (`PrintedFormula.inline`): the
         /// window centres it on the cap height of the text font at that size.
         var formulaSize: CGFloat?
@@ -567,6 +580,13 @@ enum PrintedFormula {
             }
             breakFollows = breaks
             charactersFollowing = follows
+            let reading = Self.reading(in: text, from: start, to: end,
+                                       embedded: run[TextDirectionAttribute.self] != nil)
+            rightToLeft = reading.formula
+            wordsBeforeRightToLeft = reading.before
+            wordsAfterRightToLeft = reading.after
+            runBeforeRightToLeft = reading.runBefore
+            runAfterRightToLeft = reading.runAfter
             #if DEBUG
             linkForTesting = run.link?.lastPathComponent ?? ""
             #endif
@@ -610,6 +630,102 @@ enum PrintedFormula {
             }
             return pieces.map { CGRect(x: $0.lowerBound, y: line.minY, width: $0.upperBound - $0.lowerBound,
                                        height: line.height) }
+        }
+
+        /// How a formula, the words on each side of it and the runs of text
+        /// right beside it read (`reading(in:from:to:embedded:)`): true right
+        /// to left.
+        struct Reading: Equatable {
+            let formula: Bool
+            let before: Bool
+            let after: Bool
+            let runBefore: Bool
+            let runAfter: Bool
+        }
+
+        /// Whether the formula `start..<end` of `text` reads right to left
+        /// (`formula`), by the bidi rule for a neutral (a picture is one: N1, N2): the
+        /// nearest strong characters before and after it on its line of the
+        /// source (from the hard break before it to the one after; other
+        /// formulas left out), where none stands the direction of its text;
+        /// when the two agree, theirs, else its text's. Its text's direction:
+        /// the window's right-to-left embedding (`TextDirectionAttribute`,
+        /// `embedded`: print gives that part of the `Text` the window's
+        /// direction, `PrintedText.leftToRight`), else the `Text`'s own (its
+        /// first strong character). And how the words on each side of it
+        /// read (`before`, `after`): as their nearest strong character on
+        /// the line, else as its text. And the run of text right beside it
+        /// (`runBefore`, `runAfter`), by the character that touches the
+        /// formula as `Text` resolves it: a letter's direction (a combining
+        /// mark goes with the letter it sits on); a digit's left to right —
+        /// numbers lie on an even level in text of either direction
+        /// (rev-r3 on a4e1ea0: "שלום [$x^2$١٢](u) עוד." left half a point
+        /// open between the digits' line and the formula's, read as the
+        /// Hebrew text's); else a space or sign stands between, and that goes
+        /// with the words beside it where they read left to right, else with
+        /// its text — as `Text` lays them out (measured at 8× on rev-r2's cases:
+        /// in "- שלום [$x^2$ hello](u) עוד." the space before "hello" ran
+        /// left to right with it, in "- hello [שלום $x^2$](u) world." the
+        /// space after "שלום" left to right with its text, in "טקסט [$y^2$
+        /// שלום](u) עוד." right to left with both). Asked for a formula in
+        /// link text only.
+        static func reading(in text: AttributedString, from start: AttributedString.Index,
+                            to end: AttributedString.Index, embedded: Bool) -> Reading {
+            let base = embedded
+                || PrintedText.firstStrongIsRightToLeft(text[text.startIndex..<text.endIndex],
+                                                        skipping: PrintedText.isFormula) == true
+            func strong(_ scalar: Unicode.Scalar) -> Bool? {
+                if PrintedText.isStrongRightToLeft(scalar) { return true }
+                if scalar.value == 0x200E || PrintedText.isLeftToRightLetter(scalar) { return false }
+                return nil
+            }
+            let lineBreak = Unicode.Scalar(0x2028)!
+            var before: Bool?
+            // The run of the last character before it, where that character
+            // decides it: a letter's direction, a digit's left to right.
+            var touchingBefore: Bool?
+            for run in text[text.startIndex..<start].runs where !PrintedText.isFormula(run) {
+                for scalar in text[run.range].unicodeScalars {
+                    if scalar == lineBreak { before = nil; touchingBefore = nil; continue }
+                    // A combining mark (a Hebrew point, an Arabic haraka, an
+                    // accent) goes with the letter it sits on (bidi W1).
+                    if Self.isCombiningMark(scalar) { continue }
+                    let found = strong(scalar)
+                    touchingBefore = found ?? (Self.isDigit(scalar) ? false : nil)
+                    if let found { before = found }
+                }
+            }
+            var after: Bool?
+            var touchingAfter: Bool?   // the first character after it, as `touchingBefore`
+            var first = true
+            search: for run in text[end..<text.endIndex].runs where !PrintedText.isFormula(run) {
+                for scalar in text[run.range].unicodeScalars {
+                    if scalar == lineBreak { break search }
+                    let found = strong(scalar)
+                    if first { touchingAfter = found ?? (Self.isDigit(scalar) ? false : nil); first = false }
+                    if let found { after = found; break search }
+                }
+            }
+            let left = before ?? base, right = after ?? base
+            return Reading(formula: left == right ? left : base, before: left, after: right,
+                           runBefore: touchingBefore ?? (before == false ? false : base),
+                           runAfter: touchingAfter ?? (after == false ? false : base))
+        }
+
+        /// A digit of any script (general category Nd): `Text` lays a run of
+        /// them out left to right in text of either direction (the bidi
+        /// algorithm puts numbers on an even level).
+        static func isDigit(_ scalar: Unicode.Scalar) -> Bool {
+            scalar.properties.generalCategory == .decimalNumber
+        }
+
+        /// A mark that takes the direction of the character it follows (bidi
+        /// class NSM: nonspacing and enclosing marks).
+        static func isCombiningMark(_ scalar: Unicode.Scalar) -> Bool {
+            switch scalar.properties.generalCategory {
+            case .nonspacingMark, .enclosingMark: return true
+            default: return false
+            }
         }
 
         /// A formula's baseline in the rect it is drawn in (y up): its
@@ -671,19 +787,81 @@ enum PrintedFormula {
             // The words' line across the formula.
             func rounded(_ y: CGFloat) -> CGFloat { height - (height - y).rounded() }
             let top = rounded(baseline + font.underlinePosition + font.underlineThickness)
-            let joinsBefore = followsUnderlined && text.contains {
-                $0.maxX > rect.minX - reach && $0.maxX <= rect.minX + 0.5
+            // The words on each side, as they stand on the line: in
+            // right-to-left text the words before the formula are on its
+            // right (`rightToLeft`). Where those words read right to left
+            // PDFKit's boxes fall short of their ink by up to a glyph
+            // (`characterBounds` spans a character of a right-to-left run
+            // from its glyph's origin to the next one's, in the string's
+            // order: a word's outer glyph keeps only its origin — "שלום"
+            // ended 8 pt short of its ש), so they are looked for one em further.
+            let leftWordsRightToLeft = rightToLeft ? wordsAfterRightToLeft : wordsBeforeRightToLeft
+            let rightWordsRightToLeft = rightToLeft ? wordsBeforeRightToLeft : wordsAfterRightToLeft
+            let leftRunRightToLeft = rightToLeft ? runAfterRightToLeft : runBeforeRightToLeft
+            let rightRunRightToLeft = rightToLeft ? runBeforeRightToLeft : runAfterRightToLeft
+            // Another formula of the link on this line across a space or two
+            // (a space has no glyph box; `Text` underlines it): its line runs
+            // through the space's, as a word's does — two formulas with a
+            // space between left a point open on each side of the space's
+            // line (rev-r3 on a4e1ea0: "hello [$x^2$ $y^2$](u) world.").
+            // Formulas that touch draw one line already.
+            let others = line.formulas.map(\.rect).filter { $0 != rect }
+            // Where `Text` leaves that space bare (`bridgesToNext` /
+            // `bridgedFromPrevious`, round 6) `space(between:and:glyphs:)`
+            // draws its line whole, from this formula's edge to the other's,
+            // wherever the other stands on the line: the line joins it on that
+            // side however wide the space (past `reach` too), and only
+            // `overlap` into it — no run of `Text` ends there to reach for (a
+            // translucent line drawn twice would darken).
+            func bridges(left: Bool) -> Bool {
+                guard left ? (rightToLeft ? bridgesToNext : bridgedFromPrevious)
+                           : (rightToLeft ? bridgedFromPrevious : bridgesToNext) else { return false }
+                return formulas.contains { other in
+                    let start = left ? other.rect.maxX : rect.maxX, end = left ? rect.minX : other.rect.minX
+                    return end - start >= 0.5 && abs(Self.baseline(of: other.typeset, in: other.rect) - baseline) < 0.5
+                        && !text.contains { !$0.isEmpty && $0.maxX > start && $0.minX < end }
+                }
             }
-            let joinsAfter = precedesUnderlined && text.contains {
-                $0.minX >= rect.maxX - 0.5 && $0.minX < rect.maxX + reach
-            }
+            let bridgedLeft = bridges(left: true), bridgedRight = bridges(left: false)
+            let joinsLeft = bridgedLeft || (rightToLeft ? precedesUnderlined : followsUnderlined) && (text.contains {
+                $0.maxX > rect.minX - reach - (leftWordsRightToLeft ? font.pointSize : 0)
+                    && $0.maxX <= rect.minX + 0.5
+            } || others.contains { $0.maxX > rect.minX - reach && $0.maxX <= rect.minX - 0.5 })
+            let joinsRight = bridgedRight || (rightToLeft ? followsUnderlined : precedesUnderlined) && (text.contains {
+                $0.minX >= rect.maxX - 0.5
+                    && $0.minX < rect.maxX + reach + (rightWordsRightToLeft ? font.pointSize : 0)
+            } || others.contains { $0.minX >= rect.maxX + 0.5 && $0.minX < rect.maxX + reach })
             // Where it meets the words' line it reaches half a point into it:
             // two edges meeting inside one pixel left it lighter (a seam at
             // 400 %). An opaque line drawn twice is no darker; a translucent
-            // one would be, so that one only meets the words'.
+            // one would be, so that one only meets the words'. `Text` stops a
+            // run's line `runEndInset` short of the run's END — its right
+            // where the run reads left to right, its left where it reads
+            // right to left — so where that end faces the formula the line
+            // reaches that much further toward the words: decided by the
+            // direction of the RUN beside the formula (`Reading.runBefore`),
+            // not the formula's (rev-r2 on 7f26df7: in "- שלום [$x^2$
+            // hello](u) עוד." the formula reads right to left, the run beside
+            // it left to right, and half a point stayed open between them;
+            // in "- hello [שלום $x^2$](u) world." a whole point). Where the
+            // formula ends the run it stops that much short, at the end its
+            // own direction gives.
             let overlap: CGFloat = color.cgColor.alpha >= 1 ? Self.joinOverlap : 0
-            let minX = joinsBefore ? rect.minX - Self.runEndInset - overlap : rect.minX
-            let maxX = joinsAfter ? rect.maxX + overlap : rect.maxX - Self.runEndInset
+            let minX: CGFloat, maxX: CGFloat
+            if bridgedLeft {
+                minX = rect.minX - overlap
+            } else if joinsLeft {
+                minX = rect.minX - overlap - (leftRunRightToLeft ? 0 : Self.runEndInset)
+            } else {
+                minX = rightToLeft ? rect.minX + Self.runEndInset : rect.minX
+            }
+            if bridgedRight {
+                maxX = rect.maxX + overlap
+            } else if joinsRight {
+                maxX = rect.maxX + overlap + (rightRunRightToLeft ? Self.runEndInset : 0)
+            } else {
+                maxX = rightToLeft ? rect.maxX : rect.maxX - Self.runEndInset
+            }
             let words = CGRect(x: minX, y: top - thickness, width: max(0, maxX - minX), height: thickness)
             guard let ink, let metrics = FittingMathAttachment.emFont(of: .init(font: font, color: color, style: 1))
             else { return (.words, [words]) }
@@ -701,8 +879,11 @@ enum PrintedFormula {
                     (rect.minX + CGFloat($0.lowerBound) * unit - 0.5)..<(rect.minX + CGFloat($0.upperBound) * unit + 0.5)
                 }
             }
-            // The context, as the window reads its own (`inkAround`).
-            let others = line.formulas.filter { $0.rect != rect }
+            // The context, as the window reads its own (`inkAround`): its
+            // joins are the characters before / after the formula in its
+            // TEXT (`underlined(glyph - 1)`), so a right-to-left formula's
+            // "before" is its right.
+            let otherFormulas = line.formulas.filter { $0.rect != rect }
             // The paragraph goes on on the next printed line: a hard break,
             // or more of its text follows than this line holds after the
             // formula (glyphs are ink boxes: one a character, but for a
@@ -715,9 +896,10 @@ enum PrintedFormula {
             let below = glyphs.contains { $0.maxY < baseline + font.descender && $0.maxY > baseline - 2 * em }
             let context = FittingMathAttachment.UnderlineContext(
                 holdsText: line.hasText, descender: line.hasText ? -font.descender / em : 0,
-                otherDepth: (others.map(engineDepth).max() ?? 0) / em, raise: 0,
+                otherDepth: (otherFormulas.map(engineDepth).max() ?? 0) / em, raise: 0,
                 nextIsParagraph: breakFollows || (charactersFollowing > after && below),
-                joinsBefore: joinsBefore, joinsAfter: joinsAfter)
+                joinsBefore: rightToLeft ? joinsRight : joinsLeft,
+                joinsAfter: rightToLeft ? joinsLeft : joinsRight)
             // The look, from the formula's reference reading: the window's
             // (`FittingMathAttachment.EmFormula`), the same at every size.
             let sizePerEm = size / em
@@ -749,7 +931,7 @@ enum PrintedFormula {
                 let whole = band.minX..<band.maxX
                 func pieces(_ gaps: [Range<CGFloat>]) -> [Range<CGFloat>] {
                     FittingMathAttachment.pieces(of: whole, cutAt: gaps, shortest: em / 4,
-                                                 joinsBefore: joins && joinsBefore, joinsAfter: joins && joinsAfter)
+                                                 joinsBefore: joins && joinsLeft, joinsAfter: joins && joinsRight)
                 }
                 let kept = [pieces(cuts + gaps), pieces(cuts)].first { FittingMathAttachment.keepsHalf($0, of: whole) }
                     ?? [whole]
