@@ -1828,10 +1828,11 @@ struct MarkdownRenderer: Sendable {
                 /// The window's air on one side on paper: with the collapsed
                 /// blank lines there, which print leaves out (`.blank`
                 /// above), less the stack's gap — unless a heading is beyond
-                /// them: its printed air gives the blank lines back and has
-                /// taken the stack's gap already, so the formula's share is
-                /// its own air at print's size. None stays none (under
-                /// another formula: the upper one's air gives them back).
+                /// them: its printed air gives the blank lines back and takes
+                /// the stack's gap, so the formula's share is the rest of
+                /// the pair's distance (`printedFormulaAir`). None stays none
+                /// (under another formula: the upper one's air gives them
+                /// back).
                 func printed(_ air: CGFloat, from row: Int, step: Int) -> CGFloat {
                     guard air > 0 else { return 0 }
                     var restored: CGFloat = 0
@@ -1843,7 +1844,12 @@ struct MarkdownRenderer: Sendable {
                         row += step
                     }
                     if rendered.indices.contains(row), case .heading = rendered[row].line {
-                        return BlockLayout.QuotedHeading.printedAir(air, besideHeading: true)
+                        // The heading's air on the formula's side, as its
+                        // printed line carries it (`.heading` below: the
+                        // collapsed lines given back).
+                        let style = BlockLayout.QuotedHeading.paragraphStyle(of: rendered[row].text)
+                        let own = (step < 0 ? style?.paragraphSpacing : style?.paragraphSpacingBefore) ?? 0
+                        return BlockLayout.QuotedHeading.printedFormulaAir(air, besideHeadingAir: own + restored)
                     }
                     return BlockLayout.QuotedHeading.printedAir(air + restored)
                 }
