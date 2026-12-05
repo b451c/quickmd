@@ -1080,6 +1080,55 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(String(unresolved.characters), "see [a][r]")
     }
 
+    /// A link definition inside a quoted `$$` block that a later line of its
+    /// group closes is the formula's text, a blank quote line before it or
+    /// not, as the page's `$$⏎⏎[r]: /u⏎$$` is the formula "[r]: /u":
+    /// `[a][r]` stays as written (1.17 review, F2; the pre-pass reads ahead
+    /// for the closer once per block, `DefinitionPlacement
+    /// .readQuotedFormulaAhead`). Until then a blank line ended the
+    /// paragraph the pre-pass saw, so it took the definition: "a" linked to
+    /// /u and the quote drew an empty box (an alert an empty alert), or only
+    /// "y". Without a closer in the group it is a definition, the `$$` text.
+    func testADefinitionInAQuotedFormulaAcrossABlankLineIsTheFormulas() throws {
+        let closed = ["> $$\n>\n> [r]: /u\n> $$", "> $$\n> [r]: /u\n> $$", "> [!NOTE]\n> $$\n>\n> [r]: /u\n> $$",
+                      "> $$\n>\n> [r]: /u\n> y\n> $$", "> $$\n> x\n>\n> [r]: /u\n> $$",
+                      "> $$\n>\n> [r]: /u\n>\n> [r]: /v\n> $$", "> $$\n>\n> [r]: /u $$"]
+        for quote in closed {
+            let markdown = "[a][r]\n\n" + quote
+            guard case .text(let first)? = parse(markdown).first?.content else { XCTFail(quote.debugDescription); continue }
+            XCTAssertEqual(String(first.characters), "[a][r]", quote.debugDescription)
+            XCTAssertEqual(first.runs.compactMap(\.link), [], quote.debugDescription)
+            let body = try XCTUnwrap(kinds(markdown).first, quote)
+            XCTAssertEqual(body.filter { $0.hasPrefix("math:") }.count, 1, "\(quote.debugDescription): \(body)")
+            XCTAssertEqual(body.filter { $0.hasPrefix("text:") }, [], "\(quote.debugDescription): \(body)")
+            XCTAssertTrue(body.first { $0.hasPrefix("math:") }?.contains("[r]: /u") == true, "\(body)")
+            XCTAssertTrue(QuoteBodyTwin.drawsAsThePage(quote, theme: theme, headings: true), quote.debugDescription)
+        }
+        // No closer in the group: a definition, the `$$` drawn as text.
+        for quote in ["> $$\n>\n> [r]: /u", "> [!NOTE]\n> $$\n>\n> [r]: /u", "> $$\n>\n> [r]: /u\n\n> $$",
+                      "> $$\n>\n> [r]: /u\n> $$ tail"] {
+            let markdown = quote + "\n\n[a][r]"
+            let last = try XCTUnwrap(lastText(markdown), quote)
+            XCTAssertEqual(last.text, "a", quote.debugDescription)
+            XCTAssertEqual(last.links, ["/u"], quote.debugDescription)
+            XCTAssertEqual(kinds(markdown).first?.first, "text:$$", quote.debugDescription)
+        }
+    }
+
+    /// The closer is looked for once per quoted `$$` block, never again for
+    /// each later line that could be a definition: a block of many blank
+    /// lines and definitions costs linear time, closed and left open.
+    func testReadingAheadForAQuotedFormulasCloserIsLinear() {
+        for closed in [true, false] {
+            let cost = CostScaling.compare(small: 150, limit: 24) { count in
+                let inside = (0..<count).flatMap { [">", "> [r\($0)]: /u"] }
+                let markdown = (["> $$"] + inside + (closed ? ["> $$"] : ["", "> $$x$$"])).joined(separator: "\n")
+                return { _ = MarkdownBlockParser(theme: self.theme).parse(markdown) }
+            }
+            XCTAssertLessThan(cost.ratio, 24, "\(closed ? "closed" : "open") block: \(cost)")
+        }
+    }
+
     /// A lazy line shaped like an underline keeps its text as written: it
     /// goes onto the paragraph line above it (a soft break, as the body's
     /// join draws it), so a code span or a formula across it holds it

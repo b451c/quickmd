@@ -714,6 +714,13 @@ struct MarkdownBlockParser: Sendable {
             // because [^id]: text also matches the reference link pattern [id]: url
             // A definition list's reader decided its lines already (its
             // definitions' text is the container there).
+            // A quoted `$$` block a later line of its group closes holds no
+            // definition (`readQuotedFormulaAhead`, once per block).
+            placement.readQuotedFormulaAhead(at: originalIndex, in: allLines, nextMath: allNextMath) { at in
+                // The picture lines that end a quote run here (above).
+                htmlImageLine(allLines, at: at) != nil
+                    || InlineSyntaxScanner.standaloneImages(in: allLines[at][...], references: referenceDefinitions) != nil
+            }
             if !inListRegion || (regionTake ?? -1) >= 0,
                let footnote = inListRegion ? Self.footnoteDefinition(in: trimmed)
                 : Self.footnoteDefinitionStart(line, containerColumn: definitionNesting.contentColumn(owning: line)) {
@@ -5337,6 +5344,7 @@ struct MarkdownBlockParser: Sendable {
                 placement.definition()
                 return true
             }
+            placement.readQuotedFormulaAhead(at: index, in: allLines, nextMath: nextMath)
             if let text = placement.footnoteDefinitionText(trimmed),
                MarkdownBlockParser.footnoteDefinition(in: text) != nil {
                 // A quote's footnote: kept as a marker.
@@ -5564,7 +5572,14 @@ struct MarkdownBlockParser: Sendable {
         private var codeColumns: Int?
         /// A lone `$$` opened a formula block on an earlier line of the
         /// group, and no later line held a `$$` yet (`endsFormula`).
-        private var formulaOpen = false
+        private(set) var formulaOpen = false
+        /// How many such blocks the group opened: which one `formulaOpen`
+        /// is about (`DefinitionPlacement.readQuotedFormulaAhead` answers
+        /// once per block).
+        private(set) var formulaOpenings = 0
+        /// The line just taken closed the block a lone `$$` opened: it held
+        /// the next `$$`, with nothing after it, as the body pairs them.
+        private(set) var closedFormula = false
         /// The open paragraph holds link definitions only, so far: another
         /// may follow, and it draws nothing (`takeDefinition`).
         private(set) var onlyDefinitions = false
@@ -5654,6 +5669,7 @@ struct MarkdownBlockParser: Sendable {
         /// reads a lazy line as a table separator, a Setext underline or any
         /// other structure, so the paragraph stays open for the next one.
         mutating func takeLazy() {
+            closedFormula = false
             endsInParagraph = true
             onlyDefinitions = false
             previousHadPipe = false
@@ -5684,6 +5700,7 @@ struct MarkdownBlockParser: Sendable {
         @discardableResult
         mutating func take(_ content: String) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             let marker = MarkdownBlockParser.markerLine(content)
+            closedFormula = false
             // Under definitions only, `===` is text (CommonMark).
             let afterDefinitions = onlyDefinitions
             onlyDefinitions = false
@@ -5843,7 +5860,10 @@ struct MarkdownBlockParser: Sendable {
             if formulaOpen {
                 guard let close = marker.range(of: "$$") else { return false }
                 formulaOpen = false
-                if marker[close.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty { return true }
+                if marker[close.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty {
+                    closedFormula = true
+                    return true
+                }
             }
             guard marker.hasPrefix("$$") else { return false }
             if case .singleLine = MarkdownBlockParser.mathOpening(marker, nextMathLine: nil, nextMathMarker: nil) {
@@ -5852,6 +5872,7 @@ struct MarkdownBlockParser: Sendable {
             // No `$$` after the opening one on its line: a block, if a later
             // line closes it.
             formulaOpen = marker.dropFirst(2).range(of: "$$") == nil
+            if formulaOpen { formulaOpenings += 1 }
             return false
         }
     }
@@ -6015,6 +6036,61 @@ struct MarkdownBlockParser: Sendable {
             quote = nil
         }
 
+        /// What `readQuotedFormulaAhead` found for one `$$` block of a
+        /// quote group (its group and `QuoteTip.formulaOpenings`): whether a
+        /// later line of that group closes it.
+        private var quotedFormula: (group: Int, opening: Int, closes: Bool)?
+
+        /// The quote group's open `$$` block is closed by a later line of the
+        /// group (`readQuotedFormulaAhead`): the lines up to there are the
+        /// formula's, a definition among them its text.
+        private var inClosedFormula: Bool {
+            guard let tip = quote, tip.formulaOpen, let known = quotedFormula else { return false }
+            return known.group == quoteGroup && known.opening == tip.formulaOpenings && known.closes
+        }
+
+        /// Before source line `index` of `lines` is asked for a definition:
+        /// when the quote group's open `$$` block (`QuoteTip.formulaOpen`) is
+        /// no paragraph any more — a blank quote line inside it — finds out,
+        /// once per block, whether a later line of the group closes it, as
+        /// the body pairs `$$` lines (`mathOpening`'s look-ahead): then the
+        /// lines up to there are the formula's, so a definition there is its
+        /// text (`> $$⏎>⏎> [r]: /u⏎> $$` is the formula "[r]: /u", as the page's
+        /// `$$⏎⏎[r]: /u⏎$$`; 1.17 review F2: the definition was taken, `[a][r]`
+        /// linked and the quote drawn empty). Without a closer a definition
+        /// after the blank is one. The answer reads the group on a copy, line
+        /// by line, from here to the next line holding `$$` (`nextMath`, the
+        /// document's `nextMathLines`), stopping where the group ends (a line
+        /// without `>` for which `endsQuoteRun` is true ends it as the reader
+        /// does: the main pre-pass's picture lines) — each line read for one
+        /// block at most, since no `$$` line stands between a block's opening
+        /// and that closer.
+        mutating func readQuotedFormulaAhead(at index: Int, in lines: [String], nextMath: [Int?],
+                                             endsQuoteRun: (Int) -> Bool = { _ in false }) {
+            guard let tip = quote, tip.formulaOpen, !tip.endsInParagraph else { return }
+            if let known = quotedFormula, known.group == quoteGroup, known.opening == tip.formulaOpenings { return }
+            var closes = false
+            if let closer = lines[index].contains("$$") ? index : nextMath[index] {
+                var probe = self
+                #if DEBUG
+                probe.trace = nil
+                #endif
+                let group = quoteGroup
+                for at in index...closer {
+                    let line = lines[at]
+                    if !MarkdownBlockParser.quoteMarkerLine(line).hasPrefix(">"),
+                       !(MarkdownBlockParser.isLineBreakLine(line) && probe.continuesQuoteLazily(line)),
+                       endsQuoteRun(at) {
+                        break
+                    }
+                    probe.kept(line)
+                    guard let read = probe.quote, probe.quoteGroup == group else { break }
+                    if at == closer { closes = read.closedFormula }
+                }
+            }
+            quotedFormula = (quoteGroup, tip.formulaOpenings, closes)
+        }
+
         /// What a LINK definition on the next line (its `markerLine`) would
         /// be read from, or nil where none may stand: the line itself where
         /// no paragraph is open; what follows a quote line's markers where
@@ -6060,7 +6136,7 @@ struct MarkdownBlockParser: Sendable {
             case .same:
                 // A deeper `>` inside the quote's fence is a line of the
                 // group, that fence's code (`step`): no definition there.
-                return quote?.admitsDefinition == true ? text : nil
+                return quote?.admitsDefinition == true && !inClosedFormula ? text : nil
             case .lazy:
                 return quote?.onlyDefinitions == true ? text : nil
             case .newGroup:
