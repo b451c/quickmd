@@ -189,7 +189,10 @@ public struct MTMathListBuilder {
     /// (`operatorName(of:)`); anything else keeps its meaning and is drawn
     /// from the list (`MTLargeOperator.nameList`): flattened to its nuclei,
     /// `\operatorname{\hat{x}}` and `\operatorname{\dot{i}}` drew a bare
-    /// letter and `\operatorname{a^2}` an a (rev-a2).
+    /// letter and `\operatorname{a^2}` an a (rev-a2). A name that draws
+    /// nothing (only spaces or style changes: `\operatorname{\,}`) is an
+    /// error, as an empty one is and as it was before v1.17 (rev-a3: it
+    /// typeset at width 0).
     mutating func buildOperatorName(limits: Bool) -> MTMathAtom? {
         let oldFontStyle = currentFontStyle
         currentFontStyle = .roman
@@ -197,7 +200,8 @@ public struct MTMathListBuilder {
         currentFontStyle = oldFontStyle
         let name = Self.operatorName(of: content)
         let plain = Self.isPlainOperatorName(content)
-        guard let content, !content.atoms.isEmpty, !(plain && name.isEmpty) else {
+        guard let content, content.atoms.contains(where: { $0.type != .space && $0.type != .style }),
+              !(plain && name.isEmpty) else {
             self.setError(.invalidCommand, message: "Missing operator name for \\operatorname")
             return nil
         }

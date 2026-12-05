@@ -101,11 +101,12 @@ extension MTTypesetter {
     ///    own letter (a cluster with no precomposed form, x̂, whole), or builds
     ///    it from its base and accents where the font has no such letter
     ///    (Euler, KpMath, Noto Sans and Lete Sans have none of
-    ///    ą ć ę ł ń ó ś ź ż); an ASCII letter whose styled form the font lacks is
-    ///    its upright letter in an upright style (Fira's `\mathsf`) and its math
-    ///    letter in the others (`\mathcal{o}`: Latin Modern has no U+2134 and
-    ///    drew Apple Symbols' ℴ). Only what no form of the font holds is left
-    ///    to the system's fallback font (đ in Latin Modern).
+    ///    ą ć ę ł ń ó ś ź ż); an ASCII letter missing from a styled alphabet the
+    ///    font has is its math letter (`\mathcal{o}`: Latin Modern has no U+2134
+    ///    and drew Apple Symbols' ℴ; upright in bold, sans serif and typewriter).
+    ///    Left to the system's fallback font: what no form of the font holds (đ in
+    ///    Latin Modern) and a styled alphabet the font lacks as a whole (Fira's
+    ///    script capitals: another letter would change the meaning).
     /// Sans serif, typewriter, double-struck, script and fraktur have no made
     /// form: a letter of rule 2 keeps the font's upright letter there.
     /// Works on copies only (the input list is never changed: constraint 29).
@@ -120,12 +121,16 @@ extension MTTypesetter {
               let character = atom.nucleus.first else { return nil }
         switch atom.type {
         case .variable, .number:
-            // An ASCII letter or digit in a style whose alphabet the font lacks (Latin
-            // Modern's script e, g, o; Fira's sans serif, script and fraktur): the font's
-            // own letter, upright for an upright style, else the math letter, as the
-            // engine draws every other lowercase `\mathcal` letter.
+            // An ASCII letter or digit missing from a styled alphabet the font HAS (a hole:
+            // Latin Modern's script e, g, o, which Unicode keeps apart, U+212F, U+210A, U+2134):
+            // the font's own letter, upright for an upright style, else the math letter, as
+            // the engine draws every other lowercase `\mathcal` letter. Where the font lacks
+            // the whole alphabet (Fira has no script capitals, no sans serif, no fraktur;
+            // KpMath no double-struck lowercase but k) the system's fallback font draws it, as
+            // before v1.17: a script L must stay a script L (rev-a3, the lead's decision).
             guard atom.fontStyle != .defaultStyle, atom.fontStyle != .roman,
-                  !holds(styleCharacter(character, fontStyle: atom.fontStyle), in: font) else { return nil }
+                  !holds(styleCharacter(character, fontStyle: atom.fontStyle), in: font),
+                  holdsAlphabet(of: character, fontStyle: atom.fontStyle, in: font) else { return nil }
             switch atom.fontStyle {
             case .bold, .sansSerif, .typewriter: atom.fontStyle = .roman
             default: atom.fontStyle = .defaultStyle
@@ -160,6 +165,25 @@ extension MTTypesetter {
         let value = first.value
         if value < 0x80 { return character.unicodeScalars.count > 1 && first.properties.isAlphabetic }
         return (0xC0...0x24F).contains(value) || (0x1E00...0x1EFF).contains(value)
+    }
+
+    /// Whether `font` has the styled alphabet `character` belongs to (A–Z,
+    /// a–z or 0–9 in `fontStyle`): it holds at least half of it. The twelve
+    /// fonts hold 23 to 26 letters of an alphabet they have and at most one
+    /// of one they lack (KpMath's double-struck k).
+    private static func holdsAlphabet(of character: Character, fontStyle: MTFontStyle, in font: CTFont) -> Bool {
+        let alphabet: [Character]
+        if character.isUpperEnglish {
+            alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        } else if character.isLowerEnglish {
+            alphabet = Array("abcdefghijklmnopqrstuvwxyz")
+        } else if character.isNumber {
+            alphabet = Array("0123456789")
+        } else {
+            return false
+        }
+        let held = alphabet.filter { holds(styleCharacter($0, fontStyle: fontStyle), in: font) }.count
+        return 2 * held >= alphabet.count
     }
 
     private static func holds(_ scalar: UInt32, in font: CTFont) -> Bool {

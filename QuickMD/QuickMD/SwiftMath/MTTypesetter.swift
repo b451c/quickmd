@@ -1598,10 +1598,21 @@ class MTTypesetter {
                    let attachment = inner.topAccentAttachment {
                     return inner.position.x + attachment
                 }
+            } else if atom is MTMadeLetter, accentee.subDisplays.count == 1,
+                      let made = accentee.subDisplays[0] as? MTMadeGlyphDisplay {
+                // A dotless letter made bold (`dotlessMadeLetter`): its glyph's attachment,
+                // moved with the outline by half the stroke.
+                let glyph = self.findGlyphForCharacterAtIndex(made.letter.startIndex, inString: made.letter)
+                return made.position.x + made.stroke / 2 + styleFont.mathTable!.getTopAccentAdjustment(glyph)
             } else if Self.drawsOneCharacter(atom) {
                 let drawn = atom.type == .variable || atom.type == .number
                     ? changeFont(atom.nucleus, fontStyle: atom.fontStyle) : atom.nucleus
                 let glyph = self.findGlyphForCharacterAtIndex(drawn.index(before: drawn.endIndex), inString: drawn)
+                // A letter of a styled alphabet the font lacks as a whole is drawn by the system's
+                // fallback font (`holdsAlphabet`): the font has no attachment for it, the middle
+                // of the letter's box (TeX's rule for a glyph without one). The missing glyph's
+                // advance put the acute of `\textsf{ć}` 0.11 em right of the c in Fira Math.
+                guard glyph != 0 else { return accentee.width / 2 }
                 return styleFont.mathTable!.getTopAccentAdjustment(glyph)
             }
         }
@@ -1624,22 +1635,32 @@ class MTTypesetter {
     /// letter (U+1D6A4, U+1D6A5) in the default and italic styles, the
     /// upright one (U+0131, U+0237) in roman, where the font has the glyph
     /// (all twelve bundled fonts have the italic two; Asana Math has no
-    /// U+0237, so its roman j keeps the dot). Bold keeps the dot: Unicode
-    /// has no bold dotless letter. Before, a typed `\hat{i}` kept the dot
-    /// under the hat and a pasted one drew an upright ı. A new list with a
-    /// copy of the atom: the caller's list is never changed (constraint 29).
+    /// U+0237, so its roman j keeps the dot). Before, a typed `\hat{i}` kept
+    /// the dot under the hat and a pasted one drew an upright ı. A new list
+    /// with a copy of the atom: the caller's list is never changed
+    /// (constraint 29).
     /// The dot accents (`\dot`, `\ddot`: U+0307, U+0308) keep the letter's
     /// dot: theirs lands where it was, and a time derivative `\dot{i}` read
-    /// as a plain i (TeX, KaTeX and MathJax draw both; rev-a1). A character
-    /// with its mark (a pasted ï, i + U+0307: `MTAccent.isFromCharacter`)
+    /// as a plain i (TeX, KaTeX and MathJax draw both; rev-a1). So do the
+    /// stretched arrows and the wide accents (`\overrightarrow{i}`,
+    /// `\widehat{i}`): they stand above the letter's ascent, not where its dot
+    /// is, as in TeX and the release (the lead, 2026-12-04).
+    /// A character with its mark (a pasted ï, í, ĵ: `MTAccent.isFromCharacter`)
     /// follows Unicode's soft-dotted rule instead: no own dot under any mark
-    /// above, as the text shows it (ï has two dots, never three). `\imath`
-    /// and `\jmath` are dotless as typed, under every accent.
+    /// above, as text shows it (ï has two dots, never three), in EVERY style
+    /// (rev-a3: `\textbf{naïve}` drew three dots): bold is the font's upright
+    /// ı / ȷ made bold and bold italic its italic one made bold
+    /// (`dotlessMadeLetter`: Unicode has no bold dotless letter); sans serif,
+    /// typewriter, double-struck and fraktur the upright ı / ȷ, as the release
+    /// drew them (the fonts have no dotless letter in those alphabets); script
+    /// the italic one, the letter `\mathcal` draws for a lowercase i.
+    /// `\imath` and `\jmath` are dotless as typed, under every accent.
     func accenteeList(of accent: MTAccent) -> MTMathList? {
         guard let list = accent.innerList, list.atoms.count == 1, let atom = list.atoms.first,
               atom.subScript == nil, atom.superScript == nil,
               atom.type == .variable || atom.type == .ordinary else { return accent.innerList }
-        let keepsDot = !accent.isFromCharacter && (accent.nucleus == "\u{0307}" || accent.nucleus == "\u{0308}")
+        let keepsDot = !accent.isFromCharacter
+            && (accent.nucleus == "\u{0307}" || accent.nucleus == "\u{0308}" || accent.isStretchy || accent.isWide)
         let letter: Character
         switch (atom.type, atom.nucleus) {
         case (_, "\u{0131}"): letter = "i"
@@ -1648,21 +1669,60 @@ class MTTypesetter {
         case (.variable, "j") where !keepsDot: letter = "j"
         default: return list
         }
+        let italic = letter == "i" ? "\u{1D6A4}" : "\u{1D6A5}", upright = letter == "i" ? "\u{0131}" : "\u{0237}"
         let dotless: String
         switch atom.fontStyle {
-        case .defaultStyle, .italic: dotless = letter == "i" ? "\u{1D6A4}" : "\u{1D6A5}"
-        case .roman: dotless = letter == "i" ? "\u{0131}" : "\u{0237}"
-        default: return list
+        case .defaultStyle, .italic: dotless = italic
+        case .roman: dotless = upright
+        case .bold, .boldItalic, .sansSerif, .typewriter, .blackboard, .fraktur, .caligraphic:
+            // A typed `\mathbf{\hat{i}}` keeps the styled letter with its dot, as before.
+            guard accent.isFromCharacter else { return list }
+            switch atom.fontStyle {
+            case .bold, .boldItalic:
+                return dotlessMadeLetter(atom, italic: italic, upright: upright).map { made in
+                    let result = MTMathList()
+                    result.add(made)
+                    return result
+                } ?? list
+            case .caligraphic: dotless = italic
+            default: dotless = upright
+            }
         }
-        var units = Array(dotless.utf16)
-        var glyphs = [CGGlyph](repeating: 0, count: units.count)
-        guard CTFontGetGlyphsForCharacters(styleFont.ctFont, &units, &glyphs, units.count) else { return list }
+        guard holdsGlyph(dotless) else { return list }
         let copy: MTMathAtom = atom.copy()
         copy.type = .ordinary
         copy.nucleus = dotless
         let result = MTMathList()
         result.add(copy)
         return result
+    }
+
+    /// QuickMD (v1.17): a dotless i or j in bold or bold italic — the font's
+    /// own dotless letter made bold (`MTMadeLetter` → `MTMadeGlyphDisplay`):
+    /// the upright ı / ȷ for bold, the italic one (U+1D6A4, U+1D6A5) for bold
+    /// italic, whose design is the bold italic letters' (a hook, not a foot:
+    /// an upright letter sheared would stand among them in another design).
+    /// The bold italic falls back to the upright letter made bold italic
+    /// (stroked and sheared) where the font has no italic dotless letter. nil
+    /// when the font has neither: the styled letter keeps its dot (Asana Math
+    /// has no U+0237) rather than a letter from another font.
+    func dotlessMadeLetter(_ atom: MTMathAtom, italic: String, upright: String) -> MTMadeLetter? {
+        let made = MTMadeLetter(atom)
+        if atom.fontStyle == .boldItalic, holdsGlyph(italic) {
+            made.nucleus = italic
+            made.fontStyle = .bold
+            return made
+        }
+        guard holdsGlyph(upright) else { return nil }
+        made.nucleus = upright
+        return made
+    }
+
+    /// Whether the style font draws `character` (one UTF-16 code point or a pair) itself.
+    func holdsGlyph(_ character: String) -> Bool {
+        var units = Array(character.utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        return CTFontGetGlyphsForCharacters(styleFont.ctFont, &units, &glyphs, units.count) && glyphs[0] != 0
     }
     
     // Find the largest horizontal variant if exists, with width less than max width.
@@ -1964,7 +2024,7 @@ class MTTypesetter {
             height = accentee.ascent + mathTable.upperLimitGapMin - minYCompensation
             if accent.isStretchy {
                 return makeStretchyArrow(accent, glyph: accentGlyph, glyphAscent: glyphAscent, height: height,
-                                         accentee: accentee, accenteeList: accenteeList, contentInk: contentInk)
+                                         accentee: accentee, contentInk: contentInk)
             }
             // Non-stretchy arrows (\vec): centred over the content, not scaled — over a nested
             // accent, on that accent's axis (QuickMD, v1.17).
@@ -2029,9 +2089,9 @@ class MTTypesetter {
     /// ink, and nothing is drawn outside the box. Padded by 0.083 em a side
     /// past the box, `\overrightarrow{AB}\overrightarrow{CD}` overlapped by
     /// 3.34 pt, with `\,` the arrows touched, and a formula starting with one
-    /// was drawn wider than its box (rev-a2).
+    /// was drawn wider than its box (rev-a2). Scripts follow the box.
     func makeStretchyArrow(_ accent: MTAccent, glyph: CGGlyph, glyphAscent: CGFloat, height: CGFloat,
-                           accentee: MTMathListDisplay, accenteeList: MTMathList?, contentInk: CGRect) -> MTDisplay? {
+                           accentee: MTMathListDisplay, contentInk: CGRect) -> MTDisplay? {
         var inkGlyph = glyph
         var glyphInk = CGRect.zero
         CTFontGetBoundingRectsForGlyphs(styleFont.ctFont, .horizontal, &inkGlyph, &glyphInk, 1)
@@ -2042,23 +2102,14 @@ class MTTypesetter {
         let scaleX = glyphInk.width > 0 ? length / glyphInk.width : 1
         let start = covered.midX - length / 2, end = covered.midX + length / 2
 
-        var finalAccentee = accentee
-        if self.isSingleCharAccentee(accent) && (accent.subScript != nil || accent.superScript != nil) {
-            // Attach the super/subscripts to the accentee instead of the accent.
-            guard let innerList = accenteeList, !innerList.atoms.isEmpty else { return nil }
-            let innerAtom = innerList.atoms[0]
-            innerAtom.superScript = accent.superScript
-            innerAtom.subScript = accent.subScript
-            accent.superScript = nil
-            accent.subScript = nil
-            if let remadeAccentee = MTTypesetter.createLineForMathList(accenteeList, font:font, style:style, cramped:cramped) {
-                finalAccentee = remadeAccentee
-            }
-        }
+        // A script stays on the accent and attaches after this box, as for `\overrightarrow{AB}^2`.
+        // Moved onto a one-letter content (TeX's rule for an accent over a character), it sat
+        // under the arrow's tip, which reaches past the letter (`\overrightarrow{x}^2` in 11 of
+        // the 12 fonts; rev-a3).
 
         // The box, in the content's coordinates.
         let left = min(0, start - max(0, covered.minX))
-        let right = max(finalAccentee.width, end + max(0, width - covered.maxX))
+        let right = max(width, end + max(0, width - covered.maxX))
         let accentGlyphDisplay = MTGlyphDisplay(withGlpyh: glyph, range: accent.indexRange, font: styleFont)
         accentGlyphDisplay.scaleX = scaleX
         accentGlyphDisplay.ascent = glyphAscent
@@ -2066,11 +2117,11 @@ class MTTypesetter {
         accentGlyphDisplay.width = length
         accentGlyphDisplay.position = CGPoint(x: start - left - glyphInk.minX * scaleX, y: height)
 
-        let display = MTAccentDisplay(withAccent: accentGlyphDisplay, accentee: finalAccentee, range: accent.indexRange)
+        let display = MTAccentDisplay(withAccent: accentGlyphDisplay, accentee: accentee, range: accent.indexRange)
         display.accenteeShift = -left
         display.width = right - left
-        display.descent = finalAccentee.descent
-        display.ascent = max(finalAccentee.ascent, height + glyphAscent)
+        display.descent = accentee.descent
+        display.ascent = max(accentee.ascent, height + glyphAscent)
         display.topAccentAttachment = covered.midX - left
         display.position = currentPosition
         return display

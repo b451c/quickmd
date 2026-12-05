@@ -950,19 +950,40 @@ class MTGlyphDisplay : MTDisplayDS {
 // MARK: - MTMadeGlyphDisplay
 
 /// QuickMD (v1.17): a letter its style has no form of (`MTMadeLetter`: ł, ą,
-/// ø, ß in `\textbf`, `\textit`, `\bm`, or as a math letter), drawn from the
-/// formula font's own upright glyph MADE to the style: bold by a stroke around
-/// the outline as wide as the font's bold stem is wider than its regular one,
-/// the advance widened by as much and the outline moved by half of it (both
-/// side bearings kept) and squeezed by as much in height, so the letter keeps
-/// the baseline and the height of the font's letters as a real bold one does
-/// (Latin Modern's bold l stands 0…0.694 em like its regular l; a stroke alone
-/// would stand 0.021 em below the baseline and above the ascender); italic by
-/// a shear about the baseline at the slant of the font's own italic letters;
-/// bold italic both (`MTMadeStyle`). One path,
-/// filled and stroked: the window and paper draw the same outline (vector on
-/// paper, no bitmap), and the box is that outline's (`inkBox`, which
-/// `MathFormula.inkBounds` reads).
+/// ø, ß in `\textbf`, `\textit`, `\bm`, or as a math letter; a dotless ı / ȷ
+/// under a mark in bold), drawn from the formula font's own glyph MADE to the
+/// style: bold by a stroke around the outline as wide as the font's bold stem
+/// is wider than its regular one, the advance widened by as much and the
+/// outline moved by half of it (both side bearings kept) and squeezed by as
+/// much in height, so the letter keeps the baseline and the height of the
+/// font's letters as a real bold one does (Latin Modern's bold l stands
+/// 0…0.694 em like its regular l; a stroke alone would stand 0.021 em below the
+/// baseline and above the ascender); italic by a shear about the baseline at
+/// the slant of the font's own italic letters; bold italic both
+/// (`MTMadeStyle`). One path, filled and stroked: the window and paper draw the
+/// same outline (vector on paper, no bitmap).
+/// - The stroke's corners are mitred up to `miterLimit` (2: every corner of
+///   60° or more stays sharp, as the font's real bold letters are) and bevelled
+///   where sharper. At the limit of 4 the acute ends of ł's bar and ø's slash
+///   drew tips up to 0.04 em long that no real bold has; bevelled or round
+///   everywhere, the square corners of Fira's stems and Termes' serifs went soft.
+/// - The box is what is drawn (`inkBox`: the bounding box of the outline and of
+///   its stroke with those corners, which `MathFormula.inkBounds` reads): padded
+///   by half the stroke, the mitred corners reached past it and past the image
+///   the formula is placed in, where they were cut off (rev-a3).
+/// - The width follows the rule of the engine's text runs (`MTCTLineDisplay`):
+///   the advance, or the ink's right edge where a sheared top reaches past it,
+///   as the font's real italic letters are measured (rev-a3: an italic ł's top
+///   stood 1.1 pt past its width at 20 pt in Latin Modern and its superscript, or the
+///   next letter, ran into it). A sheared letter also keeps the air the font's
+///   real italic l keeps after its ink (`MTMadeStyle.italicAir`): a script, or
+///   the next letter, is placed at the width as after the real l (the engine
+///   adds no italic correction to a letter), so `ł^{2}` and `\textit{łk}` stand
+///   as far apart as `l^{2}` and `\textit{lk}` (rev-a3: 1.40 pt against 3.00 at
+///   40 pt in Latin Modern without it).
+/// - Built once per font, size, glyph and style (`Shape`): a word repeats its
+///   letters and a document its words; the outline, its stroke and its box are
+///   the same every time.
 final class MTMadeGlyphDisplay: MTDisplay {
     /// The glyph's outline made to the style, origin on the baseline at the start of the advance.
     let outline: CGPath
@@ -970,48 +991,25 @@ final class MTMadeGlyphDisplay: MTDisplay {
     let stroke: CGFloat
     /// The letter it draws, as typed.
     let letter: String
+    /// Where the made glyph draws, relative to `position`: the outline and its stroke.
+    let inkBox: CGRect
 
-    /// nil when the font has no glyph for `letter`.
+    /// The stroke's corners (see the type's comment).
+    static let lineJoin = CGLineJoin.miter
+    static let miterLimit: CGFloat = 2
+
+    /// nil when the font has no glyph for `letter` (one character: one UTF-16 unit or a pair).
     init?(letter: String, style: MTFontStyle, font: MTFont, range: NSRange) {
-        guard let ctFont = font.ctFont else { return nil }
-        let utf16 = Array(letter.utf16)
-        var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
-        guard utf16.count == 1, CTFontGetGlyphsForCharacters(ctFont, utf16, &glyphs, 1), glyphs[0] != 0,
-              let path = CTFontCreatePathForGlyph(ctFont, glyphs[0], nil) else { return nil }
-        let made = MTMadeStyle.of(ctFont)
-        let size = CTFontGetSize(ctFont)
-        let bold = style == .bold || style == .boldItalic
-        let slant: CGFloat
-        switch style {
-        case .italic, .defaultStyle: slant = made.italicSlant
-        case .boldItalic: slant = made.boldItalicSlant
-        default: slant = 0
-        }
-        let height = path.boundingBoxOfPath.maxY
-        let stroke = bold && height > made.stroke * size ? made.stroke * size : 0
-        // y → squeeze·y + stroke/2 (the stroke's outer edge on the baseline and at the old top),
-        // x → x + stroke/2 + slant·y (sheared about the baseline after the squeeze).
-        let squeeze = stroke > 0 ? (height - stroke) / height : 1
-        var transform = CGAffineTransform(a: 1, b: 0, c: slant * squeeze, d: squeeze,
-                                          tx: stroke / 2 + slant * stroke / 2, ty: stroke / 2)
-        guard let outline = path.copy(using: &transform) else { return nil }
-        self.outline = outline
-        self.stroke = stroke
+        guard let ctFont = font.ctFont, let shape = Shape.of(letter, style: style, in: ctFont) else { return nil }
+        self.outline = shape.outline
+        self.stroke = shape.stroke
+        self.inkBox = shape.inkBox
         self.letter = letter
         super.init()
-        var advance = CGSize.zero
-        CTFontGetAdvancesForGlyphs(ctFont, .horizontal, glyphs, &advance, 1)
-        let ink = inkBox
-        self.width = advance.width + stroke
-        self.ascent = max(0, ink.maxY)
-        self.descent = max(0, -ink.minY)
+        self.width = max(shape.advance + shape.stroke, shape.inkBox.maxX + shape.air)
+        self.ascent = max(0, shape.inkBox.maxY)
+        self.descent = max(0, -shape.inkBox.minY)
         self.range = range
-    }
-
-    /// Where the made glyph draws, relative to `position`: its outline and half the stroke around it.
-    var inkBox: CGRect {
-        let box = outline.boundingBoxOfPath
-        return box.isNull ? box : box.insetBy(dx: -stroke / 2, dy: -stroke / 2)
     }
 
     override public func draw(_ context: CGContext) {
@@ -1024,13 +1022,84 @@ final class MTMadeGlyphDisplay: MTDisplay {
         context.addPath(outline)
         if stroke > 0 {
             context.setLineWidth(stroke)
-            context.setLineJoin(.miter)
-            context.setMiterLimit(4)
+            context.setLineJoin(Self.lineJoin)
+            context.setMiterLimit(Self.miterLimit)
             context.drawPath(using: .fillStroke)
         } else {
             context.fillPath()
         }
         context.restoreGState()
+    }
+
+    /// A made glyph's outline, stroke, box and advance, built once per font,
+    /// size, glyph and style.
+    struct Shape {
+        let outline: CGPath
+        let stroke: CGFloat
+        let inkBox: CGRect
+        let advance: CGFloat
+        /// Points kept after the ink (sheared letters: the real italic l's air; upright: 0).
+        let air: CGFloat
+
+        private struct Key: Hashable {
+            let font: String
+            let size: CGFloat
+            let glyph: CGGlyph
+            let style: Int
+        }
+        private static var built: [Key: Shape] = [:]
+        private static let lock = NSLock()
+        /// Kept shapes; past it the store starts again (a zoom ladder makes a size per step).
+        private static let capacity = 2_000
+
+        static func of(_ letter: String, style: MTFontStyle, in font: CTFont) -> Shape? {
+            let utf16 = Array(letter.utf16)
+            guard (1...2).contains(utf16.count) else { return nil }
+            var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+            guard CTFontGetGlyphsForCharacters(font, utf16, &glyphs, utf16.count), glyphs[0] != 0 else { return nil }
+            let key = Key(font: CTFontCopyPostScriptName(font) as String, size: CTFontGetSize(font),
+                          glyph: glyphs[0], style: style.rawValue)
+            lock.lock()
+            if let known = built[key] { lock.unlock(); return known }
+            lock.unlock()
+            guard let shape = build(glyphs[0], style: style, in: font) else { return nil }
+            lock.lock()
+            if built.count >= capacity { built.removeAll(keepingCapacity: true) }
+            built[key] = shape
+            lock.unlock()
+            return shape
+        }
+
+        private static func build(_ glyph: CGGlyph, style: MTFontStyle, in font: CTFont) -> Shape? {
+            guard let path = CTFontCreatePathForGlyph(font, glyph, nil) else { return nil }
+            let made = MTMadeStyle.of(font)
+            let size = CTFontGetSize(font)
+            let bold = style == .bold || style == .boldItalic
+            let slant: CGFloat, air: CGFloat
+            switch style {
+            case .italic, .defaultStyle: (slant, air) = (made.italicSlant, made.italicAir)
+            case .boldItalic: (slant, air) = (made.boldItalicSlant, made.boldItalicAir)
+            default: (slant, air) = (0, 0)
+            }
+            let height = path.boundingBoxOfPath.maxY
+            let stroke = bold && height > made.stroke * size ? made.stroke * size : 0
+            // y → squeeze·y + stroke/2 (the stroke's outer edge on the baseline and at the old top),
+            // x → x + stroke/2 + slant·y (sheared about the baseline after the squeeze).
+            let squeeze = stroke > 0 ? (height - stroke) / height : 1
+            var transform = CGAffineTransform(a: 1, b: 0, c: slant * squeeze, d: squeeze,
+                                              tx: stroke / 2 + slant * stroke / 2, ty: stroke / 2)
+            guard let outline = path.copy(using: &transform) else { return nil }
+            var ink = outline.boundingBoxOfPath
+            if stroke > 0, !ink.isNull {
+                ink = ink.union(outline.copy(strokingWithWidth: stroke, lineCap: .butt, lineJoin: lineJoin,
+                                             miterLimit: miterLimit).boundingBoxOfPath)
+            }
+            var glyphs = [glyph]
+            var advance = CGSize.zero
+            CTFontGetAdvancesForGlyphs(font, .horizontal, &glyphs, &advance, 1)
+            return Shape(outline: outline, stroke: stroke, inkBox: ink, advance: advance.width,
+                         air: slant > 0 ? air * size : 0)
+        }
     }
 }
 
@@ -1048,6 +1117,10 @@ struct MTMadeStyle {
     let italicSlant: CGFloat
     /// The same for the math bold italic l (U+1D48D).
     let boldItalicSlant: CGFloat
+    /// The math italic l's advance less its ink's right edge (0 where the ink reaches past it).
+    let italicAir: CGFloat
+    /// The same for the math bold italic l.
+    let boldItalicAir: CGFloat
 
     private static var measured: [String: MTMadeStyle] = [:]
     private static let lock = NSLock()
@@ -1098,7 +1171,18 @@ struct MTMadeStyle {
            let bold = outline(0x1D425).flatMap({ firstRun($0, atY: halfXHeight) }) {
             stroke = max(0, bold.width - regular.width) / size
         }
-        return MTMadeStyle(stroke: stroke, italicSlant: slant(0x1D459), boldItalicSlant: slant(0x1D48D))
+        func air(_ scalar: UInt32) -> CGFloat {
+            guard let unicode = Unicode.Scalar(scalar) else { return 0 }
+            let utf16 = Array(String(unicode).utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+            guard CTFontGetGlyphsForCharacters(font, utf16, &glyphs, utf16.count), glyphs[0] != 0 else { return 0 }
+            var advance = CGSize.zero
+            CTFontGetAdvancesForGlyphs(font, .horizontal, glyphs, &advance, 1)
+            let ink = CTFontGetBoundingRectsForGlyphs(font, .horizontal, glyphs, nil, 1)
+            return max(0, advance.width - ink.maxX) / size
+        }
+        return MTMadeStyle(stroke: stroke, italicSlant: slant(0x1D459), boldItalicSlant: slant(0x1D48D),
+                           italicAir: air(0x1D459), boldItalicAir: air(0x1D48D))
     }
 }
 
