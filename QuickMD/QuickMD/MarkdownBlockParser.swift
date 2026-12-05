@@ -3893,6 +3893,28 @@ struct MarkdownBlockParser: Sendable {
         return lineBreakOnly
     }
 
+    /// Whether the block loop's HTML branches take `lines[index]` whole — a
+    /// container line (`HTMLBlockSyntax.containerLine`: `<details>`,
+    /// `<summary>X</summary>`) or an HTML image line (`HTMLImageSyntax`:
+    /// `<img>` tags, layout wrappers such as `<div>`, `</div>`, `<p
+    /// align="center">`, `<a href>`, and `<br>` tags) — so it is never the
+    /// paragraph text a Setext underline right after it would underline: the
+    /// loop reads an underline only on the text line it peeks from, and a
+    /// line these branches take is none (`text⏎<br>⏎===` is "text", a break
+    /// and "===", `text⏎</div>⏎---` a paragraph and a rule). A quote's or an
+    /// alert's body asks it of the line over an underline
+    /// (`MarkdownRenderer.joinSoftBreaksIndexed`, 1.17 review: its join keeps
+    /// such a line in the paragraph, and `> text⏎> <br>⏎> ===` was the heading
+    /// "text <br>", `> <br>⏎> ===` an empty one).
+    static func takesHTMLLine(_ lines: [String], at index: Int) -> Bool {
+        let line = lines[index]
+        // Every such line starts with a tag; a line without `<` is read for
+        // nothing (each line over an underline is asked).
+        guard line.utf8.contains(UInt8(ascii: "<")) else { return false }
+        if case .tags? = HTMLImageSyntax.scan(line[...]) { return true }
+        return HTMLBlockSyntax.containerLine(in: lines, at: index) != nil
+    }
+
     /// A run of lines of nothing but `<br>` tags (`HTMLBlockSyntax
     /// .lineBreakCount`) starting at `index` that stands ALONE: a blank line
     /// or the document's edge (its first line after the front matter, its

@@ -628,10 +628,14 @@ struct MarkdownRenderer: Sendable {
             let leavesParagraph = kind == .listItem && nesting.itemLeavesParagraph(line)
             if let headingLine, inParagraph, emptyItemColumn == nil, !(quoteBody && fences.opens[index]),
                standIns?[index] != true, let underline = MarkdownBlockParser.SetextUnderline(line),
-               underline.underlines(ownerColumn: nesting.openParagraphColumn) {
+               underline.underlines(ownerColumn: nesting.openParagraphColumn),
+               !MarkdownBlockParser.takesHTMLLine(lines, at: index - 1) {
                 // A Setext underline under the open paragraph: a line of its
                 // own, the paragraph's heading (`bodyLine`) — an item's first
-                // paragraph its heading row, the item goes on.
+                // paragraph its heading row, the item goes on. Not right
+                // after a line the page's HTML branches take (`takesHTMLLine`:
+                // `<br>`, `</div>`, `<details>`), which the page never
+                // underlines: there it is more text, or a rule.
                 if inPlainParagraph {
                     nesting.block(startingAt: line)
                 } else {
@@ -2471,14 +2475,35 @@ struct MarkdownRenderer: Sendable {
     /// The title is a Setext heading block's (`setextTitle`: the lines
     /// trimmed and joined by "\n", a hard break's backslash dropped, the
     /// last line's kept — `> a\⏎> ---` is "a\"), an item line's marker
-    /// left out.
+    /// left out. Its lines are the paragraph as the page buffers it: a line
+    /// of nothing but `<br>` tags is a hard break of the line above
+    /// (`MarkdownBlockParser.foldLineBreaks`, the block loop's wrapper-only
+    /// branch) and nothing at the paragraph's start — `> a⏎> <br>⏎> b⏎> ===`
+    /// is titled "a⏎b" ("a b" in the Contents), as `a⏎<br>⏎b⏎===` is,
+    /// never "a <br> b" (1.17 review).
     private static func setextHeading(level: Int, source: String, lines: ArraySlice<String>) -> QuotedBodyLine {
         var lines = Array(lines)
+        // The first line is an item's text (no tag line, whatever it holds).
+        var itemText = false
         if let first = lines.first, let innermost = itemMarkers(first).last {
             lines[0] = String(first[innermost.contentStart...])
-            if isBlankLine(lines[0]), lines.count > 1 { lines.removeFirst() }
+            itemText = true
+            if isBlankLine(lines[0]), lines.count > 1 {
+                lines.removeFirst()
+                itemText = false
+            }
         }
-        return .heading(level: level, title: MarkdownBlockParser.setextTitle(lines), source: source)
+        var buffered: [String] = []
+        buffered.reserveCapacity(lines.count)
+        for (offset, line) in lines.enumerated() {
+            if !(itemText && offset == 0), let breaks = HTMLBlockSyntax.lineBreakCount(line[...]) {
+                if !buffered.isEmpty { MarkdownBlockParser.foldLineBreaks(breaks, into: &buffered[buffered.count - 1]) }
+                continue
+            }
+            buffered.append(line)
+        }
+        return .heading(level: level, title: MarkdownBlockParser.setextTitle(buffered.isEmpty ? lines : buffered),
+                        source: source)
     }
 
     /// Whether `text` holds `count` `byte`s in a row (```` ``` ````, `~~~`,

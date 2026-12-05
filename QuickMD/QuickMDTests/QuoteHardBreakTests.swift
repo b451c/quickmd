@@ -865,6 +865,35 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(try font(of: "a", in: "> a\n> ---").pointSize, renderer.headerFontSize(level: 2), accuracy: 0.01)
     }
 
+    /// A line the page reads as HTML — a `<br>` line, a `<div>` or `</div>`
+    /// line, an `<img>` line — right above an underline makes no heading in
+    /// a quote, as on the page, which reads an underline only under a line
+    /// of text it buffers (`MarkdownBlockParser.takesHTMLLine`; rev-h5: an
+    /// EMPTY heading for `> <br>⏎> ===`, "<br>" and "text <br>" in
+    /// Contents). A `<br>` line inside the paragraph an underline does make
+    /// a heading of is the line's break, folded as the page folds it: "text
+    /// more" in Contents, never the tag.
+    func testATagLineAboveAnUnderlineMakesNoHeadingInAQuote() throws {
+        let cases: [(String, [[String]])] = [
+            ("> $$x$$\n> <br>\n> ===", [["math:x", "text:==="]]),
+            ("> text\n> <br>\n> ===", [["text:text <br> ==="]]),
+            ("> <br>\n> ===", [["text:==="]]),
+            ("> <div>\n> ===", [["text:<div> ==="]]),
+            ("> </div>\n> ---", [["text:</div>", "rule"]]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [], markdown.debugDescription)
+            XCTAssertTrue(QuoteBodyTwin.drawsAsThePage(markdown, theme: theme, headings: true), markdown.debugDescription)
+        }
+        XCTAssertEqual(ToCEntry.entries(of: parse("> - a\n>   <br>\n>   ---")).map(\.title), [])
+        let folded = "> text\n> <br>\n> more\n> ==="
+        XCTAssertEqual(ToCEntry.entries(of: parse(folded)).map(\.title), ["text more"])
+        XCTAssertEqual(ToCEntry.entries(of: parse(folded)).map(\.title),
+                       ToCEntry.entries(of: parse("text\n<br>\nmore\n===")).map(\.title), "the page's title")
+        XCTAssertEqual(kinds(folded).first?.count, 1)
+    }
+
     /// A lazy line shaped like an underline keeps its text as written: it
     /// goes onto the paragraph line above it (a soft break, as the body's
     /// join draws it), so a code span or a formula across it holds it
