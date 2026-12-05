@@ -1919,9 +1919,11 @@ final class FittingMathAttachment: NSTextAttachment {
 
     /// A look and where it is cut, in units of the ink (`cuts`: the ink's
     /// columns in the chosen line's rows, two units of air each way; empty
-    /// where the look is whole). The device and the page cut there, and
-    /// also where ink lies in the line's own rows (their rounding puts the
-    /// line a pixel off its rows in ems), unless that keeps less than half.
+    /// where the look is whole). The device cuts there, and also where ink
+    /// lies in the line's own rows (their rounding puts the line a pixel off
+    /// its rows in ems), unless that keeps less than half. The page cuts
+    /// only where its own ink meets its line: it sets a formula on its
+    /// baseline, not centred (`PrintedFormula.LinkUnderline.plan`).
     struct UnderlineChoice: Equatable {
         let look: UnderlineLook
         /// The rows of the line cut (empty: none is), in units an em.

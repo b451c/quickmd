@@ -759,7 +759,14 @@ enum PrintedFormula {
             let em = max(font.pointSize, 1)
             // A glyph box is its ink's (an "f" starts at the baseline).
             let text = glyphs.filter { $0.minY < baseline + 1 && $0.maxY > baseline }
-            let line = Self.line(of: rect, baseline: baseline, formulas: formulas, text: text, reach: reach)
+            // Where the words beside it read right to left their boxes fall
+            // short by up to a glyph (see the joins below), so the line is
+            // looked for an em further: "טקסט [$w^2$ שלום](u) עוד." found no
+            // text on the formula's line, took the look of a formula alone
+            // there (`.own`, not joined) where the window's line holds text.
+            let rightToLeftWords = wordsBeforeRightToLeft || wordsAfterRightToLeft
+            let line = Self.line(of: rect, baseline: baseline, formulas: formulas, text: text,
+                                 reach: reach + (rightToLeftWords ? font.pointSize : 0))
             // The formula placed as the window places it: centred on the cap
             // height of the regular text font at its size.
             let size = formulaSize ?? font.pointSize
@@ -916,25 +923,23 @@ enum PrintedFormula {
             #if DEBUG
             Self.looksRecordedForTesting?.append((formula, linkForTesting, look, context))
             #endif
-            /// The look's cuts on the page: the ink this picture holds in the
-            /// rows the look cuts in ems, two units of air each way.
-            let factor = CGFloat(ink.perEm) / CGFloat(FittingMathAttachment.EmInk.unitsPerEm)
-            let cuts = ink.spans(in: Int((CGFloat(choice.rows.lowerBound) * factor).rounded(.down))
-                                    ..< Int((CGFloat(choice.rows.upperBound) * factor).rounded(.up))).map {
-                (rect.minX + (CGFloat($0.lowerBound) - 2 * factor) * unit)
-                    ..< (rect.minX + (CGFloat($0.upperBound) + 2 * factor) * unit)
-            }
-            /// `band` cut at the look's cuts and at `gaps` (ink in its own
-            /// rows); where that keeps less than half, at the look's cuts
-            /// alone; where even that does, whole — as the window cuts.
+            /// `band` cut at `gaps` — where the formula's ink on THIS page
+            /// meets its rows (`inkGaps`, other ink for `.own`) —; where that
+            /// keeps less than half, whole, as the window cuts. Never at the
+            /// look's own cuts in ems (`choice.rows` / `.cuts`): those are
+            /// where the WINDOW's ink meets the window's line, and the page
+            /// sets a formula on its own baseline (`Inline.descent`) where the
+            /// window centres it on the cap height — x² beside words: the
+            /// window's x crosses its words' line (`.wordsCut`), the page's
+            /// stands a point above it, and the line was cut under it there
+            /// with nothing to cut around (the release/1.17 pins of a linked
+            /// formula's underline caught it).
             func cut(_ band: CGRect, at gaps: [Range<CGFloat>], joins: Bool) -> [CGRect] {
                 let whole = band.minX..<band.maxX
-                func pieces(_ gaps: [Range<CGFloat>]) -> [Range<CGFloat>] {
-                    FittingMathAttachment.pieces(of: whole, cutAt: gaps, shortest: em / 4,
-                                                 joinsBefore: joins && joinsLeft, joinsAfter: joins && joinsRight)
-                }
-                let kept = [pieces(cuts + gaps), pieces(cuts)].first { FittingMathAttachment.keepsHalf($0, of: whole) }
-                    ?? [whole]
+                let pieces = FittingMathAttachment.pieces(of: whole, cutAt: gaps, shortest: em / 4,
+                                                          joinsBefore: joins && joinsLeft,
+                                                          joinsAfter: joins && joinsRight)
+                let kept = FittingMathAttachment.keepsHalf(pieces, of: whole) ? pieces : [whole]
                 return kept.map { CGRect(x: $0.lowerBound, y: band.minY, width: $0.upperBound - $0.lowerBound,
                                          height: band.height) }
             }
@@ -945,6 +950,8 @@ enum PrintedFormula {
                 return (look, [words])
             case .own, .ownTight:
                 let underline: CGRect
+                // The words' line stands in for the own one (below).
+                var onWords = false
                 if look == .own {
                     // The whole-point row under the formula's ink, with the
                     // window's air (half the line's thickness in units, at
@@ -952,7 +959,19 @@ enum PrintedFormula {
                     let air = max(0.25, CGFloat(max(1, metrics.words.count / 2)) * unit)
                     let inkBottom = windowBaseline - CGFloat(ink.bottom) * unit
                     let row = height - (height - (inkBottom - air)).rounded(.up)
-                    underline = CGRect(x: rect.minX, y: row - thickness, width: rect.width, height: thickness)
+                    // At or above the words' line: the words' line, joined.
+                    // The page sets the formula on its baseline, higher than
+                    // the window's centring (`cut`): w² starting a link takes
+                    // `.own` in the window, whose centring lowers its w across
+                    // the words' line; on paper it stands higher, so its own
+                    // row fell on the words' rows and met them unjoined (a
+                    // column off their colour at 400 %, either direction),
+                    // or would sit above them, a step up. The words' line is
+                    // under its ink there too; cut where the formula's ink
+                    // on the page meets it and where other ink does.
+                    onWords = row >= words.maxY
+                    underline = onWords ? words
+                        : CGRect(x: rect.minX, y: row - thickness, width: rect.width, height: thickness)
                 } else {
                     // The whole-point row right under the room the look took
                     // in ems, which holds the ink: under its foot, no air (the
@@ -977,7 +996,7 @@ enum PrintedFormula {
                 let gaps = near.filter {
                     $0.minY < underline.maxY && $0.maxY > underline.minY && $0.maxX > rect.minX && $0.minX < rect.maxX
                 }.map { ($0.minX - 0.5)..<($0.maxX + 0.5) }
-                return (look, cut(underline, at: gaps, joins: false))
+                return (look, cut(underline, at: gaps + (onWords ? inkGaps(in: underline) : []), joins: onWords))
             case .release(words: false, let cutsInk):
                 // The release's (6b03eee) row: under the line's bottom (its
                 // formulas' engine boxes, its text's descent).
