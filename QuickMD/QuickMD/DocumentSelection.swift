@@ -608,6 +608,86 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
     }
 
+    /// `isPlain` of the text, with the storage it was found for: found at
+    /// the first background pass that asks and kept until the text changes
+    /// (`processEditing`) — a scan of the whole text on every pass cost a
+    /// paragraph of 2000 chips about 1 % more per draw (measured 2026-12-05).
+    private var plainText: (storage: ObjectIdentifier, plain: Bool)?
+
+    override func processEditing(for textStorage: NSTextStorage, edited editMask: NSTextStorageEditActions,
+                                 range newCharRange: NSRange, changeInLength delta: Int,
+                                 invalidatedRange invalidatedCharRange: NSRange) {
+        plainText = nil   // characters or attributes changed: look again
+        super.processEditing(for: textStorage, edited: editMask, range: newCharRange, changeInLength: delta,
+                             invalidatedRange: invalidatedCharRange)
+    }
+
+    /// Whether the text a background pass draws is plain (`isPlain`): then
+    /// a fill's neighbours are the two glyphs right beside it in the
+    /// characters' order, as the release took them, with no line's levels
+    /// read and no character looked at (`holdsAPlace` and the drawn order
+    /// answer the same there). Outside a pass (the tests) never: the whole
+    /// rule. 2000 left-to-right chips cost 7 % more with the whole rule
+    /// (measured 2026-12-05, half of it the levels read).
+    private var textIsPlain: Bool {
+        guard drawnLines != nil, let storage = textStorage else { return false }
+        let identity = ObjectIdentifier(storage)
+        if let known = plainText, known.storage == identity { return known.plain }
+        let found = Self.isPlain(storage)
+        plainText = (identity, found)
+        return found
+    }
+
+    /// Whether `text` holds nothing that can put a glyph at another bidi
+    /// level than 0 or make a glyph hold no place (`holdsAPlace`): no
+    /// right-to-left letter or Arabic digit, no direction mark, embedding or
+    /// isolate, no default-ignorable character, no combining mark, no
+    /// `.writingDirection`, no paragraph whose base direction is right to
+    /// left — nor one left natural where the user's language reads right to
+    /// left (a paragraph of digits alone takes that direction). Internal for
+    /// the tests.
+    static func isPlain(_ text: NSAttributedString) -> Bool {
+        let whole = NSRange(location: 0, length: text.length)
+        guard (text.string as NSString).rangeOfCharacter(from: notPlain).location == NSNotFound else { return false }
+        var range = NSRange()
+        if text.length > 0, text.attribute(.writingDirection, at: 0, longestEffectiveRange: &range, in: whole) != nil
+            || range != whole { return false }
+        var plain = true
+        text.enumerateAttribute(.paragraphStyle, in: whole) { value, _, stop in
+            let direction = (value as? NSParagraphStyle)?.baseWritingDirection ?? .natural
+            if direction == .rightToLeft || (direction == .natural && naturalReadsRightToLeft) {
+                plain = false
+                stop.pointee = true
+            }
+        }
+        return plain
+    }
+
+    /// The characters `isPlain` looks for: right-to-left scripts and Arabic
+    /// digits (Hebrew to Arabic Extended-A, the presentation forms, the
+    /// right-to-left blocks of planes 1), every default-ignorable code point
+    /// (direction marks, embeddings and isolates among them) and the
+    /// combining marks.
+    private static let notPlain: CharacterSet = {
+        var set = CharacterSet.nonBaseCharacters
+        let ranges: [ClosedRange<UInt32>] = [
+            0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF,
+            // Default_Ignorable_Code_Point
+            0x00AD...0x00AD, 0x034F...0x034F, 0x061C...0x061C, 0x115F...0x1160, 0x17B4...0x17B5, 0x180B...0x180F,
+            0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0x3164...0x3164, 0xFE00...0xFE0F, 0xFFA0...0xFFA0,
+            0xFFF0...0xFFF8, 0x1BCA0...0x1BCA3, 0x1D173...0x1D17A, 0xE0000...0xE0FFF,
+        ]
+        for range in ranges {
+            guard let low = Unicode.Scalar(range.lowerBound), let high = Unicode.Scalar(range.upperBound) else { continue }
+            set.insert(charactersIn: low...high)
+        }
+        return set
+    }()
+
+    /// The user's language reads right to left: a natural paragraph with no
+    /// strong character takes that direction.
+    private static let naturalReadsRightToLeft = NSParagraphStyle.defaultWritingDirection(forLanguage: nil) == .rightToLeft
+
     /// `drawnLine` of the lines a background pass has asked about, by their
     /// first glyph: the fills of one line ask once (a paragraph of 500 chips
     /// each with a match after it: a line's levels read once per draw, not
@@ -692,30 +772,80 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// run is passed over, and the result is never worse than the
     /// characters' order alone (rev-s7 2026-12-04).
     ///
-    /// A neighbour is the next glyph that is DRAWN (`isDrawn`): a direction
-    /// mark, a zero-width space, a soft hyphen, an embedding's or an
-    /// isolate's control draws nothing and has no width, and stood in for
-    /// the fill behind it ("abc `abc קוד`" U+200F "עולם xyz", Find "עולם":
-    /// 36 gaps and 42 overlaps of the reviewer's checks, rev-s7). A
-    /// formula's attachment is drawn: the fills on its two sides do not
-    /// meet. A rect of no width — a space a wrapped line ends with, drawn
-    /// 0 wide — is no neighbour: nothing is filled there. Empty — the common
-    /// case — when no fill touches the run. Drawing only, no layout: the
-    /// levels the typesetter gave the line, read once per line per pass.
+    /// A neighbour is the next glyph that holds a place on the line
+    /// (`holdsAPlace`): a direction mark, a joiner, a soft hyphen inside a
+    /// line, a combining mark (its rect is its base's) stood in for the
+    /// fill behind it ("abc `abc קוד`" U+200F "עולם xyz", Find "עולם": 36
+    /// gaps and 42 overlaps of the reviewer's checks, rev-s7; U+200D,
+    /// U+200C, U+034F, rev-s8). A tab and a formula hold a place: the fill
+    /// a tab is part of meets its neighbours there, the fills on a formula's
+    /// two sides do not meet. A glyph that holds a place but is drawn with
+    /// no width parts nothing: it is taken (when a fill holds it) and the
+    /// walk goes on — TextKit draws a tab in a right-to-left paragraph 0
+    /// wide, and the fills on its two sides touch ("שלום `abc`" TAB "def
+    /// סוף", Find "def": 76 gaps and 27 overlaps in 328 checks, as in the
+    /// release, measured 2026-12-05). A rect of no width is kept: the sides
+    /// are compared by position (0ad3fc4 dropped them, and with its rule the
+    /// U+200C a chip ends in lost the chip: "abc `می‌`خواهم xyz", rev-s8).
+    /// Empty — the common case — when no fill touches the run. Drawing only,
+    /// no layout: the levels the typesetter gave the line, read once per
+    /// line per pass.
     func glyphRectsOfFillsBeside(_ charRange: NSRange, origin: NSPoint) -> [NSRect] {
         guard let storage = textStorage else { return [] }
         let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        if textIsPlain {
+            // Every line one way, every glyph in a place: the two glyphs
+            // right beside the part in the characters' order — the release's
+            // loop, ahead of the walk's state (each fill of 2000 chips asks).
+            var rects: [NSRect] = []
+            var index = glyphs.location
+            while index < NSMaxRange(glyphs) {
+                var line = NSRange()
+                _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
+                let part = NSIntersectionRange(glyphs, line)
+                guard part.length > 0 else { break }
+                for glyph in [part.location - 1, NSMaxRange(part)] where NSLocationInRange(glyph, line) {
+                    let character = characterIndexForGlyph(at: glyph)
+                    guard character < storage.length, !NSLocationInRange(character, charRange),
+                          temporaryAttribute(.backgroundColor, atCharacterIndex: character, effectiveRange: nil) != nil
+                            || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil else { continue }
+                    rects += lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
+                }
+                index = NSMaxRange(line)
+            }
+            return rects
+        }
+        // Read in place: `storage.string` bridged to Swift copies the whole text on every call.
+        let string = storage.mutableString
         var beside: [NSRect] = []
-        var taken: [Int] = []   // a line's candidates, each looked at once
-        func take(_ glyph: Int) {
-            guard !taken.contains(glyph) else { return }
-            taken.append(glyph)
-            let character = characterIndexForGlyph(at: glyph)
+        var looked: [Int: Bool] = [:]   // a line's candidates, each looked at once: whether a walk ends there
+        /// `glyph`'s rects when another fill holds it.
+        func rectsIfFilled(_ glyph: Int, character: Int) -> [NSRect]? {
             guard character < storage.length, !NSLocationInRange(character, charRange),
                   temporaryAttribute(.backgroundColor, atCharacterIndex: character, effectiveRange: nil) != nil
-                    || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil else { return }
-            beside += lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
-                .filter { $0.width > 0 }
+                    || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil else { return nil }
+            return lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
+        }
+        /// Whether a walk ends at `glyph`: it holds a place (`holdsAPlace`)
+        /// and is drawn with a width. Takes its rects when a fill holds it.
+        /// Without a fill only a control glyph is read for its width: a tab
+        /// is the one drawn 0 wide among the fills' neighbours; white space
+        /// drawn 0 wide ends its line (nothing lies past it on the line in
+        /// either order) — reading every neighbour's rects cost 2000
+        /// left-to-right chips 27 % (measured 2026-12-05).
+        func ends(at glyph: Int) -> Bool {
+            if let known = looked[glyph] { return known }
+            let property = propertyForGlyph(at: glyph), character = characterIndexForGlyph(at: glyph)
+            var result = Self.holdsAPlace(property, character: character, in: string)
+            if result, let rects = rectsIfFilled(glyph, character: character) {
+                beside += rects
+                result = rects.contains { $0.width > 0 }
+            } else if result, property.contains(.controlCharacter) {
+                result = lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
+                    .contains { $0.width > 0 }
+            }
+            looked[glyph] = result
+            return result
         }
         var index = glyphs.location
         while index < NSMaxRange(glyphs) {
@@ -723,24 +853,23 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
             let part = NSIntersectionRange(glyphs, line)
             guard part.length > 0 else { break }
-            taken.removeAll(keepingCapacity: true)
-            // The drawn glyphs before and after the part in the characters' order.
+            looked.removeAll(keepingCapacity: true)
+            // The glyphs before and after the part in the characters' order
+            // that hold a place and are drawn with a width.
             var before = part.location - 1
-            while before >= line.location, !isDrawn(before) { before -= 1 }
-            if before >= line.location { take(before) }
+            while before >= line.location, !ends(at: before) { before -= 1 }
             var after = NSMaxRange(part)
-            while after < NSMaxRange(line), !isDrawn(after) { after += 1 }
-            if after < NSMaxRange(line) { take(after) }
+            while after < NSMaxRange(line), !ends(at: after) { after += 1 }
             if case .mixed(let order, let place) = drawnLine(line) {
                 // Each run glyph's right neighbour in the drawn order: a glyph
                 // of the run ends the walk (that glyph's own walk goes on from
-                // there), one that draws nothing is passed.
+                // there), one that holds no place or has no width is passed.
                 for glyph in part.location..<NSMaxRange(part) {
                     var right = place[glyph - line.location] + 1
                     while right < order.count {
                         let neighbour = line.location + order[right]
                         if NSLocationInRange(neighbour, part) { break }
-                        if isDrawn(neighbour) { take(neighbour); break }
+                        if ends(at: neighbour) { break }
                         right += 1
                     }
                 }
@@ -750,20 +879,38 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         return beside
     }
 
-    /// Whether `glyph` is drawn: not a null glyph (the rest of a ligature, a
-    /// glyph TextKit leaves out) and not a control character's — a direction
-    /// mark, a zero-width space, a soft hyphen, an embedding's or an
-    /// isolate's control: no ink, no width. A formula's attachment is marked
-    /// a control character's too and IS drawn (measured 2026-12-04: U+200E,
-    /// U+200F, U+200B, U+00AD, U+202B, U+202C, U+2067, U+2069 and U+FFFC all
-    /// `.controlCharacter`).
-    private func isDrawn(_ glyph: Int) -> Bool {
-        let property = propertyForGlyph(at: glyph)
-        if property.contains(.null) { return false }
-        guard property.contains(.controlCharacter) else { return true }
-        let character = characterIndexForGlyph(at: glyph)
-        guard let storage = textStorage, character < storage.length else { return false }
-        return Int((storage.string as NSString).character(at: character)) == NSTextAttachment.character
+    /// Whether a glyph holds a place of its own on its line — the one rule
+    /// for a fill's neighbours and for the white space that says a line's
+    /// direction. By the CHARACTER, not by `.controlCharacter` (a tab and a
+    /// formula's U+FFFC are control glyphs and hold a place; a ZWNJ is not
+    /// and holds none). None: a null glyph (the rest of a ligature, lam-alef's
+    /// alef); a glyph of its base's cluster (`.nonBaseCharacter`: a
+    /// combining mark, a variation selector — TextKit gives it the cluster's
+    /// rect); a line's end; a character Unicode makes default-ignorable
+    /// (joiners U+200C / U+200D, U+034F, direction marks, embeddings and
+    /// isolates, U+200B, U+2060, U+FEFF, variation selectors, the soft
+    /// hyphen). One exception, measured 2026-12-05: where a line wraps after
+    /// a soft hyphen TextKit adds a glyph for it, a hyphen (not a control
+    /// glyph, 6.45 pt at 14 pt) drawn inside its run, and that one holds a
+    /// place; the soft hyphen's own control glyph, there and elsewhere, is
+    /// 0 wide.
+    static func holdsAPlace(_ property: GlyphProperty, character: Int, in string: NSString) -> Bool {
+        if property.contains(.null) || property.contains(.nonBaseCharacter) { return false }
+        guard character < string.length else { return false }
+        let unit = string.character(at: character)
+        switch unit {
+        case 0x0A, 0x0D, 0x85, 0x2028, 0x2029: return false   // a line's end
+        case 0xAD: return !property.contains(.controlCharacter)
+        case ..<0xAD: return true   // nothing below the soft hyphen is default-ignorable
+        default: break
+        }
+        var value = UInt32(unit)
+        if UTF16.isLeadSurrogate(unit), character + 1 < string.length {
+            let trail = string.character(at: character + 1)
+            if UTF16.isTrailSurrogate(trail) { value = 0x10000 + (UInt32(unit) - 0xD800) << 10 + (UInt32(trail) - 0xDC00) }
+        }
+        guard let scalar = Unicode.Scalar(value) else { return true }
+        return !scalar.properties.isDefaultIgnorableCodePoint
     }
 
     /// How `line`'s glyphs stand (`DrawnLine`) as TextKit DRAWS them: the
@@ -786,34 +933,43 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     private func readDrawnLine(_ line: NSRange) -> DrawnLine {
         let count = line.length
         var levels = [UInt8](repeating: 0, count: count)
-        var characters = [Int](repeating: 0, count: count)
-        var properties = [GlyphProperty](repeating: [], count: count)
-        let read = levels.withUnsafeMutableBufferPointer { levelBuffer in
-            characters.withUnsafeMutableBufferPointer { characterBuffer in
-                properties.withUnsafeMutableBufferPointer { propertyBuffer in
-                    getGlyphs(in: line, glyphs: nil, properties: propertyBuffer.baseAddress,
-                              characterIndexes: characterBuffer.baseAddress, bidiLevels: levelBuffer.baseAddress)
-                }
-            }
+        // The levels alone first: a line all at level 0 — every line of
+        // left-to-right text — needs nothing more (rev-s8: reading all three
+        // buffers cost 2000 chips 5.3 %).
+        let read = levels.withUnsafeMutableBufferPointer {
+            getGlyphs(in: line, glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: $0.baseAddress)
         }
         // A line whose glyphs could not all be read keeps the characters' order.
         guard read == count, let storage = textStorage, levels.contains(where: { $0 != 0 }) else { return .oneWay }
-        let string = storage.string as NSString
-        let roles = characters.map { $0 < string.length ? Self.lineEndRole(of: string.character(at: $0)) : .separator }
+        var characters = [Int](repeating: 0, count: count)
+        var properties = [GlyphProperty](repeating: [], count: count)
+        let readAgain = characters.withUnsafeMutableBufferPointer { characterBuffer in
+            properties.withUnsafeMutableBufferPointer { propertyBuffer in
+                getGlyphs(in: line, glyphs: nil, properties: propertyBuffer.baseAddress,
+                          characterIndexes: characterBuffer.baseAddress, bidiLevels: nil)
+            }
+        }
+        guard readAgain == count else { return .oneWay }
+        let string = storage.mutableString   // in place, not a bridged copy
+        let roles = characters.indices.map { index -> LineEndRole in
+            let character = characters[index]
+            guard character < string.length else { return .separator }
+            let unit = string.character(at: character)
+            // The hyphen drawn for a soft hyphen at a wrap stays in its run.
+            if unit == 0xAD, !properties[index].contains(.controlCharacter) { return .other }
+            return Self.lineEndRole(of: unit)
+        }
         let reset = Self.resetByRuleL1(roles)
         guard reset.contains(true) else { return Self.drawnLine(levels: levels) }
-        func drawn(_ index: Int) -> Bool {
-            let property = properties[index]
-            if property.contains(.null) { return false }
-            return !property.contains(.controlCharacter)
-                || (characters[index] < string.length
-                    && Int(string.character(at: characters[index])) == NSTextAttachment.character)
-        }
+        func drawn(_ index: Int) -> Bool { Self.holdsAPlace(properties[index], character: characters[index], in: string) }
         // The paragraph's level: every level is it or higher, and it is 0 or
-        // 1 — a glyph L1 leaves alone at 0 says 0 (not a control: TextKit
-        // gives a line's end 0 even in a right-to-left paragraph). Otherwise
-        // where TextKit drew the white space says it: right of the line's
-        // first glyph, the paragraph runs left to right.
+        // 1 — a glyph L1 leaves alone at 0 says 0 (a line's end holds no
+        // place: TextKit gives it 0 even in a right-to-left paragraph).
+        // Otherwise where TextKit drew the reset glyph says it: on the same
+        // side of the line's first kept glyph as in the characters' order
+        // (white space after it drawn right of it, a tab before it drawn left
+        // of it, the line "\tקוד " of a chip that starts with a tab), the
+        // paragraph runs left to right.
         var lowest: UInt8?, firstKept: Int?, firstReset: Int?
         for index in 0..<count where drawn(index) {
             if reset[index] {
@@ -826,9 +982,9 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         let paragraphLevel: UInt8
         if lowest == 0 {
             paragraphLevel = 0
-        } else if let kept = firstKept, let space = firstReset {
-            paragraphLevel = location(forGlyphAt: line.location + space).x
-                > location(forGlyphAt: line.location + kept).x ? 0 : 1
+        } else if let kept = firstKept, let first = firstReset {
+            let drawnRight = location(forGlyphAt: line.location + first).x > location(forGlyphAt: line.location + kept).x
+            paragraphLevel = drawnRight == (first > kept) ? 0 : 1
         } else {
             paragraphLevel = (lowest ?? 0) & 1   // nothing drawn on one side: no glyph to place
         }

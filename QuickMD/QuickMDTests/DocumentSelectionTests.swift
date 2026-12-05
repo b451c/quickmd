@@ -2399,7 +2399,15 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// line all right to left in a left-to-right paragraph, "מילה `קוד עוד `":
     /// its last space (the chip's) is drawn right of the match's מ, though
     /// every glyph was typeset at one level (by the characters' order, and
-    /// with L2 alone, the match met nothing). Where two
+    /// with L2 alone, the match met nothing). A tab inside a fill holds a
+    /// place and is filled: the fill meets its neighbours there, left to
+    /// right and right to left; a chip that ends in a U+200C meets the match
+    /// after it; a joiner (U+200D, U+200C), U+034F or a combining mark between
+    /// a chip and a match holds no place: they meet (rev-s8 2026-12-05: the
+    /// tab and the chip's U+200C lost their neighbour in 0ad3fc4, the rest
+    /// never had one). An unfilled tab between a chip and a match in a
+    /// right-to-left paragraph is drawn 0 wide: they meet across it (the
+    /// release did not). Where two
     /// fills meet is found by POSITION: every fill's line rects, two of them
     /// touching on a line. No ink is drawn.
     @MainActor
@@ -2412,6 +2420,10 @@ final class SelectionAcrossCutTests: XCTestCase {
             ("aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq מילה `\($0) ` xyzxyzxyzxyz", "מילה \($0)")
         }
         let aLine = Dictionary(uniqueKeysWithValues: allRightToLeft)
+        // An unfilled tab between a chip and a match, drawn 0 wide in a right-to-left paragraph (only the
+        // unprefixed one is). The text after the tab starts at a tab stop, so the fraction of a pixel they meet
+        // on comes from the offset: four of them. The match is the right fill (drawn last, an overlap shows).
+        let tabDrawnWithNoWidth = [("שלום abc\t`def` סוף", "abc"), ("שלום עולם\t`קוד` סוף", "עולם")]
         let cases: [(markdown: String, term: String?, wrapAfter: String?)] = [
             ("`chip`match then words", "match", nil),
             ("AVAVAV then words", "AV", nil),
@@ -2421,7 +2433,16 @@ final class SelectionAcrossCutTests: XCTestCase {
             ("aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp qq `קוד עולם` xyz", "קוד", "קוד "),
             ("abc `abc קוד`\u{200F}עולם xyz", "עולם", nil),
             ("abc `abc קוד`\u{200B}עולם xyz", "עולם", nil),
-        ] + allRightToLeft.map { ($0.0, "מילה", nil) }
+            ("xy `foo\tbar` z", "foo", nil), ("xy abc`\tcode` xyz", "abc", nil), ("xy `abc`\tdef xyz", "\tdef", nil),
+            // The same with a word joiner at the end: not plain text (`isPlain`), so the whole rule decides.
+            ("xy `foo\tbar` z\u{2060}", "foo", nil), ("xy abc`\tcode` xyz\u{2060}", "abc", nil),
+            ("xy `abc`\tdef xyz\u{2060}", "\tdef", nil),
+            ("aa `קוד\tעולם` xyz", "קוד", nil),
+            ("abc `می\u{200C}`خواهم xyz", "خواهم", nil), ("abc `می`\u{200C}خواهم xyz", "خواهم", nil),
+            ("`chip`\u{200D}match then words", "match", nil), ("`chip`\u{200C}match then words", "match", nil),
+            ("`chip`\u{034F}match then words", "match", nil), ("`chiq`\u{0301}match then words", "match", nil),
+            ("abc `abc קוד`\u{200D}עולם xyz", "עולם", nil), ("abc `abc קוד`\u{0301}עולם xyz", "עולם", nil),
+        ] + allRightToLeft.map { ($0.0, "מילה", nil) } + tabDrawnWithNoWidth.map { ($0.0, $0.1, nil) }
         for (markdown, term, wrapAfter) in cases {
             var met = 0
             for prefix in ["", "i ", "W ", "mm ", "iii "] {
@@ -2440,60 +2461,155 @@ final class SelectionAcrossCutTests: XCTestCase {
                     guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager else { continue }
                     layoutManager.selectionCoveredRange = nil
                     if let term { applyNSSearchHighlight(in: view, term: term, focusedOccurrence: focused) }
-                    let matches = term.map { searchMatchRanges(in: text.string, term: $0) } ?? []
-                    // Every fill: each match (a temporary background wins where it lies) and each run of the
-                    // text's background outside the matches.
-                    var fills = matches
-                    text.enumerateAttribute(.backgroundColor, in: whole) { value, range, _ in
-                        guard value != nil else { return }
-                        var start = range.location
-                        for match in matches where NSIntersectionRange(match, range).length > 0 {
-                            if match.location > start { fills.append(NSRange(location: start, length: match.location - start)) }
-                            start = max(start, NSMaxRange(match))
-                        }
-                        if start < NSMaxRange(range) { fills.append(NSRange(location: start, length: NSMaxRange(range) - start)) }
-                    }
-                    // Where two fills meet: a line rect of one ending where a line rect of another starts, on one line.
-                    let origin = view.textContainerOrigin
-                    let lineRects = fills.map {
-                        layoutManager.lineGlyphRects(forGlyphRange: layoutManager.glyphRange(forCharacterRange: $0,
-                                                                                             actualCharacterRange: nil),
-                                                     origin: origin).rects
-                    }
-                    var meetings: [(x: CGFloat, y: CGFloat, left: NSRect, right: NSRect)] = []
-                    for (one, lefts) in lineRects.enumerated() {
-                        for (other, rights) in lineRects.enumerated() where other != one {
-                            for left in lefts {
-                                for right in rights where abs(left.maxX - right.minX) < 0.01
-                                    && left.minY < right.maxY && left.maxY > right.minY {
-                                    meetings.append((right.minX, left.midY, left, right))
-                                }
-                            }
-                        }
-                    }
-                    for scale in [1, 2] as [CGFloat] {
-                        for offset in [0, 0.5] as [CGFloat] {
-                            let label = "\(prefix)\(markdown.prefix(24)) focused \(focused != nil) \(Int(scale))x offset \(offset)"
-                            let rep = drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: width,
-                                                            offset: offset, scale: scale) { $0.draw($0.bounds) }
-                            let transform = view.deviceTransform
-                            for meeting in meetings {
-                                let point = NSPoint(x: meeting.x, y: meeting.y).applying(transform)
-                                let column = Int(point.x.rounded()), row = Int(point.y)
-                                // Each fill's own colour, from the middle of its line rect.
-                                let leftInk = bytes(rep, Int(NSPoint(x: meeting.left.midX, y: 0).applying(transform).x), row)
-                                let rightInk = bytes(rep, Int(NSPoint(x: meeting.right.midX, y: 0).applying(transform).x), row)
-                                XCTAssertTrue(leftInk[3] > 0 && rightInk[3] > 0, "both drawn: \(label)")
-                                XCTAssertEqual(bytes(rep, column - 1, row), leftInk, "the left fill up to the column they meet on: \(label)")
-                                XCTAssertEqual(bytes(rep, column, row), rightInk, "the right fill from it: \(label)")
-                                met += 1
-                            }
-                        }
-                    }
+                    met += fillsMeetOnOneColumn(view, layoutManager, text: text, term: term, width: width,
+                                                offsets: tabDrawnWithNoWidth.contains { $0.0 == markdown }
+                                                    ? [0, 0.25, 0.5, 0.75] : [0, 0.5],
+                                                name: "\(prefix)\(markdown.prefix(24)) focused \(focused != nil)")
                 }
             }
             XCTAssertGreaterThan(met, 0, "fills meet: \(markdown)")
         }
+    }
+
+    /// Draws `view` (its fills: each match of `term` and each run of the
+    /// text's background outside them) at 1× and 2× and at each offset, and
+    /// checks every place two fills meet on a line: the left fill up to the
+    /// column they meet on, the right one from it. The meetings checked.
+    private func fillsMeetOnOneColumn(_ view: SelectionPaintingView, _ layoutManager: DocumentSelectionLayoutManager,
+                                      text: NSAttributedString, term: String?, width: CGFloat, offsets: [CGFloat],
+                                      name: String) -> Int {
+        let whole = NSRange(location: 0, length: text.length)
+        var checked = 0
+        let matches = term.map { searchMatchRanges(in: text.string, term: $0) } ?? []
+        // Every fill: each match (a temporary background wins where it lies) and each run of the
+        // text's background outside the matches.
+        var fills = matches
+        text.enumerateAttribute(.backgroundColor, in: whole) { value, range, _ in
+            guard value != nil else { return }
+            var start = range.location
+            for match in matches where NSIntersectionRange(match, range).length > 0 {
+                if match.location > start { fills.append(NSRange(location: start, length: match.location - start)) }
+                start = max(start, NSMaxRange(match))
+            }
+            if start < NSMaxRange(range) { fills.append(NSRange(location: start, length: NSMaxRange(range) - start)) }
+        }
+        // Where two fills meet: a line rect of one ending where a line rect of another starts, on one line.
+        let origin = view.textContainerOrigin
+        let lineRects = fills.map {
+            layoutManager.lineGlyphRects(forGlyphRange: layoutManager.glyphRange(forCharacterRange: $0,
+                                                                                 actualCharacterRange: nil),
+                                         origin: origin).rects
+        }
+        var meetings: [(x: CGFloat, y: CGFloat, left: NSRect, right: NSRect)] = []
+        for (one, lefts) in lineRects.enumerated() {
+            for (other, rights) in lineRects.enumerated() where other != one {
+                for left in lefts {
+                    for right in rights where abs(left.maxX - right.minX) < 0.01
+                        && left.minY < right.maxY && left.maxY > right.minY {
+                        meetings.append((right.minX, left.midY, left, right))
+                    }
+                }
+            }
+        }
+        for scale in [1, 2] as [CGFloat] {
+            for offset in offsets {
+                let label = "\(name) \(Int(scale))x offset \(offset)"
+                let rep = drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: width,
+                                                offset: offset, scale: scale) { $0.draw($0.bounds) }
+                let transform = view.deviceTransform
+                for meeting in meetings {
+                    let point = NSPoint(x: meeting.x, y: meeting.y).applying(transform)
+                    let column = Int(point.x.rounded()), row = Int(point.y)
+                    // Each fill's own colour, from the middle of its line rect.
+                    let leftInk = bytes(rep, Int(NSPoint(x: meeting.left.midX, y: 0).applying(transform).x), row)
+                    let rightInk = bytes(rep, Int(NSPoint(x: meeting.right.midX, y: 0).applying(transform).x), row)
+                    XCTAssertTrue(leftInk[3] > 0 && rightInk[3] > 0, "both drawn: \(label)")
+                    XCTAssertEqual(bytes(rep, column - 1, row), leftInk, "the left fill up to the column they meet on: \(label)")
+                    XCTAssertEqual(bytes(rep, column, row), rightInk, "the right fill from it: \(label)")
+                    checked += 1
+                }
+            }
+        }
+        return checked
+    }
+
+    /// Plain text (`isPlain`) takes the two glyphs right beside a fill as
+    /// its neighbours, with no line's levels read and no character looked at
+    /// (2000 left-to-right chips cost 7 % more with the whole rule): only
+    /// text in which nothing can put a glyph at another bidi level than 0 or
+    /// make one hold no place (`holdsAPlace`). One character of each kind,
+    /// a right-to-left paragraph or a writing direction makes a text not
+    /// plain; curly quotes, dashes, a tab, CJK and an emoji do not.
+    func testOnlyTextWithNothingRightToLeftOrIgnorableIsPlain() {
+        let leftToRight = NSMutableParagraphStyle()
+        leftToRight.baseWritingDirection = .leftToRight   // not the user's language
+        let plain = "Plain text with `code`, a tab\there, \u{201C}quotes\u{201D}, a dash \u{2014} 漢字 and \u{1F680}."
+        func text(_ string: String) -> NSAttributedString {
+            NSAttributedString(string: string, attributes: [.paragraphStyle: leftToRight])
+        }
+        XCTAssertTrue(Manager.isPlain(text(plain)))
+        let kinds: [(String, String)] = [
+            ("a Hebrew letter", "\u{05E7}"), ("an Arabic letter", "\u{0628}"), ("an Arabic-Indic digit", "\u{0663}"),
+            ("a Syriac letter", "\u{0710}"), ("an Arabic presentation form", "\u{FB50}"), ("Adlam, plane 1", "\u{1E900}"),
+            ("a right-to-left mark", "\u{200F}"), ("a left-to-right mark", "\u{200E}"), ("an embedding", "\u{202A}"),
+            ("an isolate", "\u{2067}"), ("a zero-width joiner", "\u{200D}"), ("a zero-width non-joiner", "\u{200C}"),
+            ("a grapheme joiner", "\u{034F}"), ("a soft hyphen", "\u{00AD}"), ("a word joiner", "\u{2060}"),
+            ("a variation selector", "\u{FE0F}"), ("a tag, plane 14", "\u{E0041}"), ("a combining mark", "e\u{0301}"),
+        ]
+        for (kind, characters) in kinds {
+            XCTAssertFalse(Manager.isPlain(text(plain + characters)), kind)
+        }
+        let rightToLeft = NSMutableParagraphStyle()
+        rightToLeft.baseWritingDirection = .rightToLeft
+        XCTAssertFalse(Manager.isPlain(NSAttributedString(string: plain, attributes: [.paragraphStyle: rightToLeft])),
+                       "a right-to-left paragraph")
+        let embedded = NSMutableAttributedString(attributedString: text(plain))
+        embedded.addAttribute(.writingDirection, value: [NSWritingDirection.rightToLeft.rawValue
+                                                            | NSWritingDirectionFormatType.embedding.rawValue],
+                              range: NSRange(location: 6, length: 4))
+        XCTAssertFalse(Manager.isPlain(embedded), "a writing direction")
+    }
+
+    /// Whether a text is plain is found once and kept until the text
+    /// changes (`processEditing`): a view that drew plain text and is then
+    /// given text that is not plain takes the whole rule — the unfilled tab
+    /// a right-to-left paragraph draws 0 wide is passed, a joiner holds no
+    /// place, and the fills on their two sides meet on one column.
+    func testATextThatChangesIsLookedAtAgain() throws {
+        let renderer = MarkdownRenderer(theme: .cached(for: .light))
+        func filled(_ markdown: String) throws -> NSMutableAttributedString {
+            let text = NSMutableAttributedString(attributedString: try NSAttributedString(renderer.render(markdown),
+                                                                                           including: \.appKit))
+            let whole = NSRange(location: 0, length: text.length)
+            text.addAttribute(.foregroundColor, value: NSColor.clear, range: whole)
+            text.enumerateAttribute(.backgroundColor, in: whole) { value, range, _ in
+                if value != nil { text.addAttribute(.backgroundColor, value: Self.chipRed, range: range) }
+            }
+            return text
+        }
+        let plain = try filled("abc `abc def`ghi xyz")
+        XCTAssertTrue(DocumentSelectionLayoutManager.isPlain(plain), "the first text is plain")
+        var met = 0
+        for (markdown, term) in [("שלום עולם\t`קוד` סוף", "עולם"), ("abc `abc קוד`\u{200D}עולם xyz", "עולם")] {
+            let text = try filled(markdown)
+            let view = selectedView(text, width: 400).view
+            guard let layoutManager = view.layoutManager as? DocumentSelectionLayoutManager,
+                  let storage = view.textStorage, let container = view.textContainer else {
+                return XCTFail("no document selection layout manager")
+            }
+            layoutManager.selectionCoveredRange = nil
+            // A background pass over the plain text, in the same storage, then the text itself (laid out
+            // again: the meetings are read from its line rects before it is drawn).
+            storage.setAttributedString(plain)
+            _ = drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: 400, offset: 0,
+                                      scale: 1) { $0.draw($0.bounds) }
+            storage.setAttributedString(text)
+            layoutManager.ensureLayout(for: container)
+            applyNSSearchHighlight(in: view, term: term, focusedOccurrence: nil)
+            met += fillsMeetOnOneColumn(view, layoutManager, text: text, term: term, width: 400,
+                                        offsets: [0, 0.25, 0.5, 0.75], name: "after plain text: \(markdown)")
+        }
+        XCTAssertGreaterThan(met, 0, "fills meet")
     }
 
     /// A line's glyphs from left to right (`drawnLine(levels:)`: Unicode's
@@ -2508,7 +2624,11 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// (`levelsAsDrawn`), then L2 — every line of wrapped paragraphs at four
     /// widths, a line wrapped after "קוד " inside a chip among them (rev-s7
     /// 2026-12-04: only line 0 at 400 was looked at, and L2 alone put that
-    /// space left of the word TextKit draws it right of).
+    /// space left of the word TextKit draws it right of). A tab holds a
+    /// place: a wrapped line of right-to-left words and a tab, the tab after
+    /// them or before them, reads its paragraph's direction from where the
+    /// tab is drawn. A soft hyphen where the line wraps is drawn as a hyphen
+    /// inside its run, not at the paragraph's side (rev-s8 2026-12-05).
     @MainActor
     func testALinesDrawnOrderIsTheOrderTextKitDrawsItsGlyphsIn() throws {
         typealias Manager = DocumentSelectionLayoutManager
@@ -2563,14 +2683,27 @@ final class SelectionAcrossCutTests: XCTestCase {
         // A left-to-right paragraph whose wrapped line is all right to left: its last space is drawn at
         // the line's right end, with a width — only where TextKit drew it tells the paragraph's level.
         let allHebrewLine = "abc עולם שלום מילה קוד עוד שלום עולם מילה abc"
-        var moved = 0, wrapChecked = false, allHebrewChecked = false
+        var moved = 0, wrapChecked = false, allHebrewChecked = false, hyphenChecked = false
+        let hebrewOnly = { (line: String) in !line.contains { $0.isASCII && $0.isLetter } }
+        let tabAfter = "abc קוד\tעולם def", tabBefore = "aa bb cc dd ee ff gg `\tקוד עולם`", hyphen = "i abc abc קוד\u{AD}עולם xyz"
+        let tabAfterText = try NSAttributedString(renderer.render(tabAfter), including: \.appKit)
+        let tabBeforeText = try NSAttributedString(renderer.render(tabBefore), including: \.appKit)
+        let hyphenText = try NSAttributedString(renderer.render(hyphen), including: \.appKit)
+        let tabAfterWidth = try XCTUnwrap(width(tabAfterText, aLineWhere: { $0.hasSuffix("\t") && hebrewOnly($0) }),
+                                          "a line of Hebrew words and the tab after them")
+        // Plain text puts a tab alone on its line (it fills to its stop, the word goes on); a chip that starts with
+        // a tab gives the line "\tקוד ".
+        let tabBeforeWidth = try XCTUnwrap(width(tabBeforeText, aLineWhere: {
+            $0.hasPrefix("\t") && $0.count > 1 && hebrewOnly($0)
+        }), "a line of a tab and the Hebrew words after it")
         for (markdown, widths) in [(wrapped, [try width(wrappedText, firstLineEndingAfter: "קוד "), 260, 160, 100]),
                                    ("שלום abc def ghi jkl mno pqr stu vwx yz עולם", [400, 260, 160, 100]),
                                    ("abc קוד עולם שלום מילה abc def עוד קוד מילה", [400, 260, 160, 100]),
                                    (allHebrewLine, [260, 160, 100, 80]),
                                    ("- שלום abc def `ghi jkl` mno עולם", [400, 260, 160, 100]),
                                    ("שלום abc\tdef עולם ghi", [400]), ("abc שלום\tעולם def", [400]),
-                                   ("שלום עולם\tabc def", [400])] as [(String, [CGFloat])] {
+                                   ("שלום עולם\tabc def", [400]), (tabAfter, [tabAfterWidth]), (tabBefore, [tabBeforeWidth]),
+                                   (hyphen, [try width(hyphenText, firstLineEndingAfter: "קוד\u{AD}")])] as [(String, [CGFloat])] {
             let text = try NSAttributedString(renderer.render(markdown), including: \.appKit)
             if markdown.contains("\t") { XCTAssertTrue(text.string.contains("\t"), "a tab kept: \(markdown)") }
             for width in widths {
@@ -2597,6 +2730,11 @@ final class SelectionAcrossCutTests: XCTestCase {
                         XCTAssertEqual(order.last, line.length - 1, "the line's last space drawn at its right end: \(label)")
                     }
                     let lineText = string.substring(with: characters)
+                    if markdown == hyphen, lineText.hasSuffix("\u{AD}"), case .mixed = asDrawn,
+                       let drawn = manager.lineGlyphRects(forGlyphRange: NSRange(location: NSMaxRange(line) - 1, length: 1),
+                                                          origin: .zero).rects.first, drawn.width > 0.01 {
+                        hyphenChecked = true   // the hyphen TextKit adds is the line's last glyph, drawn with a width
+                    }
                     if markdown == allHebrewLine, lineText.hasSuffix(" "),
                        !lineText.contains(where: { $0.isASCII && $0.isLetter }),
                        let space = manager.lineGlyphRects(forGlyphRange: NSRange(location: NSMaxRange(line) - 1, length: 1),
@@ -2623,6 +2761,7 @@ final class SelectionAcrossCutTests: XCTestCase {
         }
         XCTAssertTrue(wrapChecked, "a line wrapped after קוד inside the chip")
         XCTAssertTrue(allHebrewChecked, "a wrapped line all right to left, its last space drawn with a width")
+        XCTAssertTrue(hyphenChecked, "a line wrapped after a soft hyphen, its hyphen drawn")
         XCTAssertGreaterThan(moved, 0, "lines whose order L1 changes")
     }
 
@@ -2662,14 +2801,14 @@ final class SelectionAcrossCutTests: XCTestCase {
         }
     }
 
-    /// A rect of no width is no fill's neighbour: a right-to-left line
-    /// that ends inside a chip — "שלום עולם `abc def` סוף", Find "abc",
-    /// wrapped after "abc " — draws the chip's space 0 wide at the line's
-    /// left end, where the match starts (rev-s7's m8 sweep: 205 such pairs
-    /// in eight contexts each, the 1640 "zero width"). Nothing is filled
-    /// for it: snapped, it stays 0 wide.
+    /// A rect of no width fills nothing, beside a fill too: a right-to-left
+    /// line that ends inside a chip — "שלום עולם `abc def` סוף", Find
+    /// "abc", wrapped after "abc " — draws the chip's space 0 wide at the
+    /// line's left end, where the match starts (rev-s7's m8 sweep: 205 such
+    /// pairs in eight contexts each, the 1640 "zero width"). Snapped against
+    /// the fills beside it, it stays 0 wide.
     @MainActor
-    func testARectOfNoWidthIsNoFillsNeighbour() throws {
+    func testARectOfNoWidthFillsNothing() throws {
         let renderer = MarkdownRenderer(theme: .cached(for: .light))
         let text = try NSAttributedString(renderer.render("שלום עולם `abc def` סוף"), including: \.appKit)
         let view = selectedView(text, width: try width(text, firstLineEndingAfter: "abc ")).view
@@ -2682,10 +2821,11 @@ final class SelectionAcrossCutTests: XCTestCase {
                                    origin: .zero).rects
         }
         let empty = try XCTUnwrap(rects.first { $0.width <= 0 }, "the chip's space drawn 0 wide")
-        for fill in fills {
-            let beside = manager.glyphRectsOfFillsBeside(fill, origin: .zero)
-            XCTAssertFalse(beside.contains { $0.width <= 0 }, "no neighbour of no width beside \(fill)")
-        }
+        let owner = try XCTUnwrap(fills.first { fill in
+            manager.lineGlyphRects(forGlyphRange: manager.glyphRange(forCharacterRange: fill, actualCharacterRange: nil),
+                                   origin: .zero).rects.contains(empty)
+        })
+        let beside = manager.glyphRectsOfFillsBeside(owner, origin: .zero)
         for scale in [1, 2] as [CGFloat] {
             for offset in [0, 0.25, 0.5, 0.75] as [CGFloat] {
                 let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
@@ -2695,7 +2835,7 @@ final class SelectionAcrossCutTests: XCTestCase {
                 context.translateBy(x: offset / scale, y: offset / scale)
                 NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
                 defer { NSGraphicsContext.current = nil }
-                XCTAssertEqual(Manager.onDevicePixelGrid([empty], beside: rects)[0].width, 0,
+                XCTAssertEqual(Manager.onDevicePixelGrid([empty], beside: beside)[0].width, 0,
                                "nothing filled for it: \(scale)x offset \(offset)")
             }
         }
@@ -2723,6 +2863,16 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// white space (a wrapped line): the narrowest whole point from 40 (past
     /// the first line, where a line ends is no steady function of the width).
     private func width(_ text: NSAttributedString, aLineReading words: String) -> CGFloat {
+        if let found = width(text, aLineWhere: {
+            $0.last?.isWhitespace == true && $0.trimmingCharacters(in: .whitespaces) == words
+        }) { return found }
+        XCTFail("no width gives a line reading \(words)")
+        return 400
+    }
+
+    /// The narrowest whole point from 40 at which one of `text`'s lines
+    /// passes `test`.
+    private func width(_ text: NSAttributedString, aLineWhere test: (String) -> Bool) -> CGFloat? {
         let string = text.string as NSString
         for width in stride(from: CGFloat(40), through: 900, by: 1) {
             guard let manager = selectedView(text, width: width).view.layoutManager else { continue }
@@ -2731,13 +2881,12 @@ final class SelectionAcrossCutTests: XCTestCase {
                 var fragment = NSRange()
                 _ = manager.lineFragmentRect(forGlyphAt: index, effectiveRange: &fragment)
                 index = NSMaxRange(fragment)
-                let characters = manager.characterRange(forGlyphRange: fragment, actualGlyphRange: nil)
-                let line = string.substring(with: characters)
-                if line.last?.isWhitespace == true, line.trimmingCharacters(in: .whitespaces) == words { return width }
+                if test(string.substring(with: manager.characterRange(forGlyphRange: fragment, actualGlyphRange: nil))) {
+                    return width
+                }
             }
         }
-        XCTFail("no width gives a line reading \(words)")
-        return 400
+        return nil
     }
 
     /// A width at which `text`'s first line ends right after `end` (its
