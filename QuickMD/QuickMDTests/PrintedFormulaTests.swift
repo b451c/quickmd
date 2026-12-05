@@ -716,10 +716,11 @@ final class PrintedFormulaTests: XCTestCase {
     /// start of a wrapped line). In a heading, a table cell and a note. A
     /// formula outside a link gets none. Release printed a gap the formula's
     /// width. These formulas' ink stays clear of the words' line
-    /// (`UnderlineLook.words`, the first look of the round-5 rule: x and y
+    /// (`UnderlineLook.words`, the first look of the round-5 rule: x and v
     /// as the window centres them; x² sits low enough to be cut at its feet,
     /// `testAPrintedCutUnderlineHasAGapAtTheInk`; a formula deeper than the
-    /// text: `…WhereTheWindowUnderlinesIt`.)
+    /// text: `…WhereTheWindowUnderlinesIt`; y, whose tail the page's line
+    /// would cross where the window's does not: `testAPrintedLinkLineNeverTouchesAFormulasGlyphs`.)
     func testAFormulaInLinkTextIsUnderlinedLikeItsWords() async throws {
         let cases: [(word: String, before: Bool, after: Bool)] = [
             ("onto", true, true), ("Euler", true, true), ("starts", false, true), ("ends", true, false),
@@ -728,11 +729,11 @@ final class PrintedFormulaTests: XCTestCase {
         let markdown = """
             # Head [onto $x$ link](https://e.com/1)
 
-            Between: [Euler s $y$ function](https://e.com/2) here.
+            Between: [Euler s $v$ function](https://e.com/2) here.
 
-            First: [$y$ starts it](https://e.com/3) here.
+            First: [$v$ starts it](https://e.com/3) here.
 
-            Last: [it ends with $y$](https://e.com/4) here.
+            Last: [it ends with $v$](https://e.com/4) here.
 
             Only: [$x$](https://e.com/5) and [more](https://e.com/6) here.
 
@@ -744,7 +745,7 @@ final class PrintedFormulaTests: XCTestCase {
 
             Claim[^1].
 
-            [^1]: A [remark $y$ link](https://e.com/9) here.
+            [^1]: A [remark $v$ link](https://e.com/9) here.
             """
         let auto = MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light)
         defer { PrintedFormula.LinkUnderline.looksRecordedForTesting = nil }
@@ -823,6 +824,27 @@ final class PrintedFormulaTests: XCTestCase {
             try assertUnderlined(page, formula: rect, beside: box, before: before, after: after, rightToLeft: true,
                                  options: options, markdown)
         }
+        // y² inside a Hebrew link (round 7, N2): its tail crosses the words'
+        // rows, on paper as in the window (`.wordsCut`): the words' line
+        // (not the formula's own: `ownUnderInkRecordedForTesting` empty), cut
+        // at the tail — a gap in its columns, at least half kept, no pixel
+        // beside its ink.
+        let tail = "טקסט [שלום $y^2$ עולם](https://e.com/4) עוד."
+        XCTAssertEqual(try windowLooks(tail), [.wordsCut], "y²: the window cuts the words' line at its tail")
+        PrintedFormula.LinkUnderline.looksRecordedForTesting = []
+        PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = []
+        defer {
+            PrintedFormula.LinkUnderline.looksRecordedForTesting = nil
+            PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = nil
+        }
+        let printed = try await printedLines(tail, options: options)
+        let line = try XCTUnwrap(printed.first, "y²: the formula")
+        XCTAssertEqual(PrintedFormula.LinkUnderline.looksRecordedForTesting?.map(\.look), [.wordsCut],
+                       "y²: the page's look is the window's")
+        XCTAssertEqual(PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting?.count, 0, "y²: on the words' rows")
+        XCTAssertGreaterThanOrEqual(line.underlined * 2, line.columns, "y²: at least half kept")
+        XCTAssertLessThan(line.underlined, line.columns, "y²: cut at its tail")
+        XCTAssertEqual(line.touching, 0, "y²: no pixel beside its ink")
     }
 
     /// Where the link's words read against the formula's direction, the join
@@ -1123,57 +1145,108 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
-    /// Beside the link's words on a one-line paragraph, p_n² has no room
-    /// under its ink, and its ink across the words' rows would leave less
-    /// than half of their line: it takes the release's line, the words'
-    /// (the last resort, `UnderlineLook.release(words: true, cut: false)`:
-    /// a line that crosses ink beats none) — on paper as in the window:
-    /// level with the words' rows, across it. Standard and Nord.
-    func testAPrintedFormulaJustUnderTheWordsKeepsTheirLine() async throws {
-        let markdown = "Gap: [a link $p_n^2$ here](https://e.com/6) and more."
-        XCTAssertEqual(try windowLooks(markdown), [.release(words: true, cut: false)], "the window keeps the words' line")
-        for theme in [nil, nord] as [MarkdownTheme?] {
-            let options = options(theme)
-            let data = try await export(markdown, options)
-            let pdf = try XCTUnwrap(PDFDocument(data: data))
-            let page = try XCTUnwrap(try pages(data).first)
-            let word = try XCTUnwrap(pdf.findString("link", withOptions: [.literal]).first)
-                .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
-            let rect = try XCTUnwrap(placeholders(page).first)
-            let ground = options.palette.formulaPage
-            let ink = try XCTUnwrap(inkColour(try raster(page, word, background: ground), background: ground))
-            let y0 = (min(rect.minY, word.minY) - 3).rounded(.down), y1 = (word.minY + word.height * 0.15).rounded(.up)
-            let words = underlineRows(try raster(page, CGRect(x: word.minX + 1, y: y0, width: word.width - 2,
-                                                              height: y1 - y0), background: ground),
-                                      of: ink, matching: true)
-            XCTAssertFalse(words.isEmpty, "the words are underlined")
-            // Link-coloured pixels across the formula where its own drawing
-            // (alone) has no ink within two pixels: its underline.
-            let region = CGRect(x: rect.minX, y: y0, width: rect.width, height: y1 - y0)
-            let printed = try raster(page, region, background: ground)
-            let typeset = try inline("p_n^2")
-            let own = try raster(region) { context in
-                context.translateBy(x: rect.minX, y: rect.minY)
-                context.scaleBy(x: rect.width / typeset.size.width, y: rect.height / typeset.size.height)
-                MathFormula.drawUpright(typeset.display, in: context)
+    /// On paper a link's line never touches a formula's glyphs (the lead's
+    /// decision, round 7, rev-u3's B2): where the words' line, or the
+    /// release's, would cross the formula's ink on the page and a cut around
+    /// it keeps less than half, the page draws the formula's own line under
+    /// its ink (`PrintedFormula.LinkUnderline.plan`, `clear`; the page has no
+    /// clip, the room is there). 547ad2a ran the line through them: f's tail
+    /// and g's bowl ("hello [$f_g$](u) world.": 29 pixels beside ink at
+    /// 4 px/pt), p's descender, y's tail. The window keeps its look (its row
+    /// clips the line; p_n² beside words keeps the words' line,
+    /// `release(words: true, cut: false)`): for these formulas the page
+    /// draws another line than the window (`ownUnderInkRecordedForTesting`),
+    /// and only for them. Every formula of the case is underlined, and no
+    /// pixel of its line has the formula's ink beside it (`printedLines`).
+    func testAPrintedLinkLineNeverTouchesAFormulasGlyphs() async throws {
+        let cases: [(markdown: String, formulas: [String])] = [
+            ("hello [$f_g$](https://e.com/1) world.", ["f_g"]),
+            ("hello [the $f_g$ link](https://e.com/2) world.", ["f_g"]),
+            ("hello [$p_n^2$](https://e.com/3) world.", ["p_n^2"]),
+            ("hello [$p_n^2$ $f_g$](https://e.com/4) world.", ["p_n^2", "f_g"]),
+            ("words before\\\nA [link $p_n^2$ here](https://e.com/5) and", ["p_n^2"]),
+            ("- [link $p_n^2$ here](https://e.com/6)\n- next item gjpq", ["p_n^2"]),
+            ("> [!NOTE]\n> A [link $p_n^2$ here](https://e.com/7) and more", ["p_n^2"]),
+            ("###### [link $p_n^2$ here](https://e.com/8)", ["p_n^2"]),
+            ("Gap: [a link $p_n^2$ here](https://e.com/9) and more.", ["p_n^2"]),
+            ("Between: [Euler s $y$ function](https://e.com/10) here.", ["y"]),
+            ("First: [$y$ starts it](https://e.com/11) here.", ["y"]),
+            ("Last: [it ends with $y$](https://e.com/12) here.", ["y"]),
+        ]
+        XCTAssertEqual(try windowLooks(cases[8].markdown), [.release(words: true, cut: false)],
+                       "the window keeps the words' line beside p_n²")
+        defer { PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = nil }
+        let options = options()
+        for (markdown, formulas) in cases {
+            PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = []
+            let lines = try await printedLines(markdown, options: options)
+            XCTAssertEqual(PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting?.map(\.formula), formulas,
+                           "\(markdown): the page's own line under the formula's ink")
+            XCTAssertEqual(lines.count, formulas.count, "\(markdown): its formulas")
+            for (index, line) in lines.enumerated() {
+                XCTAssertGreaterThan(line.underlined * 2, line.columns, "\(markdown) #\(index): underlined")
+                XCTAssertEqual(line.touching, 0, "\(markdown) #\(index): no pixel of its line beside its ink")
             }
-            func inked(_ x: Int, _ y: Int) -> Bool {
-                (max(0, x - 2)...min(own.width - 1, x + 2)).contains { x in
-                    (max(0, y - 2)...min(own.height - 1, y + 2)).contains { y in
-                        let p = own.pixel(x, y); return min(p.r, p.g, p.b) < 0.9
-                    }
-                }
-            }
-            var rows = Set<Int>()
-            for y in 0..<printed.height {
-                for x in 0..<printed.width where !inked(x, y) {
-                    let p = printed.pixel(x, y)
-                    if max(abs(p.r - ink.r), abs(p.g - ink.g), abs(p.b - ink.b)) < 0.15 { rows.insert(y) }
-                }
-            }
-            XCTAssertFalse(rows.isEmpty, "\(theme?.name ?? "standard"): some of the line across it")
-            XCTAssertTrue(rows.isSubset(of: Set(words)), "\(theme?.name ?? "standard"): level with the words' rows \(words), not \(rows.sorted())")
         }
+    }
+
+    /// What page 1 of `markdown` draws under each of its formulas (reading
+    /// order), at 4 px/pt, against the same document printed with its links
+    /// taken out — the same ink at the same places, no line: the formula's
+    /// columns (`columns`), those with a line pixel (`underlined`), and the
+    /// line pixels with ink beside them, the four neighbours (`touching`). A
+    /// line pixel: a quarter off the page's ground where the unlinked print
+    /// is ground (a tenth), in a run of at least a point across (an edge
+    /// antialiased in two colours is no line); ink: a tenth off the ground.
+    private func printedLines(_ markdown: String, options: ExportOptions) async throws
+        -> [(columns: Int, underlined: Int, touching: Int)] {
+        let link = try NSRegularExpression(pattern: #"\[((?:[^\[\]]|\[[^\]]*\])*)\]\([^)]*\)"#)
+        let plain = link.stringByReplacingMatches(in: markdown, range: NSRange(markdown.startIndex..., in: markdown),
+                                                  withTemplate: "$1")
+        let linkedData = try await export(markdown, options)
+        let unlinkedData = try await export(plain, options)
+        let linked = try XCTUnwrap(try pages(linkedData).first, markdown)
+        let unlinked = try XCTUnwrap(try pages(unlinkedData).first, plain)
+        let rects = placeholders(linked)
+        XCTAssertEqual(rects.count, placeholders(unlinked).count, "\(markdown): the same formulas unlinked")
+        for (a, b) in zip(rects, placeholders(unlinked)) where abs(a.minX - b.minX) > 0.01 || abs(a.minY - b.minY) > 0.01 {
+            XCTFail("\(markdown): a formula prints elsewhere unlinked (\(a) against \(b))")
+        }
+        let ground = options.palette.formulaPage.usingColorSpace(.sRGB) ?? options.palette.formulaPage
+        func off(_ p: (r: CGFloat, g: CGFloat, b: CGFloat)) -> CGFloat {
+            max(abs(p.r - ground.redComponent), abs(p.g - ground.greenComponent), abs(p.b - ground.blueComponent))
+        }
+        var found: [(columns: Int, underlined: Int, touching: Int)] = []
+        for rect in rects {
+            // A pixel more each side: the neighbours of its edge columns.
+            let region = CGRect(x: rect.minX - 0.25, y: rect.minY - 8, width: rect.width + 0.5, height: rect.height + 8)
+            let a = try raster(linked, region, background: ground)
+            let b = try raster(unlinked, region, background: ground)
+            func ink(_ x: Int, _ y: Int) -> Bool {
+                x >= 0 && x < b.width && y >= 0 && y < b.height && off(b.pixel(x, y)) > 0.1
+            }
+            var line = [Bool](repeating: false, count: a.width * a.height)
+            for y in 0..<a.height {
+                var x = 0
+                while x < a.width {
+                    var end = x
+                    while end < a.width, off(a.pixel(end, y)) > 0.25, off(b.pixel(end, y)) <= 0.1 { end += 1 }
+                    if end - x >= 4 { for column in x..<end { line[y * a.width + column] = true } }
+                    x = max(end, x + 1)
+                }
+            }
+            let columns = 1..<max(1, a.width - 1)
+            var underlined = 0, touching = 0
+            for x in columns {
+                if (0..<a.height).contains(where: { line[$0 * a.width + x] }) { underlined += 1 }
+                for y in 0..<a.height where line[y * a.width + x]
+                    && (ink(x - 1, y) || ink(x + 1, y) || ink(x, y - 1) || ink(x, y + 1)) {
+                    touching += 1
+                }
+            }
+            found.append((columns.count, underlined, touching))
+        }
+        return found
     }
 
     /// The white space between two formulas of one link on paper is

@@ -1446,10 +1446,11 @@ final class BodySpacingTests: XCTestCase {
     ///   every font and weight — one role per formula at every zoom;
     /// - a deep formula's line never runs through a glyph's body (the
     ///   lead's answer B): its looks are `deepLadderLooks`.
+    /// In the pinned body fonts and Palatino (`ladderFamilies`).
     @MainActor
     func testALinkedFormulaKeepsOneLookOnTheLadder() throws {
         try Self.withBlackFormulas { math in
-            for family in Self.installed(Self.pinnedFamilies) {
+            for family in Self.installed(Self.ladderFamilies) {
                 for bold in [false, true] {
                     for spacing in BodySpacing.allCases {
                         let label = "\(family.isEmpty ? "system" : family) \(bold ? "bold" : "regular") \(spacing)"
@@ -1478,6 +1479,7 @@ final class BodySpacingTests: XCTestCase {
                                 // them go (the process stays small).
                                 MathFormula.resetCachesForTesting()
                             }
+                            Self.releaseDrawnViews()
                         }
                         XCTAssertEqual(looks.count, Self.ladderFormulas.count * Self.ladderContexts.count,
                                        "\(label): every formula in every context")
@@ -1511,35 +1513,11 @@ final class BodySpacingTests: XCTestCase {
         let fonts = MathFontsBundle.overrideURL
         MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
-        defer {
-            MathFontsBundle.overrideURL = fonts
-            PrintedFormula.LinkUnderline.looksRecordedForTesting = nil
-        }
+        defer { MathFontsBundle.overrideURL = fonts }
         for family in Self.installed(Self.pinnedFamilies) {
             for bold in [false, true] {
                 let label = "\(family.isEmpty ? "system" : family) \(bold ? "bold" : "regular")"
-                let markdown = Self.ladderMarkdown(bold: bold)
-                var window: [String: String] = [:]
-                for string in viewStrings(markdown, .compact, zoom: 1, math: .swiftMath, bodyFamily: family) {
-                    let view = DrawnLines.laidOut(string, width: 400)
-                    let looks = FittingMathAttachment.linkUnderlineLooks(of: view.layoutManager!, at: view.textContainerOrigin)
-                    let links = Self.ladderLinks(view)
-                    for entry in looks {
-                        window["\(links[ObjectIdentifier(entry.formula)] ?? "?") \(entry.formula.linkUnderline?.formula ?? "?")"]
-                            = Self.lookName(entry.look)
-                    }
-                }
-                PrintedFormula.LinkUnderline.looksRecordedForTesting = []
-                let options = ExportOptions.standard(fonts: DocumentFonts(body: family, code: ""))
-                let document = await PrintPreparation.prepare(documentText: markdown, options: options) { _ in
-                    DiagramPictures.Collected()
-                }
-                XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document), label)
-                var printed: [String: Set<String>] = [:]
-                for entry in PrintedFormula.LinkUnderline.looksRecordedForTesting ?? [] {
-                    printed["\(entry.link) \(entry.formula)", default: []].insert(Self.lookName(entry.look))
-                }
-                PrintedFormula.LinkUnderline.looksRecordedForTesting = nil
+                let (window, printed) = await windowAndPageLooks(Self.ladderMarkdown(bold: bold), family: family, label)
                 XCTAssertEqual(window.count, Self.ladderFormulas.count * Self.ladderContexts.count, "\(label): the window's")
                 XCTAssertEqual(Set(printed.keys), Set(window.keys), "\(label): the same formulas printed")
                 for (key, look) in window.sorted(by: { $0.key < $1.key }) {
@@ -1548,6 +1526,241 @@ final class BodySpacingTests: XCTestCase {
             }
         }
     }
+
+    /// The page chooses the window's look in a table's header cells and in
+    /// right-to-left text too (round 7). Header cells (rev-u3's S2): the
+    /// header row is raised to its weight after conversion
+    /// (`TableTextBuilder.raiseToHeaderWeight`), and now its formulas' link
+    /// font with it (`FittingMathAttachment.withLinkFont`) — the window read
+    /// the regular font's metrics where the page read the semibold's: x², j
+    /// and \vec{v} took `.own` on paper and `.wordsCut` in the window, \sum_i
+    /// and the large fraction two other pairs. Right to left (S1): the page
+    /// counts what follows a formula on its line in the text's order, on its
+    /// LEFT (`PrintedFormula.LinkUnderline.plan`) — counted on its right it
+    /// found nothing, and the next paragraph's line set `nextIsParagraph`: ½
+    /// own on paper, tight in the window. rev-u3's 30 formulas in a header
+    /// cell; its five right-to-left formulas and a left-to-right ½, each
+    /// followed by another paragraph.
+    @MainActor
+    func testThePageChoosesTheWindowsLookInHeaderCellsAndRightToLeftText() async throws {
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        let header = Self.headerCellFormulas.enumerated().map { index, formula in
+            "| A [link $\(formula)$ here](https://e.com/h\(index)) and | b |\n|---|---|\n| a | b |"
+        }.joined(separator: "\n\n")
+        let rightToLeft = ([#"\frac12"#, #"\sum_i"#, #"\int_0^1 f"#, #"\binom{n}{k}"#, #"\dfrac{1}{2}"#].enumerated().map {
+            "ט [$\($1)$ שלום עולם](https://e.com/r\($0)) עוד מילים כאן."
+        } + [#"word [$\frac12$ hello world](https://e.com/l0) more words here."#])
+            .map { $0 + "\n\nNext paragraph gjpq here." }.joined(separator: "\n\n")
+        for family in Self.installed(Self.pinnedFamilies) {
+            for (name, markdown, count) in [("header cells", header, Self.headerCellFormulas.count),
+                                            ("right to left", rightToLeft, 6)] {
+                let label = "\(family.isEmpty ? "system" : family) \(name)"
+                let (window, printed) = await windowAndPageLooks(markdown, family: family, label)
+                XCTAssertEqual(window.count, count, "\(label): the window's")
+                XCTAssertEqual(Set(printed.keys), Set(window.keys), "\(label): the same formulas printed")
+                for (key, look) in window.sorted(by: { $0.key < $1.key }) {
+                    XCTAssertEqual(printed[key], [look], "\(label) \(key): the page's look is the window's")
+                }
+            }
+        }
+    }
+
+    /// rev-u3's thirty formulas (its header cells, its alone sweep).
+    private static let headerCellFormulas = [
+        #"\frac{\frac{a}{b}}{c}"#, #"\dfrac{1}{2}"#, #"\binom{n}{k}"#, #"\sqrt[3]{x}"#,
+        #"\begin{pmatrix}a\\b\end{pmatrix}"#, #"\underbrace{a+b}_{n}"#, #"\overline{x}"#, #"\vec{v}"#, #"\text{gy}"#,
+        #"\int_0^1 f"#, #"\prod_{i=1}^n x_{i_{j_k}}"#, #"\frac{\sum_{i=1}^{n} x_i}{\prod_{j=1}^{m} y_j}"#, "g", "j", "Q",
+        #"\left(\frac12\right)"#, "x^{2^{2}}", #"\lim_{x\to 0}"#, #"\sum_i"#, #"\bigcup_{i}"#, #"\sqrt{\frac{a}{b}}"#,
+        #"a_{\text{max}}"#, #"\frac{1}{\sqrt{2}}"#, "p_n^2", #"\frac12"#, "f_g", #"\sqrt{x}"#, "y", "x^2",
+    ]
+
+    /// The looks of `markdown`'s linked formulas, keyed "link formula" (the
+    /// link's last path component): the window's (Compact, 100 %, `family`)
+    /// and the page's (Export as PDF: every look it chose for the key).
+    @MainActor
+    private func windowAndPageLooks(_ markdown: String, family: String, _ label: String) async
+        -> (window: [String: String], printed: [String: Set<String>]) {
+        var window: [String: String] = [:]
+        for string in viewStrings(markdown, .compact, zoom: 1, math: .swiftMath, bodyFamily: family) {
+            let view = DrawnLines.laidOut(string, width: 400)
+            let looks = FittingMathAttachment.linkUnderlineLooks(of: view.layoutManager!, at: view.textContainerOrigin)
+            let links = Self.ladderLinks(view)
+            for entry in looks {
+                window["\(links[ObjectIdentifier(entry.formula)] ?? "?") \(entry.formula.linkUnderline?.formula ?? "?")"]
+                    = Self.lookName(entry.look)
+            }
+        }
+        PrintedFormula.LinkUnderline.looksRecordedForTesting = []
+        defer { PrintedFormula.LinkUnderline.looksRecordedForTesting = nil }
+        let options = ExportOptions.standard(fonts: DocumentFonts(body: family, code: ""))
+        let document = await PrintPreparation.prepare(documentText: markdown, options: options) { _ in
+            DiagramPictures.Collected()
+        }
+        XCTAssertNotNil(PDFExportManager.generateMultiPagePDF(document), label)
+        var printed: [String: Set<String>] = [:]
+        for entry in PrintedFormula.LinkUnderline.looksRecordedForTesting ?? [] {
+            printed["\(entry.link) \(entry.formula)", default: []].insert(Self.lookName(entry.look))
+        }
+        return (window, printed)
+    }
+
+    /// A formula alone on its paragraph's LAST line keeps its whole line in
+    /// the window, drawn with no room under the text (round 7, rev-u3's B1:
+    /// a row's clip ends at its text; the pins drew 12 pt × zoom more, which
+    /// hid it). 547ad2a drew AppKit's rows for the words' looks without
+    /// asking where the row ends (only `.own` was kept in it) and read the
+    /// raise from the font's ascender, descender and leading (Palatino: 0.15
+    /// em of raise TextKit's line does not have): ∛x alone in Compact at
+    /// 80 % lost its line, a_max in Palatino Comfortable at every zoom. Now
+    /// a words' band that ends past the row's last device row is the own
+    /// line kept in it (`makePlan`) and the raise is read from TextKit's
+    /// line (`raiseInEms(multiple:font:)`). Alone, after a hard break, in a
+    /// quote, in an item; the system face, Palatino, Georgia; both spacings;
+    /// 80, 100, 160 and 220 %; 1x and 2x: every row of the planned line lies
+    /// inside the drawn text and holds the line over at least half of the
+    /// formula's columns.
+    @MainActor
+    func testAFormulaOnALastLineKeepsItsWholeLine() {
+        let formulas = [#"\sqrt[3]{x}"#, #"a_{\text{max}}"#, "x^2", #"\vec{v}"#, "j", "x^{2^2}"]
+        let contexts: [(name: String, make: (String) -> String)] = [
+            ("alone", { "[$\($0)$](https://e.com/a)" }),
+            ("after a hard break", { "words before\\\n[$\($0)$](https://e.com/b)" }),
+            ("in a quote", { "> [$\($0)$](https://e.com/c)" }),
+            ("in an item", { "- [$\($0)$](https://e.com/d)" }),
+        ]
+        var checked = 0
+        Self.withBlackFormulas { math in
+            for family in Self.installed(["", "Palatino", "Georgia"]) {
+                for spacing in BodySpacing.allCases {
+                    for zoom in [0.8, 1.0, 1.6, 2.2] as [CGFloat] {
+                        autoreleasepool {
+                            for formula in formulas {
+                                for (context, make) in contexts {
+                                    let markdown = make(formula)
+                                    guard let string = viewStrings(markdown, spacing, zoom: zoom, math: math,
+                                                                   bodyFamily: family).first else {
+                                        XCTFail("\(markdown): no text"); continue
+                                    }
+                                    for scale in [1, 2] as [CGFloat] {
+                                        let label = "\(family.isEmpty ? "system" : family) \(spacing) @\(zoom) \(scale)x "
+                                            + "\(formula) \(context)"
+                                        checked += 1
+                                        Self.assertWholeLastLine(string, zoom: zoom, scale: scale, label)
+                                    }
+                                }
+                            }
+                            MathFormula.resetCachesForTesting()
+                        }
+                        Self.releaseDrawnViews()
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(checked, 384, "drawn (the system face alone: 384)")
+    }
+
+    /// `string`'s one linked formula drawn with no room under its text
+    /// (`drawnBitmap`): its planned line lies inside the bitmap, every row
+    /// of it in the link's colour over at least half of the formula's
+    /// device columns.
+    @MainActor
+    private static func assertWholeLastLine(_ string: NSAttributedString, zoom: CGFloat, scale: CGFloat, _ label: String,
+                                            file: StaticString = #filePath, line: UInt = #line) {
+        let recorded = FittingMathAttachment.plansRecordedForTesting
+        FittingMathAttachment.plansRecordedForTesting = []
+        let drawn = drawnBitmap(string, width: 400 * zoom, scale: scale)
+        let plans = FittingMathAttachment.plansRecordedForTesting ?? []
+        FittingMathAttachment.plansRecordedForTesting = recorded
+        let frames = FittingMathAttachment.linkUnderlineLooks(of: drawn.view.layoutManager!,
+                                                              at: drawn.view.textContainerOrigin).map(\.frame)
+        guard plans.count == 1, frames.count == 1, let plan = plans.first, let frame = frames.first else {
+            return XCTFail("\(label): \(plans.count) plans, \(frames.count) formulas", file: file, line: line)
+        }
+        let high = drawn.bitmap.pixelsHigh, wide = drawn.bitmap.pixelsWide
+        let offset = plan.baselineRow < 0 ? high : 0
+        let band = (Int(plan.band.lowerBound) + offset)..<(Int(plan.band.upperBound) + offset)
+        guard !band.isEmpty, band.lowerBound >= 0, band.upperBound <= high else {
+            return XCTFail("\(label): \(lookName(plan.look)) on rows \(band), the text drawn on \(high)",
+                           file: file, line: line)
+        }
+        let bytes = [UInt8](drawn.data), rowBytes = drawn.bitmap.bytesPerRow
+        let columns = max(0, Int((frame.minX * scale).rounded()))..<min(wide, Int((frame.maxX * scale).rounded()))
+        for row in band {
+            // The link's colour: blue over red (the formula is black).
+            let lined = columns.filter { x in
+                let at = row * rowBytes + x * 4
+                return Int(bytes[at + 2]) - Int(bytes[at]) > 40
+            }.count
+            XCTAssertGreaterThanOrEqual(lined * 2, columns.count,
+                                        "\(label): \(lookName(plan.look)) row \(row) of \(band) drawn (\(lined) of \(columns.count))",
+                                        file: file, line: line)
+        }
+    }
+
+    /// The window's joins are geometric (round 7, rev-u3's N1): a linked
+    /// formula's underlined neighbours are read on the side they STAND
+    /// (`InkAround.underlinedLeft` / `.underlinedRight`, the edges of the
+    /// line's columns `pieces(of:cutAt:shortest:joinsLeft:joinsRight:)`
+    /// keeps whole), as the page reads them. 547ad2a passed the text's order
+    /// (the glyph before as the left): in right-to-left text the formula
+    /// ending a link joined toward the words after it, on its left, and cut
+    /// its line short on its right, where the link's words stand. Hebrew:
+    /// inside a link, ending it, starting it; English: ending, starting.
+    @MainActor
+    func testTheWindowsJoinsAreTheSidesTheWordsStandOn() {
+        let cases: [(markdown: String, left: Bool, right: Bool)] = [
+            ("טקסט [שלום $x^2$ עולם](https://e.com/1) עוד.", true, true),
+            ("טקסט [שלום $x^2$](https://e.com/2) עוד.", false, true),
+            ("טקסט [$x^2$ שלום](https://e.com/3) עוד.", true, false),
+            ("text [word $x^2$](https://e.com/4) more.", true, false),
+            ("text [$x^2$ word](https://e.com/5) more.", false, true),
+        ]
+        Self.withBlackFormulas { math in
+            for (markdown, left, right) in cases {
+                guard let string = viewStrings(markdown, .compact, zoom: 1, math: math).first else {
+                    XCTFail("\(markdown): no text"); continue
+                }
+                let view = DrawnLines.laidOut(string, width: 400)
+                let layout = view.layoutManager!, storage = layout.textStorage!
+                let origin = view.textContainerOrigin
+                let looks = FittingMathAttachment.linkUnderlineLooks(of: layout, at: origin)
+                guard looks.count == 1, let entry = looks.first else {
+                    XCTFail("\(markdown): \(looks.count) linked formulas"); continue
+                }
+                let formula = entry.formula, frame = entry.frame
+                var character = NSNotFound
+                storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+                    if (value as AnyObject?) === formula { character = range.location; stop.pointee = true }
+                }
+                let baseline = frame.maxY + formula.bottomAboveBaseline(laidOut: frame.size)
+                let near = FittingMathAttachment.inkAround(formulaAt: layout.glyphIndexForCharacter(at: character),
+                                                           frame: frame, baseline: baseline, of: layout, at: origin)
+                XCTAssertEqual(near.underlinedLeft, left, "\(markdown): underlined words on its left")
+                XCTAssertEqual(near.underlinedRight, right, "\(markdown): underlined words on its right")
+            }
+        }
+    }
+
+    /// Lets AppKit free the text views a test laid out: a released
+    /// NSTextView is freed by a block on the main run loop, which a
+    /// synchronous test never turns — the ladder's tens of thousands of views
+    /// stayed alive (4.5 GB) until the next test that turned it, and that
+    /// test then spent minutes freeing them, each taking its notification
+    /// observers out of a list as long as the views still alive.
+    @MainActor
+    private static func releaseDrawnViews() {
+        RunLoop.main.run(until: Date())
+    }
+
+    /// The ladder's body fonts: the pinned ones and Palatino, whose line
+    /// TextKit lays out a fifth of an em taller than its ascender, descender
+    /// and leading (round 7, rev-u3's S3: a raise read from those gave its
+    /// Comfortable footnotes two looks across the zoom ladder, and its
+    /// formulas alone on a last line a line under the row's end, B1).
+    private static let ladderFamilies = pinnedFamilies + ["Palatino"]
 
     private static let ladderFormulas = ["p_n^2", "f_g", #"\sqrt{x}"#, #"\sqrt{y}"#, #"\sqrt{2}"#, "x_{i_{j_k}}",
                                          #"\frac12"#, #"\int f"#, #"\lim_{n}"#, "x_i", "x", "y", #"\hat{y}"#,
@@ -1562,11 +1775,19 @@ final class BodySpacingTests: XCTestCase {
     /// the n) — their own line, else the release's at the line's bottom (the
     /// stepped look); Σ with limits — its own line, else the words' line,
     /// level under the Σ's foot, cut at the limits.
+    /// Round 7: ∫f, lim_n and Σ with limits may also take their own line
+    /// tight. Their feet dot the room's last rows (at most 0.24 of the
+    /// width, `hasFlatFoot`), so the tight line is theirs only where those
+    /// rows hold none of their ink: the line under the ink, short of the
+    /// fifth of air `.own` keeps, through nothing. The raise from the line
+    /// TextKit lays out (rev-u3's B1) is a unit of 64 lower in the system
+    /// face (6, was 7) and in Times New Roman (7, was 8): in bold these
+    /// three then miss `.own`'s unit of air.
     private static let deepLadderLooks: [String: Set<String>] = {
         let release: Set<String> = ["release(words: false, cut: true)", "release(words: false, cut: false)"]
         return [#"\frac12"#: ["own", "ownTight"], #"\sum"#: ["own", "ownTight"],
-                #"\int f"#: release.union(["own"]), #"\lim_{n}"#: release.union(["own"]),
-                #"\sum_{k=0}^{n} k"#: ["own", "words", "wordsCut"]]
+                #"\int f"#: release.union(["own", "ownTight"]), #"\lim_{n}"#: release.union(["own", "ownTight"]),
+                #"\sum_{k=0}^{n} k"#: ["own", "ownTight", "words", "wordsCut"]]
     }()
     private static let ladderContexts = ["line", "last", "alone", "item", "cell", "heading", "note"]
 
@@ -1761,7 +1982,7 @@ final class BodySpacingTests: XCTestCase {
                     }
                     return "\(near.beside.count)/\(near.below.count) \(near.textDescender) \(near.otherDepth) \(near.lineHoldsText) "
                         + "\(String(describing: near.nextBottom)) \(near.nextTakesUnderline) "
-                        + "\(near.underlinedBefore) \(near.underlinedAfter) \(inks)"
+                        + "\(near.underlinedLeft) \(near.underlinedRight) \(inks)"
                 }
                 let storage = layout.textStorage!
                 for (formula, frame, _) in looks {
@@ -1904,7 +2125,7 @@ final class BodySpacingTests: XCTestCase {
                     raise: CGFloat = 0, next: Bool = false) -> Attachment.UnderlineChoice {
             Attachment.underlineChoice(ink: ink, engineDepth: depth, font: font,
                                        context: .init(holdsText: text, descender: descender, raise: raise,
-                                                      nextIsParagraph: next, joinsBefore: true, joinsAfter: true))
+                                                      nextIsParagraph: next, joinsLeft: true, joinsRight: true))
         }
         let above = ink([-40..<4: [0..<64]])
         XCTAssertEqual(choice(above).look, .words, "1: ink ending where the words' rows start")
@@ -1952,8 +2173,8 @@ final class BodySpacingTests: XCTestCase {
                 cutLooks += 1
                 // The line's bottom joins no words.
                 let joins = found.look != .release(words: false, cut: true)
-                let pieces = Attachment.pieces(of: whole, cutAt: found.cuts, shortest: 16, joinsBefore: joins,
-                                               joinsAfter: joins)
+                let pieces = Attachment.pieces(of: whole, cutAt: found.cuts, shortest: 16, joinsLeft: joins,
+                                               joinsRight: joins)
                 XCTAssertTrue(Attachment.keepsHalf(pieces, of: whole), "ink \(index): \(found) keeps half")
             default:
                 XCTAssertEqual(found.cuts, [], "ink \(index): \(found.look) is whole")
@@ -1987,7 +2208,7 @@ final class BodySpacingTests: XCTestCase {
         }
         func choice(_ ink: Attachment.EmInk, depth: CGFloat = 0) -> Attachment.UnderlineChoice {
             Attachment.underlineChoice(ink: ink, engineDepth: depth, font: font,
-                                       context: .init(holdsText: true, descender: 0.25, joinsBefore: true, joinsAfter: true))
+                                       context: .init(holdsText: true, descender: 0.25, joinsLeft: true, joinsRight: true))
         }
         // ½: a numerator, a bar, a 2 whose stem crosses the words' rows and
         // ends on a flat base (rows 26..<30, 40 of 64 columns).
@@ -2070,7 +2291,7 @@ final class BodySpacingTests: XCTestCase {
     func testALineIsCutOnlyAtItsGapsAndKeepsHalf() {
         let whole: Range<CGFloat> = 0..<64
         func pieces(_ gaps: [Range<CGFloat>], before: Bool = false, after: Bool = false) -> [Range<CGFloat>] {
-            FittingMathAttachment.pieces(of: whole, cutAt: gaps, shortest: 16, joinsBefore: before, joinsAfter: after)
+            FittingMathAttachment.pieces(of: whole, cutAt: gaps, shortest: 16, joinsLeft: before, joinsRight: after)
         }
         XCTAssertEqual(pieces([]), [whole], "no gap: whole")
         XCTAssertEqual(pieces([70..<80]), [whole], "a gap outside it: whole")
