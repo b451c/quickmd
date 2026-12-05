@@ -793,11 +793,13 @@ final class PrintedFormulaTests: XCTestCase {
     /// words before it. A formula ending the link (in an item), starting it
     /// and inside it (Hebrew paragraphs). Release took the logically earlier words
     /// for the left side: a formula ending a Hebrew link left about a point
-    /// of gap toward the link's words (rev-r1 on 06efca0).
+    /// of gap toward the link's words (rev-r1 on 06efca0). Formulas with no
+    /// ink under the baseline: a tail that crosses the words' line (y²) is
+    /// cut around on paper as in the window (`LinkUnderline.plan`).
     func testARightToLeftLinkFormulaIsUnderlinedTowardItsWords() async throws {
         let cases: [(markdown: String, rightOfWord: Bool, before: Bool, after: Bool)] = [
             ("- [שלום $x^2$](https://e.com/1) עוד", false, false, true),
-            ("טקסט [$y^2$ שלום](https://e.com/2) עוד.", true, true, false),
+            ("טקסט [$w^2$ שלום](https://e.com/2) עוד.", true, true, false),
             ("טקסט [שלום $z^2$ עולם](https://e.com/3) עוד.", false, true, true),
         ]
         let options = options()
@@ -874,14 +876,16 @@ final class PrintedFormulaTests: XCTestCase {
     /// to right, `Reading.runBefore` / `.runAfter`): it left a half-point
     /// notch. Across the named span every column of the underline's rows is
     /// in its colour (4 px/pt, the page's grid). Digits after a formula in an
-    /// English link never had a gap and have none.
+    /// English link never had a gap and have none. x² and z²: y² (rev-r3's)
+    /// has a tail across the words' line, cut around on paper as in the
+    /// window (`testThePrintedSpaceBetweenTwoLinkedFormulasIsUnderlinedOnTheirLine`).
     func testALinksUnderlineRunsUnbrokenAcrossFormulasAndDigits() async throws {
         // The span, from the formulas' rects left to right.
         let between: ([CGRect]) -> ClosedRange<CGFloat> = { ($0[0].minX + 1.5)...($0[1].maxX - 1.5) }
         let cases: [(markdown: String, formulas: Int, span: ([CGRect]) -> ClosedRange<CGFloat>)] = [
-            ("hello [$x^2$ $y^2$](https://e.com/a) world.", 2, between),
-            ("- שלום [$x^2$ $y^2$](https://e.com/b) עוד.", 2, between),
-            ("שלום [$x^2$ $y^2$](https://e.com/c) עוד.", 2, between),
+            ("hello [$x^2$ $z^2$](https://e.com/a) world.", 2, between),
+            ("- שלום [$x^2$ $z^2$](https://e.com/b) עוד.", 2, between),
+            ("שלום [$x^2$ $z^2$](https://e.com/c) עוד.", 2, between),
             // The digits left of the formula (a right-to-left paragraph).
             ("שלום [$x^2$١٢](https://e.com/d) עוד.", 1, { ($0[0].minX - 3)...($0[0].maxX - 1.5) }),
             ("hello [$x^2$١٢](https://e.com/e) world.", 1, { ($0[0].minX + 1)...($0[0].maxX + 3) }),
@@ -893,8 +897,9 @@ final class PrintedFormulaTests: XCTestCase {
             let rects = placeholders(page).sorted { $0.minX < $1.minX }
             XCTAssertEqual(rects.count, count, "\(markdown): the formulas")
             guard rects.count == count else { continue }
-            // The underline's rows: under the formula that sits on the
-            // baseline (y² hangs below it), filled in the link's colour.
+            // The underline's rows: under the formula that sits highest
+            // (a formula hanging below the baseline would be lower), filled in
+            // the link's colour.
             let reference = try XCTUnwrap(rects.max { $0.minY < $1.minY })
             let ground = options.palette.formulaPage
             let y0 = (reference.minY - 3).rounded(.down), y1 = (reference.minY + 0.5).rounded(.up)
@@ -1178,9 +1183,13 @@ final class PrintedFormulaTests: XCTestCase {
     /// on the same line —; ½ ½ have their own line under their ink, and the
     /// space's line is in ITS rows (under the first fraction), never a stub
     /// at the words' height between the two 2s (`Text` underlined the space
-    /// there, a minus between the fractions).
+    /// there, a minus between the fractions). Three spaces between x² and x²
+    /// (wider than a word's reach): one unbroken line from the first formula
+    /// to the second — every column of a row of the words' line, the
+    /// formulas' own columns too; the first formula's line stopped a point
+    /// short of the space's (it joined only a formula within reach).
     func testThePrintedSpaceBetweenTwoLinkedFormulasIsUnderlinedOnTheirLine() async throws {
-        for (latex, own) in [("x^2$ $y^2", false), ("\\frac12$ $\\frac12", true)] {
+        for (latex, own) in [("x^2$ $y^2", false), ("\\frac12$ $\\frac12", true), ("x^2$   $x^2", false)] {
             let markdown = "Gap: [$\(latex)$](https://e.com/7) and [words](https://e.com/8) more."
             let options = options(nil)
             let data = try await export(markdown, options)
@@ -1222,7 +1231,48 @@ final class PrintedFormulaTests: XCTestCase {
             } else {
                 XCTAssertTrue(space.isSubset(of: words), "\(latex): level with the words' rows \(words.sorted()), not \(space.sorted())")
             }
+            if latex.contains("   ") {
+                let across = try raster(page, CGRect(x: formulas[0].minX + 0.5, y: y0,
+                                                     width: formulas[1].maxX - formulas[0].minX - 2, height: y1 - y0),
+                                        background: ground)
+                let unbroken = Set((0..<across.height).filter { y in
+                    (0..<across.width).allSatisfy { x in
+                        let p = across.pixel(x, y)
+                        return max(abs(p.r - ink.r), abs(p.g - ink.g), abs(p.b - ink.b)) < 0.15
+                    }
+                })
+                XCTAssertFalse(unbroken.isDisjoint(with: words),
+                               "\(latex): one unbroken line across both formulas and the space, in the words' rows \(words.sorted()), unbroken rows \(unbroken.sorted())")
+            }
         }
+    }
+
+    /// A formula the window underlines with its own line, lower than the
+    /// words' (w², whose ink the window's centring lowers across the words'
+    /// line, `.own`), stands higher on paper (`Inline.descent`): its own row
+    /// there falls on the words' rows, and it is the words' line, joined to
+    /// the link's words after it, in their rows and colour, ending with the
+    /// formula where the link starts (`LinkUnderline.plan`) — it met them
+    /// unjoined. Starting the link (its cut beside words on both sides keeps
+    /// half: `.wordsCut`); right to left: `…TowardItsWords`.
+    func testAnOwnLineOnTheWordsRowsOnPaperJoinsThem() async throws {
+        let markdown = "Own: [$w^2$ starts it](https://e.com/w) here."
+        defer { PrintedFormula.LinkUnderline.looksRecordedForTesting = nil }
+        PrintedFormula.LinkUnderline.looksRecordedForTesting = []
+        let options = options()
+        let data = try await export(markdown, options)
+        let looks = (PrintedFormula.LinkUnderline.looksRecordedForTesting ?? []).map(\.look)
+        PrintedFormula.LinkUnderline.looksRecordedForTesting = nil
+        XCTAssertEqual(looks, [.own], "the window's look")
+        XCTAssertEqual(try windowLooks(markdown), [.own], "the window's own look")
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let pdfPage = try XCTUnwrap(pdf.page(at: 0))
+        let page = try XCTUnwrap(try pages(data).first)
+        let rect = try XCTUnwrap(placeholders(page).first, "the formula")
+        let box = try XCTUnwrap(pdf.findString("starts", withOptions: [.literal]).first, "the link's word").bounds(for: pdfPage)
+        XCTAssertGreaterThan(box.minX, rect.maxX - 1, "the word after the formula")
+        try assertUnderlined(page, formula: rect, beside: box, before: false, after: true, options: options,
+                             "w² beside words")
     }
 
     /// The pieces of a line cut around a formula's ink on paper
