@@ -1000,6 +1000,39 @@ enum DocumentCopyBuilder {
         return plain
     }
 
+    /// The characters the window holds for its layout only
+    /// (`NSAttributedString.Key.layoutOnlyMark`): not the document's text.
+    /// Every reader that hands a window string's text on — ⌘C, Services
+    /// and Speech (this builder), a table's cells (`SelectionRows`), Source
+    /// Edit's carry-over — leaves them out; Find reads across them
+    /// (`ReadText`).
+    static func removeLayoutMarks(from text: NSMutableAttributedString) {
+        var ranges: [NSRange] = []
+        text.enumerateAttribute(.layoutOnlyMark, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if value != nil { ranges.append(range) }
+        }
+        for range in ranges.reversed() { text.deleteCharacters(in: range) }
+    }
+
+    /// Whether `text` holds a character for the window's layout only
+    /// (`removeLayoutMarks`): one walk over its attribute runs.
+    static func holdsLayoutMarks(_ text: NSAttributedString) -> Bool {
+        var found = false
+        text.enumerateAttribute(.layoutOnlyMark, in: NSRange(location: 0, length: text.length)) { value, _, stop in
+            if value != nil { found = true; stop.pointee = true }
+        }
+        return found
+    }
+
+    /// `range` of `text` as plain text without the window's layout marks
+    /// (`removeLayoutMarks`).
+    static func textWithoutLayoutMarks(_ text: NSAttributedString, in range: NSRange) -> String {
+        guard range.length > 0 else { return "" }
+        let part = NSMutableAttributedString(attributedString: text.attributedSubstring(from: range))
+        removeLayoutMarks(from: part)
+        return part.string
+    }
+
     private static func attributed(for piece: SelectionPiece) -> NSAttributedString {
         switch piece {
         case .text(let text):
@@ -1007,6 +1040,7 @@ enum DocumentCopyBuilder {
             holdEmptyLines(cleaned)
             // A note's ↩ is the view's way back, not the note's text (v1.17).
             FootnoteLinks.removeBackLinks(from: cleaned)
+            removeLayoutMarks(from: cleaned)
             trimBlankLines(cleaned)
             emptyWhitespaceLines(cleaned)
             collapseBlankLineRuns(cleaned)

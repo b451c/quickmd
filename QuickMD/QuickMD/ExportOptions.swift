@@ -243,6 +243,9 @@ struct PrintPalette {
     /// The appearance every SwiftUI colour handed to AppKit resolves under
     /// (`nsColor`); nil = whatever is current, as before 1.17 (standard).
     let appearanceName: NSAppearance.Name?
+    /// The look's fonts (its theme's): a formula's source is printed in
+    /// them as the window draws it (`PrintableMath.text`).
+    let fonts: DocumentFonts
 
     /// The roles a test enumerates (`color(for:)`): every one is defined for
     /// the standard look, a light, a dark and a custom theme.
@@ -380,7 +383,8 @@ struct PrintPalette {
             tableHeaderBackground: theme.headerBackgroundColor,
             mathText: .black,                               // PrintableMath
             isDark: false,
-            appearanceName: nil)
+            appearanceName: nil,
+            fonts: theme.fonts)
     }
 
     /// The theme's roles as the screen draws them: the page is the
@@ -410,7 +414,8 @@ struct PrintPalette {
             tableHeaderBackground: theme.headerBackgroundColor,
             mathText: resolved(theme.textColor, under: appearanceName),
             isDark: theme.isDark,
-            appearanceName: appearanceName)
+            appearanceName: appearanceName,
+            fonts: theme.fonts)
     }
 }
 
