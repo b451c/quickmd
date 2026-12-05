@@ -539,6 +539,23 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n<br>\ntwo"), [.text("one <br> two")])
         XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>text\n\ntwo"),
                        [.text("one"), .blank, .text("<br>text"), .blank, .text("two")])
+        // ONE decision, the page's, on the raw lines
+        // (`MarkdownBlockParser.standingLineBreaks`; rev-h5: the quote
+        // decided on its drawn lines, where an empty formula, which draws
+        // nothing, left the `<br>` line alone): beside `$$$$` or `$$ $$` the
+        // line is nothing, as on the page; and a blank line stays only
+        // between two lines that are drawn.
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n$$$$"), [])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$\n<br>"), [])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n$$ $$\n\nend"), [.text("end")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("a\n\n$$$$\n\nb"), [.text("a"), .blank, .text("b")])
+        for (body, twin) in [("> <br>\n> $$$$", "> $$$$"), ("> $$$$\n> <br>", "> $$$$"),
+                             ("> <br>\n> $$ $$\n>\n> end", "> end"), ("> a\n>\n> $$$$\n>\n> b", "> a\n>\n> b")] {
+            XCTAssertEqual(BlockHeightMeasurer.measure(blocks: parse(body), theme: theme, fontScale: 1, contentWidth: 600,
+                                                       math: nil).table.heights,
+                           BlockHeightMeasurer.measure(blocks: parse(twin), theme: theme, fontScale: 1, contentWidth: 600,
+                                                       math: nil).table.heights, body.debugDescription)
+        }
         for (spaced, twin) in [("> one\n>\n> <br>\n>\n> two", "> one\n>\n> x\n>\n> two"),
                                ("> [!NOTE]\n> one\n>\n> <br><br>\n>\n> two", "> [!NOTE]\n> one\n>\n> x<br>y\n>\n> two")] {
             for width in [CGFloat(200), 600] {

@@ -2672,36 +2672,54 @@ struct MarkdownRenderer: Sendable {
 
     /// `lines` with every line of nothing but `<br>` tags
     /// (`HTMLBlockSyntax.lineBreakCount`) read by the page's decision on such
-    /// a line (B8, the block loop's wrapper-only branch with
-    /// `MarkdownBlockParser.standingLineBreaks`), inside a quote or an alert:
-    /// after paragraph text it is that text's line break (the join has made
-    /// it part of that line already); standing alone — a blank line or the
-    /// body's edge on both sides — `.emptyLines`, one empty line per tag
-    /// (consecutive tag lines are one joined line by now); anywhere else
-    /// nothing, as if the line were not there: next to a heading, a rule, a
-    /// block, and at a paragraph's start, where no text is before it and the
-    /// paragraph goes on after it (`droppingLeadingLineBreaks`). Until the
-    /// 1.17 review such a line stayed a line of text that drew an empty
-    /// line: `> # A⏎> <br>⏎> # B` stood a line apart from `> # A⏎> # B`,
-    /// `> # A⏎> <br>⏎> text` from `> # A⏎> text`; the page draws each pair
-    /// alike. `raw`: the body's lines (`first` indexes them).
+    /// a line (B8, the block loop's wrapper-only branch), inside a quote or an
+    /// alert: after paragraph text it is that text's line break (the join has
+    /// made it part of that line already); standing alone — a blank line or
+    /// the body's edge on both sides, in the body's RAW lines — `.emptyLines`,
+    /// one empty line per tag (consecutive tag lines are one joined line by
+    /// now); anywhere else nothing, as if the line were not there: next to a
+    /// heading, a rule, a block, and at a paragraph's start, where no text is
+    /// before it and the paragraph goes on after it
+    /// (`droppingLeadingLineBreaks`). Until the 1.17 review such a line stayed
+    /// a line of text that drew an empty line: `> # A⏎> <br>⏎> # B` stood a
+    /// line apart from `> # A⏎> # B`, `> # A⏎> <br>⏎> text` from `> # A⏎>
+    /// text`; the page draws each pair alike.
+    ///
+    /// "Alone" is the page's own function (`MarkdownBlockParser
+    /// .standingLineBreaks`), asked about the raw lines: never the shown lines
+    /// around it, which lose what draws nothing — `> <br>⏎> $$$$` stood alone
+    /// there and drew an empty line where the page draws nothing (rev-h5).
+    /// `raw`: the body's lines (`first` indexes them).
+    ///
+    /// A blank line is a paragraph break BETWEEN two shown lines: one with
+    /// nothing shown before it, right after another, or with nothing shown
+    /// after it draws nothing, as blank lines on the page do. Only what
+    /// draws nothing puts one there — an empty formula (`$$$$`, `$$ $$`: no
+    /// line, `formulaParagraphs`) or a tag line that does not stand alone:
+    /// `> $$$$⏎>⏎> end` stood a paragraph break lower than `> end`, `> a⏎>⏎>
+    /// $$$$⏎>⏎> b` two breaks apart (1.17 review).
     private static func standingLineBreaks(_ lines: [(line: QuotedBodyLine, first: Int)], raw: [String])
         -> [(line: QuotedBodyLine, first: Int)] {
         var result: [(line: QuotedBodyLine, first: Int)] = []
         result.reserveCapacity(lines.count)
-        for (index, entry) in lines.enumerated() {
+        for entry in lines {
+            if entry.line == .blank {
+                if let last = result.last, last.line != .blank { result.append(entry) }
+                continue
+            }
             guard case .text(let text) = entry.line else {
                 result.append(entry)
                 continue
             }
-            guard let count = HTMLBlockSyntax.lineBreakCount(text[...]) else {
+            guard HTMLBlockSyntax.lineBreakCount(text[...]) != nil else {
                 result.append((.text(droppingLeadingLineBreaks(text, raw: raw, from: entry.first)), entry.first))
                 continue
             }
-            guard index == 0 || lines[index - 1].line == .blank,
-                  index == lines.count - 1 || lines[index + 1].line == .blank else { continue }
-            result.append((.emptyLines(count), entry.first))
+            guard let run = MarkdownBlockParser.standingLineBreaks(raw, at: entry.first, sourceLine: { $0 },
+                                                                   allLines: raw, firstContentLine: 0) else { continue }
+            result.append((.emptyLines(run.breaks), entry.first))
         }
+        if result.last?.line == .blank { result.removeLast() }
         return result
     }
 

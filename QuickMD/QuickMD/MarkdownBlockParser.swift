@@ -3925,9 +3925,13 @@ struct MarkdownBlockParser: Sendable {
     /// when it does not stand alone (a `<br>` line under a picture line is
     /// the pictures' paragraph's, GitHub's one `<p>`). `sourceLine`: the
     /// original line of `lines[k]` (the block loop's `lineMap`; the
-    /// definitions pre-pass reads the original lines themselves).
-    private static func standingLineBreaks(_ lines: [String], at index: Int, sourceLine: (Int) -> Int,
-                                           allLines: [String], firstContentLine: Int) -> (breaks: Int, end: Int)? {
+    /// definitions pre-pass reads the original lines themselves). A quote's
+    /// or an alert's body asks it too, about its own lines
+    /// (`MarkdownRenderer.standingLineBreaks`): ONE decision, on the raw
+    /// lines — a body's shown lines lose what draws nothing (an empty `$$$$`),
+    /// which made a tag beside it stand alone there (1.17 review).
+    static func standingLineBreaks(_ lines: [String], at index: Int, sourceLine: (Int) -> Int,
+                                   allLines: [String], firstContentLine: Int) -> (breaks: Int, end: Int)? {
         let before = sourceLine(index) - 1
         guard before < firstContentLine || isBlank(allLines[before]) else { return nil }
         var breaks = 0
