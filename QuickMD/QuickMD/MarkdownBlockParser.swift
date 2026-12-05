@@ -5328,6 +5328,9 @@ struct MarkdownBlockParser: Sendable {
         /// Inside an indented code block of the quote (1.17): the columns its
         /// lines are in by.
         private var codeColumns: Int?
+        /// A lone `$$` opened a formula block on an earlier line of the
+        /// group, and no later line held a `$$` yet (`endsFormula`).
+        private var formulaOpen = false
         /// The open paragraph holds link definitions only, so far: another
         /// may follow, and it draws nothing (`takeDefinition`).
         private(set) var onlyDefinitions = false
@@ -5515,6 +5518,13 @@ struct MarkdownBlockParser: Sendable {
                 fenceColumn = container()
                 endsInParagraph = false
                 inTable = false
+                // A fence ends a `$$` block's look-ahead (`nextMathLines`).
+                formulaOpen = false
+                return
+            }
+            if endsFormula(marker) {
+                endsInParagraph = false
+                inTable = false
                 return
             }
             // A row; a block start ends the table (`interruptsTable`).
@@ -5559,6 +5569,38 @@ struct MarkdownBlockParser: Sendable {
                 return
             }
             endsInParagraph = true
+        }
+
+        /// Whether a display formula ends on the group line whose `markerLine`
+        /// is `marker`, as the block loop reads a `$$` line (`mathOpening`)
+        /// and the body draws it (`MarkdownRenderer.quotedBodyLines`): a
+        /// formula of one line (`$$x$$`), or the closing line of a block a
+        /// lone `$$` opened earlier in the group — the next line holding a
+        /// `$$` (`nextMathLines`), with nothing after it. The paragraph is
+        /// over after it: `> $$x$$⏎lazy` ends the quote before "lazy" and in
+        /// `> $$x$$⏎> [r]: /u` the definition stands at a paragraph's start.
+        /// Until the 1.17 review a formula's line was paragraph text here
+        /// while the body drew a formula, so the line after it went on with
+        /// a paragraph no one drew (the lazy line drawn in the quote, the
+        /// definition drawn as text). A `$$` that turns out to be text (`$$x$$
+        /// tail`, a block whose next `$$` has text after it) is paragraph text,
+        /// as before; the block's own lines are read as they come. The line
+        /// that showed such a block to be text is read again on its own, as
+        /// the body reads it: `$$r` under a lone `$$` opens a block itself.
+        private mutating func endsFormula(_ marker: String) -> Bool {
+            if formulaOpen {
+                guard let close = marker.range(of: "$$") else { return false }
+                formulaOpen = false
+                if marker[close.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty { return true }
+            }
+            guard marker.hasPrefix("$$") else { return false }
+            if case .singleLine = MarkdownBlockParser.mathOpening(marker, nextMathLine: nil, nextMathMarker: nil) {
+                return true
+            }
+            // No `$$` after the opening one on its line: a block, if a later
+            // line closes it.
+            formulaOpen = marker.dropFirst(2).range(of: "$$") == nil
+            return false
         }
     }
 

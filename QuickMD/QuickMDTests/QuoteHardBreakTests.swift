@@ -914,6 +914,44 @@ final class HeadingsInQuotesTests: XCTestCase {
         }
     }
 
+    /// A display formula's line ends the quote's paragraph for the
+    /// definitions pre-pass's reader too (`QuoteTip`, the quote branch's
+    /// reading line by line): a lazy line after it is no part of the quote
+    /// (`> $$x$$⏎lazy`: the formula, then "lazy", a paragraph of the
+    /// page), and a definition after it is one. Until the 1.17 review the
+    /// reader took the formula line for paragraph text: "lazy" drawn in the
+    /// quote, `[r]: /u` drawn as text and `[a][r]` left unresolved.
+    func testAQuotedFormulaEndsTheParagraphForLazyLinesAndDefinitions() throws {
+        for markdown in ["> $$x$$\nlazy", "> $$\n> x\n> $$\nlazy"] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(blocks.count, 2, markdown.debugDescription)
+            XCTAssertEqual(kinds(markdown), [["math:x"]], markdown.debugDescription)
+            guard case .text(let lazy)? = blocks.last?.content else { return XCTFail(markdown.debugDescription) }
+            XCTAssertEqual(String(lazy.characters), "lazy", markdown.debugDescription)
+        }
+        let defined = parse("> $$x$$\n> [r]: /u\n\nsee [a][r]")
+        XCTAssertEqual(kinds("> $$x$$\n> [r]: /u\n\nsee [a][r]"), [["math:x"]])
+        guard case .text(let see)? = defined.last?.content else { return XCTFail("no paragraph") }
+        XCTAssertEqual(String(see.characters), "see a")
+        XCTAssertEqual(see.runs.compactMap(\.link).map(\.absoluteString), ["/u"])
+        // A formula's text line after it still goes on in the quote.
+        XCTAssertEqual(kinds("> $$x$$\n> after"), [["math:x", "text:after"]])
+        XCTAssertEqual(parse("> $$x$$\n> after").count, 1)
+        // The `$$` lines are paired as the body pairs them (`mathOpening`'s
+        // look-ahead): a lone `$$` whose next `$$` line has text after it is
+        // text, and that line opens a block itself — a definition after its
+        // closing line is one; after a lone `$$` left open, text.
+        let reopened = "> $$\n> $$r\n> x\n> $$\n> [r]: /u\n\nsee [a][r]"
+        XCTAssertEqual(kinds(reopened), [["text:$$", "math:r\nx"]])
+        guard case .text(let resolved)? = parse(reopened).last?.content else { return XCTFail("no paragraph") }
+        XCTAssertEqual(String(resolved.characters), "see a")
+        let leftOpen = "> $$\n> $$r\n> x\n> $$\n> $$\n> [r]: /u\n\nsee [a][r]"
+        XCTAssertEqual(kinds(leftOpen).first?.last.map { $0.hasPrefix("text:$$") && $0.hasSuffix("[r]: /u") }, true,
+                       "\(kinds(leftOpen))")
+        guard case .text(let unresolved)? = parse(leftOpen).last?.content else { return XCTFail("no paragraph") }
+        XCTAssertEqual(String(unresolved.characters), "see [a][r]")
+    }
+
     /// A lazy line shaped like an underline keeps its text as written: it
     /// goes onto the paragraph line above it (a soft break, as the body's
     /// join draws it), so a code span or a formula across it holds it
