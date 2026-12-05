@@ -714,6 +714,13 @@ struct MarkdownBlockParser: Sendable {
             // because [^id]: text also matches the reference link pattern [id]: url
             // A definition list's reader decided its lines already (its
             // definitions' text is the container there).
+            // A quoted `$$` block a later line of its group closes holds no
+            // definition (`readQuotedFormulaAhead`, once per block).
+            placement.readQuotedFormulaAhead(at: originalIndex, in: allLines, nextMath: allNextMath) { at in
+                // The picture lines that end a quote run here (above).
+                htmlImageLine(allLines, at: at) != nil
+                    || InlineSyntaxScanner.standaloneImages(in: allLines[at][...], references: referenceDefinitions) != nil
+            }
             if !inListRegion || (regionTake ?? -1) >= 0,
                let footnote = inListRegion ? Self.footnoteDefinition(in: trimmed)
                 : Self.footnoteDefinitionStart(line, containerColumn: definitionNesting.contentColumn(owning: line)) {
@@ -808,7 +815,8 @@ struct MarkdownBlockParser: Sendable {
                 lines.append(line)
                 lineMap.append(originalIndex)
                 if let quoteComment = placement.kept(line, ownerColumn: definitionNesting.openParagraphColumn,
-                                                     containerColumn: definitionNesting.contentColumn(owning: line)) {
+                                                     containerColumn: definitionNesting.contentColumn(owning: line),
+                                                     underHTMLText: definitionNesting.openParagraphIsHTML) {
                     // A line of a comment block in a quote: only the text
                     // beside the comments is drawn (a paragraph of its own).
                     footnoteNumbering.note((quoteComment.shown ?? quoteComment.containerTail)
@@ -1786,18 +1794,28 @@ struct MarkdownBlockParser: Sendable {
                     // it is escaped as before. Only its leading white space
                     // goes, as in the body's join: a hard break it ends with
                     // stays one (rev-h3: `> a⏎===  ⏎> b` drew "a === b").
+                    // After a lone tag that made the paragraph HTML or a line
+                    // the page takes it stands on a line of its own, as
+                    // written (`takesLazyUnderline`): the words would change
+                    // what that line is, and the body reads no underline
+                    // there. `underHTMLText`: the group's tip before it.
                     //
                     // After a hard break whose line end turns out to be
                     // inside a code span it is the span's text, joined after
                     // all once the group is read (`lazyUnderlinesInCode`).
                     var lazyUnderlinesAfterBreaks: [Int] = []
-                    func appendLazyGroupLine(_ line: String) {
+                    func appendLazyGroupLine(_ line: String, underHTMLText: Bool) {
                         if SetextUnderline(line) != nil,
                            MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) == nil,
                            let last = groupLines.indices.last, Self.isQuoteTextLine(groupLines[last]),
                            AlertKind(markerLine: Self.markerLine(groupLines[last])) == nil {
                             guard MarkdownRenderer.endsWithHardBreak(groupLines[last]) else {
-                                groupLines[last] += " " + String(line.drop(while: { $0 == " " || $0 == "\t" }))
+                                let underline = String(line.drop(while: { $0 == " " || $0 == "\t" }))
+                                if Self.takesLazyUnderline(groupLines[last], underHTMLText: underHTMLText) {
+                                    groupLines[last] += " " + underline
+                                } else {
+                                    appendGroupLine(underline)
+                                }
                                 return
                             }
                             lazyUnderlinesAfterBreaks.append(groupLines.count)
@@ -1880,7 +1898,7 @@ struct MarkdownBlockParser: Sendable {
                                 }
                                 break
                             }
-                            appendLazyGroupLine(lines[i])
+                            appendLazyGroupLine(lines[i], underHTMLText: tip.endsInHTMLText)
                             traceGroupLine()
                             groupSourceLine = groupSourceLine ?? lineMap[i]
                             tip.takeLazy()
@@ -1933,7 +1951,8 @@ struct MarkdownBlockParser: Sendable {
                                 // Read trimmed above, kept with its hard break.
                                 // Paragraph text: no item's tabs expanded.
                                 let text = Self.quoteParagraphText(lines[i], level: nextLevel, expanded: nextScanner)
-                                appendLazyGroupLine(Self.quoteLineText(text, of: lines[i]))
+                                appendLazyGroupLine(Self.quoteLineText(text, of: lines[i]),
+                                                    underHTMLText: tip.endsInHTMLText)
                                 traceGroupLine()
                                 groupSourceLine = groupSourceLine ?? lineMap[i]
                                 tip.takeLazy()
@@ -3018,7 +3037,8 @@ struct MarkdownBlockParser: Sendable {
         // as a lazy line (CommonMark: `> a⏎===` is "a ==="), so the body
         // never reads it as one under its paragraph (`bodyLine`). The quote
         // branch joins it onto the line above instead where it can (its
-        // `appendLazyGroupLine`); escaped only after a hard break or an
+        // `appendLazyGroupLine`; under HTML it stands as written there,
+        // `takesLazyUnderline`); escaped only after a hard break or an
         // alert's marker, and in the definitions pre-pass's reading.
         if SetextUnderline(line) != nil {
             let indent = line.prefix { $0 == " " || $0 == "\t" }
@@ -5448,6 +5468,7 @@ struct MarkdownBlockParser: Sendable {
                 placement.definition()
                 return true
             }
+            placement.readQuotedFormulaAhead(at: index, in: allLines, nextMath: nextMath)
             if let text = placement.footnoteDefinitionText(trimmed),
                MarkdownBlockParser.footnoteDefinition(in: text) != nil {
                 // A quote's footnote: kept as a marker.
@@ -5474,7 +5495,8 @@ struct MarkdownBlockParser: Sendable {
             }
             keep(line, at: index)
             if placement.kept(line, ownerColumn: nesting.openParagraphColumn,
-                              containerColumn: nesting.contentColumn(owning: line)) != nil {
+                              containerColumn: nesting.contentColumn(owning: line),
+                              underHTMLText: nesting.openParagraphIsHTML) != nil {
                 nesting.read(line, sourceLine: index)
             } else if index < containerLinesNotedUntil {
                 // A line of a summary an earlier container line took.
@@ -5674,10 +5696,25 @@ struct MarkdownBlockParser: Sendable {
         private var codeColumns: Int?
         /// A lone `$$` opened a formula block on an earlier line of the
         /// group, and no later line held a `$$` yet (`endsFormula`).
-        private var formulaOpen = false
+        private(set) var formulaOpen = false
+        /// How many such blocks the group opened: which one `formulaOpen`
+        /// is about (`DefinitionPlacement.readQuotedFormulaAhead` answers
+        /// once per block).
+        private(set) var formulaOpenings = 0
+        /// The line just taken closed the block a lone `$$` opened: it held
+        /// the next `$$`, with nothing after it, as the body pairs them.
+        private(set) var closedFormula = false
         /// The open paragraph holds link definitions only, so far: another
         /// may follow, and it draws nothing (`takeDefinition`).
         private(set) var onlyDefinitions = false
+        /// The open paragraph is an HTML block's text from one of its lines
+        /// on (`makesHTMLBlockText`): an underline under it is its text, as
+        /// the body's join reads it, so a definition after it is text too.
+        private var paragraphIsHTML = false
+        /// The group ends in such a paragraph: a lazy underline after the
+        /// lone tag that made it one stays a line of its own
+        /// (`takesLazyUnderline`).
+        var endsInHTMLText: Bool { endsInParagraph && paragraphIsHTML }
         private var comment = HTMLBlockSyntax.CommentBlockReader()
         /// The group's items, read as its body is (`quoteBodyFences`): a
         /// fence or a rule counts its indent from the text of the item the
@@ -5702,6 +5739,7 @@ struct MarkdownBlockParser: Sendable {
         /// with) a paragraph of definitions only, which a lazy line continues
         /// in this quote (CommonMark, GitHub).
         mutating func takeDefinition() {
+            if !endsInParagraph { paragraphIsHTML = false }
             endsInParagraph = true
             onlyDefinitions = true
             codeColumns = nil
@@ -5759,6 +5797,7 @@ struct MarkdownBlockParser: Sendable {
         /// reads a lazy line as a table separator, a Setext underline or any
         /// other structure, so the paragraph stays open for the next one.
         mutating func takeLazy() {
+            closedFormula = false
             endsInParagraph = true
             onlyDefinitions = false
             previousHadPipe = false
@@ -5789,6 +5828,7 @@ struct MarkdownBlockParser: Sendable {
         @discardableResult
         mutating func take(_ content: String) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             let marker = MarkdownBlockParser.markerLine(content)
+            closedFormula = false
             // Under definitions only, `===` is text (CommonMark).
             let afterDefinitions = onlyDefinitions
             onlyDefinitions = false
@@ -5891,7 +5931,7 @@ struct MarkdownBlockParser: Sendable {
             // The underline must reach the item the paragraph is in (`> - a⏎>
             // ===` is more of the item's text), as the body reads it
             // (`MarkdownRenderer.joinSoftBreaksIndexed`).
-            if endsInParagraph, !afterDefinitions,
+            if endsInParagraph, !afterDefinitions, !paragraphIsHTML,
                SetextUnderline(content)?.underlines(ownerColumn: items.openParagraphColumn) == true {
                 endsInParagraph = false
                 return
@@ -5911,6 +5951,20 @@ struct MarkdownBlockParser: Sendable {
                !endsInParagraph || MarkdownRenderer.canInterruptParagraph(content) {
                 endsInParagraph = false
                 return
+            }
+            // An HTML block's text from this line on (`makesHTMLBlockText`),
+            // as the body's join reads it (`ListNesting.paragraphIsHTML`): an
+            // item opening its own paragraph by its text, any other line by
+            // itself — under an open paragraph as more of it, a line short
+            // of an item's text column too (a lazy line, `ListNesting
+            // .lazyLinesGoOn`: `> - a⏎> </pre>⏎>   ===` is the item's
+            // heading "a </pre>").
+            if MarkdownRenderer.isListItem(content), readsAsItem(content),
+               let innermost = MarkdownRenderer.itemMarkers(content).last {
+                paragraphIsHTML = MarkdownBlockParser.itemTextMakesHTMLBlock(content, innermost)
+            } else if !endsInParagraph || !paragraphIsHTML {
+                paragraphIsHTML = MarkdownBlockParser.makesHTMLBlockText(
+                    content, contentColumn: container(), paragraphOpen: endsInParagraph)
             }
             endsInParagraph = true
         }
@@ -5935,7 +5989,10 @@ struct MarkdownBlockParser: Sendable {
             if formulaOpen {
                 guard let close = marker.range(of: "$$") else { return false }
                 formulaOpen = false
-                if marker[close.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty { return true }
+                if marker[close.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty {
+                    closedFormula = true
+                    return true
+                }
             }
             guard marker.hasPrefix("$$") else { return false }
             if case .singleLine = MarkdownBlockParser.mathOpening(marker, nextMathLine: nil, nextMathMarker: nil) {
@@ -5944,6 +6001,7 @@ struct MarkdownBlockParser: Sendable {
             // No `$$` after the opening one on its line: a block, if a later
             // line closes it.
             formulaOpen = marker.dropFirst(2).range(of: "$$") == nil
+            if formulaOpen { formulaOpenings += 1 }
             return false
         }
     }
@@ -6107,6 +6165,61 @@ struct MarkdownBlockParser: Sendable {
             quote = nil
         }
 
+        /// What `readQuotedFormulaAhead` found for one `$$` block of a
+        /// quote group (its group and `QuoteTip.formulaOpenings`): whether a
+        /// later line of that group closes it.
+        private var quotedFormula: (group: Int, opening: Int, closes: Bool)?
+
+        /// The quote group's open `$$` block is closed by a later line of the
+        /// group (`readQuotedFormulaAhead`): the lines up to there are the
+        /// formula's, a definition among them its text.
+        private var inClosedFormula: Bool {
+            guard let tip = quote, tip.formulaOpen, let known = quotedFormula else { return false }
+            return known.group == quoteGroup && known.opening == tip.formulaOpenings && known.closes
+        }
+
+        /// Before source line `index` of `lines` is asked for a definition:
+        /// when the quote group's open `$$` block (`QuoteTip.formulaOpen`) is
+        /// no paragraph any more — a blank quote line inside it — finds out,
+        /// once per block, whether a later line of the group closes it, as
+        /// the body pairs `$$` lines (`mathOpening`'s look-ahead): then the
+        /// lines up to there are the formula's, so a definition there is its
+        /// text (`> $$⏎>⏎> [r]: /u⏎> $$` is the formula "[r]: /u", as the page's
+        /// `$$⏎⏎[r]: /u⏎$$`; 1.17 review F2: the definition was taken, `[a][r]`
+        /// linked and the quote drawn empty). Without a closer a definition
+        /// after the blank is one. The answer reads the group on a copy, line
+        /// by line, from here to the next line holding `$$` (`nextMath`, the
+        /// document's `nextMathLines`), stopping where the group ends (a line
+        /// without `>` for which `endsQuoteRun` is true ends it as the reader
+        /// does: the main pre-pass's picture lines) — each line read for one
+        /// block at most, since no `$$` line stands between a block's opening
+        /// and that closer.
+        mutating func readQuotedFormulaAhead(at index: Int, in lines: [String], nextMath: [Int?],
+                                             endsQuoteRun: (Int) -> Bool = { _ in false }) {
+            guard let tip = quote, tip.formulaOpen, !tip.endsInParagraph else { return }
+            if let known = quotedFormula, known.group == quoteGroup, known.opening == tip.formulaOpenings { return }
+            var closes = false
+            if let closer = lines[index].contains("$$") ? index : nextMath[index] {
+                var probe = self
+                #if DEBUG
+                probe.trace = nil
+                #endif
+                let group = quoteGroup
+                for at in index...closer {
+                    let line = lines[at]
+                    if !MarkdownBlockParser.quoteMarkerLine(line).hasPrefix(">"),
+                       !(MarkdownBlockParser.isLineBreakLine(line) && probe.continuesQuoteLazily(line)),
+                       endsQuoteRun(at) {
+                        break
+                    }
+                    probe.kept(line)
+                    guard let read = probe.quote, probe.quoteGroup == group else { break }
+                    if at == closer { closes = read.closedFormula }
+                }
+            }
+            quotedFormula = (quoteGroup, tip.formulaOpenings, closes)
+        }
+
         /// What a LINK definition on the next line (its `markerLine`) would
         /// be read from, or nil where none may stand: the line itself where
         /// no paragraph is open; what follows a quote line's markers where
@@ -6152,7 +6265,7 @@ struct MarkdownBlockParser: Sendable {
             case .same:
                 // A deeper `>` inside the quote's fence is a line of the
                 // group, that fence's code (`step`): no definition there.
-                return quote?.admitsDefinition == true ? text : nil
+                return quote?.admitsDefinition == true && !inClosedFormula ? text : nil
             case .lazy:
                 return quote?.onlyDefinitions == true ? text : nil
             case .newGroup:
@@ -6257,9 +6370,16 @@ struct MarkdownBlockParser: Sendable {
         /// which a Setext underline must reach, as in the block loop;
         /// `containerColumn`: that of the item the line reaches
         /// (`ListNesting.contentColumn(owning:)`), which a rule's indent
-        /// counts from (`MarkdownRenderer.isThematicBreak(_:containerColumn:)`).
-        mutating func kept(_ line: String, ownerColumn: Int = 0,
-                           containerColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
+        /// counts from (`MarkdownRenderer.isThematicBreak(_:containerColumn:)`);
+        /// `underHTMLText`: the open paragraph is an HTML block's text
+        /// (`ListNesting.openParagraphIsHTML`, read before this line), so an
+        /// underline is that block's next line, as the block loop reads it
+        /// (`setextParagraph`), and a definition after it stays text (`<hr>⏎
+        /// ===⏎[x]: url`: CommonMark's HTML block runs to the blank line). The
+        /// nesting's own answer, so a line the page takes (a picture, a
+        /// wrapper, a `<details>` line) is read here as there.
+        mutating func kept(_ line: String, ownerColumn: Int = 0, containerColumn: Int = 0,
+                           underHTMLText: Bool = false) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             quoteLine = nil
             if continuesQuoteComment, var tip = quote {
                 let marker = MarkdownBlockParser.quoteMarkerLine(line)
@@ -6328,7 +6448,7 @@ struct MarkdownBlockParser: Sendable {
                 // An item's own (first) paragraph too: its underline at the
                 // item's text makes it the item's heading row (T5b) — unless
                 // the item line's text is a block (`itemTextIsBlock`).
-                || (paragraphOpen && !itemTextIsBlock
+                || (paragraphOpen && !itemTextIsBlock && !underHTMLText
                     && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
                 paragraphOpen = false
                 return nil
@@ -6417,6 +6537,92 @@ struct MarkdownBlockParser: Sendable {
         guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return nil }
         let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
         return !(rawHTMLTags.contains(name) && marker.range(of: "</\(name)>", options: .caseInsensitive) != nil)
+    }
+
+    /// Whether `line` makes the paragraph it starts (`paragraphOpen` false)
+    /// or goes on with (true) an HTML block's text: it opens an HTML block
+    /// that runs on to the next blank line, as `htmlBlockStart` reads it —
+    /// kinds 1, 6 and 7 where no paragraph is open, kinds 1 and 6 under
+    /// paragraph text (kind 7 cannot interrupt one). A Setext underline
+    /// under such a paragraph is the block's next line, drawn as that
+    /// block's lines are drawn — never a heading, never a Contents entry
+    /// (1.17 review, F1: `text⏎<hr>⏎===` drew the heading "<hr>",
+    /// `> text⏎> <hr>⏎> ===` the heading "text <hr>"). The ONE rule of every
+    /// reader of an underline under a paragraph: `ListNesting.paragraphIsHTML`
+    /// (the block loop, the definitions pre-pass, a quote's join;
+    /// `DefinitionPlacement` asks the nesting it walks with, so the two never
+    /// disagree) and `QuoteTip`, which reads a quote's lines on its own.
+    ///
+    /// No such start:
+    /// - a line the page takes whole (`takesHTMLLine`: a picture, a layout
+    ///   wrapper such as `<div>`, `<br>` tags (D50), a `<details>` line). The
+    ///   page draws no HTML block there and what follows is Markdown
+    ///   (`<div>⏎text⏎===` and `<img src="x">⏎text⏎===` are headings "text");
+    ///   a quote, which draws such a tag as text, reads it the same way, so
+    ///   the quote and its page twin keep one heading;
+    /// - a kind-1 block closed on its own line (`<pre>x</pre>`): the lines
+    ///   after it are not its text;
+    /// - `</pre>`, `</script>`, `</style>`, `</textarea>` under paragraph
+    ///   text: kind 1 starts only at the opening tag, so such a line is
+    ///   kind 7 there and goes on with the paragraph (`text⏎</pre>⏎---` is
+    ///   the heading "text </pre>", markdown-it; `startsHTMLBlock` still
+    ///   reads it as kind 1 for its own callers);
+    /// - kinds 2-5 (comments, `<!X`, `<?`, `<![CDATA[`): comments are blocks
+    ///   of their own, the others are read as before.
+    /// A line not starting with `<` after its indentation costs a byte scan.
+    static func makesHTMLBlockText(_ line: String, contentColumn: @autoclosure () -> Int, paragraphOpen: Bool) -> Bool {
+        guard htmlBlockStart(line, contentColumn: contentColumn(), paragraphOpen: paragraphOpen) == true else { return false }
+        if paragraphOpen, closesRawTextTag(markerLine(line)) { return false }
+        return HTMLBlockSyntax.lineBreakCount(line[...]) == nil && !takesHTMLLine([line], at: 0)
+    }
+
+    /// Whether a lazy Setext underline goes onto the quote group line `line`
+    /// above it (the quote branch's `appendLazyGroupLine`): not where words
+    /// after that line — its text, an item's text after the marker — change
+    /// what every reader of an underline takes it for:
+    /// - a lone tag (HTML block kind 7) that made the paragraph an HTML
+    ///   block's text (`underHTMLText`: the group's `QuoteTip` before the
+    ///   underline): `<span> ===` is no lone tag, so `> <span>⏎ ===⏎> ---`
+    ///   drew the heading `> <span>⏎> ===⏎> ---` never does;
+    /// - a line the page takes whole (`takesHTMLLine`) other than `<br>`
+    ///   tags: `</div> ===` opens a block where `</div>` was taken, so `>
+    ///   </div>⏎ ===⏎> b⏎> ---` lost its heading "</div> === b" (1.17
+    ///   review). `<br> ===` stays the break and the text it was.
+    /// There the underline stays a line of its own, as written: the body's
+    /// join reads no underline there (`ListNesting.paragraphIsHTML`, its
+    /// `takesHTMLLine` guard) and draws it as the next soft-broken line —
+    /// the same text, no escape to show in a title or a code span. Any
+    /// other line reads the same with it (an HTML block's later line, a
+    /// kind 1 or 6 line, text), so it goes on as before.
+    static func takesLazyUnderline(_ line: String, underHTMLText: Bool) -> Bool {
+        guard line.utf8.contains(UInt8(ascii: "<")) else { return true }
+        var text = line
+        if let innermost = MarkdownRenderer.itemMarkers(line).last {
+            text = String(line[innermost.textStart...])
+        }
+        if underHTMLText, htmlBlockStart(text, contentColumn: 0, paragraphOpen: true) == nil,
+           htmlBlockStart(text, contentColumn: 0, paragraphOpen: false) != nil {
+            return false
+        }
+        return !takesHTMLLine([text], at: 0) || HTMLBlockSyntax.lineBreakCount(text[...]) != nil
+    }
+
+    /// `marker` is a closing kind-1 tag (`</pre>`, `</script>`, `</style>`,
+    /// `</textarea>`), which CommonMark never reads as a kind-1 start.
+    private static func closesRawTextTag(_ marker: String) -> Bool {
+        guard marker.hasPrefix("</") else { return false }
+        let name = marker.dropFirst(2).prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" }).lowercased()
+        return rawHTMLTags.contains(name)
+    }
+
+    /// `makesHTMLBlockText` for the text of the item line `line` whose
+    /// innermost marker is `innermost` — the item's own paragraph starts
+    /// there (`- <hr>⏎  ===` is the item's text "<hr> ===", as on the page).
+    /// Text five or more columns after the marker is code, no HTML.
+    static func itemTextMakesHTMLBlock(_ line: String, _ innermost: ListMarker) -> Bool {
+        guard innermost.textStart == innermost.contentStart,
+              line[innermost.textStart...].utf8.first == UInt8(ascii: "<") else { return false }
+        return makesHTMLBlockText(String(line[innermost.textStart...]), contentColumn: 0, paragraphOpen: false)
     }
 
     /// CommonMark HTML block kind 1: raw text up to the closing tag.

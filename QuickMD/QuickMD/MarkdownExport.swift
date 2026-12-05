@@ -825,7 +825,9 @@ struct PrintableBlockquoteView: View {
     private func quoteBody(maxWidth: CGFloat) -> some View {
         let renderer = renderer
         let palette = options.palette
-        return VStack(alignment: .leading, spacing: 4) {
+        // The gap between the body's runs: the one the printed air of its
+        // headings, formulas and blank lines takes off (`printedRunGap`).
+        return VStack(alignment: .leading, spacing: BlockLayout.QuotedHeading.printedRunGap) {
             ForEach(Array(PrintedText.quoteRuns(renderer.printedQuotedBody(content)).enumerated()),
                     id: \.offset) { _, line in
                 switch line {
@@ -887,7 +889,8 @@ struct PrintableAlertView: View {
     var body: some View {
         let renderer = renderer
         let palette = options.palette
-        VStack(alignment: .leading, spacing: 4) {
+        // As a quote's body: the runs' gap is `printedRunGap`.
+        VStack(alignment: .leading, spacing: BlockLayout.QuotedHeading.printedRunGap) {
             HStack(spacing: 5) {
                 Image(systemName: kind.symbolName)
                     .font(.system(size: 11, weight: .semibold))

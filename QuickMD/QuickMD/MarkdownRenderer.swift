@@ -696,8 +696,10 @@ struct MarkdownRenderer: Sendable {
         // The last joined line is an empty item and nothing came after it
         // yet: its content column.
         var emptyItemColumn: Int?
-        // The items of these lines, each line read as it is joined here.
+        // The items of these lines, each line read as it is joined here — a
+        // quote's lazy lines as more of its paragraph (`lazyLinesGoOn`).
         var nesting = ListNesting()
+        nesting.lazyLinesGoOn = quoteBody
         // A quote's or an alert's body: the lines that open a fenced block
         // and those it is over after (`quoteBodyFences`, the ONE reader of
         // a body's fences).
@@ -749,13 +751,17 @@ struct MarkdownRenderer: Sendable {
             if let headingLine, inParagraph, emptyItemColumn == nil, !(quoteBody && fences.opens[index]),
                standIns?[index] != true, let underline = MarkdownBlockParser.SetextUnderline(line),
                underline.underlines(ownerColumn: nesting.openParagraphColumn),
+               !nesting.paragraphIsHTML,
                !MarkdownBlockParser.takesHTMLLine(lines, at: index - 1) {
                 // A Setext underline under the open paragraph: a line of its
                 // own, the paragraph's heading (`bodyLine`) — an item's first
-                // paragraph its heading row, the item goes on. Not right
-                // after a line the page's HTML branches take (`takesHTMLLine`:
-                // `<br>`, `</div>`, `<details>`), which the page never
-                // underlines: there it is more text, or a rule.
+                // paragraph its heading row, the item goes on. Not under an
+                // HTML block's text (`ListNesting.paragraphIsHTML`, the
+                // page's rule: `> text⏎> <hr>⏎> ===` is the text "text <hr>
+                // ===", `---` there a rule), nor right after a line the
+                // page's HTML branches take (`takesHTMLLine`: `<br>`,
+                // `</div>`, `<details>`), which the page never underlines:
+                // there it is more text, or a rule.
                 if inPlainParagraph {
                     nesting.block(startingAt: line)
                 } else {
@@ -1628,9 +1634,11 @@ struct MarkdownRenderer: Sendable {
     /// Each display formula's air in a quote's or an alert's body (1.17,
     /// D59): the quote's paragraph break (`Spacing.quoteParagraphBreak`,
     /// whole points at every zoom) between its line and the body's line
-    /// above and below it — text, a list line, a line of `<br>`s, a code
-    /// box, a rule, a heading (whose own air counts it,
-    /// `spacingQuotedHeadings`) — where the `$$` block's unscaled 8 pt was.
+    /// above and below it — text, a list line, a line of `<br>`s, a rule, a
+    /// heading (whose own air counts it, `spacingQuotedHeadings`) — where
+    /// the `$$` block's unscaled 8 pt was. Beside a code box it is that
+    /// break and the box's own air (`BlockLayout.QuotedCode.air` at the
+    /// zoom, the code lines' paragraph spacing) together.
     /// A blank `>` line beside a formula is a paragraph break of the
     /// source, not a line of the body: it takes no height
     /// (`BlockLayout.QuotedHeading.collapse`, as beside a quoted heading;
@@ -1935,10 +1943,11 @@ struct MarkdownRenderer: Sendable {
                 /// The window's air on one side on paper: with the collapsed
                 /// blank lines there, which print leaves out (`.blank`
                 /// above), less the stack's gap — unless a heading is beyond
-                /// them: its printed air gives the blank lines back and has
-                /// taken the stack's gap already, so the formula's share is
-                /// its own air at print's size. None stays none (under
-                /// another formula: the upper one's air gives them back).
+                /// them: its printed air gives the blank lines back and takes
+                /// the stack's gap, so the formula's share is the rest of
+                /// the pair's distance (`printedFormulaAir`). None stays none
+                /// (under another formula: the upper one's air gives them
+                /// back).
                 func printed(_ air: CGFloat, from row: Int, step: Int) -> CGFloat {
                     guard air > 0 else { return 0 }
                     var restored: CGFloat = 0
@@ -1950,7 +1959,12 @@ struct MarkdownRenderer: Sendable {
                         row += step
                     }
                     if rendered.indices.contains(row), case .heading = rendered[row].line {
-                        return BlockLayout.QuotedHeading.printedAir(air, besideHeading: true)
+                        // The heading's air on the formula's side, as its
+                        // printed line carries it (`.heading` below: the
+                        // collapsed lines given back).
+                        let style = BlockLayout.QuotedHeading.paragraphStyle(of: rendered[row].text)
+                        let own = (step < 0 ? style?.paragraphSpacing : style?.paragraphSpacingBefore) ?? 0
+                        return BlockLayout.QuotedHeading.printedFormulaAir(air, besideHeadingAir: own + restored)
                     }
                     return BlockLayout.QuotedHeading.printedAir(air + restored)
                 }

@@ -418,7 +418,10 @@ enum BlockLayout {
     enum QuotedHeading {
         /// Print's body text size over the window's.
         static let printedScale: CGFloat = 12.0 / 14.0
-        /// `quoteBody`'s stack spacing between runs.
+        /// The stack spacing between a printed body's runs: the ONE value
+        /// `PrintableBlockquoteView.quoteBody`'s and `PrintableAlertView`'s
+        /// stacks use and every printed air here takes off (until the 1.17
+        /// review the stacks wrote their own literal 4).
         static let printedRunGap: CGFloat = 4
 
         /// A quote's or an alert's paragraph break on paper (a blank `>`
@@ -541,10 +544,24 @@ enum BlockLayout {
         /// keeps between the body's runs; none stays none. A display
         /// formula's paragraph break (14 pt) prints 12 pt from its text, as
         /// a blank line's does (`printedParagraphBreak` and two run gaps).
-        /// `besideHeading`: a formula's air towards a heading, whose own
-        /// printed air has taken the stack's gap between the two.
-        static func printedAir(_ air: CGFloat, besideHeading: Bool = false) -> CGFloat {
-            air > 0 ? max(0, (air * printedScale - (besideHeading ? 0 : printedRunGap)).rounded()) : 0
+        static func printedAir(_ air: CGFloat) -> CGFloat {
+            air > 0 ? max(0, (air * printedScale - printedRunGap).rounded()) : 0
+        }
+
+        /// A display formula's `air` towards a heading on paper, whose own
+        /// air on that side is `headingAir` (its line's paragraph spacing,
+        /// with the collapsed blank lines between the two that print gives
+        /// back to it): the PAIR's window distance at print's size, less the
+        /// stack's gap and the heading's printed air (`printedAir`) — so the
+        /// pair prints at the window's distance, as every other pair does,
+        /// also where the heading's air is less than the gap and its printed
+        /// padding stops at 0. Until the 1.17 review the formula printed its
+        /// own air at print's size beside it: `> # H⏎> $$x$$` 0 + 4 + 12 = 16
+        /// pt for the window's 3 + 14 = 17 (14.6 at print's size), `> ## H⏎>⏎>
+        /// $$x$$` 16 for 20 (17.1). None stays none.
+        static func printedFormulaAir(_ air: CGFloat, besideHeadingAir headingAir: CGFloat) -> CGFloat {
+            guard air > 0 else { return 0 }
+            return max(0, ((air + headingAir) * printedScale).rounded() - printedRunGap - printedAir(headingAir))
         }
     }
 

@@ -995,13 +995,37 @@ final class MathInTextKindsTests: XCTestCase {
             XCTAssertEqual(printed(content), ["<$$x$$ 0.0/\(air)>", "<$$y$$ 0.0/0.0>"], content)
         }
         XCTAssertEqual(printed("Above\n\nmore\n$$x$$"), ["Above", "<blank>", "more", "<$$x$$ \(air)/0.0>"])
-        // Beside a heading: its own air at print's size.
-        let besideHeading = heading.printedAir(paragraphBreak, besideHeading: true)
-        XCTAssertEqual(besideHeading, (paragraphBreak * heading.printedScale).rounded())
-        XCTAssertEqual(printed("# H\n$$x$$\nBelow").dropFirst(), ["<$$x$$ \(besideHeading)/\(air)>", "Below"])
-        XCTAssertEqual(printed("# H\n\n$$x$$\nBelow").dropFirst(),
-                       ["<$$x$$ \(heading.printedAir(paragraphBreak - heading.collapsedLine, besideHeading: true))/\(air)>",
-                        "Below"], "the heading's printed air gives the blank line back, never the formula's too")
+        // Beside a heading the PAIR keeps the window's distance at print's
+        // size: the heading's printed air (which gives the collapsed blank
+        // lines between back), the stack's gap and the formula's share add up
+        // to the window's two airs and those lines, times 12/14, whatever
+        // the level and the side (rev-h6, N1: `# H⏎$$x$$` printed 0 + 4 + 12 =
+        // 16 for the window's 3 + 14 = 17, 14.6 at print's size; `## H⏎⏎$$x$$`
+        // 16 for 20). The air on the formula's other side stays its own.
+        func pair(_ content: String) -> (printed: CGFloat, window: CGFloat, other: CGFloat)? {
+            let lines = renderer.printedQuotedBody(content)
+            guard let f = lines.firstIndex(where: { if case .formula = $0 { return true }; return false }),
+                  let h = lines.firstIndex(where: { if case .heading = $0 { return true }; return false }),
+                  abs(f - h) == 1,
+                  case .formula(_, let top, let bottom, _) = lines[f], case .heading(let text, _) = lines[h],
+                  let formulaAir = renderer.renderQuotedBody(content).runs
+                    .compactMap({ $0[QuotedFormulaAirAttribute.self] }).first else { return nil }
+            let style = heading.paragraphStyle(of: text)
+            let padding = heading.printedPadding(of: text)
+            return h < f
+                ? (padding.bottom + heading.printedRunGap + top, (style?.paragraphSpacing ?? 0) + formulaAir.above, bottom)
+                : (bottom + heading.printedRunGap + padding.top, (style?.paragraphSpacingBefore ?? 0) + formulaAir.below,
+                   top)
+        }
+        let pairs: [(String, other: CGFloat)] = [
+            ("# H\n$$x$$\nBelow", air), ("# H\n\n$$x$$\nBelow", air), ("## H\n\n$$x$$", 0), ("### H\n$$x$$\nb", air),
+            ("###### H\n\n\n$$x$$\nb", air), ("$$x$$\n# H", 0), ("a\n$$x$$\n\n## H\nb", air), ("a\n$$x$$\n###### H", air),
+        ]
+        for (content, other) in pairs {
+            guard let measured = pair(content) else { XCTFail("no pair in \(content.debugDescription)"); continue }
+            XCTAssertEqual(measured.printed, (measured.window * heading.printedScale).rounded(), content.debugDescription)
+            XCTAssertEqual(measured.other, other, content.debugDescription)
+        }
     }
 
     /// The same on a real page: the step from a line of text to the next
