@@ -4701,7 +4701,12 @@ final class MathEngineTests: XCTestCase {
         let export = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
         let function = try XCTUnwrap(export.range(of: "static func text(from source: AttributedString"))
-        let printText = export[function.lowerBound...].prefix(3_000)
+        // Its body: up to the next function of the type (a fixed prefix
+        // lost the lines once the function grew).
+        let rest = export[function.upperBound...]
+        let next = ["\n    static func ", "\n    private static func ", "\n    fileprivate static func "]
+            .compactMap { rest.range(of: $0)?.lowerBound }.min() ?? rest.endIndex
+        let printText = rest[..<next]
         XCTAssertTrue(printText.contains("textSize = run[FormulaTextSizeAttribute.self]"))
         XCTAssertTrue(printText.contains("fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)"))
     }
