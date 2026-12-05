@@ -28,8 +28,11 @@ import Foundation
 /// `tryParseImage`) is skipped whole: its alt is drawn as plain text
 /// ("[Image: …]") or not at all, so `![x [^a]](y)` cites nothing (v1.17;
 /// GitHub numbers it and its ↩ goes nowhere). A `![` that is no picture
-/// opens like a link. Link tails are judged without the definitions (a
-/// reference link has no destination text to hide). A formula is skipped
+/// opens like a link. Link tails are judged with the definitions too, as
+/// the renderer judges them: a full reference's label is read whole, so a
+/// backtick in it opens no code span (`[t][a`b] x[^1] `c` cites 1; until
+/// 1.17's second round it was hidden in a span, rev-c1), and so is a bare
+/// URL (`http://a.com/`b x[^1] `c`). A formula is skipped
 /// whole, as the renderer draws it before anything else
 /// (`InlineMathSegmenter.Cursor`): `$x^{[^a]}$` cites nothing. So is an
 /// inline HTML comment, which the renderer draws as nothing
@@ -57,20 +60,69 @@ enum FootnoteReferenceScan {
 /// span (`InlineSyntaxScanner.CodeSpanTable`), an inline HTML comment
 /// (`HTMLBlockSyntax.skippingInlineComment`, with the pass's own "once a
 /// `<!--` finds no `-->`, none after it can"), a `<…>` autolink
-/// (`angleAutolink`), a picture the renderer draws (`InlineSyntaxScanner
-/// .image`, with the document's link definitions `references`) — each
-/// read whole — and links through the shared bracket stack (`LinkBrackets`
-/// + `linkTail`): a link's destination is read whole, its text is not.
-/// Link tails are judged without the definitions (a reference link has no
-/// destination text to hide). Linear in the text.
+/// (`angleAutolink`), a bare URL (`MarkdownRenderer.bareAutolink`, at
+/// every `h` and `w` as the pass tries it: `http://a.com/`b` is the
+/// link's, its backtick no code span's), a picture the renderer draws
+/// (`InlineSyntaxScanner.image`, with the document's link definitions
+/// `references`) — each read whole — and links through the shared bracket
+/// stack (`LinkBrackets` + `linkTail`, with the same definitions): a
+/// link's destination is read whole, and so is a full reference's label
+/// (`[t][a`b]`, when `a`b` is defined), its text is not. Linear in the
+/// text.
 ///
 /// Its readers: the footnote references (`FootnoteReferenceScan`, which
 /// answers `footnote` at each `[^`: the label up to the next `]`, true
 /// when it is a reference, then read whole) and the code spans a
-/// paragraph's line ends fall into (`codeSpan`: told the UTF-8 offsets of
-/// each code span, its runs included; `MarkdownRenderer
-/// .joinSoftBreaksIndexed`).
+/// paragraph's line ends fall into (`codeSpans(in:definitions:)`: told the
+/// UTF-8 offsets of each code span, its runs included; `MarkdownRenderer
+/// .joinReadingCodeSpans`), which must read every unit as the renderer
+/// that draws the text does — until 1.17's second round it read a full
+/// reference's label, a defined footnote's label and a bare URL as text,
+/// so a backtick in one paired with a later one across a hard break and
+/// the break was drawn as `\` (rev-c1).
 enum InlineDrawnWalk {
+    /// What the document defines that the renderer's inline pass reads as
+    /// ONE unit: its link definitions (`references`, ids as stored: a full
+    /// reference's label, a reference picture) and the footnotes it
+    /// numbers (`footnotes`: the listed ids, normalized, as
+    /// `MarkdownRenderer.footnoteDefinitions` holds them; a `[^id]` of one
+    /// is the number, read whole). The renderer that draws the text decides
+    /// which: a paragraph's, a definition list's, a footnote's text and a
+    /// heading's title are read with the document's (`MarkdownRenderer
+    /// .inlineDefinitions`, the parser's own), a quote's or an alert's body
+    /// as the definition-less renderer that draws it reads it (`none`: the
+    /// parser inlined its references, `ReferenceLinks.inlined`). A
+    /// footnote's number form (`[^<marker>N]`, `MarkdownRenderer
+    /// .numberedFootnote`) is read whole with any.
+    struct Definitions {
+        let references: [String: String]
+        let footnotes: Set<String>
+
+        static let none = Definitions(references: [:], footnotes: [])
+
+        init<Ids: Sequence>(references: [String: String], footnotes: Ids) where Ids.Element == String {
+            self.references = references
+            self.footnotes = Set(footnotes)
+        }
+
+        /// Whether `[^label]` is a footnote reference the renderer draws
+        /// (`MarkdownRenderer.tryParseFootnoteRef`): a listed id or a
+        /// number form.
+        func citesFootnote(_ label: Substring) -> Bool {
+            guard !label.isEmpty else { return false }
+            return footnotes.contains(ReferenceLabel.normalized(label))
+                || MarkdownRenderer.numberedFootnote(label) != nil
+        }
+    }
+
+    /// The code spans of `text` as the renderer that reads it with
+    /// `definitions` forms them, in order (UTF-8 offsets, runs included).
+    static func codeSpans(in text: String, definitions: Definitions, _ codeSpan: (Range<Int>) -> Void) {
+        withoutActuallyEscaping(codeSpan) { codeSpan in
+            walk(text, references: definitions.references, footnote: definitions.citesFootnote, codeSpan: codeSpan)
+        }
+    }
+
     static func walk(_ text: String, references: [String: String],
                      footnote: ((Substring) -> Bool)? = nil,
                      codeSpan: ((Range<Int>) -> Void)? = nil) {
@@ -82,6 +134,8 @@ enum InlineDrawnWalk {
         var brackets = InlineSyntaxScanner.LinkBrackets<Void>()
         var formulas = InlineMathSegmenter.Cursor(text, codeSpans: codeSpans)
         let pairs = InlineSyntaxScanner.PairTable(text, formulas: formulas.formulas)
+        // The renderer keeps one per line (`InlineParse.autolinks`).
+        let autolinks = MarkdownRenderer.AutolinkScan()
         // The renderer's own comment rule (`renderInlineFormatting`, `<`):
         // once a `<!--` finds no `-->`, none after it can.
         var commentCloserMissing = false
@@ -123,6 +177,11 @@ enum InlineDrawnWalk {
                     continue
                 }
             }
+            if byte == UInt8(ascii: "h") || byte == UInt8(ascii: "w"),
+               let autolink = MarkdownRenderer.bareAutolink(text[index...], in: text, scan: autolinks) {
+                index = autolink.end
+                continue
+            }
             if byte == UInt8(ascii: "!"), next < text.endIndex, utf8[next] == UInt8(ascii: "["),
                let image = InlineSyntaxScanner.image(atStartOf: text[index...], references: references, pairs: pairs) {
                 index = image.end
@@ -140,7 +199,7 @@ enum InlineDrawnWalk {
                 let isImage = index > text.startIndex && utf8[utf8.index(before: index)] == UInt8(ascii: "!")
                 brackets.open(labelStart: next, isImage: isImage, ())
             } else if byte == UInt8(ascii: "]"),
-                      let (_, tail) = brackets.close(at: index, in: text, references: [:], pairs: pairs) {
+                      let (_, tail) = brackets.close(at: index, in: text, references: references, pairs: pairs) {
                 switch tail {
                 case .inline(_, let end), .reference(_, let end): index = end
                 }
@@ -492,9 +551,15 @@ struct FootnoteDefinitionBody {
     /// read on the RAW lines as a quote's are
     /// (`MarkdownRenderer.quotedBodyLines`, one rule for both: a paragraph
     /// of only `<br>` lines is a line of space there, `.emptyLines`). A code
-    /// line is never one: its `$` are escaped (`codeLine`).
-    static func shownLines(of content: String) -> [MarkdownRenderer.QuotedBodyLine] {
-        MarkdownRenderer.quotedBodyLines(content, codeBlocks: false).compactMap { shown in
+    /// line is never one: its `$` are escaped (`codeLine`). `definitions`:
+    /// what the renderer drawing the note reads as one unit (the
+    /// document's, 1.17 round 2), so a code span the join reads is closed
+    /// where that renderer closes it; `.none` while the definitions are
+    /// still being read (the pre-pass's `FootnoteNumbering`, which reads
+    /// the lines' references, never their separators).
+    static func shownLines(of content: String,
+                           definitions: InlineDrawnWalk.Definitions = .none) -> [MarkdownRenderer.QuotedBodyLine] {
+        MarkdownRenderer.quotedBodyLines(content, codeBlocks: false, definitions: definitions).compactMap { shown in
             // A note's rule line keeps the text it was: only a quote's and
             // an alert's body draws rules (1.17).
             var line = shown
@@ -509,8 +574,8 @@ struct FootnoteDefinitionBody {
     /// formulas and lines of space): what may cite another footnote. A
     /// formula cites nothing, as a `$$` block or an inline formula does not
     /// (`FootnoteNumbering` reads these; the list draws `shownLines`).
-    static func displayLines(of content: String) -> [String] {
-        shownLines(of: content).compactMap { line in
+    static func displayLines(of content: String, definitions: InlineDrawnWalk.Definitions = .none) -> [String] {
+        shownLines(of: content, definitions: definitions).compactMap { line in
             guard case .text(let text) = line else { return nil }
             return text
         }

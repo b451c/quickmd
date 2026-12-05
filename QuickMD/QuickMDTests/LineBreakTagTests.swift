@@ -1466,5 +1466,121 @@ final class CodeSpanLineEndTests: XCTestCase {
             return { _ = parser.parse(markdown) }
         }
         XCTAssertLessThan(parsed.ratio, 24, "parse: \(parsed)")
+        // With the definitions read (1.17 round 2): every line a bare URL,
+        // a full reference and a note holding a backtick, and a hard break.
+        let definitions = InlineDrawnWalk.Definitions(references: ["a`b": "/u"], footnotes: ["a`b"])
+        let units = CostScaling.compare(small: 1_000, limit: 24) { count in
+            let lines = (0..<count).map { _ in "http://a.com/`b [t][a`b] x[^a`b] y\\" } + ["z `c`"]
+            return { _ = MarkdownRenderer.joinSoftBreaks(lines, definitions: definitions) }
+        }
+        XCTAssertLessThan(units.ratio, 24, "units: \(units)")
+        let parsedUnits = CostScaling.compare(small: 200, limit: 24) { count in
+            let markdown = (0..<count).map { _ in "http://a.com/`b [t][a`b] x[^a`b] y\\" }.joined(separator: "\n")
+                + "\nz `c`\n\n[a`b]: /u\n[^a`b]: n"
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThan(parsedUnits.ratio, 24, "parse with units: \(parsedUnits)")
+    }
+
+    // MARK: - What the renderer reads as one unit (1.17 round 2, rev-c1)
+
+    /// The join pairs backticks as the renderer drawing the text does: a
+    /// backtick inside a bare URL, a defined full reference's label or a
+    /// cited note's label is that unit's, so it opens no span with a later
+    /// backtick and a hard break between them stays one (the first round
+    /// paired them across the break and drew its `\` or spaces). Undefined,
+    /// the label is text and its backtick opens the span, as the renderer
+    /// draws it.
+    func testABacktickInsideALinkOrANoteOpensNoSpan() {
+        check([
+            ("http://a.com/`b x\\\ny `c`", ["http://a.com/`b x\(br)y c"]),
+            ("www.a.com/`b x\\\ny `c`", ["www.a.com/`b x\(br)y c"]),
+            ("https://a.com/x`b x  \ny `c`", ["https://a.com/x`b x\(br)y c"]),
+            ("[t][a`b] x\\\ny `c`\n\n[a`b]: /u", ["t x\(br)y c"]),
+            ("[t][a`b] x  \ny `c`\n\n[a`b]: /u", ["t x\(br)y c"]),
+            ("> [t][a`b] x\\\n> y `c`\n\n[a`b]: /u", ["t x\(br)y c"]),
+            ("> http://a.com/`b x\\\n> y `c`", ["http://a.com/`b x\(br)y c"]),
+            ("- [t][a`b] x\\\n  y `c`\n\n[a`b]: /u", ["• t x\(br)y c"]),
+            ("> [!NOTE]\n> www.a.com/`b x\\\n> y `c`", ["www.a.com/`b x\(br)y c"]),
+            // Undefined: `[a` is text, its backtick opens the span.
+            ("[t][a`b] x\\\ny `c`", ["[t][ab] x\\ y c`"]),
+        ])
+        let note = texts("x[^a`b] y\\\nz `c`\n\n[^a`b]: note")
+        XCTAssertEqual(note.first, "x¹ y\(br)z c", note.description)
+        let quoted = texts("> x[^a`b] y\\\n> z `c`\n\n[^a`b]: note")
+        XCTAssertEqual(quoted.first, "x¹ y\(br)z c", quoted.description)
+        XCTAssertTrue(texts("Term\n: [t][a`b] x\\\n  y `c`\n\n[a`b]: /u").first?.contains("t x\(br)y c") == true,
+                      texts("Term\n: [t][a`b] x\\\n  y `c`\n\n[a`b]: /u").description)
+        XCTAssertTrue(texts("x[^1]\n\n[^1]: http://a.com/`b x\\\n    y `c`").last?.contains("x\(br)y c") == true,
+                      texts("x[^1]\n\n[^1]: http://a.com/`b x\\\n    y `c`").description)
+    }
+
+    /// The footnotes are numbered past the same units (`FootnoteNumbering`
+    /// reads with the document's definitions and bare URLs): a reference
+    /// after a backtick inside a full reference's label or a bare URL is a
+    /// reference — drawn as its number, and the note is listed (until 1.17
+    /// round 2 a literal `[^1]` and no list).
+    func testANoteAfterABacktickInsideALinkIsCited() {
+        for (markdown, shown) in [("[t][a`b] x[^1] `c\n\n[a`b]: /u\n[^1]: n", "t x¹ `c"),
+                                  ("http://a.com/`b x[^1] `c\n\n[^1]: n", "http://a.com/`b x¹ `c")] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(texts(markdown).first, shown, markdown.debugDescription)
+            XCTAssertEqual(blocks.last?.isFootnoteList, true, markdown.debugDescription)
+        }
+    }
+
+    /// Each heading's drawn title (`renderHeading`, as every view draws it).
+    private func titles(_ markdown: String) -> [String] {
+        parse(markdown).compactMap { block -> String? in
+            guard case .heading(let level, let title, _) = block.content else { return nil }
+            return String(renderer.renderHeading(title, level: level, row: block.itemHeading).characters)
+        }
+    }
+
+    /// A Setext heading's line end inside a code span is the code's, as a
+    /// paragraph's (CommonMark: `` `a\⏎b`⏎=== `` is `<h1><code>a\ b</code>`):
+    /// the backslash, the trailing spaces and a `<br>` line stay code, in a
+    /// paragraph, a quote, an item and an alert. Until 1.17 round 2 the
+    /// title dropped each line's backslash and folded the `<br>` line ("a
+    /// b").
+    func testASetextTitlesLineEndInsideACodeSpanIsTheCodes() {
+        XCTAssertEqual(titles("`a\\\nb`\n==="), ["a\\ b"])
+        XCTAssertEqual(titles("`a  \nb`\n==="), ["a   b"])
+        XCTAssertEqual(titles("`a\n<br>\nb`\n==="), ["a <br> b"])
+        XCTAssertEqual(titles("x\n`a\\\nb`\n---"), ["x a\\ b"])
+        // Outside a span the break's backslash is still no text.
+        XCTAssertEqual(titles("`a`\\\nb\n==="), ["a b"])
+        XCTAssertEqual(texts("> `a\\\n> b`\n> ==="), ["a\\ b"])
+        XCTAssertEqual(texts("> `a  \n> b`\n> ==="), ["a   b"])
+        XCTAssertEqual(texts("> [!NOTE]\n> `a\\\n> b`\n> ==="), ["a\\ b"])
+        let item = titles("- `a\\\n  b`\n  ===")
+        XCTAssertTrue(item.first?.hasSuffix("a\\ b") == true, item.description)
+        let itemBreak = titles("- `a\n  <br>\n  b`\n  ===")
+        XCTAssertTrue(itemBreak.first?.hasSuffix("a <br> b") == true, itemBreak.description)
+    }
+
+    /// TRAILING white space at a line end inside a span is the code's
+    /// (CommonMark 6.1: the line end becomes one space, nothing else is
+    /// removed): one space or a tab is kept, after a soft line end too, on
+    /// a `<br>` line and on a lazy underline line. The LEADING white space
+    /// of the next line is the paragraph's indentation, stripped before
+    /// inline reading (the reference parsers and GitHub; the lead's
+    /// decision, 2026-12-05) — these four stay as they were.
+    func testTrailingWhiteSpaceInsideACodeSpanIsKeptLeadingIsNot() {
+        check([
+            ("`a \nb`", ["a  b"]),
+            ("`a\t\nb`", ["a\t b"]),
+            ("> `a \n> b`", ["a  b"]),
+            ("- `a\t\n  b`", ["• a\t b"]),
+            ("`a\n<br> \nb`", ["a <br>  b"]),
+            ("> `a\\\n=== \n> b`", ["a\\ ===  b"]),
+            // Outside a span trailing white space is still dropped.
+            ("`a` \nb", ["a b"]),
+            // Controls: the next line's leading white space goes.
+            ("`a\n   b`", ["a b"]),
+            ("`a\\\n     b`", ["a\\ b"]),
+            ("- `a\n     b`", ["• a b"]),
+            ("> `a\n>    b`", ["a b"]),
+        ])
     }
 }

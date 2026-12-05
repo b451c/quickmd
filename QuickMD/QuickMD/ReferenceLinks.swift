@@ -151,11 +151,16 @@ enum ReferenceLinks {
         var outSources: [Int] = []
         let formulaLines = MarkdownRenderer.displayFormulaLines(lines)
         // The lines whose hard break the join took: a line ending in one
-        // inside a code span takes none (`joinReadingCodeSpans`).
+        // inside a code span takes none (`joinReadingCodeSpans`). The body
+        // is read here before its references are written in, so a span is
+        // closed where the renderer drawing the inlined body closes it with
+        // these definitions and notes (a label or note holding a backtick is
+        // one unit to it, 1.17 round 2).
         var taken = Set<Int>()
         let groups = MarkdownRenderer.joinSoftBreaksIndexed(
             lines, quoteBody: true, fencesAreBlocks: true,
             standIns: formulaLines.isEmpty ? nil : lines.indices.map { formulaLines.contains($0) },
+            definitions: InlineDrawnWalk.Definitions(references: definitions, footnotes: footnoteIds),
             tookHardBreak: { taken.insert($0) })
         // A fenced block's lines are code (`QuotedBodyLine.code`, 1.17): no
         // reference in them is resolved, as in a code block. The join reads
