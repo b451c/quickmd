@@ -759,6 +759,15 @@ final class ListMarkerTests: XCTestCase {
             ("- [x]: http://u  \n  <br><br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
             ("- [x]: http://u\\\n  <br>\n  <br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
             ("- [x]: http://u  \n  <br> more\n\n[x]", ["• \u{2028}more", "x"]),
+            // …and two spaces after a literal backslash (an odd run of them):
+            // the space the fold keeps between that backslash and its `<br>`
+            // goes with the definition too (rev-p8: "• ⏎⏎more").
+            ("- [x]: http://u\\  \n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\\  \n  <br><br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
+            ("- [x]: http://u\\  \n  <br>\n  <br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
+            ("1. [x]: http://u\\  \n   <br>\n   more\n\n[x]", ["1. \u{2028}more", "x"]),
+            ("- [x]: http://u\\\\\\  \n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\\  \n  more\n\n[x]", ["• more", "x"]),
             // Inside an HTML block that runs on (`<div>` to the blank line)
             // the definition is the block's text in both passes, as its plain
             // twin's: drawn, x undefined (rev-p6; markdown-it-py and GitHub

@@ -6360,7 +6360,10 @@ struct MarkdownBlockParser: Sendable {
     /// `- [x]: http://u␣␣⏎<br>⏎more` and `- [x]: http://u\⏎<br>⏎more` are
     /// "• ⏎more", as their twin without the break (markdown-it-py
     /// `<li><br>more</li>`; rev-p7: "• ⏎⏎more", and with the backslash
-    /// the definition drawn while `x` was defined).
+    /// the definition drawn while `x` was defined). Two spaces after an odd
+    /// run of backslashes (`http://u\␣␣`, a literal backslash, then the
+    /// spaces' break): the fold wrote a space before that `<br>` so the
+    /// backslash escapes nothing, and it goes with the `<br>` (rev-p8).
     static func drawingItemDefinitions(_ row: PendingTextRow, items: [Int: String]) -> PendingTextRow {
         guard row.sources.contains(where: { items[$0] != nil }) else { return row }
         var lines = row.lines
@@ -6382,6 +6385,13 @@ struct MarkdownBlockParser: Sendable {
                 } else if kept.hasSuffix("  "), rest.hasPrefix(foldedBreak) {
                     // Its two spaces' break, folded before a `<br>` line's.
                     rest = rest.dropFirst(foldedBreak.count)
+                } else if kept.hasSuffix("  "), endsInOddBackslashes(item.unicodeScalars),
+                          rest.hasPrefix(" " + foldedBreak) {
+                    // The same after a literal backslash (`http://u\␣␣`):
+                    // the fold put a space between it and the `<br>`, which
+                    // the backslash would escape, and that space goes too
+                    // (rev-p8: "• ⏎⏎more").
+                    rest = rest.dropFirst(1 + foldedBreak.count)
                 } else if rest.first == " " {
                     rest = rest.dropFirst()
                 }
