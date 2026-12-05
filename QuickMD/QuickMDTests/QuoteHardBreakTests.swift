@@ -894,6 +894,134 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(kinds(folded).first?.count, 1)
     }
 
+    /// The page's blocks of `markdown`, by kind: "h1:title", "text:…",
+    /// "image", any other its anchor signature.
+    private func pageKinds(_ markdown: String) -> [String] {
+        parse(markdown).map { block in
+            switch block.content {
+            case .heading(let level, let title, _): return "h\(level):" + title
+            case .text(let text): return "text:" + String(text.characters)
+            case .image: return "image"
+            default: return block.anchorSignature
+            }
+        }
+    }
+
+    /// The text of `markdown`'s last block, and the links in it.
+    private func lastText(_ markdown: String) -> (text: String, links: [String])? {
+        guard case .text(let text)? = parse(markdown).last?.content else { return nil }
+        return (String(text.characters), text.runs.compactMap(\.link).map(\.absoluteString))
+    }
+
+    /// One rule for every reader of an underline, the page's and a quote's
+    /// (1.17 review, F1): a line opening an HTML block that may interrupt a
+    /// paragraph (CommonMark kinds 1 and 6: `<hr>`, `<table>`, `<section>`,
+    /// `<pre>`) ends the paragraph above it and is never a heading's text;
+    /// a FIRST line opening any HTML block (kind 7 too: `<span>`, a custom
+    /// tag alone on its line) is no paragraph either, so an underline after
+    /// it is that block's next line, drawn as such a line is (`---` a rule,
+    /// as after `</div>`), never a heading, never a Contents entry
+    /// (`MarkdownBlockParser.makesHTMLBlockText`; markdown-it-py: `<hr>⏎===`
+    /// is one HTML block, `text⏎<hr>⏎===` `<p>text</p>` and one). Until then
+    /// `<hr>⏎===` was the heading "<hr>", `> text⏎> <hr>⏎> ===` the heading
+    /// "text <hr>", the tag in Contents. A kind-7 line after paragraph text
+    /// goes on with it (`text⏎<span>⏎===` stays the heading, CommonMark).
+    /// A line the page TAKES (a picture, a wrapper, `<details>`) is no
+    /// HTML block's text there: what follows it is Markdown, as before.
+    func testAnHTMLBlockLineAboveAnUnderlineMakesNoHeading() throws {
+        let page: [(String, [String])] = [
+            ("<hr>\n===", ["text:<hr> ==="]),
+            ("text\n<hr>\n===", ["text:text", "text:<hr> ==="]),
+            ("<hr/>\n===", ["text:<hr/> ==="]),
+            ("   <hr>\n===", ["text:<hr> ==="]),
+            ("<table>\n===", ["text:<table> ==="]),
+            ("</section>\n===", ["text:</section> ==="]),
+            ("<pre>\n===", ["text:<pre> ==="]),
+            ("text\n<pre>\n===", ["text:text", "text:<pre> ==="]),
+            ("<span>\n===", ["text:<span> ==="]),
+            ("<custom-tag>\n===", ["text:<custom-tag> ==="]),
+            ("<hr>\ntext\n===", ["text:<hr> text ==="]),
+            ("<span>\ntext\n===", ["text:<span> text ==="]),
+            ("<hr>\n===\nmore", ["text:<hr> === more"]),
+        ]
+        for (markdown, expected) in page {
+            XCTAssertEqual(pageKinds(markdown), expected, markdown.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [], markdown.debugDescription)
+        }
+        // `---` after it is a rule, the line above it text.
+        for markdown in ["<hr>\n---", "text\n<hr>\n---", "<table>\n---"] {
+            XCTAssertEqual(pageKinds(markdown).filter { $0.hasPrefix("h") }, [], markdown.debugDescription)
+            XCTAssertEqual(pageKinds(markdown).count, markdown.hasPrefix("text") ? 3 : 2, markdown.debugDescription)
+        }
+        // In an item, after its text or a blank line, and as its first text.
+        for markdown in ["- a\n  <hr>\n  ===", "- a\n\n  <hr>\n  ===", "-\n  <hr>\n  ===", "- a\n\n  <span>\n  ===",
+                         "- <hr>\n  ==="] {
+            XCTAssertEqual(pageKinds(markdown).filter { $0.hasPrefix("h") }, [], markdown.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [], markdown.debugDescription)
+            XCTAssertTrue(pageKinds(markdown).last?.hasSuffix("<hr> ===") == true
+                              || pageKinds(markdown).last?.hasSuffix("<span> ===") == true, markdown.debugDescription)
+        }
+        // Still headings: a kind-7 line after text, an underline after a
+        // line the page takes (a picture, a wrapper, a container).
+        let headings: [(String, [String])] = [
+            ("text\n<span>\n===", ["h1:text\n<span>"]),
+            ("text\n<p>\n===", ["text:text", "text:==="]),
+            ("<img src=\"x.png\">\ntext\n===", ["image", "h1:text"]),
+            ("![p](x.png)\ntext\n===", ["image", "h1:text"]),
+            ("<div>\ntext\n===", ["h1:text"]),
+        ]
+        for (markdown, expected) in headings {
+            XCTAssertEqual(pageKinds(markdown), expected, markdown.debugDescription)
+        }
+        XCTAssertEqual(pageKinds("<details>\ntext\n===").last, "h1:text")
+
+        let quoted: [(String, [[String]])] = [
+            ("> text\n> <hr>\n> ===", [["text:text <hr> ==="]]),
+            ("> text\n> <hr>\n> ---", [["text:text <hr>", "rule"]]),
+            ("> <hr>\n> ===", [["text:<hr> ==="]]),
+            ("> text\n> <table>\n> ===", [["text:text <table> ==="]]),
+            ("> text\n> <section>\n> ===", [["text:text <section> ==="]]),
+            ("> text\n> <pre>\n> ===", [["text:text <pre> ==="]]),
+            ("> <table>\n> ===", [["text:<table> ==="]]),
+            ("> <pre>\n> ---", [["text:<pre>", "rule"]]),
+            ("> <span>\n> ===", [["text:<span> ==="]]),
+            ("> <hr>\n> text\n> ===", [["text:<hr> text ==="]]),
+            ("> - a\n>   <hr>\n>   ===", [["text:- a <hr> ==="]]),
+            ("> - <hr>\n>   ===", [["text:- <hr> ==="]]),
+            ("> [!NOTE]\n> <hr>\n> ===", [["text:<hr> ==="]]),
+            ("> [!NOTE]\n> text\n> <hr>\n> ===", [["text:text <hr> ==="]]),
+            // A quote draws these tags as text: never a heading's.
+            ("> <img src=\"x.png\">\n> text\n> ===", [["text:<img src=\"x.png\"> text ==="]]),
+            ("> <div>\n> text\n> ===", [["text:<div> text ==="]]),
+        ]
+        for (markdown, expected) in quoted {
+            XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [], markdown.debugDescription)
+        }
+        for markdown in ["> text\n> <hr>\n> ===", "> <hr>\n> ===", "> text\n> <hr>\n> ---", "> <span>\n> ==="] {
+            XCTAssertTrue(QuoteBodyTwin.drawsAsThePage(markdown, theme: theme, headings: true), markdown.debugDescription)
+        }
+        // Still headings in a quote: a kind-7 line after text.
+        XCTAssertEqual(kinds("> text\n> <span>\n> ==="), [["h1:text\n<span>"]])
+        XCTAssertEqual(kinds("> text\n> <p>\n> ==="), [["text:text <p> ==="]])
+
+        // A definition after such an underline is the block's text too, in
+        // both passes: `[a][r]` stays as written; after a heading it is one.
+        for markdown in ["<hr>\n===\n[r]: /u\n\n[a][r]", "text\n<hr>\n===\n[r]: /u\n\n[a][r]",
+                         "<span>\n===\n[r]: /u\n\n[a][r]", "- <hr>\n  ===\n  [r]: /u\n\n[a][r]",
+                         "> <hr>\n> ===\n> [r]: /u\n\n[a][r]", "> text\n> <hr>\n> ===\n> [r]: /u\n\n[a][r]"] {
+            let last = try XCTUnwrap(lastText(markdown), markdown.debugDescription)
+            XCTAssertEqual(last.text, "[a][r]", markdown.debugDescription)
+            XCTAssertEqual(last.links, [], markdown.debugDescription)
+        }
+        for markdown in ["<img src=\"x.png\">\ntext\n===\n[r]: /u\n\n[a][r]", "<div>\ntext\n===\n[r]: /u\n\n[a][r]",
+                         "text\n<span>\n===\n[r]: /u\n\n[a][r]"] {
+            let last = try XCTUnwrap(lastText(markdown), markdown.debugDescription)
+            XCTAssertEqual(last.text, "a", markdown.debugDescription)
+            XCTAssertEqual(last.links, ["/u"], markdown.debugDescription)
+        }
+    }
+
     /// A paragraph after a quoted list item and a display formula is the
     /// body's own (the formula's `$$` line starts a block, as the page's
     /// `ListNesting.read` takes it), so an underline under it makes it a

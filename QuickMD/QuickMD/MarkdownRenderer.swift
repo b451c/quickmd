@@ -638,13 +638,17 @@ struct MarkdownRenderer: Sendable {
             if let headingLine, inParagraph, emptyItemColumn == nil, !(quoteBody && fences.opens[index]),
                standIns?[index] != true, let underline = MarkdownBlockParser.SetextUnderline(line),
                underline.underlines(ownerColumn: nesting.openParagraphColumn),
+               !nesting.paragraphIsHTML,
                !MarkdownBlockParser.takesHTMLLine(lines, at: index - 1) {
                 // A Setext underline under the open paragraph: a line of its
                 // own, the paragraph's heading (`bodyLine`) — an item's first
-                // paragraph its heading row, the item goes on. Not right
-                // after a line the page's HTML branches take (`takesHTMLLine`:
-                // `<br>`, `</div>`, `<details>`), which the page never
-                // underlines: there it is more text, or a rule.
+                // paragraph its heading row, the item goes on. Not under an
+                // HTML block's text (`ListNesting.paragraphIsHTML`, the
+                // page's rule: `> text⏎> <hr>⏎> ===` is the text "text <hr>
+                // ===", `---` there a rule), nor right after a line the
+                // page's HTML branches take (`takesHTMLLine`: `<br>`,
+                // `</div>`, `<details>`), which the page never underlines:
+                // there it is more text, or a rule.
                 if inPlainParagraph {
                     nesting.block(startingAt: line)
                 } else {

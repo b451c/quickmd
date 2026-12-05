@@ -397,7 +397,7 @@ struct MarkdownBlockParser: Sendable {
                first == UInt8(ascii: "!") || first == UInt8(ascii: "[") || first == UInt8(ascii: "<") {
                 switch imageParagraph(at: index, in: allLines, references: referenceDefinitions, containerColumn: column) {
                 case .images(_, let end):
-                    _ = definitionNesting.text(line, sourceLine: index)
+                    _ = definitionNesting.pictureLine(line, sourceLine: index)
                     nestingQuietUntil = end
                     textAbove = nil
                     return
@@ -406,14 +406,14 @@ struct MarkdownBlockParser: Sendable {
                 }
             }
             if InlineSyntaxScanner.standaloneImages(in: line[...], references: referenceDefinitions) != nil {
-                _ = definitionNesting.text(line, sourceLine: index)
+                _ = definitionNesting.pictureLine(line, sourceLine: index)
                 textAbove = nil
                 return
             }
             if let html = htmlImageLine(allLines, at: index) {
                 nestingQuietUntil = html.end
                 if !html.images.isEmpty {
-                    _ = definitionNesting.text(line, sourceLine: index)
+                    _ = definitionNesting.pictureLine(line, sourceLine: index)
                     textAbove = nil
                 } else if html.lineBreakOnly,
                           let run = Self.standingLineBreaks(allLines, at: index, sourceLine: { $0 },
@@ -808,7 +808,8 @@ struct MarkdownBlockParser: Sendable {
                 lines.append(line)
                 lineMap.append(originalIndex)
                 if let quoteComment = placement.kept(line, ownerColumn: definitionNesting.openParagraphColumn,
-                                                     containerColumn: definitionNesting.contentColumn(owning: line)) {
+                                                     containerColumn: definitionNesting.contentColumn(owning: line),
+                                                     underHTMLText: definitionNesting.openParagraphIsHTML) {
                     // A line of a comment block in a quote: only the text
                     // beside the comments is drawn (a paragraph of its own).
                     footnoteNumbering.note((quoteComment.shown ?? quoteComment.containerTail)
@@ -1444,7 +1445,7 @@ struct MarkdownBlockParser: Sendable {
                     // always was (an item's paragraph; the picture or row is
                     // drawn at the item's text, like a lone image). Its other
                     // lines continue that paragraph: nothing more to tell.
-                    turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
+                    turnOwner = (nesting.pictureLine(line, sourceLine: sourceLine), blocks.count)
                     if images.count == 1, let image = images.first {
                         blocks.append(.image(index: blockIndex, url: image.url, alt: image.alt, width: image.width,
                                              link: image.link, sourceLine: sourceLine))
@@ -1473,7 +1474,7 @@ struct MarkdownBlockParser: Sendable {
                 Self.breakBeforeCut(&textBuffer)
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 // Paragraph text in CommonMark: an item's paragraph goes on.
-                turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
+                turnOwner = (nesting.pictureLine(line, sourceLine: sourceLine), blocks.count)
                 for image in images {
                     // The alt is caption text: references decoded like any inline
                     // text (an `<img alt>` is decoded by `HTMLImageSyntax`).
@@ -1525,7 +1526,7 @@ struct MarkdownBlockParser: Sendable {
                     Self.breakBeforeCut(&textBuffer)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                     // Inline HTML in a paragraph for CommonMark: as an image line.
-                    turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
+                    turnOwner = (nesting.pictureLine(line, sourceLine: sourceLine), blocks.count)
                     for tag in html.images {
                         // `<a href="…"><img></a>` on one line: the picture is the link.
                         blocks.append(.image(index: blockIndex, url: tag.url, alt: tag.alt, width: tag.width,
@@ -5362,7 +5363,8 @@ struct MarkdownBlockParser: Sendable {
             }
             keep(line, at: index)
             if placement.kept(line, ownerColumn: nesting.openParagraphColumn,
-                              containerColumn: nesting.contentColumn(owning: line)) != nil {
+                              containerColumn: nesting.contentColumn(owning: line),
+                              underHTMLText: nesting.openParagraphIsHTML) != nil {
                 nesting.read(line, sourceLine: index)
             } else if index < containerLinesNotedUntil {
                 // A line of a summary an earlier container line took.
@@ -5566,6 +5568,10 @@ struct MarkdownBlockParser: Sendable {
         /// The open paragraph holds link definitions only, so far: another
         /// may follow, and it draws nothing (`takeDefinition`).
         private(set) var onlyDefinitions = false
+        /// The open paragraph is an HTML block's text from one of its lines
+        /// on (`makesHTMLBlockText`): an underline under it is its text, as
+        /// the body's join reads it, so a definition after it is text too.
+        private var paragraphIsHTML = false
         private var comment = HTMLBlockSyntax.CommentBlockReader()
         /// The group's items, read as its body is (`quoteBodyFences`): a
         /// fence or a rule counts its indent from the text of the item the
@@ -5590,6 +5596,7 @@ struct MarkdownBlockParser: Sendable {
         /// with) a paragraph of definitions only, which a lazy line continues
         /// in this quote (CommonMark, GitHub).
         mutating func takeDefinition() {
+            if !endsInParagraph { paragraphIsHTML = false }
             endsInParagraph = true
             onlyDefinitions = true
             codeColumns = nil
@@ -5779,7 +5786,7 @@ struct MarkdownBlockParser: Sendable {
             // The underline must reach the item the paragraph is in (`> - a⏎>
             // ===` is more of the item's text), as the body reads it
             // (`MarkdownRenderer.joinSoftBreaksIndexed`).
-            if endsInParagraph, !afterDefinitions,
+            if endsInParagraph, !afterDefinitions, !paragraphIsHTML,
                SetextUnderline(content)?.underlines(ownerColumn: items.openParagraphColumn) == true {
                 endsInParagraph = false
                 return
@@ -5799,6 +5806,19 @@ struct MarkdownBlockParser: Sendable {
                !endsInParagraph || MarkdownRenderer.canInterruptParagraph(content) {
                 endsInParagraph = false
                 return
+            }
+            // An HTML block's text from this line on (`makesHTMLBlockText`),
+            // as the body's join reads it (`ListNesting.paragraphIsHTML`): an
+            // item opening its own paragraph by its text, any other line by
+            // itself.
+            if MarkdownRenderer.isListItem(content), readsAsItem(content),
+               let innermost = MarkdownRenderer.itemMarkers(content).last {
+                paragraphIsHTML = MarkdownBlockParser.itemTextMakesHTMLBlock(content, innermost)
+            } else if !endsInParagraph || !paragraphIsHTML {
+                paragraphIsHTML = MarkdownBlockParser.makesHTMLBlockText(
+                    content, contentColumn: container(),
+                    paragraphOpen: endsInParagraph
+                        && MarkdownBlockParser.indentColumns(content) >= items.openParagraphColumn)
             }
             endsInParagraph = true
         }
@@ -6145,9 +6165,16 @@ struct MarkdownBlockParser: Sendable {
         /// which a Setext underline must reach, as in the block loop;
         /// `containerColumn`: that of the item the line reaches
         /// (`ListNesting.contentColumn(owning:)`), which a rule's indent
-        /// counts from (`MarkdownRenderer.isThematicBreak(_:containerColumn:)`).
-        mutating func kept(_ line: String, ownerColumn: Int = 0,
-                           containerColumn: Int = 0) -> HTMLBlockSyntax.CommentBlockReader.Line? {
+        /// counts from (`MarkdownRenderer.isThematicBreak(_:containerColumn:)`);
+        /// `underHTMLText`: the open paragraph is an HTML block's text
+        /// (`ListNesting.openParagraphIsHTML`, read before this line), so an
+        /// underline is that block's next line, as the block loop reads it
+        /// (`setextParagraph`), and a definition after it stays text (`<hr>⏎
+        /// ===⏎[x]: url`: CommonMark's HTML block runs to the blank line). The
+        /// nesting's own answer, so a line the page takes (a picture, a
+        /// wrapper, a `<details>` line) is read here as there.
+        mutating func kept(_ line: String, ownerColumn: Int = 0, containerColumn: Int = 0,
+                           underHTMLText: Bool = false) -> HTMLBlockSyntax.CommentBlockReader.Line? {
             quoteLine = nil
             if continuesQuoteComment, var tip = quote {
                 let marker = MarkdownBlockParser.quoteMarkerLine(line)
@@ -6216,7 +6243,7 @@ struct MarkdownBlockParser: Sendable {
                 // An item's own (first) paragraph too: its underline at the
                 // item's text makes it the item's heading row (T5b) — unless
                 // the item line's text is a block (`itemTextIsBlock`).
-                || (paragraphOpen && !itemTextIsBlock
+                || (paragraphOpen && !itemTextIsBlock && !underHTMLText
                     && SetextUnderline(line)?.underlines(ownerColumn: ownerColumn) == true) {
                 paragraphOpen = false
                 return nil
@@ -6305,6 +6332,38 @@ struct MarkdownBlockParser: Sendable {
         guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return nil }
         let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
         return !(rawHTMLTags.contains(name) && marker.range(of: "</\(name)>", options: .caseInsensitive) != nil)
+    }
+
+    /// Whether `line` makes the paragraph it starts (`paragraphOpen` false)
+    /// or goes on with (true) an HTML block's text: it opens the HTML block
+    /// `htmlBlockStart` reads there — kinds 1, 6 and 7 where no paragraph is
+    /// open, kinds 1 and 6 under paragraph text (kind 7 cannot interrupt
+    /// one). A line of `<br>` tags only is a line break (D50), never such a
+    /// start. A Setext underline under such a paragraph is the block's next
+    /// line, drawn as that block's lines are drawn — never a heading, never a
+    /// Contents entry (1.17 review, F1: `text⏎<hr>⏎===` drew the heading
+    /// "<hr>", `> text⏎> <hr>⏎> ===` the heading "text <hr>"). The ONE rule of
+    /// every reader of an underline under a paragraph:
+    /// `ListNesting.paragraphIsHTML` (the block loop, the definitions
+    /// pre-pass, a quote's join; `DefinitionPlacement` asks the nesting it
+    /// walks with, so the two never disagree) and `QuoteTip`, which reads a
+    /// quote's lines on its own. Kinds 2-5 (comments, `<!X`, `<?`, `<![CDATA[`) are no
+    /// such start here: comments are blocks of their own, the others are
+    /// read as before. A line not starting with `<` after its indentation
+    /// costs a byte scan.
+    static func makesHTMLBlockText(_ line: String, contentColumn: @autoclosure () -> Int, paragraphOpen: Bool) -> Bool {
+        htmlBlockStart(line, contentColumn: contentColumn(), paragraphOpen: paragraphOpen) != nil
+            && HTMLBlockSyntax.lineBreakCount(line[...]) == nil
+    }
+
+    /// `makesHTMLBlockText` for the text of the item line `line` whose
+    /// innermost marker is `innermost` — the item's own paragraph starts
+    /// there (`- <hr>⏎  ===` is the item's text "<hr> ===", as on the page).
+    /// Text five or more columns after the marker is code, no HTML.
+    static func itemTextMakesHTMLBlock(_ line: String, _ innermost: ListMarker) -> Bool {
+        guard innermost.textStart == innermost.contentStart,
+              line[innermost.textStart...].utf8.first == UInt8(ascii: "<") else { return false }
+        return makesHTMLBlockText(String(line[innermost.textStart...]), contentColumn: 0, paragraphOpen: false)
     }
 
     /// CommonMark HTML block kind 1: raw text up to the closing tag.
