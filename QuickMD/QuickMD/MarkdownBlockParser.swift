@@ -397,7 +397,7 @@ struct MarkdownBlockParser: Sendable {
                first == UInt8(ascii: "!") || first == UInt8(ascii: "[") || first == UInt8(ascii: "<") {
                 switch imageParagraph(at: index, in: allLines, references: referenceDefinitions, containerColumn: column) {
                 case .images(_, let end):
-                    _ = definitionNesting.pictureLine(line, sourceLine: index)
+                    _ = definitionNesting.text(line, sourceLine: index)
                     nestingQuietUntil = end
                     textAbove = nil
                     return
@@ -406,14 +406,14 @@ struct MarkdownBlockParser: Sendable {
                 }
             }
             if InlineSyntaxScanner.standaloneImages(in: line[...], references: referenceDefinitions) != nil {
-                _ = definitionNesting.pictureLine(line, sourceLine: index)
+                _ = definitionNesting.text(line, sourceLine: index)
                 textAbove = nil
                 return
             }
             if let html = htmlImageLine(allLines, at: index) {
                 nestingQuietUntil = html.end
                 if !html.images.isEmpty {
-                    _ = definitionNesting.pictureLine(line, sourceLine: index)
+                    _ = definitionNesting.text(line, sourceLine: index)
                     textAbove = nil
                 } else if html.lineBreakOnly,
                           let run = Self.standingLineBreaks(allLines, at: index, sourceLine: { $0 },
@@ -1452,7 +1452,7 @@ struct MarkdownBlockParser: Sendable {
                     // always was (an item's paragraph; the picture or row is
                     // drawn at the item's text, like a lone image). Its other
                     // lines continue that paragraph: nothing more to tell.
-                    turnOwner = (nesting.pictureLine(line, sourceLine: sourceLine), blocks.count)
+                    turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
                     if images.count == 1, let image = images.first {
                         blocks.append(.image(index: blockIndex, url: image.url, alt: image.alt, width: image.width,
                                              link: image.link, sourceLine: sourceLine))
@@ -1481,7 +1481,7 @@ struct MarkdownBlockParser: Sendable {
                 Self.breakBeforeCut(&textBuffer)
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                 // Paragraph text in CommonMark: an item's paragraph goes on.
-                turnOwner = (nesting.pictureLine(line, sourceLine: sourceLine), blocks.count)
+                turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
                 for image in images {
                     // The alt is caption text: references decoded like any inline
                     // text (an `<img alt>` is decoded by `HTMLImageSyntax`).
@@ -1533,7 +1533,7 @@ struct MarkdownBlockParser: Sendable {
                     Self.breakBeforeCut(&textBuffer)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
                     // Inline HTML in a paragraph for CommonMark: as an image line.
-                    turnOwner = (nesting.pictureLine(line, sourceLine: sourceLine), blocks.count)
+                    turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
                     for tag in html.images {
                         // `<a href="…"><img></a>` on one line: the picture is the link.
                         blocks.append(.image(index: blockIndex, url: tag.url, alt: tag.alt, width: tag.width,
@@ -6411,25 +6411,48 @@ struct MarkdownBlockParser: Sendable {
     }
 
     /// Whether `line` makes the paragraph it starts (`paragraphOpen` false)
-    /// or goes on with (true) an HTML block's text: it opens the HTML block
-    /// `htmlBlockStart` reads there — kinds 1, 6 and 7 where no paragraph is
-    /// open, kinds 1 and 6 under paragraph text (kind 7 cannot interrupt
-    /// one). A line of `<br>` tags only is a line break (D50), never such a
-    /// start. A Setext underline under such a paragraph is the block's next
-    /// line, drawn as that block's lines are drawn — never a heading, never a
-    /// Contents entry (1.17 review, F1: `text⏎<hr>⏎===` drew the heading
-    /// "<hr>", `> text⏎> <hr>⏎> ===` the heading "text <hr>"). The ONE rule of
-    /// every reader of an underline under a paragraph:
-    /// `ListNesting.paragraphIsHTML` (the block loop, the definitions
-    /// pre-pass, a quote's join; `DefinitionPlacement` asks the nesting it
-    /// walks with, so the two never disagree) and `QuoteTip`, which reads a
-    /// quote's lines on its own. Kinds 2-5 (comments, `<!X`, `<?`, `<![CDATA[`) are no
-    /// such start here: comments are blocks of their own, the others are
-    /// read as before. A line not starting with `<` after its indentation
-    /// costs a byte scan.
+    /// or goes on with (true) an HTML block's text: it opens an HTML block
+    /// that runs on to the next blank line, as `htmlBlockStart` reads it —
+    /// kinds 1, 6 and 7 where no paragraph is open, kinds 1 and 6 under
+    /// paragraph text (kind 7 cannot interrupt one). A Setext underline
+    /// under such a paragraph is the block's next line, drawn as that
+    /// block's lines are drawn — never a heading, never a Contents entry
+    /// (1.17 review, F1: `text⏎<hr>⏎===` drew the heading "<hr>",
+    /// `> text⏎> <hr>⏎> ===` the heading "text <hr>"). The ONE rule of every
+    /// reader of an underline under a paragraph: `ListNesting.paragraphIsHTML`
+    /// (the block loop, the definitions pre-pass, a quote's join;
+    /// `DefinitionPlacement` asks the nesting it walks with, so the two never
+    /// disagree) and `QuoteTip`, which reads a quote's lines on its own.
+    ///
+    /// No such start:
+    /// - a line the page takes whole (`takesHTMLLine`: a picture, a layout
+    ///   wrapper such as `<div>`, `<br>` tags (D50), a `<details>` line). The
+    ///   page draws no HTML block there and what follows is Markdown
+    ///   (`<div>⏎text⏎===` and `<img src="x">⏎text⏎===` are headings "text");
+    ///   a quote, which draws such a tag as text, reads it the same way, so
+    ///   the quote and its page twin keep one heading;
+    /// - a kind-1 block closed on its own line (`<pre>x</pre>`): the lines
+    ///   after it are not its text;
+    /// - `</pre>`, `</script>`, `</style>`, `</textarea>` under paragraph
+    ///   text: kind 1 starts only at the opening tag, so such a line is
+    ///   kind 7 there and goes on with the paragraph (`text⏎</pre>⏎---` is
+    ///   the heading "text </pre>", markdown-it; `startsHTMLBlock` still
+    ///   reads it as kind 1 for its own callers);
+    /// - kinds 2-5 (comments, `<!X`, `<?`, `<![CDATA[`): comments are blocks
+    ///   of their own, the others are read as before.
+    /// A line not starting with `<` after its indentation costs a byte scan.
     static func makesHTMLBlockText(_ line: String, contentColumn: @autoclosure () -> Int, paragraphOpen: Bool) -> Bool {
-        htmlBlockStart(line, contentColumn: contentColumn(), paragraphOpen: paragraphOpen) != nil
-            && HTMLBlockSyntax.lineBreakCount(line[...]) == nil
+        guard htmlBlockStart(line, contentColumn: contentColumn(), paragraphOpen: paragraphOpen) == true else { return false }
+        if paragraphOpen, closesRawTextTag(markerLine(line)) { return false }
+        return HTMLBlockSyntax.lineBreakCount(line[...]) == nil && !takesHTMLLine([line], at: 0)
+    }
+
+    /// `marker` is a closing kind-1 tag (`</pre>`, `</script>`, `</style>`,
+    /// `</textarea>`), which CommonMark never reads as a kind-1 start.
+    private static func closesRawTextTag(_ marker: String) -> Bool {
+        guard marker.hasPrefix("</") else { return false }
+        let name = marker.dropFirst(2).prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" }).lowercased()
+        return rawHTMLTags.contains(name)
     }
 
     /// `makesHTMLBlockText` for the text of the item line `line` whose

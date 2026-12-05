@@ -453,27 +453,7 @@ struct ListNesting {
     @discardableResult
     mutating func containerLine(_ line: String, sourceLine: Int, endsInText: Bool) -> Owner? {
         let owner = block(startingAt: line)
-        if endsInText {
-            _ = text(line, sourceLine: sourceLine)
-            // The page takes the line itself (a `<details>` block): the text
-            // after it is Markdown, no HTML block's (`paragraphIsHTML`).
-            paragraphIsHTML = false
-        }
-        return owner
-    }
-
-    /// A picture line the page takes (an image paragraph, an image line, an
-    /// `<img>` line), read the same way by the block loop and the
-    /// definitions pre-pass: paragraph text for the nesting, as `text` reads
-    /// it (an item's paragraph goes on), but no HTML block's text — the page
-    /// draws a picture there and cuts its text, so what follows is Markdown,
-    /// as after a wrapper line or a container line (`<img src="x">⏎text⏎===`:
-    /// the picture and the heading "text", as `<div>⏎text⏎===` is the
-    /// heading "text"). A quote's body draws such a tag as text: there it is
-    /// an HTML block's (`paragraphIsHTML`).
-    mutating func pictureLine(_ line: String, sourceLine: Int) -> Owner? {
-        let owner = text(line, sourceLine: sourceLine)
-        paragraphIsHTML = false
+        if endsInText { _ = text(line, sourceLine: sourceLine) }
         return owner
     }
 

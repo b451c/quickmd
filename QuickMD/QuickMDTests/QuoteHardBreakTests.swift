@@ -927,7 +927,8 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// "text <hr>", the tag in Contents. A kind-7 line after paragraph text
     /// goes on with it (`text⏎<span>⏎===` stays the heading, CommonMark).
     /// A line the page TAKES (a picture, a wrapper, `<details>`) is no
-    /// HTML block's text there: what follows it is Markdown, as before.
+    /// HTML block's text, on the page or in a quote: what follows it is
+    /// Markdown, as before.
     func testAnHTMLBlockLineAboveAnUnderlineMakesNoHeading() throws {
         let page: [(String, [String])] = [
             ("<hr>\n===", ["text:<hr> ==="]),
@@ -974,6 +975,12 @@ final class HeadingsInQuotesTests: XCTestCase {
             XCTAssertEqual(pageKinds(markdown), expected, markdown.debugDescription)
         }
         XCTAssertEqual(pageKinds("<details>\ntext\n===").last, "h1:text")
+        // A kind-1 block closed on its own line ends there: the underline
+        // two lines on is a heading's, on the page and in a quote, as in
+        // markdown-it (which draws the block apart from the heading "text").
+        for markdown in ["<pre>x</pre>\ntext\n===", "> <pre>x</pre>\n> text\n> ==="] {
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.level), [1], markdown.debugDescription)
+        }
 
         let quoted: [(String, [[String]])] = [
             ("> text\n> <hr>\n> ===", [["text:text <hr> ==="]]),
@@ -990,9 +997,6 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("> - <hr>\n>   ===", [["text:- <hr> ==="]]),
             ("> [!NOTE]\n> <hr>\n> ===", [["text:<hr> ==="]]),
             ("> [!NOTE]\n> text\n> <hr>\n> ===", [["text:text <hr> ==="]]),
-            // A quote draws these tags as text: never a heading's.
-            ("> <img src=\"x.png\">\n> text\n> ===", [["text:<img src=\"x.png\"> text ==="]]),
-            ("> <div>\n> text\n> ===", [["text:<div> text ==="]]),
         ]
         for (markdown, expected) in quoted {
             XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
@@ -1001,8 +1005,21 @@ final class HeadingsInQuotesTests: XCTestCase {
         for markdown in ["> text\n> <hr>\n> ===", "> <hr>\n> ===", "> text\n> <hr>\n> ---", "> <span>\n> ==="] {
             XCTAssertTrue(QuoteBodyTwin.drawsAsThePage(markdown, theme: theme, headings: true), markdown.debugDescription)
         }
-        // Still headings in a quote: a kind-7 line after text.
-        XCTAssertEqual(kinds("> text\n> <span>\n> ==="), [["h1:text\n<span>"]])
+        // Still headings in a quote: a kind-7 line after text (`</pre>` is
+        // one there: kind 1 starts only at the opening tag; markdown-it
+        // `<h2>text\n</pre></h2>`), and text after a line the page takes (a
+        // picture, a wrapper), which the quote draws as text and reads as
+        // the page does (`<div>⏎text⏎===` is the heading "text" there).
+        let quotedHeadings: [(String, [[String]])] = [
+            ("> text\n> <span>\n> ===", [["h1:text\n<span>"]]),
+            ("> text\n> </pre>\n> ---", [["h2:text\n</pre>"]]),
+            ("> <img src=\"x.png\">\n> text\n> ===", [["h1:<img src=\"x.png\">\ntext"]]),
+            ("> <div>\n> text\n> ===", [["h1:<div>\ntext"]]),
+            ("> </div>\n> text\n> ---", [["h2:</div>\ntext"]]),
+        ]
+        for (markdown, expected) in quotedHeadings {
+            XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+        }
         XCTAssertEqual(kinds("> text\n> <p>\n> ==="), [["text:text <p> ==="]])
 
         // A definition after such an underline is the block's text too, in
@@ -1015,7 +1032,8 @@ final class HeadingsInQuotesTests: XCTestCase {
             XCTAssertEqual(last.links, [], markdown.debugDescription)
         }
         for markdown in ["<img src=\"x.png\">\ntext\n===\n[r]: /u\n\n[a][r]", "<div>\ntext\n===\n[r]: /u\n\n[a][r]",
-                         "text\n<span>\n===\n[r]: /u\n\n[a][r]"] {
+                         "text\n<span>\n===\n[r]: /u\n\n[a][r]", "> <div>\n> text\n> ===\n> [r]: /u\n\n[a][r]",
+                         "> text\n> </pre>\n> ---\n> [r]: /u\n\n[a][r]"] {
             let last = try XCTUnwrap(lastText(markdown), markdown.debugDescription)
             XCTAssertEqual(last.text, "a", markdown.debugDescription)
             XCTAssertEqual(last.links, ["/u"], markdown.debugDescription)
