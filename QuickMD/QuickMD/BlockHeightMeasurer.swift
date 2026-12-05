@@ -418,7 +418,10 @@ enum BlockLayout {
     enum QuotedHeading {
         /// Print's body text size over the window's.
         static let printedScale: CGFloat = 12.0 / 14.0
-        /// `quoteBody`'s stack spacing between runs.
+        /// The stack spacing between a printed body's runs: the ONE value
+        /// `PrintableBlockquoteView.quoteBody`'s and `PrintableAlertView`'s
+        /// stacks use and every printed air here takes off (until the 1.17
+        /// review the stacks wrote their own literal 4).
         static let printedRunGap: CGFloat = 4
 
         /// A quote's or an alert's paragraph break on paper (a blank `>`

@@ -1521,9 +1521,11 @@ struct MarkdownRenderer: Sendable {
     /// Each display formula's air in a quote's or an alert's body (1.17,
     /// D59): the quote's paragraph break (`Spacing.quoteParagraphBreak`,
     /// whole points at every zoom) between its line and the body's line
-    /// above and below it — text, a list line, a line of `<br>`s, a code
-    /// box, a rule, a heading (whose own air counts it,
-    /// `spacingQuotedHeadings`) — where the `$$` block's unscaled 8 pt was.
+    /// above and below it — text, a list line, a line of `<br>`s, a rule, a
+    /// heading (whose own air counts it, `spacingQuotedHeadings`) — where
+    /// the `$$` block's unscaled 8 pt was. Beside a code box it is that
+    /// break and the box's own air (`BlockLayout.QuotedCode.air` at the
+    /// zoom, the code lines' paragraph spacing) together.
     /// A blank `>` line beside a formula is a paragraph break of the
     /// source, not a line of the body: it takes no height
     /// (`BlockLayout.QuotedHeading.collapse`, as beside a quoted heading;
