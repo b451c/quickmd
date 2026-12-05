@@ -52,6 +52,26 @@ enum FormulaRoomAttribute: AttributedStringKey {
     static let name = "qmdFormulaRoom"
 }
 
+/// The air a display formula of a quote's or an alert's body keeps above
+/// and below its line (1.17, D59): the quote's paragraph break
+/// (`BlockLayout.Spacing.quoteParagraphBreak`) to the body's other lines,
+/// less what the blank `>` lines beside it still take; 0 where another
+/// display formula above already parts them, and at the body's edge (the
+/// quote's own padding). Decided once per body by the renderer
+/// (`MarkdownRenderer.spacingQuotedFormulas`, which knows the formula's
+/// neighbours); the converter lays it out as the formula line's paragraph
+/// spacing and print reads the same numbers (`printedQuotedBody`), so the
+/// window, the measurer and the page cannot drift. Absent elsewhere (the
+/// footnote list): the `$$` block's air, `BlockLayout.Math.verticalPadding`.
+/// Not part of the AppKit scope.
+enum QuotedFormulaAirAttribute: AttributedStringKey {
+    struct Value: Hashable {
+        let above: CGFloat
+        let below: CGFloat
+    }
+    static let name = "qmdQuotedFormulaAir"
+}
+
 /// Marks an inline formula in the renderer's output (v1.15): the run's
 /// characters are the formula's SOURCE — its delimiters (`$` or `$$`, a
 /// `&#36;` delimiter written as `$`) around the LaTeX exactly as the author

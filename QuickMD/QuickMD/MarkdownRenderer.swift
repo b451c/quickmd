@@ -1442,6 +1442,7 @@ struct MarkdownRenderer: Sendable {
         // (a heading in a quote: `.heading`, no line) is a new case here,
         // drawn with its kind.
         var headings = 0
+        var formulas = 0
         var rows: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]
         let paragraphBreak = body.lines.contains { $0.line == .blank } ? quotedParagraphBreak() : AttributedString()
         rows = body.lines.enumerated().map { row, entry in
@@ -1453,6 +1454,7 @@ struct MarkdownRenderer: Sendable {
             case .emptyLines(let count):
                 return (entry.line, emptyLines(count), nil)
             case .displayMath(let latex):
+                formulas += 1
                 guard let column = lists?.column(ofRow: row) else { return (entry.line, displayMathLine(latex), nil) }
                 return (entry.line, displayMathLine(latex, under: column), column)
             case .code(let lines, let language):
@@ -1480,10 +1482,62 @@ struct MarkdownRenderer: Sendable {
                 return (entry.line, heading, nil)
             }
         }
+        // A display formula's air first: a heading's reads it.
+        if formulas > 0 { spacingQuotedFormulas(&rows) }
         // Seam: the Spacing setting reads a row's kind here (a heading's
         // line keeps the air below, not a Comfortable line).
         if headings > 0 { spacingQuotedHeadings(&rows) }
         return rows
+    }
+
+    /// Each display formula's air in a quote's or an alert's body (1.17,
+    /// D59): the quote's paragraph break (`Spacing.quoteParagraphBreak`,
+    /// whole points at every zoom) between its line and the body's line
+    /// above and below it — text, a list line, a line of `<br>`s, a code
+    /// box, a rule, a heading (whose own air counts it,
+    /// `spacingQuotedHeadings`) — where the `$$` block's unscaled 8 pt was.
+    /// A blank `>` line beside a formula is a paragraph break of the
+    /// source, not a line of the body: it takes no height
+    /// (`BlockLayout.QuotedHeading.collapse`, as beside a quoted heading;
+    /// its space stays in the text for copy and selection) and the
+    /// formula's air is that much less, so `a / $$x$$ / b` and `a / blank /
+    /// $$x$$ / blank / b` draw alike. Two formulas in a row are one break
+    /// apart: the upper one's air below gives it, the lower one keeps none
+    /// above. None at the body's start or end — the quote's padding is
+    /// there; TextKit drops a text's first and last paragraph spacing
+    /// anyway, and print (`printedQuotedBody`) reads the same 0, so the page
+    /// no longer adds the `$$` block's air there (it did until 1.17).
+    /// Written on the formula's line (`QuotedFormulaAirAttribute`) for the
+    /// converter, print and a heading beside it.
+    private func spacingQuotedFormulas(
+        _ rows: inout [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]) {
+        let paragraphBreak = BlockLayout.Spacing.quoteParagraphBreak(fontScale: fontScale)
+        func isFormula(_ row: Int) -> Bool {
+            if case .displayMath = rows[row].line { return true }
+            return false
+        }
+        /// From `row` on in `step`'s direction: the formula's air on that
+        /// side, the blank lines there collapsed (nil: the body's edge).
+        func air(from row: Int, step: Int) -> (blanks: Int, next: Int?) {
+            var blanks = 0
+            var index = row
+            while rows.indices.contains(index), rows[index].line == .blank {
+                rows[index].text = BlockLayout.QuotedHeading.collapse(rows[index].text)
+                blanks += 1
+                index += step
+            }
+            return (blanks, rows.indices.contains(index) ? index : nil)
+        }
+        func less(_ blanks: Int) -> CGFloat {
+            max(0, paragraphBreak - CGFloat(blanks) * BlockLayout.QuotedHeading.collapsedLine)
+        }
+        for row in rows.indices where isFormula(row) {
+            let up = air(from: row - 1, step: -1)
+            let down = air(from: row + 1, step: 1)
+            let above = up.next.map { isFormula($0) ? 0 : less(up.blanks) } ?? 0
+            let below = down.next == nil ? 0 : less(down.blanks)
+            rows[row].text[QuotedFormulaAirAttribute.self] = .init(above: above, below: below)
+        }
     }
 
     /// Each heading line's air in a quote's or an alert's body (1.17): the
@@ -1553,7 +1607,9 @@ struct MarkdownRenderer: Sendable {
             case .code:
                 return (.box, scaled(BlockLayout.QuotedCode.air))
             case .displayMath:
-                return (.box, BlockLayout.Math.verticalPadding)
+                // Its air on the heading's side (`spacingQuotedFormulas`).
+                let air = rows[row].text.runs.first?[QuotedFormulaAirAttribute.self]
+                return (.box, (below ? air?.below : air?.above) ?? BlockLayout.Math.verticalPadding)
             default:
                 let own = below ? style(row)?.paragraphSpacing ?? 0 : style(row)?.paragraphSpacingBefore ?? 0
                 let line = bodyLine(row)
@@ -1679,11 +1735,14 @@ struct MarkdownRenderer: Sendable {
         /// marker, box and hang, or a rule's dash line (one clipped line,
         /// `PrintedText.Hanging.wraps`) (`renderedQuotedBodyLines`).
         case text(AttributedString)
-        /// A display formula; `followsDisplay`: right after another one (two
-        /// in a row are one padding apart, as on screen); `indent`: under a
-        /// list item, where print draws the item's text (its characters'
-        /// width: print ignores the paragraph style), 0 elsewhere.
-        case formula(latex: String, followsDisplay: Bool, indent: CGFloat)
+        /// A display formula; `top` / `bottom`: its padding on paper, the
+        /// window's air (`QuotedFormulaAirAttribute`, the quote's paragraph
+        /// break; 0 under another formula and at the body's edge) at print's
+        /// size less the stack's gap (`BlockLayout.QuotedHeading.printedAir`);
+        /// `indent`: under a list item, where print draws the item's text
+        /// (its characters' width: print ignores the paragraph style), 0
+        /// elsewhere.
+        case formula(latex: String, top: CGFloat, bottom: CGFloat, indent: CGFloat)
         /// A fenced block (1.17): its lines as the window shows them
         /// (newlines between them, leading spaces kept), printed as a code
         /// block prints its code (`PrintedQuotedCodeBlock`: print's code
@@ -1714,7 +1773,6 @@ struct MarkdownRenderer: Sendable {
     /// (`QuoteListTests` pins this).
     func printedQuotedBody(_ content: String) -> [PrintedQuoteLine] {
         let rendered = quotedBodyRows(content)
-        let lines = rendered.map(\.line)
         // A line of `<br>`s a heading's air counted prints as nothing: its
         // height goes back to that air (below). Printed as a line it came on
         // top of the air: a stack gap and a line of print's text more than
@@ -1738,7 +1796,32 @@ struct MarkdownRenderer: Sendable {
             case .displayMath(let latex):
                 // An item's later paragraph prints at its characters (`underItem`).
                 let indent = line.column.map { width(of: Self.indentSpaces($0.level + 1)) } ?? 0
-                return .formula(latex: latex, followsDisplay: Self.isDisplayMath(lines, before: index), indent: indent)
+                let air = line.text.runs.first?[QuotedFormulaAirAttribute.self]
+                /// The window's air on one side on paper: with the collapsed
+                /// blank lines there, which print leaves out (`.blank`
+                /// above), less the stack's gap — unless a heading is beyond
+                /// them: its printed air gives the blank lines back and has
+                /// taken the stack's gap already, so the formula's share is
+                /// its own air at print's size. None stays none (under
+                /// another formula: the upper one's air gives them back).
+                func printed(_ air: CGFloat, from row: Int, step: Int) -> CGFloat {
+                    guard air > 0 else { return 0 }
+                    var restored: CGFloat = 0
+                    var row = row
+                    while rendered.indices.contains(row), rendered[row].line == .blank {
+                        if BlockLayout.QuotedHeading.isCollapsed(rendered[row].text) {
+                            restored += BlockLayout.QuotedHeading.collapsedLine
+                        }
+                        row += step
+                    }
+                    if rendered.indices.contains(row), case .heading = rendered[row].line {
+                        return BlockLayout.QuotedHeading.printedAir(air, besideHeading: true)
+                    }
+                    return BlockLayout.QuotedHeading.printedAir(air + restored)
+                }
+                return .formula(latex: latex,
+                                top: printed(air?.above ?? 0, from: index - 1, step: -1),
+                                bottom: printed(air?.below ?? 0, from: index + 1, step: 1), indent: indent)
             case .code:
                 // The characters only: print's code look is a printed code
                 // block's, none of the window's attributes.
@@ -2154,13 +2237,6 @@ struct MarkdownRenderer: Sendable {
         var shown = lines.isEmpty ? [" "] : lines
         if shown[shown.count - 1].isEmpty { shown[shown.count - 1] = " " }
         return shown
-    }
-
-    /// Whether the line right before `index` is a display formula (two in a
-    /// row are one padding apart — screen and print).
-    static func isDisplayMath(_ lines: [QuotedBodyLine], before index: Int) -> Bool {
-        guard index > 0, case .displayMath = lines[index - 1] else { return false }
-        return true
     }
 
     /// One shown line of a quote or alert body.

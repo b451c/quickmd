@@ -499,10 +499,19 @@ enum BlockLayout {
         /// is `heading` (its paragraph style's spacing).
         static func printedPadding(of heading: AttributedString) -> (top: CGFloat, bottom: CGFloat) {
             let style = paragraphStyle(of: heading)
-            func printed(_ air: CGFloat) -> CGFloat {
-                air > 0 ? max(0, (air * printedScale - printedRunGap).rounded()) : 0
-            }
-            return (printed(style?.paragraphSpacingBefore ?? 0), printed(style?.paragraphSpacing ?? 0))
+            return (printedAir(style?.paragraphSpacingBefore ?? 0), printedAir(style?.paragraphSpacing ?? 0))
+        }
+
+        /// The window's `air` around a line of a quote's body (a heading's,
+        /// a display formula's: `QuotedFormulaAirAttribute`) as padding on
+        /// paper: at print's text size, less the gap print's stack already
+        /// keeps between the body's runs; none stays none. A display
+        /// formula's paragraph break (14 pt) prints 12 pt from its text, as
+        /// a blank line's does (`printedParagraphBreak` and two run gaps).
+        /// `besideHeading`: a formula's air towards a heading, whose own
+        /// printed air has taken the stack's gap between the two.
+        static func printedAir(_ air: CGFloat, besideHeading: Bool = false) -> CGFloat {
+            air > 0 ? max(0, (air * printedScale - (besideHeading ? 0 : printedRunGap)).rounded()) : 0
         }
     }
 
@@ -2331,6 +2340,7 @@ enum BlockTextConverter {
                         let textSize = displayRun?[FormulaTextSizeAttribute.self]
                         let ink = displayRun.flatMap(textInk(of:))
                         let room = displayRun?[FormulaRoomAttribute.self]
+                        let air = displayRun?[QuotedFormulaAirAttribute.self]
                         // The line's own style: a note's hang (`FootnoteHang`), a
                         // list item's indent in a quote — kept; the converter
                         // sets only the alignment and the formula's air. Read
@@ -2352,7 +2362,7 @@ enum BlockTextConverter {
                                 from: after, hasInlineMath: false, theme: theme, fontScale: fontScale, math: math))
                         let shown = displayFormula(display, theme: theme, fontScale: fontScale,
                                                    textSize: textSize ?? 14 * fontScale,
-                                                   followsDisplay: previousWasDisplay, trailing: trailing,
+                                                   followsDisplay: previousWasDisplay, air: air, trailing: trailing,
                                                    room: room, ink: ink, lineStyle: lineStyle, ground: ground,
                                                    math: math)
                         result.append(shown)
@@ -2468,8 +2478,9 @@ enum BlockTextConverter {
     /// (`textSize`: its text's size; see `makeMathString`; `trailing`: what
     /// follows it on its line, appended by the caller; `lineStyle`: the
     /// line's own paragraph style — its indents, a note's hang — which the
-    /// formula's line starts from, centred, with the `$$` block's air; a
-    /// fallback keeps it as it is).
+    /// formula's line starts from, centred, with its air — a quote's or an
+    /// alert's (`air`, `QuotedFormulaAirAttribute`), else the `$$` block's;
+    /// a fallback keeps it as it is).
     ///
     /// The FORMULA is what is centred, never the formula with what follows
     /// it (a note's ↩): with `trailing`'s width as room left of it in its
@@ -2485,6 +2496,7 @@ enum BlockTextConverter {
     /// its image fitted to the line (`FittingMathAttachment`).
     private static func displayFormula(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
                                        textSize: CGFloat, followsDisplay: Bool,
+                                       air: QuotedFormulaAirAttribute.Value? = nil,
                                        trailing: NSAttributedString? = nil, room: CGFloat? = nil,
                                        ink: NSColor? = nil, lineStyle: NSParagraphStyle? = nil, ground: NSColor?,
                                        math: MathRendering) -> NSAttributedString {
@@ -2505,19 +2517,50 @@ enum BlockTextConverter {
             // (`PrintableQuotedFormula`).
             // Right after another display formula the gap is ONE padding, not
             // two (its spacing after already gives it).
-            paragraph.paragraphSpacingBefore = followsDisplay ? 0 : BlockLayout.Math.verticalPadding
-            paragraph.paragraphSpacing = BlockLayout.Math.verticalPadding
+            // In a quote or an alert the air is the quote's paragraph break
+            // (D59, `QuotedFormulaAirAttribute`: decided by the renderer,
+            // which sees the formula's neighbours and the blank lines beside
+            // it); the `$$` block's 8 pt stays the footnote list's.
+            if let air {
+                paragraph.paragraphSpacingBefore = air.above
+                paragraph.paragraphSpacing = air.below
+            } else {
+                paragraph.paragraphSpacingBefore = followsDisplay ? 0 : BlockLayout.Math.verticalPadding
+                paragraph.paragraphSpacing = BlockLayout.Math.verticalPadding
+            }
             let embedded = NSMutableAttributedString(attachment: attachment)
             let range = NSRange(location: 0, length: embedded.length)
             embedded.addAttributes([.qmdDisplayMathSource: latex, .paragraphStyle: paragraph,
                                     .font: textFont], range: range)
             return embedded
         }
-        /// A fallback (the LaTeX in the code font) on the line's own style.
+        /// A fallback (the LaTeX in the code font) on the line's own style —
+        /// in a quote or an alert with the formula's air (D59): the blank
+        /// lines beside it take no height, so without it the source would
+        /// touch the text around it.
         func styled(_ fallback: NSAttributedString) -> NSAttributedString {
-            guard let lineStyle else { return fallback }
+            guard lineStyle != nil || air != nil else { return fallback }
             let kept = NSMutableAttributedString(attributedString: fallback)
-            kept.addAttribute(.paragraphStyle, value: lineStyle, range: NSRange(location: 0, length: kept.length))
+            let whole = NSRange(location: 0, length: kept.length)
+            kept.addAttribute(.paragraphStyle, value: lineStyle ?? NSParagraphStyle.default, range: whole)
+            guard let air, kept.length > 0 else { return kept }
+            // The air above its first line and below its last (the source
+            // keeps its own line breaks), none between them.
+            let text = kept.string as NSString
+            let first = text.paragraphRange(for: NSRange(location: 0, length: 0))
+            let last = text.paragraphRange(for: NSRange(location: kept.length - 1, length: 0))
+            func spaced(above: CGFloat, below: CGFloat) -> NSParagraphStyle {
+                let style = (lineStyle?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                style.paragraphSpacingBefore = above
+                style.paragraphSpacing = below
+                return style
+            }
+            if first == last {
+                kept.addAttribute(.paragraphStyle, value: spaced(above: air.above, below: air.below), range: first)
+            } else {
+                kept.addAttribute(.paragraphStyle, value: spaced(above: air.above, below: 0), range: first)
+                kept.addAttribute(.paragraphStyle, value: spaced(above: 0, below: air.below), range: last)
+            }
             return kept
         }
         if let inText = math.displayInText {

@@ -684,7 +684,7 @@ final class QuoteHardBreakTests: XCTestCase {
             switch line {
             case .blank: return "<blank>"
             case .text(let text): return String(MarkdownRenderer.printedLines(text).characters)
-            case .formula(let latex, _, _): return "<$$\(latex)$$>"
+            case .formula(let latex, _, _, _): return "<$$\(latex)$$>"
             case .code(let code, let indent, let box): return "<code \(box) \(indent > 0 ? "item" : "margin") \(code)>"
             case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
             }

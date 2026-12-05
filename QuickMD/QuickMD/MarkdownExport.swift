@@ -845,10 +845,10 @@ struct PrintableBlockquoteView: View {
                     .foregroundColor(palette.text)
                     .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
                     .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
-                case .formula(let latex, let followsDisplay, let indent):
+                case .formula(let latex, let top, let bottom, let indent):
                     // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth - indent,
-                                           followsDisplay: followsDisplay)
+                                           topPadding: top, bottomPadding: bottom)
                         .padding(.leading, indent)
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
@@ -921,12 +921,12 @@ struct PrintableAlertView: View {
                     .foregroundColor(palette.alertText)
                     .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
                     .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
-                case .formula(let latex, let followsDisplay, let indent):
+                case .formula(let latex, let top, let bottom, let indent):
                     // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)
                                                - indent,
-                                           followsDisplay: followsDisplay,
+                                           topPadding: top, bottomPadding: bottom,
                                            ground: ground)
                         .padding(.leading, indent)
                 case .code(let code, let indent, let box):
@@ -1978,18 +1978,20 @@ enum PrintableMath {
 /// `$$` block's rule at the body's printed width (`PrintableMathBlockView`;
 /// v1.17: broken into lines when it does not fit at 0.7, as on screen —
 /// `DisplayMathAttachment` — where 1.15/1.16 shrank it to 50 % and then
-/// printed its source), centred, with the `Math.verticalPadding` the screen
-/// gives it as paragraph spacing; the LaTeX in monospace when nothing would
-/// be drawn (the screen's test, `MathRendering.displayInText`).
+/// printed its source), centred, with the air the screen gives it as
+/// paragraph spacing at print's size (1.17, D59: the quote's paragraph
+/// break, `PrintedQuoteLine.formula`); the LaTeX in monospace when nothing
+/// would be drawn (the screen's test, `MathRendering.displayInText`).
 struct PrintableQuotedFormula: View {
     let latex: String
     /// The export's colours: formula ink, the source's text colour.
     let palette: PrintPalette
     /// The body's printed width (`PrintableQuotedFormula.bodyWidth`).
     let maxWidth: CGFloat
-    /// Right after another display formula: one padding between them, as
-    /// on screen (the body's `VStack` spacing of 4 is taken back).
-    var followsDisplay = false
+    /// Its padding above and below (`PrintedQuoteLine.formula`: the
+    /// window's air on paper, the body's `VStack` spacing of 4 counted).
+    var topPadding: CGFloat
+    var bottomPadding: CGFloat
     /// What it is printed on: an alert's tint; nil = the page
     /// (`PrintPalette.formulaPage`).
     var ground: NSColor? = nil
@@ -2005,16 +2007,18 @@ struct PrintableQuotedFormula: View {
 
     var body: some View {
         if palette.drawsDisplayFormula(latex, ground: ground) {
-            // The screen's paragraph spacing around it (`Math.verticalPadding`).
+            // The screen's paragraph spacing around it, on paper.
             PrintableMathBlockView(latex: latex, palette: palette, column: maxWidth, ground: ground,
-                                   topPadding: followsDisplay ? -4 : BlockLayout.Math.verticalPadding)
+                                   topPadding: topPadding, bottomPadding: bottomPadding)
         } else {
             // The source, at most `FittingMathAttachment.maximumSourceLines`
-            // lines, as on screen.
+            // lines, as on screen — with the screen's air (D59).
             Text(latex)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundColor(palette.text)
                 .lineLimit(FittingMathAttachment.maximumSourceLines)
+                .padding(.top, topPadding)
+                .padding(.bottom, bottomPadding)
         }
     }
 }
@@ -2046,6 +2050,9 @@ struct PrintableMathBlockView: View {
     /// padding between them, as on screen (the caller's stack spacing taken
     /// into account).
     var topPadding: CGFloat = BlockLayout.Math.verticalPadding
+    /// Below it: the `$$` block's air; a quote's formula passes its own
+    /// (`PrintableQuotedFormula`).
+    var bottomPadding: CGFloat = BlockLayout.Math.verticalPadding
 
     var body: some View {
         Group {
@@ -2067,7 +2074,7 @@ struct PrintableMathBlockView: View {
             }
         }
         .padding(.top, topPadding)
-        .padding(.bottom, BlockLayout.Math.verticalPadding)
+        .padding(.bottom, bottomPadding)
     }
 }
 

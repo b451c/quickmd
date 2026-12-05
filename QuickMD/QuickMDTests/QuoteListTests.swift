@@ -380,8 +380,10 @@ final class QuoteListTests: XCTestCase {
     /// outside the test target, so the printed lines are decided and pinned
     /// here) — a quote's and an alert's list lines print their bullets, boxes
     /// and counted numbers, as the screen draws them, blanks and display
-    /// formulas keep their places. Search finds what is shown: the bullet
-    /// and the counted number, never the typed markers.
+    /// formulas keep their places — a blank line beside a formula prints as
+    /// nothing, its air the formula's (D59: the quote's paragraph break,
+    /// none under another formula or at the body's end). Search finds what
+    /// is shown: the bullet and the counted number, never the typed markers.
     func testPrintAndSearchReadTheDrawnLines() throws {
         let content = "- a\n1. one\n1. two"
         let renderer = MarkdownRenderer(theme: theme)
@@ -390,8 +392,9 @@ final class QuoteListTests: XCTestCase {
                 switch line {
                 case .blank: return "<blank>"
                 case .text(let text): return String(text.characters)
-                case .formula(let latex, let followsDisplay, let indent):
-                    return "<$$\(latex)$$ \(followsDisplay)\(indent > 0 ? " under an item" : "")>"
+                case .formula(let latex, let top, let bottom, let indent):
+                    let air = "\(top > 0 ? "air" : "-")/\(bottom > 0 ? "air" : "-")"
+                    return "<$$\(latex)$$ \(air)\(indent > 0 ? " under an item" : "")>"
                 case .code(let code, _, _): return "<code \(code)>"
                 case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
                 }
@@ -400,7 +403,7 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(printed(content), ["• a", "1. one", "2. two"])
         XCTAssertEqual(printed(content).joined(separator: "\n"), String(renderer.renderQuotedBody(content).characters))
         XCTAssertEqual(printed("Steps:\n\n1. one\n1. two\n- [ ] open\n\n$$x$$\n$$y$$"),
-                       ["Steps:", "<blank>", "1. one", "2. two", "☐ open", "<blank>", "<$$x$$ false>", "<$$y$$ true>"])
+                       ["Steps:", "<blank>", "1. one", "2. two", "☐ open", "<$$x$$ air/air>", "<$$y$$ -/->"])
         for (markdown, body) in [("> - [x] done\n> 1. one", ["☑ done", "1. one"]),
                                  ("> [!TIP]\n> - [x] done\n> 1. one", ["☑ done", "1. one"])] {
             guard let block = parse(markdown).first else { return XCTFail(markdown) }

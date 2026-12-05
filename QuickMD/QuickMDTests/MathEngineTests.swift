@@ -5322,7 +5322,7 @@ final class MathEngineTests: XCTestCase {
                     var paragraphLead: CGFloat?
                     for line in printed {
                         switch line {
-                        case .formula(_, _, let value): indent = value
+                        case .formula(_, _, _, let value): indent = value
                         case .text(let text) where String(text.characters).hasSuffix("under"):
                             // What prints before the paragraph's text: the item's indent characters.
                             let plain = String(text.characters)
