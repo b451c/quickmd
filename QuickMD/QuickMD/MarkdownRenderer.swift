@@ -679,6 +679,22 @@ struct MarkdownRenderer: Sendable {
                 openParagraph = !endsWithHardBreak(line)
                 continue
             }
+            if let standIns, standIns[index] {
+                // A formula paragraph's line: read by the nesting as any line
+                // (`ListNesting.read`, as `QuotedBodyLists` reads it: a `$$`
+                // line starts a block, as the page's math branch reports it),
+                // no line of the join. Never as paragraph text: `> - a⏎>
+                // $$x$$⏎> b⏎> ---` went on with the item's paragraph past
+                // the formula, so `---` reached no paragraph of its own and
+                // drew a rule under "b", where the page ends the item at the
+                // formula and draws the heading "b" (1.17 review).
+                nesting.read(line, sourceLine: index)
+                emptyItemColumn = nil
+                openParagraph = false
+                inParagraph = false
+                inPlainParagraph = false
+                continue
+            }
             if kind != .structural {
                 _ = nesting.text(line, sourceLine: index, isRule: false, markers: markers)
             } else if isBlankLine(line) {
@@ -687,15 +703,6 @@ struct MarkdownRenderer: Sendable {
                 _ = nesting.text(line, sourceLine: index, isRule: true, markers: [])
             } else {
                 nesting.block(startingAt: line)
-            }
-            if let standIns, standIns[index] {
-                // A formula paragraph's line: read by the nesting as any line
-                // (as `QuotedBodyLists` reads it), no line of the join.
-                emptyItemColumn = nil
-                openParagraph = false
-                inParagraph = false
-                inPlainParagraph = false
-                continue
             }
             let awaitingText = emptyItemColumn
             emptyItemColumn = nil

@@ -894,6 +894,26 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(kinds(folded).first?.count, 1)
     }
 
+    /// A paragraph after a quoted list item and a display formula is the
+    /// body's own (the formula's `$$` line starts a block, as the page's
+    /// `ListNesting.read` takes it), so an underline under it makes it a
+    /// heading, as the page draws `- a⏎$$x$$⏎b⏎---` (rev-h5: the item's
+    /// text went on through the formula and the underline drew a rule, or
+    /// "b ===").
+    func testAnUnderlineAfterAFormulaUnderAQuotedItemMakesAHeading() throws {
+        let cases: [(String, [[String]])] = [
+            ("> - a\n> $$x$$\n> b\n> ---", [["text:- a", "math:x", "h2:b"]]),
+            ("> 1. a\n> $$x$$\n> b\n> ===", [["text:1. a", "math:x", "h1:b"]]),
+            ("> - a\n> $$$$\n> b\n> ---", [["text:- a", "h2:b"]]),
+            ("> - a\n> $$\n> x\n> $$\n> b\n> ---", [["text:- a", "math:x", "h2:b"]]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), ["b"], markdown.debugDescription)
+            XCTAssertTrue(QuoteBodyTwin.drawsAsThePage(markdown, theme: theme, headings: true), markdown.debugDescription)
+        }
+    }
+
     /// A lazy line shaped like an underline keeps its text as written: it
     /// goes onto the paragraph line above it (a soft break, as the body's
     /// join draws it), so a code span or a formula across it holds it
