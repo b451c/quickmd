@@ -150,9 +150,13 @@ enum ReferenceLinks {
         let inSources = lineSources.flatMap { $0.count == lines.count ? $0 : nil }
         var outSources: [Int] = []
         let formulaLines = MarkdownRenderer.displayFormulaLines(lines)
+        // The lines whose hard break the join took: a line ending in one
+        // inside a code span takes none (`joinReadingCodeSpans`).
+        var taken = Set<Int>()
         let groups = MarkdownRenderer.joinSoftBreaksIndexed(
             lines, quoteBody: true, fencesAreBlocks: true,
-            standIns: formulaLines.isEmpty ? nil : lines.indices.map { formulaLines.contains($0) }, tookHardBreak: nil)
+            standIns: formulaLines.isEmpty ? nil : lines.indices.map { formulaLines.contains($0) },
+            tookHardBreak: { taken.insert($0) })
         // A fenced block's lines are code (`QuotedBodyLine.code`, 1.17): no
         // reference in them is resolved, as in a code block. The join reads
         // the body as the renderer does, its fences blocks
@@ -200,7 +204,7 @@ enum ReferenceLinks {
                 if let inSources {
                     // The joined line, then one line after each hard break.
                     var starts = [inSources[group.first]]
-                    for index in group.first..<(end - 1) where MarkdownRenderer.endsWithHardBreak(lines[index]) {
+                    for index in group.first..<(end - 1) where taken.contains(index) {
                         starts.append(inSources[index + 1])
                     }
                     let count = breaks.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }

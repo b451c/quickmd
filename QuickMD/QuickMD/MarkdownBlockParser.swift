@@ -865,6 +865,11 @@ struct MarkdownBlockParser: Sendable {
         // Each buffered line keeps the index it had in `allLines` so a flushed
         // chunk can report the ORIGINAL first line, not its position in `lines`.
         var textBuffer: [(line: String, originalIndex: Int)] = []
+        // Each buffered line with `<br>` lines folded into it, by its
+        // original index (`LineBreakFold`): where its end turns out to be
+        // inside a code span, the flush writes back what it stood for
+        // (`unfoldingLineBreaksInCode`).
+        var lineBreakFolds: [Int: LineBreakFold] = [:]
         // Text rows are rendered once the whole document is parsed
         // (`renderPendingRows`): an ordered list's items hang under the
         // LIST's widest marker, and a list goes on past a block nested in it.
@@ -934,7 +939,7 @@ struct MarkdownBlockParser: Sendable {
         // — part of its key — is known.
         func appendSummary(_ caption: String?, line: Int) {
             guard var open = openContainers.popLast() else { return }
-            flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+            flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
             let text = caption.flatMap { MarkdownRenderer.isBlankLine($0) ? nil : $0 }
                 ?? Self.defaultSummary(of: open.kind)
             let ordinal = captionCounts[text, default: 0]
@@ -961,7 +966,7 @@ struct MarkdownBlockParser: Sendable {
         func closeContainer(closingLine: Int? = nil) {
             summarizeIfAwaiting()
             guard let open = openContainers.popLast(), let bodyStart = open.bodyStart else { return }
-            flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+            flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
             containerBodies.append((id: open.id, range: bodyStart..<blocks.count))
             if let closingLine { closingLines[open.id] = closingLine }
         }
@@ -974,7 +979,7 @@ struct MarkdownBlockParser: Sendable {
                 let source = lineMap[shown.line]
                 if let owner { paragraphOwners[source] = owner }
                 textBuffer.append((line: MarkdownRenderer.asParagraphLine(String(shown.text)), originalIndex: source))
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
             }
         }
         // A container line (`<details>`, `<summary>…</summary>`,
@@ -994,7 +999,7 @@ struct MarkdownBlockParser: Sendable {
             while true {
                 let line = lines[at]
                 let sourceLine = lineMap[at]
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 // The item the line is in owns what it draws (constraint 21):
                 // the summary row of a container it opens (`containerOwners`),
                 // its text, and — when it draws nothing here — the place it
@@ -1016,7 +1021,7 @@ struct MarkdownBlockParser: Sendable {
                     switch event {
                     case .open(let kind):
                         summarizeIfAwaiting()
-                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                         // Inside the innermost open one, which has its
                         // summary by now (`summarizeIfAwaiting` above).
                         openContainers.append(OpenContainer(id: containerCount, kind: kind,
@@ -1278,10 +1283,10 @@ struct MarkdownBlockParser: Sendable {
                 if cutsParagraph(lines, at: i, references: referenceDefinitions) {
                     Self.breakBeforeCut(&textBuffer)
                 }
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
             }
             if let code {
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
                 var codeLines: [String] = []
                 var end = i
@@ -1316,7 +1321,7 @@ struct MarkdownBlockParser: Sendable {
             // Four columns past the line's container a fence opens nothing
             // (`fenceOpening(_:containerColumn:)`): paragraph text.
             if let opening = Self.fenceOpening(line, containerColumn: nesting.contentColumn(owning: line)) {
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 // A fence indented under a list item is that item's, and
                 // ends where the item ends if nothing closes it first.
                 let itemColumn = nesting.contentColumn(owning: line)
@@ -1334,7 +1339,7 @@ struct MarkdownBlockParser: Sendable {
                 : nil
             if let mathOpening, mathOpening != .text {
                 Self.breakBeforeCut(&textBuffer)
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
 
                 let afterDollar = String(trimmedLine.dropFirst(2)).trimmingCharacters(in: .whitespaces)
@@ -1380,7 +1385,7 @@ struct MarkdownBlockParser: Sendable {
                                                           contentColumn: Self.commentColumn(of: line, marker: trimmedLine,
                                                                                             in: nesting),
                                                           closerFollows: { commentCloserFollows(lineMap[$0]) }) {
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 let owner = nesting.block(startingAt: line)
                 hiddenStarts.append((position: blocks.count, owner: owner))
                 showText(of: comment, owner: owner)
@@ -1414,7 +1419,7 @@ struct MarkdownBlockParser: Sendable {
             // the line (`atxHeading`): such a heading is the item's, drawn at
             // its text (`startsAtItemText`).
             if let (level, title) = Self.atxHeading(line, contentColumn: nesting.contentColumn(owning: line)) {
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
                 // Headings are rendered later without the definitions (`ReferenceLinks`).
                 blocks.append(.heading(index: blockIndex, level: level,
@@ -1439,7 +1444,7 @@ struct MarkdownBlockParser: Sendable {
                                       containerColumn: nesting.contentColumn(owning: line)) {
                 case .images(let images, let end):
                     notePictured(i..<end)
-                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                     // Paragraph text for the list nesting, as an image line
                     // always was (an item's paragraph; the picture or row is
                     // drawn at the item's text, like a lone image). Its other
@@ -1471,7 +1476,7 @@ struct MarkdownBlockParser: Sendable {
             if let images = InlineSyntaxScanner.standaloneImages(in: line[...], references: referenceDefinitions) {
                 notePictured(i..<i + 1)
                 Self.breakBeforeCut(&textBuffer)
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 // Paragraph text in CommonMark: an item's paragraph goes on.
                 turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
                 for image in images {
@@ -1507,12 +1512,12 @@ struct MarkdownBlockParser: Sendable {
             if let html = htmlImageLine(lines, at: i) {
                 if html.images.isEmpty {
                     if html.lineBreakOnly, let last = textBuffer.indices.last, !Self.isBlank(textBuffer[last].line) {
-                        Self.foldLineBreaks(HTMLBlockSyntax.lineBreakCount(line[...]) ?? 1,
-                                            into: &textBuffer[last].line)
+                        Self.foldLineBreaks(line, into: &textBuffer[last].line,
+                                            recording: &lineBreakFolds[textBuffer[last].originalIndex])
                     } else if html.lineBreakOnly,
                               let run = Self.standingLineBreaks(lines, at: i, sourceLine: { lineMap[$0] },
                                                                 allLines: allLines, firstContentLine: firstContentLine) {
-                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                         turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
                         blocks.append(.text(index: blockIndex, renderer.emptyLines(run.breaks), sourceLine: sourceLine,
                                             joinsPrevious: false))
@@ -1523,7 +1528,7 @@ struct MarkdownBlockParser: Sendable {
                 } else {
                     notePictured(i..<html.end)
                     Self.breakBeforeCut(&textBuffer)
-                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                     // Inline HTML in a paragraph for CommonMark: as an image line.
                     turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
                     for tag in html.images {
@@ -1599,7 +1604,7 @@ struct MarkdownBlockParser: Sendable {
                 }
                 var preceding = itemAt.map { Array(textBuffer[..<$0]) } ?? textBuffer
                 textBuffer.removeAll()
-                flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 if nesting.text(line, sourceLine: sourceLine) == nil, let depth = nesting.itemDepth {
                     itemLevels[sourceLine] = depth
                     if let parent = nesting.itemParent { itemParents[sourceLine] = parent }
@@ -1629,7 +1634,7 @@ struct MarkdownBlockParser: Sendable {
                 let headingLine = start < textBuffer.count ? textBuffer[start].originalIndex : sourceLine
                 var preceding = Array(textBuffer[..<start])
                 textBuffer.removeAll()
-                flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 // The heading is the paragraph's, in the item the paragraph is
                 // in — a lazy last line (`- a⏎⏎  t⏎lazy⏎  ===`) ends no item —
                 // and the underline ends it: as the definitions pre-pass reads
@@ -1657,13 +1662,13 @@ struct MarkdownBlockParser: Sendable {
                     // fence on it — then the table at its content column, as
                     // `1.⏎   | a | b |` is drawn (GitHub: the item holds it).
                     if nesting.itemLeavesParagraph(line) {
-                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                     }
                     _ = nesting.text(line, sourceLine: sourceLine)
                     if let depth = nesting.itemDepth { itemLevels[sourceLine] = depth }
                     if let parent = nesting.itemParent { itemParents[sourceLine] = parent }
                     textBuffer.append((line: line, originalIndex: sourceLine))
-                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows,
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds,
                                     markerOnly: sourceLine)
                     header = held.header
                 } else {
@@ -1674,7 +1679,7 @@ struct MarkdownBlockParser: Sendable {
                     if Self.indentColumns(line) < nesting.openParagraphColumn {
                         Self.breakBeforeCut(&textBuffer)
                     }
-                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 }
                 turnOwner = (nesting.block(startingAt: header), blocks.count)
 
@@ -1708,7 +1713,7 @@ struct MarkdownBlockParser: Sendable {
 
             // Blockquote detection - group consecutive > lines by nesting level
             if trimmed.hasPrefix(">") {
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
                 // A later nesting group of this run continues the quote row
                 // before it (`MarkdownBlock.joinsPrevious`): `> a` then `>> b`
@@ -1781,14 +1786,21 @@ struct MarkdownBlockParser: Sendable {
                     // it is escaped as before. Only its leading white space
                     // goes, as in the body's join: a hard break it ends with
                     // stays one (rev-h3: `> a⏎===  ⏎> b` drew "a === b").
+                    //
+                    // After a hard break whose line end turns out to be
+                    // inside a code span it is the span's text, joined after
+                    // all once the group is read (`lazyUnderlinesInCode`).
+                    var lazyUnderlinesAfterBreaks: [Int] = []
                     func appendLazyGroupLine(_ line: String) {
                         if SetextUnderline(line) != nil,
                            MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) == nil,
                            let last = groupLines.indices.last, Self.isQuoteTextLine(groupLines[last]),
-                           !MarkdownRenderer.endsWithHardBreak(groupLines[last]),
                            AlertKind(markerLine: Self.markerLine(groupLines[last])) == nil {
-                            groupLines[last] += " " + String(line.drop(while: { $0 == " " || $0 == "\t" }))
-                            return
+                            guard MarkdownRenderer.endsWithHardBreak(groupLines[last]) else {
+                                groupLines[last] += " " + String(line.drop(while: { $0 == " " || $0 == "\t" }))
+                                return
+                            }
+                            lazyUnderlinesAfterBreaks.append(groupLines.count)
                         }
                         appendGroupLine(Self.lazyQuoteLine(line))
                     }
@@ -1949,6 +1961,13 @@ struct MarkdownBlockParser: Sendable {
                         i += 1
                     }
 
+                    if !lazyUnderlinesAfterBreaks.isEmpty {
+                        for at in Self.lazyUnderlinesInCode(groupLines, at: lazyUnderlinesAfterBreaks).reversed() {
+                            groupLines[at - 1] += " " + Self.unescapedLazyUnderline(groupLines[at])
+                            groupLines.remove(at: at)
+                            groupSources.remove(at: at)
+                        }
+                    }
                     // One paragraph break per run of blank lines (`collapsingBlankRuns`).
                     if let kept = Self.blankRunsCollapsed(groupLines) {
                         groupLines = kept.map { groupLines[$0] }
@@ -2023,7 +2042,7 @@ struct MarkdownBlockParser: Sendable {
                         let source = lineMap[line]
                         if let owner = turnOwner?.owner { paragraphOwners[source] = owner }
                         textBuffer.append((line: MarkdownRenderer.asParagraphLine(String(shown)), originalIndex: source))
-                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                     } else if let tail = comment.containerTail {
                         // As after a comment block: a container line, read in
                         // this turn (`commentBlock`'s `containerTail`).
@@ -2055,7 +2074,7 @@ struct MarkdownBlockParser: Sendable {
                 var preceding = Array(textBuffer[..<run.bufferStart])
                 // The term would be more of that paragraph in CommonMark.
                 Self.breakBeforeCut(&preceding)
-                flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&preceding, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                 turnOwner = (nesting.block(startingAt: line), blocks.count)
                 let termSourceLine = textBuffer[run.bufferStart].originalIndex
                 textBuffer.removeAll()
@@ -2081,7 +2100,7 @@ struct MarkdownBlockParser: Sendable {
                 // `1. a⏎⏎   b⏎2. x`): the next item, so the text run ends here
                 // and the joining reads it afresh (`joinSoftBreaksIndexed`
                 // cannot tell).
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
             }
             if Self.isBlank(line) {
                 // The blank line the pre-pass put where a footnote definition
@@ -2101,7 +2120,7 @@ struct MarkdownBlockParser: Sendable {
                     // An item whose first content is a heading (`1. # Title`,
                     // 1.17, T5b): its row is that heading, with the item's
                     // marker, laid out with its list (`renderPendingRows`).
-                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
                     headingItems[blocks.count] = sourceLine
                     blocks.append(.heading(index: blockIndex, level: heading.level,
                                            title: ReferenceLinks.inlinedHeading(
@@ -2124,7 +2143,7 @@ struct MarkdownBlockParser: Sendable {
                     // could not — and only then drawn as its marker
                     // (`markerOnly`).
                     textBuffer.append((line: line, originalIndex: sourceLine))
-                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows,
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds,
                                     markerOnly: sourceLine)
                     turnOwner = (nesting.block(startingAt: fenced.fence), blocks.count)
                     i = takeFencedBlock(opening, fenceLine: fenced.fence, at: i,
@@ -2148,7 +2167,7 @@ struct MarkdownBlockParser: Sendable {
             hearRemovedLine(removed)
         }
 
-        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows)
+        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds)
         while !openContainers.isEmpty { closeContainer() }
         // A summary row is owned by the item its container's opening tag is
         // in: an ordered list goes on past a `<details>` inside a step.
@@ -3012,6 +3031,29 @@ struct MarkdownBlockParser: Sendable {
         return String(indent) + "\\" + String(line.dropFirst(indent.count))
     }
 
+    /// Of the lazy underline-shaped lines a quote group escaped after a
+    /// hard break (`lazyQuoteLine`; `candidates`, their positions in
+    /// `lines`, ascending), those whose break, the line before, ends inside
+    /// a code span as the body's join reads it (`MarkdownRenderer
+    /// .joinReadingCodeSpans`, the body's fences blocks): no break there,
+    /// so the line is the span's text and goes onto that line after a space
+    /// as after any soft break (`> `a\⏎===⏎> b`` is the code "a\ === b",
+    /// markdown-it-py; it showed "\==="). The escape changes no span: a
+    /// backslash inside one is a character, and outside one it escapes
+    /// only the `=` or `-`.
+    static func lazyUnderlinesInCode(_ lines: [String], at candidates: [Int]) -> [Int] {
+        let inCode = MarkdownRenderer.joinReadingCodeSpans(lines, quoteBody: true, fencesAreBlocks: true,
+                                                           tookHardBreak: nil).codeLineEnds
+        return candidates.filter { $0 > 0 && inCode.contains($0 - 1) }
+    }
+
+    /// A lazy underline line as `lazyQuoteLine` escaped it (and with what
+    /// joined it since), as written: without its indent and its escape.
+    static func unescapedLazyUnderline(_ line: String) -> String {
+        let text = line.drop(while: { $0 == " " || $0 == "\t" })
+        return String(text.first == "\\" ? text.dropFirst() : text)
+    }
+
     /// A quote line inside its group's fence: what follows the group's
     /// `level` markers (each with its one optional space, a tab right after
     /// a `>` giving that space, `expandingQuoteTabs`), as written to the
@@ -3111,8 +3153,13 @@ struct MarkdownBlockParser: Sendable {
     /// the body's join draws a soft break, until a backtick on them ends
     /// the shape (a fence's info has none) — `> [!NOTE]⏎>     ```⏎>     x⏎>
     /// ```` is the code span "x", one paragraph of text (GitHub; rev-h3:
-    /// the fences were drawn). Never past a hard break, which joining would
-    /// drop: then, as for `~~~`, the line is escaped and drawn as written.
+    /// the fences were drawn). Past a hard break only when the span closes
+    /// on the line that ends the shape: then every line end joined is
+    /// inside it, no break, and its backslash or spaces are the span's text
+    /// (1.17, as `MarkdownRenderer.joinReadingCodeSpans` reads a line end
+    /// in a span: `>     ```a\⏎>     b```` is the code "a\ b"). Otherwise
+    /// joining would drop the break: then, as for `~~~`, the line is
+    /// escaped and drawn as written.
     /// Returns the line and how many lines after it were joined onto it.
     /// The shape ends with the first joined line holding a backtick (a
     /// backtick fence's info holds none, `fenceOpening`): only that line is
@@ -3122,11 +3169,18 @@ struct MarkdownBlockParser: Sendable {
         let text = String(body[0].drop(while: { $0 == " " || $0 == "\t" }))
         guard fenceOpening(text)?.marker == "`" else { return (quotedParagraphLine(text), 0) }
         var line = text
+        var pastBreak = false
         for (index, next) in body.enumerated().dropFirst() {
-            guard !MarkdownRenderer.endsWithHardBreak(line), !isBlank(next), indentColumns(next) >= 4 else { break }
+            guard !isBlank(next), indentColumns(next) >= 4 else { break }
+            pastBreak = pastBreak || MarkdownRenderer.endsWithHardBreak(line)
             let joined = next.drop(while: { $0 == " " || $0 == "\t" })
             line += " " + joined
-            if joined.utf8.contains(UInt8(ascii: "`")) { return (quotedParagraphLine(line), index) }
+            if joined.utf8.contains(UInt8(ascii: "`")) {
+                guard !pastBreak || InlineSyntaxScanner.CodeSpanTable(line).span(at: line[...]).content != nil else {
+                    break
+                }
+                return (quotedParagraphLine(line), index)
+            }
         }
         return (quotedParagraphLine(text), 0)
     }
@@ -3335,6 +3389,39 @@ struct MarkdownBlockParser: Sendable {
         last += String(repeating: "<br>", count: breaks - 1) + "  "
     }
 
+    /// A line with `<br>` lines folded into it (`foldLineBreaks`): the text
+    /// the fold made of it and the text it stood for — the line and each
+    /// tag line after it, joined as the soft-break join joins a line whose
+    /// end is inside a code span (after a space, a tag line's leading white
+    /// space dropped, every trailing character kept).
+    typealias LineBreakFold = (folded: String, unfolded: String)
+
+    /// `foldLineBreaks` of the `<br>`-only `tagLine` into `last`, keeping in
+    /// `fold` what `last` stands for (`LineBreakFold`): what it stood for so
+    /// far while it is still what the last fold made of it, else `last`.
+    static func foldLineBreaks(_ tagLine: String, into last: inout String, recording fold: inout LineBreakFold?) {
+        let before = fold.flatMap { $0.folded == last ? $0.unfolded : nil } ?? last
+        foldLineBreaks(HTMLBlockSyntax.lineBreakCount(tagLine[...]) ?? 1, into: &last)
+        fold = (folded: last, unfolded: before + " " + tagLine.drop(while: { $0 == " " || $0 == "\t" }))
+    }
+
+    /// `lines` (a paragraph's buffered lines, a definition's) with each line
+    /// `<br>` lines were folded into (`folds`, by position; only while the
+    /// line is what the fold made of it) written back as the lines it stood
+    /// for where its end is
+    /// inside a code span (`MarkdownRenderer.joinReadingCodeSpans`): there
+    /// the tags are the span's text, never breaks (`` `a\⏎<br>⏎b` `` is the
+    /// code "a\ <br> b", markdown-it-py; the fold drew "a<br> b", or "a b"
+    /// with no `\`). A tag line holds no backtick, so the line's own end is
+    /// inside the same span as the fold's last break, and writing it back
+    /// changes no span. Outside a code span the fold stands (D50).
+    static func unfoldingLineBreaksInCode(_ lines: inout [String], folds: [Int: LineBreakFold]) {
+        let current = folds.filter { lines.indices.contains($0.key) && lines[$0.key] == $0.value.folded }
+        guard !current.isEmpty else { return }
+        let inCode = MarkdownRenderer.joinReadingCodeSpans(lines, quoteBody: false, tookHardBreak: nil).codeLineEnds
+        for (position, fold) in current where inCode.contains(position) { lines[position] = fold.unfolded }
+    }
+
     /// `breakBeforeCut` on the last line of a paragraph's buffered lines.
     private static func breakBeforeCut(_ buffer: inout [(line: String, originalIndex: Int)]) {
         guard let last = buffer.indices.last else { return }
@@ -3389,7 +3476,7 @@ struct MarkdownBlockParser: Sendable {
     /// The body's lines read trimmed of their trailing spaces and tabs, as
     /// before 1.17, except a line whose trailing white space makes a hard
     /// break: a text line whose hard break the soft-break join takes. The
-    /// join decides (`MarkdownRenderer.hardBreaksTaken`, the document's
+    /// join decides (`MarkdownRenderer.joinReadingCodeSpans`, the document's
     /// rule, run on the lines with the candidates' white space), so no
     /// second rule says what a break is: a heading or a
     /// rule line, a paragraph's or the body's last line, a line before an
@@ -3440,10 +3527,15 @@ struct MarkdownBlockParser: Sendable {
         for index in candidates { withBreaks[index] = lines[index] }
         // Since T5p a hard break the join takes continues its paragraph
         // (`hardBreakJoin`) rather than starting a joined line: the lines it
-        // takes are told (`hardBreaksTaken`).
-        let taken = MarkdownRenderer.hardBreaksTaken(withBreaks, quoteBody: true, fencesAreBlocks: true)
+        // takes are told. A line whose end is inside a code span ends in
+        // code, no break (1.17): its white space is the span's text, kept
+        // as the paragraph outside a quote keeps it (`> `a␣␣⏎> b`` is the
+        // code "a␣␣␣b").
+        var taken = Set<Int>()
+        let inCode = MarkdownRenderer.joinReadingCodeSpans(withBreaks, quoteBody: true, fencesAreBlocks: true,
+                                                           tookHardBreak: { taken.insert($0) }).codeLineEnds
         var result = bare
-        for index in candidates where taken.contains(index) {
+        for index in candidates where taken.contains(index) || inCode.contains(index) {
             result[index] = lines[index]
         }
         return result
@@ -4299,11 +4391,16 @@ struct MarkdownBlockParser: Sendable {
         // Lines of the definition under construction — its `: ` text plus any
         // lazy continuation lines. The renderer joins them like a paragraph.
         var current: [String] = [firstDefinition]
+        // Each line of `current` with `<br>` lines folded into it, by
+        // position (`LineBreakFold`, `unfoldingLineBreaksInCode`).
+        var folds: [Int: LineBreakFold] = [:]
         var index = start
 
         func closeDefinition() {
+            Self.unfoldingLineBreaksInCode(&current, folds: folds)
             definitions.append(current.joined(separator: "\n"))
             current = []
+            folds = [:]
         }
         func closeGroup() {
             closeDefinition()
@@ -4356,7 +4453,7 @@ struct MarkdownBlockParser: Sendable {
             // `<br>`-only one is a hard break of the definition so far.
             if let isLineBreak = Self.wrapperOnlyLine(line) {
                 if isLineBreak, let last = current.indices.last {
-                    Self.foldLineBreaks(HTMLBlockSyntax.lineBreakCount(line[...]) ?? 1, into: &current[last])
+                    Self.foldLineBreaks(line, into: &current[last], recording: &folds[last])
                 }
                 index += 1
                 continue
@@ -4419,9 +4516,24 @@ struct MarkdownBlockParser: Sendable {
     /// fence or table takes its text (`markerFence`, `markerTable`): joined
     /// and cut as the item it is, drawn as its marker alone.
     private func flushTextBuffer(_ buffer: inout [(line: String, originalIndex: Int)], to blocks: inout [MarkdownBlock],
-                                 index: inout Int, pending: inout [PendingTextRow], markerOnly: Int? = nil) {
+                                 index: inout Int, pending: inout [PendingTextRow], folds: [Int: LineBreakFold],
+                                 markerOnly: Int? = nil) {
         guard !buffer.isEmpty else { return }
         defer { buffer = [] }
+
+        // A line with `<br>` lines folded into it whose end is inside a code
+        // span is those lines again (`folds`, by original index).
+        if !folds.isEmpty {
+            var byPosition: [Int: LineBreakFold] = [:]
+            for (position, entry) in buffer.enumerated() {
+                if let fold = folds[entry.originalIndex] { byPosition[position] = fold }
+            }
+            if !byPosition.isEmpty {
+                var lines = buffer.map(\.line)
+                Self.unfoldingLineBreaksInCode(&lines, folds: byPosition)
+                for position in byPosition.keys { buffer[position].line = lines[position] }
+            }
+        }
 
         // The lines whose hard break the join took, in order: since T5p such
         // a break is a drawn line INSIDE its joined line (`hardBreakJoin`).

@@ -509,24 +509,14 @@ struct MarkdownRenderer: Sendable {
                               tookHardBreak: nil)
     }
 
-    /// The lines whose hard break the join takes: each line the join
-    /// continues after a hard break, by `hardBreakJoin`, with the line after
-    /// it. A hard break it does not take (the last line of a paragraph, an
-    /// item before a nested one, an empty item's marker, the line right
-    /// before a quote's fenced block, which starts a line of its own) draws
-    /// nothing — how a quote's body decides which lines keep their trailing
-    /// white space (`MarkdownBlockParser.keepingHardBreaks`), with its
-    /// fences read as the body draws them (`fencesAreBlocks`).
-    static func hardBreaksTaken(_ lines: [String], quoteBody: Bool = false, fencesAreBlocks: Bool = false) -> Set<Int> {
-        var taken = Set<Int>()
-        _ = joinSoftBreaksIndexed(lines, quoteBody: quoteBody, bodyFences: nil, fencesAreBlocks: fencesAreBlocks,
-                                  tookHardBreak: { taken.insert($0) })
-        return taken
-    }
-
     /// `tookHardBreak`: told, in order, the index of each line whose hard
-    /// break joined the next line to it (`hardBreaksTaken`; the parser's
-    /// row cut, `MarkdownBlockParser.flushTextBuffer`).
+    /// break joined the next line to it (the parser's row cut,
+    /// `MarkdownBlockParser.flushTextBuffer`; which lines of a quote's body
+    /// keep their trailing white space, `MarkdownBlockParser
+    /// .keepingHardBreaks`). A hard break it does not take (the last line
+    /// of a paragraph, an item before a nested one, an empty item's marker,
+    /// the line right before a quote's fenced block, which starts a line of
+    /// its own) draws nothing.
     ///
     /// `standIns`: the lines of a quote body's paragraphs drawn as display
     /// formulas (`joinedAroundBlocks`): no line of the join, but read by the
@@ -544,12 +534,130 @@ struct MarkdownRenderer: Sendable {
     /// ===` is more of the item's text). Each such line is a line of its own
     /// and ends the paragraph. Nil (a footnote's text, a paragraph outside a
     /// quote): no heading is read here.
+    ///
+    /// A line end INSIDE a code span is no hard break (CommonMark 6.1: a
+    /// line ending in a code span is a space, a backslash there a
+    /// character): the backslash or the white space ending the line are
+    /// kept as code and the next line joins after a space, `` `a\⏎b` `` is
+    /// the code "a\ b" and `` `a␣␣⏎b` `` "a␣␣␣b" (until 1.17 both drew
+    /// "a b"). Which line ends those are is decided once per paragraph with
+    /// its code spans known (`joinReadingCodeSpans`), never per line: a span
+    /// closes where the inline pass closes it, lines later.
     static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool,
                                       bodyFences: (opens: [Bool], closes: [Bool])? = nil,
                                       fencesAreBlocks: Bool = false,
                                       standIns: [Bool]? = nil,
                                       headingLine: ((Int) -> Void)? = nil,
                                       tookHardBreak: ((Int) -> Void)?)
+        -> [(line: String, first: Int)] {
+        joinReadingCodeSpans(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
+                             standIns: standIns, headingLine: headingLine, tookHardBreak: tookHardBreak).joined
+    }
+
+    /// `joinSoftBreaksIndexed`, also giving the lines whose end lies inside
+    /// a code span (`codeLineEnds`): their trailing white space is code,
+    /// which a quote's body keeps (`MarkdownBlockParser.keepingHardBreaks`),
+    /// and a `<br>` line folded into one is code too (`MarkdownBlockParser
+    /// .unfoldingLineBreaksInCode`).
+    ///
+    /// The join runs once as written; every hard break it took sits in its
+    /// joined line as `hardBreakJoin`, so the joined line, read once as the
+    /// inline pass reads it (`InlineDrawnWalk`: formulas, escapes, comments,
+    /// autolinks, pictures and link destinations first, as there), tells
+    /// which of those breaks are inside a code span. Only when one is, the
+    /// join runs a second time with those lines read as code: no break,
+    /// their trailing characters kept, the next line after a space. Making
+    /// them so changes no span (a span's runs are backticks, and inside a
+    /// span a backslash or a space is a character) and no paragraph (a hard
+    /// break never ends one). The callbacks are told the pass that counts:
+    /// the first pass's calls are kept and told once no second pass runs.
+    /// A paragraph without a break, or whose broken lines hold no backtick,
+    /// costs what it did.
+    static func joinReadingCodeSpans(_ lines: [String], quoteBody: Bool,
+                                     bodyFences: (opens: [Bool], closes: [Bool])? = nil,
+                                     fencesAreBlocks: Bool = false,
+                                     standIns: [Bool]? = nil,
+                                     headingLine: ((Int) -> Void)? = nil,
+                                     tookHardBreak: ((Int) -> Void)?)
+        -> (joined: [(line: String, first: Int)], codeLineEnds: Set<Int>) {
+        var events: [JoinEvent] = []
+        var breaks: [(entry: Int, line: Int)] = []
+        let listens = tookHardBreak != nil
+        let recordHeading: ((Int) -> Void)? = headingLine.map { _ in { index in events.append(.heading(index)) } }
+        let first = joinPass(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
+                             standIns: standIns, headingLine: recordHeading, codeLineEnds: [],
+                             tookHardBreak: { entry, line in
+                                 breaks.append((entry, line))
+                                 if listens { events.append(.tookBreak(line)) }
+                             })
+        let inCode = breaks.isEmpty ? [] : codeSpanLineEnds(first, breaks: breaks)
+        guard !inCode.isEmpty else {
+            for event in events {
+                switch event {
+                case .heading(let index): headingLine?(index)
+                case .tookBreak(let index): tookHardBreak?(index)
+                }
+            }
+            return (first, [])
+        }
+        let second = joinPass(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
+                              standIns: standIns, headingLine: headingLine, codeLineEnds: inCode,
+                              tookHardBreak: { _, line in tookHardBreak?(line) })
+        return (second, inCode)
+    }
+
+    /// A call of the join's first pass, kept until it is known to count.
+    private enum JoinEvent {
+        case heading(Int)
+        case tookBreak(Int)
+    }
+
+    /// The lines of a join's first pass whose taken hard break lies inside
+    /// a code span of its joined line: `breaks` are its taken breaks in
+    /// order (the joined line each continues, the line it ends), and every
+    /// "\n" of a joined line is one of them — the one character no source
+    /// line holds (`hardBreakJoin`). Each joined line holding a break and a
+    /// backtick is walked once.
+    private static func codeSpanLineEnds(_ joined: [(line: String, first: Int)],
+                                         breaks: [(entry: Int, line: Int)]) -> Set<Int> {
+        var inCode = Set<Int>()
+        var start = 0
+        while start < breaks.count {
+            let entry = breaks[start].entry
+            var end = start + 1
+            while end < breaks.count, breaks[end].entry == entry { end += 1 }
+            let text = joined[entry].line
+            if text.utf8.contains(UInt8(ascii: "`")) {
+                var spans: [Range<Int>] = []
+                InlineDrawnWalk.walk(text, references: [:], codeSpan: { spans.append($0) })
+                var span = 0
+                var taken = start
+                var offset = 0
+                for byte in text.utf8 {
+                    if byte == UInt8(ascii: "\n"), taken < end {
+                        while span < spans.count, spans[span].upperBound <= offset { span += 1 }
+                        if span < spans.count, spans[span].lowerBound < offset { inCode.insert(breaks[taken].line) }
+                        taken += 1
+                    }
+                    offset += 1
+                }
+            }
+            start = end
+        }
+        return inCode
+    }
+
+    /// One pass of `joinSoftBreaksIndexed`: `codeLineEnds`, the lines whose
+    /// end is inside a code span (no break, their trailing characters
+    /// kept); `tookHardBreak` told each break taken with the joined line it
+    /// continues.
+    private static func joinPass(_ lines: [String], quoteBody: Bool,
+                                 bodyFences: (opens: [Bool], closes: [Bool])?,
+                                 fencesAreBlocks: Bool,
+                                 standIns: [Bool]?,
+                                 headingLine: ((Int) -> Void)?,
+                                 codeLineEnds: Set<Int>,
+                                 tookHardBreak: (_ entry: Int, _ line: Int) -> Void)
         -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
         var openParagraph = false  // last joined line can absorb a continuation
@@ -613,6 +721,9 @@ struct MarkdownRenderer: Sendable {
                 if fences.closes[index] { inBlock = false }
                 continue
             }
+            // The line's end is inside a code span (`codeLineEnds`): its
+            // trailing characters are code, and it ends in no break.
+            let endInCode = !codeLineEnds.isEmpty && codeLineEnds.contains(index)
             if quoteBody, index > 0, fences.closes[index - 1] {
                 // The fenced block is over at its closing line (CommonMark):
                 // this line goes on with nothing — a paragraph, an item
@@ -681,11 +792,11 @@ struct MarkdownRenderer: Sendable {
                     continue
                 }
                 var text = line
-                while text.last == " " || text.last == "\t" { text.removeLast() }
+                while !endInCode, text.last == " " || text.last == "\t" { text.removeLast() }
                 joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
                 inPlainParagraph = true
                 inParagraph = true
-                openParagraph = !endsWithHardBreak(line)
+                openParagraph = endInCode || !endsWithHardBreak(line)
                 continue
             }
             if let standIns, standIns[index] {
@@ -723,9 +834,9 @@ struct MarkdownRenderer: Sendable {
                 continue
             }
 
-            let hardBreak = endsWithHardBreak(line)
+            let hardBreak = !endInCode && endsWithHardBreak(line)
             var text = line
-            while text.last == " " || text.last == "\t" { text.removeLast() }
+            while !endInCode, text.last == " " || text.last == "\t" { text.removeLast() }
             // The break is the backslash itself (the line ends in it, no white
             // space after): kept until a line of the paragraph follows. After
             // white space it is a literal `\` before a two-space break.
@@ -777,7 +888,7 @@ struct MarkdownRenderer: Sendable {
                         continueAfterBreak()
                         joined[joined.count - 1].line += Self.hardBreakJoin
                             + paragraphLine(text, first: false, quoteBody: quoteBody)
-                        tookHardBreak?(index - 1)
+                        tookHardBreak(joined.count - 1, index - 1)
                     } else {
                         joined.append((paragraphLine(text, first: false, quoteBody: quoteBody), index))
                     }
@@ -819,7 +930,7 @@ struct MarkdownRenderer: Sendable {
                 continueAfterBreak()
                 joined[joined.count - 1].line += Self.hardBreakJoin
                     + paragraphLine(text, first: false, quoteBody: quoteBody)
-                tookHardBreak?(index - 1)
+                tookHardBreak(joined.count - 1, index - 1)
             } else {
                 // A paragraph's leading white space is not its text.
                 joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))

@@ -39,6 +39,41 @@ enum FootnoteReferenceScan {
     static func labels(in text: String, defined: Set<String>,
                        references: [String: String] = [:]) -> [String] {
         guard !defined.isEmpty, text.contains("[^") else { return [] }
+        var labels: [String] = []
+        InlineDrawnWalk.walk(text, references: references, footnote: { raw in
+            let label = ReferenceLabel.normalized(raw)
+            guard defined.contains(label) else { return false }
+            labels.append(label)
+            return true
+        })
+        return labels
+    }
+}
+
+/// ONE walk over a text as the renderer's inline pass reads it
+/// (`MarkdownRenderer.renderInlineFormatting`), for every pre-render scanner
+/// that must agree with that pass on what is a reference or code: a
+/// formula first (`InlineMathSegmenter.Cursor`), a backslash escape, a code
+/// span (`InlineSyntaxScanner.CodeSpanTable`), an inline HTML comment
+/// (`HTMLBlockSyntax.skippingInlineComment`, with the pass's own "once a
+/// `<!--` finds no `-->`, none after it can"), a `<…>` autolink
+/// (`angleAutolink`), a picture the renderer draws (`InlineSyntaxScanner
+/// .image`, with the document's link definitions `references`) — each
+/// read whole — and links through the shared bracket stack (`LinkBrackets`
+/// + `linkTail`): a link's destination is read whole, its text is not.
+/// Link tails are judged without the definitions (a reference link has no
+/// destination text to hide). Linear in the text.
+///
+/// Its readers: the footnote references (`FootnoteReferenceScan`, which
+/// answers `footnote` at each `[^`: the label up to the next `]`, true
+/// when it is a reference, then read whole) and the code spans a
+/// paragraph's line ends fall into (`codeSpan`: told the UTF-8 offsets of
+/// each code span, its runs included; `MarkdownRenderer
+/// .joinSoftBreaksIndexed`).
+enum InlineDrawnWalk {
+    static func walk(_ text: String, references: [String: String],
+                     footnote: ((Substring) -> Bool)? = nil,
+                     codeSpan: ((Range<Int>) -> Void)? = nil) {
         var text = text
         text.makeContiguousUTF8()
         let utf8 = text.utf8
@@ -50,7 +85,6 @@ enum FootnoteReferenceScan {
         // The renderer's own comment rule (`renderInlineFormatting`, `<`):
         // once a `<!--` finds no `-->`, none after it can.
         var commentCloserMissing = false
-        var labels: [String] = []
         var index = text.startIndex
         while index < text.endIndex {
             if !formulas.formulas.isEmpty,
@@ -66,7 +100,12 @@ enum FootnoteReferenceScan {
                 continue
             }
             if byte == UInt8(ascii: "`") {
-                index = codeSpans.span(at: text[index...]).end
+                let span = codeSpans.span(at: text[index...])
+                if let codeSpan, span.content != nil {
+                    codeSpan(utf8.distance(from: utf8.startIndex, to: index)..<utf8.distance(from: utf8.startIndex,
+                                                                                               to: span.end))
+                }
+                index = span.end
                 continue
             }
             if byte == UInt8(ascii: "<") {
@@ -89,15 +128,12 @@ enum FootnoteReferenceScan {
                 index = image.end
                 continue
             }
-            if byte == UInt8(ascii: "["), next < text.endIndex, utf8[next] == UInt8(ascii: "^") {
+            if let footnote, byte == UInt8(ascii: "["), next < text.endIndex, utf8[next] == UInt8(ascii: "^") {
                 let labelStart = utf8.index(after: next)
-                if let close = closing.at(orAfter: labelStart), close > labelStart {
-                    let label = ReferenceLabel.normalized(text[labelStart..<close])
-                    if defined.contains(label) {
-                        labels.append(label)
-                        index = utf8.index(after: close)
-                        continue
-                    }
+                if let close = closing.at(orAfter: labelStart), close > labelStart,
+                   footnote(text[labelStart..<close]) {
+                    index = utf8.index(after: close)
+                    continue
                 }
             }
             if byte == UInt8(ascii: "[") {
@@ -112,7 +148,6 @@ enum FootnoteReferenceScan {
             }
             index = next
         }
-        return labels
     }
 
     /// ASCII punctuation (`MarkdownTheme.escapableChars`).
