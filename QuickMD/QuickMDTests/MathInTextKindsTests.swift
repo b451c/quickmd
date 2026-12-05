@@ -173,7 +173,8 @@ final class MathInTextKindsTests: XCTestCase {
     /// Prices, an escaped `$` and a code span's stay text in a quote, as on
     /// GitHub. (A `$$` block that shares its paragraph with text was text
     /// too until the 1.17 review, GitHub's reading; a quote draws what the
-    /// page draws since: `testADisplayFormulaInAQuoteIsThePages`.)
+    /// page draws since, a display formula: the two blocks at the end, and
+    /// `testADisplayFormulaInAQuoteIsThePages`.)
     @MainActor
     func testDollarsThatAreNoFormulaStayTextInAQuote() {
         let recorder = Recorder()
@@ -189,6 +190,22 @@ final class MathInTextKindsTests: XCTestCase {
             XCTAssertEqual(attachments(in: shown ?? NSAttributedString()), 0, markdown)
         }
         XCTAssertEqual(recorder.latex, [], "nothing was typeset")
+        // A `$$` block after a line of text and a `$$` block before one were
+        // text here until the 1.17 review (GitHub's one paragraph); a quote
+        // draws what the page draws since: the text, then a display formula
+        // (`testADisplayFormulaInAQuoteIsThePages`).
+        let blocks: [(String, String, String)] = [
+            ("> Text line\n> $$\n> \\sum_{i=1}^n i\n> $$", "Text line\n\u{FFFC}", "\\sum_{i=1}^n i"),
+            ("> $$\n> x\n> $$\n> after", "\u{FFFC}\nafter", "x"),
+        ]
+        for (markdown, expected, latex) in blocks {
+            let display = Recorder()
+            let parsed = parse(markdown)
+            XCTAssertEqual(parsed.count, 1, markdown)
+            XCTAssertEqual(measure(parsed, math: engine(display)).converted[parsed[0].id]?.string, expected, markdown)
+            XCTAssertEqual(display.latex, [latex], markdown)
+            XCTAssertEqual(display.calls.map(\.size), [20], "\(markdown): typeset as a display formula")
+        }
     }
 
     /// GitHub: `<p>code <code>$x$</code> span and <math-renderer class="js-inline-math">$y$</math-renderer></p>`
@@ -612,6 +629,10 @@ final class MathInTextKindsTests: XCTestCase {
         > $$y$$
         > after
 
+        > $$p$$ $$q$$
+
+        $$r$$ $$s$$
+
         | A | B |
         |---|---|
         | $$z$$ | in $$w$$ cell |
@@ -620,9 +641,14 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(measured.converted[blocks[0].id]?.string, "para \u{FFFC} inline")
         XCTAssertEqual(measured.converted[blocks[1].id]?.string, "Text \u{FFFC} more")
         XCTAssertEqual(measured.converted[blocks[2].id]?.string, "\u{FFFC}\nafter")
-        XCTAssertEqual(measured.tables[blocks[3].id]?.string.string, "A\nB\n\u{FFFC}\nin \u{FFFC} cell\n")
-        XCTAssertEqual(recorder.latex, ["v", "x", "y", "z", "w"])
-        XCTAssertEqual(recorder.calls.map(\.size), [14, 14, 20, 14, 14], "inline size; the quote's display one")
+        // Two `$$…$$` on one line are two INLINE formulas in a quote, as the
+        // page draws the same line (`mathOpening`: `.text`; rev-h5).
+        XCTAssertEqual(measured.converted[blocks[3].id]?.string, "\u{FFFC} \u{FFFC}")
+        XCTAssertEqual(measured.converted[blocks[4].id]?.string, "\u{FFFC} \u{FFFC}")
+        XCTAssertEqual(measured.tables[blocks[5].id]?.string.string, "A\nB\n\u{FFFC}\nin \u{FFFC} cell\n")
+        XCTAssertEqual(recorder.latex, ["v", "x", "y", "p", "q", "r", "s", "z", "w"])
+        XCTAssertEqual(recorder.calls.map(\.size), [14, 14, 20, 14, 14, 14, 14, 14, 14],
+                       "inline size; the quote's display one")
         XCTAssertEqual(DocumentCopyBuilder.build([.text(measured.converted[blocks[1].id]!)]).plain, "Text $$x$$ more")
     }
 

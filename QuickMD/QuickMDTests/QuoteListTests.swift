@@ -1490,6 +1490,29 @@ final class QuoteListTests: XCTestCase {
         }
         let unlikePage = twins.filter { !QuoteBodyTwin.drawsAsThePage($0, theme: theme) }
         XCTAssertEqual(unlikePage, [], "\(unlikePage.count) of \(twins.count) bodies with `$$` unlike the page")
+        // Headings and lines of space too, beside the page (rev-h5: `> <br>⏎>
+        // ===` drew an empty heading, `> <br>⏎> $$$$` an empty line and
+        // `> - a⏎> $$x$$⏎> b⏎> ---` a rule, where the page draws the text
+        // "===", nothing and a heading "b"): rev-h5's inputs, then bodies of
+        // the shapes that make, end or fold a heading or stand as space,
+        // `> <br>`, `> ===` and `===` among them — no indented line after
+        // them (`unlike`: the page's paragraph goes on there, the quote's
+        // code) and no wrapper tag inside a Setext paragraph (queued).
+        var spaced = ["> $$x$$\n> <br>\n> ===", "> text\n> <br>\n> ===", "> <br>\n> ===", "> <div>\n> ===",
+                      "> </div>\n> ---", "> text\n> <br>\n> more\n> ===", "> <br>\n> $$$$", "> $$$$\n> <br>",
+                      "> <br>\n> $$ $$\n>\n> end", "> - a\n> $$x$$\n> b\n> ---", "> 1. a\n> $$x$$\n> b\n> ===",
+                      "> - a\n> $$$$\n> b\n> ---", "> - a\n> $$\n> x\n> $$\n> b\n> ---"]
+        let spaceShapes = ["> text", "> x", ">", ">", "> <br>", "> <br><br>", "> ===", "===", "> ---", "> $$x$$",
+                           "> $$", "> $$$$", "> $$ $$", "> - item", "> 1. one", "> ## h", "> $$a$$ b", "> $$p$$ $$q$$"]
+        for _ in 0..<600 {
+            var lines = (0..<(2 + random.next(below: 7))).map { _ in spaceShapes[random.next(below: spaceShapes.count)] }
+            if !lines[0].hasPrefix(">") { lines[0] = "> " + lines[0] }
+            spaced.append(lines.joined(separator: "\n"))
+        }
+        let unlikeSpaced = spaced.map { "x\n\n" + $0 + "\n\n[r]: /u\n[^1]: n" }
+            .filter { !QuoteBodyTwin.drawsAsThePage($0, theme: theme, headings: true) }
+        XCTAssertEqual(unlikeSpaced, [],
+                       "\(unlikeSpaced.count) of \(spaced.count) bodies whose headings or space are unlike the page")
         // The first input as a whole reading draws it: code, the formula, code.
         MarkdownBlockParser.quoteBodyReadWholeForTesting = false
         let fences = MarkdownBlockParser.quoteBodyFences(["    a", "$$x$$", "    b"])
@@ -2326,36 +2349,48 @@ enum QuoteBodyTwin {
     static let unlike: Set<String> = ["> - ```", ">  > n", "> ===", "===", "> |---|", "> [^1]: fn", "> <div>",
                                       "> <br>"]
 
-    /// The formulas and code of `content` as the quote draws them.
-    static func quoteTokens(_ content: String) -> [String] {
+    /// The formulas and code of `content` as the quote draws them;
+    /// `headings`: its headings (level and title) and lines of space (`<br>`
+    /// lines standing alone: how many) too.
+    static func quoteTokens(_ content: String, headings: Bool = false) -> [String] {
         MarkdownRenderer.quotedBodyLines(content).compactMap { line in
             switch line {
             case .displayMath(let latex): return "math:" + latex
             case .code(let lines, _): return "code:" + lines.joined(separator: "/")
+            case .heading(let level, let title, _) where headings: return "h\(level):" + title
+            case .emptyLines(let count) where headings: return "empty:\(count)"
             default: return nil
             }
         }
     }
 
-    /// The formulas and code of `content` as the page draws its lines. A
-    /// line first: a body starting with `---` is no front matter there.
-    static func pageTokens(_ content: String, theme: MarkdownTheme) -> [String] {
-        MarkdownBlockParser(theme: theme).parse("\n" + content).compactMap { block in
+    /// The formulas and code of `content` as the page draws its lines (a
+    /// line first: a body starting with `---` is no front matter there);
+    /// `headings`: its headings and lines of space too (`EmptyLineAttribute`
+    /// runs: one space per line).
+    static func pageTokens(_ content: String, theme: MarkdownTheme, headings: Bool = false) -> [String] {
+        MarkdownBlockParser(theme: theme).parse("\n" + content).flatMap { block -> [String] in
             switch block.content {
-            case .mathBlock(let latex): return "math:" + latex
-            case .codeBlock(let code, _): return "code:" + code.components(separatedBy: "\n").joined(separator: "/")
-            default: return nil
+            case .mathBlock(let latex): return ["math:" + latex]
+            case .codeBlock(let code, _): return ["code:" + code.components(separatedBy: "\n").joined(separator: "/")]
+            case .heading(let level, let title, _) where headings: return ["h\(level):" + title]
+            case .text(let text) where headings:
+                return text.runs.filter { $0[EmptyLineAttribute.self] == true }.map { run in
+                    "empty:\(text[run.range].characters.filter { $0 == " " }.count)"
+                }
+            default: return []
             }
         }
     }
 
     /// Whether every quote and alert of `markdown` draws its body's formulas
-    /// and code as the page draws the body's lines.
-    static func drawsAsThePage(_ markdown: String, theme: MarkdownTheme) -> Bool {
+    /// and code (`headings`: and its headings and lines of space) as the
+    /// page draws the body's lines.
+    static func drawsAsThePage(_ markdown: String, theme: MarkdownTheme, headings: Bool = false) -> Bool {
         MarkdownBlockParser(theme: theme).parse(markdown).allSatisfy { block in
             switch block.content {
             case .blockquote(let content, _), .alert(_, let content):
-                return quoteTokens(content) == pageTokens(content, theme: theme)
+                return quoteTokens(content, headings: headings) == pageTokens(content, theme: theme, headings: headings)
             default:
                 return true
             }
