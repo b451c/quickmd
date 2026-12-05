@@ -449,11 +449,24 @@ enum TableTextBuilder {
     /// stays bold, italic and monospaced runs keep their face. A family
     /// without a semibold face (a Settings font) falls back to its bold.
     /// Attributes only — the characters (search, copy) are unchanged.
+    /// A formula in link text is raised with its words: its underline is
+    /// decided and drawn from the words' font (`FittingMathAttachment
+    /// .LinkUnderline`), which the cell was converted in before this raise —
+    /// the window took a header formula's look and line from the regular
+    /// face's underline beside words underlined in semibold (thicker, at
+    /// other rows), and the page, which reads the raised run, chose another
+    /// look for 5 of 30 formulas (round 7, rev-u3).
     static func raiseToHeaderWeight(_ cell: NSMutableAttributedString) {
-        cell.enumerateAttribute(.font, in: NSRange(location: 0, length: cell.length)) { value, range, _ in
+        let whole = NSRange(location: 0, length: cell.length)
+        cell.enumerateAttribute(.font, in: whole) { value, range, _ in
             guard let font = value as? NSFont else { return }
             let raised = headerWeightFont(font)
             if raised !== font { cell.addAttribute(.font, value: raised, range: range) }
+        }
+        cell.enumerateAttribute(.attachment, in: whole) { value, range, _ in
+            guard let formula = value as? FittingMathAttachment, let font = formula.linkUnderline?.font else { return }
+            let raised = headerWeightFont(font)
+            if raised !== font { cell.addAttribute(.attachment, value: formula.withLinkFont(raised), range: range) }
         }
     }
 

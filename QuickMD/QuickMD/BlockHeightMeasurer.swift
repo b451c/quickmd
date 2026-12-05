@@ -1321,6 +1321,20 @@ final class FittingMathAttachment: NSTextAttachment {
         super.init(coder: coder)
     }
 
+    /// This formula with its link's words in `font` instead (a table's
+    /// header raises its cell's runs to semibold once the cell is converted,
+    /// `TableTextBuilder.raiseToHeaderWeight`): the same picture, fit and
+    /// layout; the underline decided and drawn from the font the words
+    /// beside it are drawn in. Itself when it is no link text.
+    func withLinkFont(_ font: NSFont) -> FittingMathAttachment {
+        guard let linkUnderline, let image else { return self }
+        return FittingMathAttachment(image: image, capHeight: capHeight, source: source,
+                                     linkUnderline: LinkUnderline(font: font, color: linkUnderline.color,
+                                                                  style: linkUnderline.style,
+                                                                  formula: linkUnderline.formula),
+                                     reference: reference)
+    }
+
     /// `size` scaled to fit `availableWidth` (never up), its `alignment` box
     /// (image points; nil = the whole image) centred on `capHeight`. The
     /// result's `minY` is how far above the baseline the image's bottom lies.
@@ -1655,7 +1669,7 @@ final class FittingMathAttachment: NSTextAttachment {
                 return (ends.min()!.rounded(.down) - 1)..<(ends.max()!.rounded(.up) + 1)
             }
         }
-        return pieces(of: whole, cutAt: gaps, shortest: 1, joinsBefore: true, joinsAfter: true)
+        return pieces(of: whole, cutAt: gaps, shortest: 1, joinsLeft: true, joinsRight: true)
             .map { rows.userRect(x: $0, rows: (band.lowerBound, band.upperBound)) }
     }
 
@@ -1886,9 +1900,11 @@ final class FittingMathAttachment: NSTextAttachment {
         /// The next line is the formula's paragraph: the room goes on into
         /// its top, down to its letters.
         var nextIsParagraph = false
-        /// Underlined words join the formula right before / after it on its line.
-        var joinsBefore = false
-        var joinsAfter = false
+        /// Underlined words join the formula on its left / its right on its
+        /// line, as it stands (right-to-left text: the words before it in
+        /// the text are on its right) — the edges of its line's columns.
+        var joinsLeft = false
+        var joinsRight = false
     }
 
     /// The look of a formula with ink `ink`, whose engine box reaches
@@ -1955,8 +1971,8 @@ final class FittingMathAttachment: NSTextAttachment {
         }
         /// Whether the line cut at `gaps` keeps half.
         func keepsHalf(_ gaps: [Range<CGFloat>], joins: Bool) -> Bool {
-            Self.keepsHalf(pieces(of: whole, cutAt: gaps, shortest: unit / 4, joinsBefore: joins && context.joinsBefore,
-                                  joinsAfter: joins && context.joinsAfter), of: whole)
+            Self.keepsHalf(pieces(of: whole, cutAt: gaps, shortest: unit / 4, joinsLeft: joins && context.joinsLeft,
+                                  joinsRight: joins && context.joinsRight), of: whole)
         }
         let crossing = gaps(words)
         let thickness = max(1, words.count)
@@ -2064,9 +2080,9 @@ final class FittingMathAttachment: NSTextAttachment {
 
     /// `whole` without `gaps`: a piece shorter than `shortest` left out,
     /// unless it is at an edge where it joins the words' line
-    /// (`joinsBefore` / `joinsAfter`).
+    /// (`joinsLeft`: the lower end, `joinsRight`: the upper).
     static func pieces(of whole: Range<CGFloat>, cutAt gaps: [Range<CGFloat>], shortest: CGFloat,
-                       joinsBefore: Bool, joinsAfter: Bool) -> [Range<CGFloat>] {
+                       joinsLeft: Bool, joinsRight: Bool) -> [Range<CGFloat>] {
         var pieces = [whole]
         for gap in gaps where gap.overlaps(whole) {
             pieces = pieces.flatMap { piece -> [Range<CGFloat>] in
@@ -2077,8 +2093,8 @@ final class FittingMathAttachment: NSTextAttachment {
         }
         return pieces.filter { piece in
             piece.upperBound - piece.lowerBound >= shortest
-                || (piece.lowerBound == whole.lowerBound && joinsBefore)
-                || (piece.upperBound == whole.upperBound && joinsAfter)
+                || (piece.lowerBound == whole.lowerBound && joinsLeft)
+                || (piece.upperBound == whole.upperBound && joinsRight)
         }
     }
 
@@ -2116,8 +2132,8 @@ final class FittingMathAttachment: NSTextAttachment {
         let em = max(linkUnderline?.font.pointSize ?? 1, 1)
         return UnderlineContext(holdsText: near.lineHoldsText, descender: near.textDescender / em,
                                 otherDepth: near.otherDepth / em, raise: raiseInEms,
-                                nextIsParagraph: near.nextTakesUnderline, joinsBefore: near.underlinedBefore,
-                                joinsAfter: near.underlinedAfter)
+                                nextIsParagraph: near.nextTakesUnderline, joinsLeft: near.underlinedLeft,
+                                joinsRight: near.underlinedRight)
     }
 
     /// How far below the baseline the engine's box of this formula reaches
@@ -2169,8 +2185,8 @@ final class FittingMathAttachment: NSTextAttachment {
         /// columns), whole.
         func kept(cutAt gaps: [Range<CGFloat>], joins: Bool) -> [Range<CGFloat>] {
             func cut(_ gaps: [Range<CGFloat>]) -> [Range<CGFloat>] {
-                Self.pieces(of: whole, cutAt: gaps, shortest: shortest, joinsBefore: joins && near.underlinedBefore,
-                            joinsAfter: joins && near.underlinedAfter)
+                Self.pieces(of: whole, cutAt: gaps, shortest: shortest, joinsLeft: joins && near.underlinedLeft,
+                            joinsRight: joins && near.underlinedRight)
             }
             let candidates = [cut(cuts + gaps), cut(cuts)]
             let step = candidates.firstIndex { Self.keepsHalf($0, of: whole) }
@@ -2193,12 +2209,31 @@ final class FittingMathAttachment: NSTextAttachment {
                 return (ends.min()!.rounded(.down) - 1)..<(ends.max()!.rounded(.up) + 1)
             }
         }
-        /// The words' line in its own rows, cut where the ink lies in them.
-        func words() -> UnderlinePlan {
+        /// The room's end on the device: the last device row the line may
+        /// take, exclusive — the line's bottom, or the next line's where that
+        /// line is the paragraph's. A row's clip ends at the bottom of its
+        /// last line: whatever lies past it is cut off, wholly or in part.
+        let lastRow = rows.down(near.nextTakesUnderline ? near.nextBottom ?? lineBottom : lineBottom).rounded(.down)
+        /// The words' line in its own rows, cut where the ink lies in them
+        /// (`cut`). Where those rows end past the room (a formula alone on
+        /// the last line of its block: its line ends above AppKit's
+        /// underline), the row's clip took the line or a part of it — the
+        /// release drew its own line there, round 6 lost it (round 7,
+        /// rev-u3): the same line, as thick, moved up onto the room's last
+        /// rows as `.own` is kept inside it (`ownBand`), filled, cut where
+        /// the ink lies in its new rows.
+        func words(cut: Bool = true) -> UnderlinePlan {
             guard let band = Self.textUnderlineRows(underline, x: frame.minX, baseline: baseline, rows: rows,
                                                     context: context) else { return .words(pieces: nil, band: 0..<0) }
-            let kept = kept(cutAt: inkGaps(in: band), joins: true)
+            guard band.upperBound <= lastRow else {
+                let moved = Self.ownBand(top: band.lowerBound, lowestInk: nil, lastRow: lastRow,
+                                         pixels: band.upperBound - band.lowerBound)
+                return .fill(pieces: relative(cut ? kept(cutAt: inkGaps(in: moved), joins: true) : [whole]),
+                             band: (moved.lowerBound - grid.down)..<(moved.upperBound - grid.down))
+            }
             let relativeBand = (band.lowerBound - grid.down)..<(band.upperBound - grid.down)
+            guard cut else { return .words(pieces: nil, band: relativeBand) }
+            let kept = kept(cutAt: inkGaps(in: band), joins: true)
             guard kept != [whole] else { return .words(pieces: nil, band: relativeBand) }
             return .words(pieces: relative(kept), band: relativeBand)
         }
@@ -2211,9 +2246,7 @@ final class FittingMathAttachment: NSTextAttachment {
         case .words, .wordsCut, .release(words: true, cut: true):
             return words()
         case .release(words: true, cut: false):
-            let band = Self.textUnderlineRows(underline, x: frame.minX, baseline: baseline, rows: rows, context: context)
-                .map { ($0.lowerBound - grid.down)..<($0.upperBound - grid.down) } ?? 0..<0
-            return .words(pieces: nil, band: band)
+            return words(cut: false)
         case .release(words: false, let cut):
             let line = Self.releaseLine(underline, frame: frame, lineBottom: lineBottom, rows: rows, context: context)
             return fill(line.rows, cutAt: cut ? inkGaps(in: line.rows) : [])
@@ -2227,11 +2260,10 @@ final class FittingMathAttachment: NSTextAttachment {
             let air = max(1, thickness / 2)
             // Under its lowest ink (the unit row it ends in), with air.
             let lowest = (rows.down(baseline + CGFloat(ink.bottom) * unit) - 0.08).rounded(.up) - 1
-            let limit = near.nextTakesUnderline ? near.nextBottom ?? lineBottom : lineBottom
             let below = near.topOfInk(below: baseline + CGFloat(ink.bottom) * unit, across: frame.minX..<frame.maxX)
                 .map { rows.down($0).rounded(.down) }
             let band = Self.ownBand(top: rows.down(baseline + CGFloat(ink.bottom + air) * unit).rounded(),
-                                    lowestInk: lowest, lastRow: rows.down(limit).rounded(.down),
+                                    lowestInk: lowest, lastRow: lastRow,
                                     pixels: max(1, ceil(underline.font.underlineThickness * point - 0.001)),
                                     inkBelow: below)
             // Other ink in its rows (the next line's glyphs, a formula
@@ -2252,7 +2284,6 @@ final class FittingMathAttachment: NSTextAttachment {
             // The row's last device rows, as the release drew it there; where
             // the room goes on into the next line (its paragraph), where the
             // look put it in ems, never past the room.
-            let lastRow = rows.down(near.nextTakesUnderline ? near.nextBottom ?? lineBottom : lineBottom).rounded(.down)
             let top = near.nextTakesUnderline
                 ? min(rows.down(baseline + CGFloat(choice.line.lowerBound) * unit).rounded(), lastRow - pixels)
                 : lastRow - pixels
@@ -2893,10 +2924,8 @@ final class FittingMathAttachment: NSTextAttachment {
 
     /// How far Settings ▸ Spacing raises this formula's line, in ems of its
     /// link's font, as the spacing makes it before TextKit's whole points:
-    /// half of what its line height adds to the font's own line (ascent,
-    /// descent and leading, all in ems: the same at every zoom). A raise
-    /// under a sixteenth of an em counts as none (a font whose own line is
-    /// about as tall gets one only at some zooms). 0 in Compact.
+    /// half of what its line height adds to the line TextKit lays out for
+    /// the font (`raiseInEms(multiple:font:)`). 0 in Compact.
     func raiseInEms(of layoutManager: NSLayoutManager, glyph: Int) -> CGFloat {
         guard let font = linkUnderline?.font, let storage = layoutManager.textStorage else { return 0 }
         let index = layoutManager.characterIndexForGlyph(at: glyph)
@@ -2904,15 +2933,52 @@ final class FittingMathAttachment: NSTextAttachment {
               let style = storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle,
               style.minimumLineHeight > 0,
               let multiple = BodySpacing.comfortable.lineHeightMultiple else { return 0 }
-        return Self.raiseInEms(multiple: multiple, font: font)
+        if let ownRaiseInEms { return ownRaiseInEms }
+        let raise = Self.raiseInEms(multiple: multiple, font: font)
+        ownRaiseInEms = raise
+        return raise
     }
 
-    /// The raise of a line `multiple` × the size tall, in ems of `font`.
+    /// `raiseInEms(of:glyph:)` once read (its font is this attachment's, the
+    /// multiple a constant): a draw asks it for every formula, and reading
+    /// it makes a font.
+    private var ownRaiseInEms: CGFloat?
+
+    /// The raise of a line `multiple` × the size tall, in ems of `font`: half
+    /// of what it adds to the line TextKit lays out for the font alone
+    /// (`BlockLayout.ContainerSummary.plainLine`, the line `BodyLeading.line`
+    /// raises from — one source), read at the size the look's other metrics
+    /// are read at (`EmInk.unitsPerEm` points, as `emFont(of:)`). Not the
+    /// font's ascender − descender + leading: TextKit's line is taller in
+    /// some faces (Palatino 1.30 em against 1.10), and that phantom raise
+    /// of 0.15 em gave a formula alone on its line the words' line, below
+    /// the line's bottom, where the row's clip took it (round 7, rev-u3).
+    /// Not at the font's own size: TextKit's line is whole points, so there
+    /// its share of an em moves with the zoom (the system face's 1.11 to
+    /// 1.26 em between 70 and 300 %), and one formula would take two looks
+    /// at two zooms. A raise under a sixteenth of an em counts as none.
     static func raiseInEms(multiple: CGFloat, font: NSFont) -> CGFloat {
-        let size = max(font.pointSize, 1)
-        let raise = (multiple - (font.ascender - font.descender + font.leading) / size) / 2
-        return raise >= 1.0 / 16 ? raise : 0
+        let key = "\(font.fontName)|\(font.pointSize)|\(multiple)" as NSString
+        if let cached = raiseCache.object(forKey: key) { return CGFloat(cached.doubleValue) }
+        let perEm = CGFloat(EmInk.unitsPerEm)
+        let reference = NSFont(descriptor: font.fontDescriptor, size: perEm) ?? font
+        let line = BlockLayout.ContainerSummary.plainLine(reference).height / max(reference.pointSize, 1)
+        let half = (multiple - line) / 2
+        let raise = half >= 1.0 / 16 ? half : 0
+        raiseCache.setObject(NSNumber(value: Double(raise)), forKey: key)
+        return raise
     }
+
+    /// `raiseInEms(multiple:font:)` per font, size and multiple: a first
+    /// draw reads it once for every linked formula it places, all in a
+    /// handful of fonts, and reading it makes a font at the reference size
+    /// (that alone cost a document of 2 000 linked formulas 8 % more on its
+    /// first draw). NSCache: thread-safe, as `plainLine`'s.
+    private static let raiseCache: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 64
+        return cache
+    }()
 
     /// The ink around a linked formula (drawing coordinates, flipped): on its
     /// own line beside it (`beside`) and on the next line (`below`) — the
@@ -2961,10 +3027,13 @@ final class FittingMathAttachment: NSTextAttachment {
         var otherDepth: CGFloat = 0
         var nextBottom: CGFloat?
         var nextTakesUnderline = false
-        /// The character right before / after the formula on its line is
-        /// underlined (the link's words' line runs on there).
-        var underlinedBefore = false
-        var underlinedAfter = false
+        /// The character next to the formula on its line, on its left / its
+        /// right as it stands (in right-to-left text the one before it in
+        /// the text is on its right), is underlined: the link's words' line
+        /// runs on there. Sides, not text order: they are the edges of the
+        /// line's columns (`pieces`), as the page's are (round 7, rev-u3).
+        var underlinedLeft = false
+        var underlinedRight = false
 
         /// Reads `beside` and `below` if `inkAround` left them for later:
         /// only the formula's own line (`.own`) is placed among them, so a
@@ -3144,8 +3213,15 @@ final class FittingMathAttachment: NSTextAttachment {
             return character < storage.length
                 && storage.attribute(.underlineStyle, at: character, effectiveRange: nil) != nil
         }
-        around.underlinedBefore = underlined(glyph - 1)
-        around.underlinedAfter = underlined(glyph + 1)
+        // Its neighbours in the text, on the side where they stand: in
+        // right-to-left text the one before it is on its right.
+        for index in [glyph - 1, glyph + 1] where underlined(index) {
+            if origin.x + own.minX + layoutManager.location(forGlyphAt: index).x < frame.midX {
+                around.underlinedLeft = true
+            } else {
+                around.underlinedRight = true
+            }
+        }
         let next = NSMaxRange(line)
         var nextLine = NSRange()
         var nextFragment: CGRect?
