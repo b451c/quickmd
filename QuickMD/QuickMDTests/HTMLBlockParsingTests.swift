@@ -159,7 +159,8 @@ final class HTMLBlockParsingTests: XCTestCase {
             XCTAssertNil(HTMLBlockSyntax.commentStart(in: line), line)
         }
         // The context-free test reads a comment on the LINE, not its marker
-        // (`<!-` and `<!—` stay loose kind-4 starts, as before).
+        // (`<!-` and `<!—` are no start at all since rev-p6:
+        // `testADeclarationNeedsAnUpperCaseLetterForEveryReader`).
         for line in ["    <!--", "\t<!--", " \t<!-- x -->"] {
             XCTAssertFalse(MarkdownBlockParser.startsHTMLBlock(line, marker: MarkdownBlockParser.markerLine(line)), line)
         }
@@ -172,6 +173,54 @@ final class HTMLBlockParsingTests: XCTestCase {
         let blocks = parse("   <!--\n[a]: http://x\n-->\nSee [a]")
         XCTAssertEqual(texts(blocks), ["See [a]"])
         XCTAssertTrue(links(blocks[0]).isEmpty)
+    }
+
+    /// rev-p6 5: ONE reading of `<!` and `<?`
+    /// (`MarkdownBlockParser.declarationBlock`) for an item's first content
+    /// (`oneLineHTMLBlock`), a quote's lazy line, a paragraph's end and a
+    /// note's line (`startsHTMLBlock`): a declaration needs an UPPER-case
+    /// ASCII letter after `<!` (cmark-gfm, which GitHub runs; markdown-it-py).
+    /// `<!x>`, `<!1>`, `<!É>`, `<!>`, `<!-x>` and `<!doctype html>` are
+    /// text, so a quote's lazy line goes on (`> a⏎<!x>`: markdown-it-py
+    /// `<blockquote><p>a <!x></p></blockquote>`) and a note's too, as an
+    /// item's and a paragraph's did. Until rev-p6 `startsHTMLBlock` took any
+    /// `<!`: the quote and the note ended there. `<!X>`, `<!DOCTYPE html>`,
+    /// `<![CDATA[`, `<?` and a comment stay blocks.
+    func testADeclarationNeedsAnUpperCaseLetterForEveryReader() {
+        func quoted(_ blocks: [MarkdownBlock]) -> String? {
+            guard case .blockquote(let content, _)? = blocks.first?.content else { return nil }
+            return content
+        }
+        func note(_ blocks: [MarkdownBlock]) -> String? {
+            blocks.first(where: \.isFootnoteList).flatMap(plainText)
+        }
+        for line in ["<!x>", "<!1>", "<!É>", "<!>", "<!-x>", "<!doctype html>"] {
+            XCTAssertNil(MarkdownBlockParser.declarationBlock(line), line)
+            XCTAssertFalse(MarkdownBlockParser.startsHTMLBlock(line, marker: line), line)
+            XCTAssertFalse(MarkdownBlockParser.oneLineHTMLBlock(line), line)
+            let quote = parse("> a\n" + line)
+            XCTAssertEqual(quote.count, 1, line)
+            XCTAssertTrue(quoted(quote)?.hasSuffix(line) == true, "\(line): \(quote.map(\.content))")
+            let noted = parse("[^1]: a\n\(line)\n\nz[^1]")
+            XCTAssertEqual(texts(noted).filter { $0 == line }, [], line)
+            XCTAssertTrue(note(noted)?.contains("a " + line) == true, "\(line): \(texts(noted))")
+            XCTAssertEqual(texts(parse("a\n" + line)), ["a " + line])
+            XCTAssertEqual(texts(parse("- a\n" + line)), ["• a " + line])
+        }
+        for line in ["<!X>", "<!DOCTYPE html>", "<![CDATA[x]]>", "<?x ?>"] {
+            XCTAssertNotNil(MarkdownBlockParser.declarationBlock(line), line)
+            XCTAssertTrue(MarkdownBlockParser.startsHTMLBlock(line, marker: line), line)
+            XCTAssertTrue(MarkdownBlockParser.oneLineHTMLBlock(line), line)
+            let quote = parse("> a\n" + line)
+            XCTAssertEqual(quoted(quote), "a", line)
+            XCTAssertEqual(texts(quote), [line])
+            let noted = parse("[^1]: a\n\(line)\n\nz[^1]")
+            XCTAssertEqual(texts(noted).filter { $0 == line }, [line], line)
+            XCTAssertFalse(note(noted)?.contains(line) ?? true, line)
+        }
+        XCTAssertTrue(MarkdownBlockParser.startsHTMLBlock("<!-- c -->", marker: "<!-- c -->"))
+        XCTAssertEqual(parse("> a\n<!-- c -->").count, 1)
+        XCTAssertEqual(quoted(parse("> a\n<!-- c -->")), "a")
     }
 
     /// `<!--⏎[a]: http://x⏎-->⏎See [a]` → GitHub `<p>See [a]</p>`.

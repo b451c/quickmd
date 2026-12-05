@@ -780,6 +780,10 @@ final class PrintedViewInkTests: XCTestCase {
     /// quote, a 60-word alert, a 60-word `text` fence).
     static let rows: [Row] = [
         Row(name: "paragraph", markdown: { $0 }, ink: text),
+        // 1.17: a list item whose text starts in Hebrew prints left to right,
+        // its marker in the prefix column (`PrintedText.runsRightToLeft`
+        // reads the item's explicit direction).
+        Row(name: "a Hebrew list item", markdown: { "- שלום \($0)" }, ink: text),
         Row(name: "quote box (K1)", markdown: { "> \($0)" }, ink: text, count: 45),
         Row(name: "quote under a list item", markdown: { "- item\n\n  > \($0)" }, ink: text),
         Row(name: "nested quote", markdown: { "> > \($0)" }, ink: text),
@@ -813,6 +817,9 @@ final class PrintedViewInkTests: XCTestCase {
             markdown: { "```swift\nlet value = compute(1) + \($0.replacingOccurrences(of: " ", with: " + "))\n```" },
             ink: { $0.palette.codeText }, count: 40, coloured: true),
         Row(name: "footnote list", markdown: { "Cited[^1].\n\n[^1]: \($0)" },
+            ink: { $0.theme.secondaryTextColor }),
+        // 1.17: a note whose text starts in Hebrew prints left to right, as an item.
+        Row(name: "a Hebrew footnote", markdown: { "Cited[^1].\n\n[^1]: שלום \($0)" },
             ink: { $0.theme.secondaryTextColor }),
         Row(name: "definition list", markdown: { "Term\n: \($0)" }, ink: text),
         Row(name: "image placeholder", markdown: { "![\($0)](missing-picture.png)" },

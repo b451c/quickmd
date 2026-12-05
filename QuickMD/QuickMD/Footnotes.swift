@@ -289,10 +289,12 @@ struct FootnoteNumbering {
 /// - a line indented 4+ columns belongs to the definition, also after
 ///   blank lines (a new paragraph of the footnote). Inside it a fence or
 ///   an indented code block is code, an ATX heading, a rule or an HTML
-///   block closes the paragraph; at a paragraph's start a link definition
+///   block that may interrupt it (not one tag alone, kind 7) closes the
+///   paragraph; at a paragraph's start a link definition
 ///   defines the link (as anywhere);
 /// - a LAZY line — not blank, no `>`, no block starts on it
-///   (`MarkdownBlockParser.startsNoBlock`) — continues the footnote's OPEN
+///   (`MarkdownBlockParser.startsNoBlock`; a line of `<br>` tags is inline
+///   HTML, `isLineBreakLine`) — continues the footnote's OPEN
 ///   paragraph (also a list item's or a paragraph of link definitions
 ///   only). So does a `[x]: url` line under the text: a link definition
 ///   cannot interrupt a paragraph, it is footnote TEXT and defines nothing.
@@ -349,11 +351,14 @@ struct FootnoteDefinitionBody {
             // text, `contentColumn - 4`), not the margin: `- i⏎⏎␣␣␣␣[^a]: A⏎
             // ␣␣␣␣[^b]: B` is two notes of the item (fix/parser-small review:
             // the margin's count made the second the first one's text).
-            guard !afterBlank, fence == nil, paragraphOpen, MarkdownBlockParser.startsNoBlock(line),
+            // A `<br>` line is inline HTML in the paragraph
+            // (`MarkdownBlockParser.isLineBreakLine`): more of it.
+            guard !afterBlank, fence == nil, paragraphOpen,
+                  MarkdownBlockParser.startsNoBlock(line) || MarkdownBlockParser.isLineBreakLine(line),
                   MarkdownBlockParser.footnoteDefinitionStart(line, containerColumn: contentColumn - 4) == nil,
                   !MarkdownBlockParser.markerLine(line).hasPrefix(">") else {
-                // Our cut where CommonMark goes on lazily (an `<img>`, `<br>`
-                // or `$$` line): the backslash ending the note is a break
+                // Our cut where CommonMark goes on lazily (an `<img>` or `$$`
+                // line): the backslash ending the note is a break
                 // (`MarkdownBlockParser.breakBeforeCut`).
                 if !afterBlank, fence == nil, paragraphOpen, !onlyDefinitions, let last = lines.indices.last,
                    lines[last].utf8.last == UInt8(ascii: "\\"), MarkdownBlockParser.cutsParagraph(line, references: [:]) {
@@ -405,10 +410,12 @@ struct FootnoteDefinitionBody {
         lines.append(MarkdownRenderer.indentedRuleAsText(text, containerColumn: 0) ?? text)
         // A heading by the parser's one rule (`atxHeading`): up to three
         // columns past the note's own, `##` alone too; further in, the line
-        // is more of the paragraph.
+        // is more of the paragraph. An HTML block of kind 7 (one tag alone,
+        // `<br>`) cannot interrupt the open paragraph (CommonMark): its text,
+        // so a lazy line goes on after it (`[^1]: a⏎    <br>⏎b`).
         let closesParagraph = MarkdownBlockParser.atxHeading(text) != nil
             || MarkdownRenderer.isThematicBreak(text, containerColumn: 0)
-            || MarkdownBlockParser.startsHTMLBlock(text, marker: marker)
+            || MarkdownBlockParser.startsHTMLBlock(text, marker: marker, interruptingParagraph: !startsBlock)
         paragraphOpen = !closesParagraph
         onlyDefinitions = false
         return .taken
