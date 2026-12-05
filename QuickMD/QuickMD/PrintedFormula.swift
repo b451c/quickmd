@@ -354,22 +354,39 @@ enum PrintedFormula {
             #else
             let placeholders = page.placeholders
             #endif
-            let found = Self.match(order.map { formulas[$0].size }, found: placeholders).map {
-                (formula: formulas[order[$0.0]], rect: $0.1)
-            }
+            let matched = Self.match(order.map { formulas[$0].size }, found: placeholders)
+            let found = matched.map { (formula: formulas[order[$0.0]], rect: $0.1) }
+            // Each found formula's place among those the block registered:
+            // its text's order (`bridgesToNext` pairs neighbours there).
+            let registered = matched.map { order[$0.0] }
             guard found.count == order.count else { return }
             scratch = page
             // A link's underline: what else is on the formula's line, text
             // (the page's glyphs) and formulas.
             let glyphs = found.contains { $0.formula.underline != nil } ? page.glyphs : []
             let all = found.map { (typeset: $0.formula.typeset, rect: $0.rect) }
-            placed = found.map { formula, rect in
-                let underline = formula.underline.map { link in
-                    (rects: link.rects(under: rect, of: formula.typeset, among: all, glyphs: glyphs,
-                                       height: page.size.height),
-                     color: link.color.cgColor)
+            var lines = found.map { formula, rect in
+                formula.underline.map { link in
+                    link.rects(under: rect, of: formula.typeset, among: all, glyphs: glyphs, height: page.size.height)
                 }
-                return Placed(typeset: formula.typeset, key: formula.key, rect: rect, underline: underline)
+            }
+            // The white space between two formulas of one link
+            // (`LinkUnderline.bridgesToNext`): `Text` leaves it bare, the
+            // first of the two draws it on the higher of their lines.
+            for (k, (formula, rect)) in found.enumerated() where formula.underline?.bridgesToNext == true {
+                guard let m = registered.firstIndex(of: registered[k] + 1), let next = found[m].formula.underline,
+                      next.bridgedFromPrevious, let line = lines[k], let nextLine = lines[m] else { continue }
+                lines[k] = line + LinkUnderline.space(
+                    between: (rect, LinkUnderline.baseline(of: formula.typeset, in: rect), line),
+                    and: (found[m].rect, LinkUnderline.baseline(of: found[m].formula.typeset, in: found[m].rect),
+                          nextLine),
+                    glyphs: glyphs)
+            }
+            placed = zip(found, lines).map { item, line in
+                let underline = item.formula.underline.flatMap { link in
+                    line.map { (rects: $0, color: link.color.cgColor) }
+                }
+                return Placed(typeset: item.formula.typeset, key: item.formula.key, rect: item.rect, underline: underline)
             }
             #if DEBUG
             work.formulasPlaced.record(placed.count)
@@ -501,6 +518,15 @@ enum PrintedFormula {
         /// (up to a hard break; formulas aside): more than its printed line
         /// holds after it, and the paragraph goes on on the next line.
         let charactersFollowing: Int
+        /// The white space right after the formula in its text is all that
+        /// stands between it and the next formula of its link, and `Text`
+        /// leaves it bare (`MarkdownExport.text(from:)`): this formula draws
+        /// the line there (`space(between:and:glyphs:)`), and the next one
+        /// is `bridgedFromPrevious`. The window's rule (round 6,
+        /// `FittingMathAttachment.drawSpaceUnderline`).
+        var bridgesToNext = false
+        /// The space before the formula is the one `bridgesToNext` names.
+        var bridgedFromPrevious = false
         /// The size the formula is typeset at (`PrintedFormula.inline`): the
         /// window centres it on the cap height of the text font at that size.
         var formulaSize: CGFloat?
@@ -550,6 +576,41 @@ enum PrintedFormula {
         /// Tests: the last part of the link's URL (which case of a test document it is).
         var linkForTesting = ""
         #endif
+
+        /// The line across the white space between two formulas of one link
+        /// on one printed line (`bridgesToNext`), each given as its rect, its
+        /// baseline and its line's pieces (y up): the HIGHER of their two
+        /// lines, as the window draws it (`FittingMathAttachment.drawSpaceUnderline`)
+        /// — the words' where either keeps it, else the higher of their own
+        /// lines —, cut where a glyph's ink meets its rows (the next line's),
+        /// half a point of air each way. None where they are on two lines
+        /// (the link wraps there) or a glyph's ink stands between them (an
+        /// empty box is none: the page reports a picture's run as one).
+        static func space(between first: (rect: CGRect, baseline: CGFloat, line: [CGRect]),
+                          and second: (rect: CGRect, baseline: CGFloat, line: [CGRect]),
+                          glyphs: [CGRect]) -> [CGRect] {
+            let start = min(first.rect.maxX, second.rect.maxX), end = max(first.rect.minX, second.rect.minX)
+            guard end > start, abs(first.baseline - second.baseline) < 0.5,
+                  let a = first.line.first, let b = second.line.first else { return [] }
+            let rows = a.maxY >= b.maxY ? a : b
+            let line = CGRect(x: start, y: rows.minY, width: end - start, height: rows.height)
+            let column = start..<end
+            guard !glyphs.contains(where: { glyph in
+                !glyph.isEmpty && (glyph.minX..<glyph.maxX).overlaps(column)
+                    && glyph.minY < first.baseline + 1 && glyph.maxY > first.baseline
+            }) else { return [] }
+            var pieces = [column]
+            for glyph in glyphs where !glyph.isEmpty && glyph.minY < line.maxY + 0.5 && glyph.maxY > line.minY - 0.5 {
+                let gap = (glyph.minX - 0.5)..<(glyph.maxX + 0.5)
+                pieces = pieces.flatMap { piece -> [Range<CGFloat>] in
+                    guard piece.overlaps(gap) else { return [piece] }
+                    return [piece.lowerBound..<max(piece.lowerBound, gap.lowerBound),
+                            min(piece.upperBound, gap.upperBound)..<piece.upperBound].filter { !$0.isEmpty }
+                }
+            }
+            return pieces.map { CGRect(x: $0.lowerBound, y: line.minY, width: $0.upperBound - $0.lowerBound,
+                                       height: line.height) }
+        }
 
         /// A formula's baseline in the rect it is drawn in (y up): its
         /// descent lies below, scaled with it.
@@ -700,16 +761,31 @@ enum PrintedFormula {
                 return (look, cut(words, at: inkGaps(in: words), joins: true))
             case .release(words: true, cut: false):
                 return (look, [words])
-            case .own:
-                // The whole-point row under the formula's ink, with the
-                // window's air (half the line's thickness in units, at least
-                // a quarter point), cut where other ink meets it.
-                let air = max(0.25, CGFloat(max(1, metrics.words.count / 2)) * unit)
-                let inkBottom = windowBaseline - CGFloat(ink.bottom) * unit
-                let row = height - (height - (inkBottom - air)).rounded(.up)
-                let underline = CGRect(x: rect.minX, y: row - thickness, width: rect.width, height: thickness)
-                // (A formula's own object character, if the page reports one,
-                // is its placeholder: not text.)
+            case .own, .ownTight:
+                let underline: CGRect
+                if look == .own {
+                    // The whole-point row under the formula's ink, with the
+                    // window's air (half the line's thickness in units, at
+                    // least a quarter point).
+                    let air = max(0.25, CGFloat(max(1, metrics.words.count / 2)) * unit)
+                    let inkBottom = windowBaseline - CGFloat(ink.bottom) * unit
+                    let row = height - (height - (inkBottom - air)).rounded(.up)
+                    underline = CGRect(x: rect.minX, y: row - thickness, width: rect.width, height: thickness)
+                } else {
+                    // The whole-point row right under the room the look took
+                    // in ems, which holds the ink: under its foot, no air (the
+                    // window puts it on its row's last device rows, which a
+                    // row's clip ends; a page has none, so it never covers
+                    // the foot — the release's page line hangs under the
+                    // line's bottom too). Rounded down, never up into the ink.
+                    let lineUnit = em / CGFloat((reference?.ink ?? ink).perEm)
+                    let roomEnd = windowBaseline - CGFloat(choice.line.upperBound) * lineUnit
+                    let row = height - (height - roomEnd).rounded(.up)
+                    underline = CGRect(x: rect.minX, y: row - thickness, width: rect.width, height: thickness)
+                }
+                // Cut where other ink meets it. (A formula's own object
+                // character, if the page reports one, is its placeholder:
+                // not text.)
                 let near = formulas.filter { $0.rect != rect }.map(\.rect) + glyphs.filter { glyph in
                     !formulas.contains { $0.rect.insetBy(dx: -0.5, dy: -0.5).contains(glyph) }
                 }

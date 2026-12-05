@@ -1884,14 +1884,48 @@ enum PrintableMath {
         guard BlockTextConverter.containsInlineMath(attributed) else { return Text(attributed) }
 
         var result = Text("")
+        let pieces = Array(InlineMathSegmenter.pieces(of: attributed))
+        var ranges: [Range<AttributedString.Index>?] = []
         var index = attributed.startIndex
-        for piece in InlineMathSegmenter.pieces(of: attributed) {
+        for piece in pieces {
+            if let end = attributed.characters.index(index, offsetBy: piece.length, limitedBy: attributed.endIndex) {
+                ranges.append(index..<end)
+                index = end
+            } else {
+                ranges.append(nil)
+            }
+        }
+        func isLinkedFormula(_ k: Int) -> Bool {
+            guard pieces.indices.contains(k), case .math = pieces[k].segment, let range = ranges[k],
+                  let run = attributed[range].runs.first else { return false }
+            return run.link != nil && run[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil
+        }
+        // Piece `k` is nothing but a link's underlined white space between
+        // two formulas of links: where both print, `Text` leaves it bare and
+        // the first draws the line there, on the higher of their lines
+        // (`PrintedFormula.LinkUnderline.bridgesToNext`, round 6; the
+        // window's `FittingMathAttachment.drawSpaceUnderline`).
+        func isSpaceBetweenLinkedFormulas(_ k: Int) -> Bool {
+            guard pieces.indices.contains(k), case .text = pieces[k].segment, let range = ranges[k], !range.isEmpty,
+                  isLinkedFormula(k - 1), isLinkedFormula(k + 1) else { return false }
+            let text = attributed[range]
+            return text.characters.allSatisfy { $0.isWhitespace && !$0.isNewline }
+                && text.runs.allSatisfy {
+                    $0.link != nil && $0[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] != nil
+                }
+        }
+        // Such a space, held until the formula after it is set.
+        var heldSpace: AttributedString?
+        var linkedFormulaPrinted = false
+        for (k, piece) in pieces.enumerated() {
             switch piece.segment {
             case .text:
-                if let end = attributed.characters.index(index, offsetBy: piece.length,
-                                                         limitedBy: attributed.endIndex) {
-                    result = result + Text(AttributedString(attributed[index..<end]))
-                    index = end
+                guard let range = ranges[k] else { break }
+                let text = AttributedString(attributed[range])
+                if linkedFormulaPrinted, isSpaceBetweenLinkedFormulas(k) {
+                    heldSpace = text
+                } else {
+                    result = result + Text(text)
                 }
             case .math(let latex):
                 // A formula in link text takes the link's colour, as on
@@ -1904,24 +1938,30 @@ enum PrintableMath {
                 // as on screen; a link's colour still comes first.
                 var textInk: Color?
                 var underline: PrintedFormula.LinkUnderline?
-                if let end = attributed.characters.index(index, offsetBy: piece.length,
-                                                         limitedBy: attributed.endIndex) {
-                    if let run = attributed[index..<end].runs.first {
-                        if run.link != nil {
-                            linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
-                            underline = PrintedFormula.LinkUnderline(run: run, in: attributed, from: index, to: end,
-                                                                    palette: palette)
-                        }
-                        textSize = run[FormulaTextSizeAttribute.self]
-                        textInk = BlockTextConverter.printedInk(of: run)
+                if let range = ranges[k], let run = attributed[range].runs.first {
+                    if run.link != nil {
+                        linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                        underline = PrintedFormula.LinkUnderline(run: run, in: attributed, from: range.lowerBound,
+                                                                to: range.upperBound, palette: palette)
                     }
-                    index = end
+                    textSize = run[FormulaTextSizeAttribute.self]
+                    textInk = BlockTextConverter.printedInk(of: run)
                 }
+                underline?.bridgedFromPrevious = heldSpace != nil
+                underline?.bridgesToNext = isSpaceBetweenLinkedFormulas(k + 1)
                 let fontSize = fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)
-                if let printed = PrintedFormula.inline(latex, fontSize: fontSize, underline: underline,
-                                                       color: (linkColor ?? textInk).map { palette.nsColor($0) }
-                                                           ?? palette.mathText,
-                                                       background: ground, maxWidth: maxWidth) {
+                let printed = PrintedFormula.inline(latex, fontSize: fontSize, underline: underline,
+                                                    color: (linkColor ?? textInk).map { palette.nsColor($0) }
+                                                        ?? palette.mathText,
+                                                    background: ground, maxWidth: maxWidth)
+                if let held = heldSpace {
+                    // Bare where both formulas print (the first draws its
+                    // line); else `Text`'s, as any link text.
+                    result = result + Text(printed != nil && underline != nil ? Self.withoutUnderline(held) : held)
+                    heldSpace = nil
+                }
+                linkedFormulaPrinted = printed != nil && underline != nil
+                if let printed {
                     // Sit the placeholder on the baseline: its own descent
                     // goes below. The formula is drawn over it as outlines.
                     result = result + Text(Image(nsImage: printed.image)).baselineOffset(-printed.descent)
@@ -1937,6 +1977,15 @@ enum PrintableMath {
             }
         }
         return result
+    }
+
+    /// `text` with no underline: a space between two linked formulas whose
+    /// first draws the line there (`text(from:)`).
+    private static func withoutUnderline(_ text: AttributedString) -> AttributedString {
+        var text = text
+        text.swiftUI.underlineStyle = nil
+        text.appKit.underlineStyle = nil
+        return text
     }
 }
 
