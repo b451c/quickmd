@@ -495,11 +495,44 @@ enum BlockLayout {
             return result
         }
 
+        /// The sides of a quoted heading's printed line where the window
+        /// keeps it beside lines of `<br>`s drawn as space of their own —
+        /// the run of blank and `<br>` lines between the heading and the
+        /// body's first or last line (`> <br>⏎>⏎> # B`, `> # A⏎>⏎> <br>`):
+        /// the heading has no air on that side there, the collapsed blank
+        /// lines between are all the window keeps (1 pt each), less than the
+        /// gap print's stack keeps between two runs
+        /// (`MarkdownRenderer.printedQuotedBody` tags it; `printedPadding`).
+        /// Not part of the AppKit scope.
+        enum BesideDrawnBreaks: AttributedStringKey {
+            struct Value: Hashable {
+                let above: Bool
+                let below: Bool
+            }
+            static let name = "qmdQuotedHeadingBesideDrawnBreaks"
+        }
+
         /// The padding above and below a printed heading whose window line
-        /// is `heading` (its paragraph style's spacing).
+        /// is `heading` (its paragraph style's spacing). On a side beside
+        /// `<br>` lines drawn as space (`BesideDrawnBreaks`) the window's
+        /// air there at print's size less the stack's gap, BELOW zero: the
+        /// heading stands as close to the printed `<br>` line as in the
+        /// window (1 pt per collapsed blank line between); clamped at 0 it
+        /// stood the whole gap off — 3 pt more on paper than in the window
+        /// for `> <br>⏎>⏎> # B` (rev-h5's chains: +21 for the window's +18).
         static func printedPadding(of heading: AttributedString) -> (top: CGFloat, bottom: CGFloat) {
             let style = paragraphStyle(of: heading)
-            return (printedAir(style?.paragraphSpacingBefore ?? 0), printedAir(style?.paragraphSpacing ?? 0))
+            let beside = heading.runs.first?[BesideDrawnBreaks.self]
+            let top = style?.paragraphSpacingBefore ?? 0, bottom = style?.paragraphSpacing ?? 0
+            return (beside?.above == true ? printedAirBesideDrawnBreaks(top) : printedAir(top),
+                    beside?.below == true ? printedAirBesideDrawnBreaks(bottom) : printedAir(bottom))
+        }
+
+        /// `air` (the collapsed blank lines between a heading and a drawn
+        /// `<br>` line, `BesideDrawnBreaks`) on paper: at print's size, less
+        /// the stack's gap — negative, so the gap plus it is the window's.
+        static func printedAirBesideDrawnBreaks(_ air: CGFloat) -> CGFloat {
+            (air * printedScale).rounded() - printedRunGap
         }
 
         /// The window's `air` around a line of a quote's body (a heading's,

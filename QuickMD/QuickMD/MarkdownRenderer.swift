@@ -1853,10 +1853,13 @@ struct MarkdownRenderer: Sendable {
                 // a `<br>` line it counted gives back its whole height.
                 /// The air the collapsed blank lines and the counted `<br>`
                 /// lines took from `row` on in `step`'s direction, up to the
-                /// first line that is neither one, and whether that line is a
-                /// heading.
-                func collapsed(from row: Int, step: Int) -> (air: CGFloat, endsAtHeading: Bool) {
+                /// first line that is neither one, whether that line is a
+                /// heading, and whether the run holds a `<br>` line the air
+                /// did not count (drawn space at the body's edge, printed as
+                /// a line: `BesideDrawnBreaks`).
+                func collapsed(from row: Int, step: Int) -> (air: CGFloat, endsAtHeading: Bool, drawnBreaks: Bool) {
                     var air: CGFloat = 0
+                    var drawnBreaks = false
                     var row = row
                     while rendered.indices.contains(row) {
                         switch rendered[row].line {
@@ -1867,21 +1870,30 @@ struct MarkdownRenderer: Sendable {
                         case .emptyLines(let count):
                             if let metrics, inHeadingAir.contains(row) {
                                 air += emptyLinesHeight(count, rendered[row].text, metrics: metrics)
+                            } else {
+                                drawnBreaks = true
                             }
                         case .heading:
-                            return (air, true)
+                            return (air, true, drawnBreaks)
                         default:
-                            return (air, false)
+                            return (air, false, drawnBreaks)
                         }
                         row += step
                     }
-                    return (air, false)
+                    return (air, false, drawnBreaks)
                 }
+                let above = collapsed(from: index - 1, step: -1)
                 let below = collapsed(from: index + 1, step: 1)
-                return .heading(BlockLayout.QuotedHeading.restoringCollapsedLines(
-                    line.text, above: collapsed(from: index - 1, step: -1).air,
-                    below: below.endsAtHeading ? 0 : below.air),
-                                level: level)
+                var heading = BlockLayout.QuotedHeading.restoringCollapsedLines(
+                    line.text, above: above.air, below: below.endsAtHeading ? 0 : below.air)
+                // Beside `<br>` lines drawn as space (at the body's edge,
+                // no air of its own there): print's stack gap would stand
+                // it off further than the window does (rev-h5's chains).
+                if above.drawnBreaks || below.drawnBreaks {
+                    heading[BlockLayout.QuotedHeading.BesideDrawnBreaks.self] =
+                        .init(above: above.drawnBreaks, below: below.drawnBreaks)
+                }
+                return .heading(heading, level: level)
             }
         }
     }

@@ -1722,6 +1722,78 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(kinds("> <br>text"), [["text:<br>text"]])
     }
 
+    /// A line of `<br>`s at the body's edge with a blank line between it and
+    /// a heading (`> <br>⏎>⏎> # B`, `> # A⏎>⏎> <br>`) is drawn space of its
+    /// own in the window, and the heading has no air on that side: the
+    /// collapsed blank line's point is all between them. On paper too: the
+    /// heading's padding there is that point at print's size LESS the
+    /// stack's gap (`BlockLayout.QuotedHeading.BesideDrawnBreaks`), so the
+    /// printed `<br>` line and the heading stand the window's point apart —
+    /// print stood them the whole 4 pt gap apart, 3 pt more than the
+    /// window (rev-h5's chains: +21 on paper for the window's +18). Quote
+    /// and alert; the heading's other side keeps its air. Print's spacing
+    /// is Compact, whatever the window's (`ExportOptions`).
+    @MainActor
+    func testAHeadingBesideBreaksAtTheBodysEdgeStandsAsCloseOnPaper() throws {
+        let theme = theme.withSpacing(.compact)
+        let renderer = MarkdownRenderer(theme: theme)
+        let gap = BlockLayout.QuotedHeading.printedRunGap
+        func heading(_ body: String) throws -> AttributedString {
+            for line in renderer.printedQuotedBody(body) {
+                if case .heading(let text, _) = line { return text }
+            }
+            throw XCTSkip("no heading in \(body.debugDescription)")
+        }
+        func printedHeight(_ markdown: String) throws -> CGFloat {
+            let body = try XCTUnwrap(PrintedListTests.quoteContents(markdown, theme: theme).first)
+            return NSHostingView(rootView: PrintedListTests.printedQuote(body, renderer: renderer)).fittingSize.height
+        }
+        /// The printed `<br>` lines alone: their run (`PrintedText.quoteRuns`),
+        /// the body's first (`above` the heading) or last.
+        func breaksHeight(_ markdown: String, above: Bool) throws -> CGFloat {
+            let body = try XCTUnwrap(PrintedListTests.quoteContents(markdown, theme: theme).first)
+            let runs = PrintedText.quoteRuns(renderer.printedQuotedBody(body))
+            guard case .text(let run)? = above ? runs.first : runs.last else {
+                XCTFail("\(markdown.debugDescription): no printed `<br>` line")
+                return 0
+            }
+            XCTAssertTrue(run.characters.allSatisfy { $0 == " " || $0.isNewline }, markdown.debugDescription)
+            let view = PrintedTextBlock(attributed: run, column: PrintedListTests.quoteWidth) { text, _ in
+                Text(MarkdownRenderer.printedLines(text))
+            }
+            return NSHostingView(rootView: view.frame(width: PrintedListTests.quoteWidth)
+                .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+        }
+        let cases: [(markdown: String, twin: String, above: Bool, blanks: CGFloat)] = [
+            ("> <br>\n>\n> # B", "> # B", true, 1),
+            ("> # A\n>\n> <br>", "> # A", false, 1),
+            ("> <br><br>\n>\n> ### B", "> ### B", true, 1),
+            ("> <br>\n>\n> <br>\n>\n> ## B", "> ## B", true, 2),
+            ("> # A\n>\n> <br>\n>\n> <br>", "> # A", false, 2),
+            ("> [!NOTE]\n> <br>\n>\n> # B", "> [!NOTE]\n> # B", true, 1),
+            ("> <br>\n>\n> # B\n> text", "> # B\n> text", true, 1),
+        ]
+        for (markdown, twin, above, blanks) in cases {
+            let body = try XCTUnwrap(PrintedListTests.quoteContents(markdown, theme: theme).first)
+            let plain = try XCTUnwrap(PrintedListTests.quoteContents(twin, theme: theme).first)
+            let padding = BlockLayout.QuotedHeading.printedPadding(of: try heading(body))
+            let twinPadding = BlockLayout.QuotedHeading.printedPadding(of: try heading(plain))
+            // The window's point per collapsed blank line, at print's size.
+            let windowGap = (blanks * BlockLayout.QuotedHeading.collapsedLine * BlockLayout.QuotedHeading.printedScale).rounded()
+            XCTAssertEqual(gap + (above ? padding.top : padding.bottom), windowGap, markdown.debugDescription)
+            XCTAssertEqual(above ? padding.bottom : padding.top, above ? twinPadding.bottom : twinPadding.top,
+                           "\(markdown.debugDescription): the other side keeps its air")
+            XCTAssertEqual(try printedHeight(markdown) - printedHeight(twin),
+                           try breaksHeight(markdown, above: above) + windowGap,
+                           accuracy: 0.5, "\(markdown.debugDescription): on paper")
+        }
+        // Counted in a heading's air (a line on both sides), the `<br>` line
+        // prints as nothing and the heading's padding stays at least 0.
+        let counted = BlockLayout.QuotedHeading.printedPadding(of: try heading("# A\n\n<br>\n\ntext"))
+        XCTAssertGreaterThanOrEqual(counted.bottom, 0)
+        XCTAssertNil(try heading("# A\n\n<br>\n\ntext").runs.first?[BlockLayout.QuotedHeading.BesideDrawnBreaks.self])
+    }
+
     /// The laid-out lines of `markdown`'s first quote or alert body (TextKit
     /// 1, as its view lays it out), blank ones left out: each line's
     /// baseline and its first character's cap top, in the text's y.
