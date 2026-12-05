@@ -162,6 +162,18 @@ struct ListNesting {
     /// on, cleared where one starts otherwise.
     private(set) var paragraphIsHTML = false
 
+    /// A line short of the open item paragraph's text column goes on with
+    /// that paragraph as a lazy line (CommonMark), so an HTML line there is
+    /// read as one under paragraph text — `</pre>` and a lone `<span>`
+    /// (kind 7) go on with it. Set by the quote join
+    /// (`MarkdownRenderer.joinSoftBreaksIndexed`), which joins such a line
+    /// into the item's paragraph, as `QuoteTip` reads it. Off, such a line
+    /// is read as a paragraph's first line, as the block loop starts one
+    /// there (`- a⏎<span>⏎  ===` is "a", then the text "<span> ===").
+    /// rev-h6 round 5: `> - a⏎> </pre>⏎>   ===` lost the item's heading
+    /// "a </pre>" (markdown-it's too).
+    var lazyLinesGoOn = false
+
     /// The item the item line `text` read last is drawn nested under — the
     /// nearest open item whose marker starts two or more columns to its left
     /// (`items`; `1. a⏎  - b`, `1. a⏎   - b`: `a`) — nil when that line was
@@ -288,7 +300,7 @@ struct ListNesting {
             // (where no block loop ended it first: the quote join).
             if !paragraphIsHTML,
                MarkdownBlockParser.makesHTMLBlockText(line, contentColumn: contentColumn(owning: line),
-                                                      paragraphOpen: indent >= paragraphItemColumn) {
+                                                      paragraphOpen: lazyLinesGoOn || indent >= paragraphItemColumn) {
                 paragraphIsHTML = true
             }
             if paragraphItemAwaitsDestination, let itemLine = paragraphItemLine {

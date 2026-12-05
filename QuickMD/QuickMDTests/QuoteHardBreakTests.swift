@@ -1040,6 +1040,44 @@ final class HeadingsInQuotesTests: XCTestCase {
         }
     }
 
+    /// A quote's lazy lines read with that rule as more of the paragraph
+    /// they go on with (CommonMark), on the body's join and its tip alike:
+    /// - a line short of a quoted item's text column is a lazy line of the
+    ///   item's paragraph, so `</pre>` and a lone `<span>` there (kind 7)
+    ///   go on with it and an underline at the item's text makes the item's
+    ///   heading (`ListNesting.lazyLinesGoOn`; rev-h6 round 5: no heading,
+    ///   where markdown-it draws one). `<hr>` (kind 6) still interrupts it;
+    ///   the page, whose block loop starts a paragraph at such a line, keeps
+    ///   `- a⏎<span>⏎  ===` "a" and the text "<span> ===".
+    /// - a lazy underline under an HTML block's text or after a line the
+    ///   page takes stays a line of its own (`takesLazyUnderline`): put on
+    ///   the line above it, it changed that line — `</div> ===` opens a
+    ///   block, `<span> ===` is no lone tag — so `> </div>⏎ ===⏎> deep⏎> ---`
+    ///   lost its heading and `> <span>⏎ ===⏎> ---` drew one.
+    func testALazyLineInAQuoteGoesOnWithItsParagraph() throws {
+        let headings: [(String, [String])] = [
+            ("> - a\n> </pre>\n>   ===", ["a </pre>"]),
+            ("> - a\n> <span>\n>   ===", ["a <span>"]),
+            ("> 1. one\n> </pre>\n>    ===", ["one </pre>"]),
+            ("> </div>\n ===\n> deep\n> ---", ["</div> === deep"]),
+            ("> text\n> </div>\n ===\n> ---", ["text </div> ==="]),
+            ("> text\n> <span>\n ===\n> ---", ["text <span> ==="]),
+        ]
+        for (markdown, titles) in headings {
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), titles, markdown.debugDescription)
+        }
+        for markdown in ["> - a\n> <hr>\n>   ===", "- a\n<span>\n  ===", "> <span>\n ===\n> ---",
+                         "> <span>\n> ===\n> ---", "> text\n> <hr>\n ===\n> ---"] {
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [], markdown.debugDescription)
+        }
+        // The same text either way: the underline drawn after a soft break.
+        XCTAssertEqual(kinds("> <span>\n ===\n> ---").first?.first, "text:<span> ===")
+        // The tip agrees: a definition after the item's heading is one.
+        let defined = try XCTUnwrap(lastText("> - a\n> </pre>\n>   ===\n>   [r]: /u\n\n[a][r]"))
+        XCTAssertEqual(defined.text, "a")
+        XCTAssertEqual(defined.links, ["/u"])
+    }
+
     /// A paragraph after a quoted list item and a display formula is the
     /// body's own (the formula's `$$` line starts a block, as the page's
     /// `ListNesting.read` takes it), so an underline under it makes it a

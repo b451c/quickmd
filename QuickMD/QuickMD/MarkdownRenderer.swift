@@ -588,8 +588,10 @@ struct MarkdownRenderer: Sendable {
         // The last joined line is an empty item and nothing came after it
         // yet: its content column.
         var emptyItemColumn: Int?
-        // The items of these lines, each line read as it is joined here.
+        // The items of these lines, each line read as it is joined here — a
+        // quote's lazy lines as more of its paragraph (`lazyLinesGoOn`).
         var nesting = ListNesting()
+        nesting.lazyLinesGoOn = quoteBody
         // A quote's or an alert's body: the lines that open a fenced block
         // and those it is over after (`quoteBodyFences`, the ONE reader of
         // a body's fences).
