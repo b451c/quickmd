@@ -911,17 +911,72 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
+    /// The white space between two formulas of one link on paper is
+    /// underlined on their line, as in the window (round 6,
+    /// `PrintedFormula.LinkUnderline.bridgesToNext`): x² y² keep the words'
+    /// line — the space's line in the rows of the words' underline of a link
+    /// on the same line —; ½ ½ have their own line under their ink, and the
+    /// space's line is in ITS rows (under the first fraction), never a stub
+    /// at the words' height between the two 2s (`Text` underlined the space
+    /// there, a minus between the fractions).
+    func testThePrintedSpaceBetweenTwoLinkedFormulasIsUnderlinedOnTheirLine() async throws {
+        for (latex, own) in [("x^2$ $y^2", false), ("\\frac12$ $\\frac12", true)] {
+            let markdown = "Gap: [$\(latex)$](https://e.com/7) and [words](https://e.com/8) more."
+            let options = options(nil)
+            let data = try await export(markdown, options)
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let page = try XCTUnwrap(try pages(data).first)
+            let word = try XCTUnwrap(pdf.findString("words", withOptions: [.literal]).first)
+                .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+            let formulas = placeholders(page).sorted { $0.minX < $1.minX }
+            XCTAssertEqual(formulas.count, 2, "\(latex): two formulas")
+            guard formulas.count == 2, formulas[1].minX - formulas[0].maxX > 1.5 else { continue }
+            let ground = options.palette.formulaPage
+            let ink = try XCTUnwrap(inkColour(try raster(page, word, background: ground), background: ground))
+            // Under the baseline only: a fraction's bar is not a line.
+            let y0 = (min(formulas[0].minY, word.minY) - 3).rounded(.down)
+            let y1 = (word.minY + word.height * 0.15).rounded(.up)
+            // Rows (from the region's top) with the link's colour across a
+            // third of the columns at least: `Text`'s line over a space
+            // stops a point short of its end, so a stub there is under 90 %.
+            func lineRows(_ minX: CGFloat, _ maxX: CGFloat) throws -> Set<Int> {
+                let region = try raster(page, CGRect(x: minX, y: y0, width: maxX - minX, height: y1 - y0),
+                                        background: ground)
+                return Set((0..<region.height).filter { y in
+                    let hits = (0..<region.width).filter { x in
+                        let p = region.pixel(x, y)
+                        return max(abs(p.r - ink.r), abs(p.g - ink.g), abs(p.b - ink.b)) < 0.15
+                    }.count
+                    return hits * 3 >= region.width
+                })
+            }
+            let words = try lineRows(word.minX + 1, word.maxX - 1)
+            let space = try lineRows(formulas[0].maxX + 0.5, formulas[1].minX - 0.5)
+            XCTAssertFalse(words.isEmpty, "\(latex): the words are underlined")
+            XCTAssertFalse(space.isEmpty, "\(latex): the space between the formulas is underlined")
+            if own {
+                let fraction = try lineRows(formulas[0].minX + 0.5, formulas[0].maxX - 0.5)
+                XCTAssertFalse(fraction.isEmpty, "\(latex): a line under the first fraction")
+                XCTAssertTrue(space.isDisjoint(with: words), "\(latex): no stub at the words' height \(words.sorted()), \(space.sorted())")
+                XCTAssertTrue(space.isSubset(of: fraction), "\(latex): on the fractions' line \(fraction.sorted()), not \(space.sorted())")
+            } else {
+                XCTAssertTrue(space.isSubset(of: words), "\(latex): level with the words' rows \(words.sorted()), not \(space.sorted())")
+            }
+        }
+    }
+
     /// The pieces of a line cut around a formula's ink on paper
-    /// (`PrintedFormula.LinkUnderline.plan`): beside words, ½'s ink crosses
-    /// the words' rows and its cut keeps more than half
+    /// (`PrintedFormula.LinkUnderline.plan`): beside words, √x's ink (a
+    /// descender-sized dip; ½ is deep and takes its own line, round 6)
+    /// crosses the words' rows and its cut keeps more than half
     /// (`UnderlineLook.wordsCut`): the line lies at the words' height, in at
     /// least two pieces, none on its ink (its own drawing, at 4 px/pt), all
     /// together at least half of its width, and joins the words at both
     /// edges.
     @MainActor
     func testAPrintedCutUnderlineHasAGapAtTheInk() throws {
-        let link = try linkUnderline("ab\u{FFFC}cd", formulaAt: 2, latex: "\\frac12")
-        let typeset = try inline("\\frac12")
+        let link = try linkUnderline("ab\u{FFFC}cd", formulaAt: 2, latex: "\\sqrt{x}")
+        let typeset = try inline("\\sqrt{x}")
         let rect = CGRect(origin: CGPoint(x: 40, y: 50), size: typeset.size)
         let baseline = PrintedFormula.LinkUnderline.baseline(of: typeset, in: rect)
         let glyphs = [CGRect(x: rect.minX - 6, y: baseline, width: 5, height: 7),
@@ -984,10 +1039,14 @@ final class PrintedFormulaTests: XCTestCase {
     /// each, a line under at least half of its width at every height; where
     /// the look is its own line, under its INK (rev-u1, 2026-12-04; its own
     /// drawing at 4 px/pt), never among its rows, within a point and a half
-    /// of its lowest ink.
+    /// of its lowest ink; where it is its own line tight (round 6: ½ alone,
+    /// no room under its ink for air), one line across its whole width right
+    /// under its ink's foot — touching it at most, never over it, within a
+    /// point and a half of it.
     @MainActor
     func testAPrintedFormulasLookIsTheSameAtEveryHeight() throws {
-        for latex in ["\\frac{a}{b}", "\\sum_{i=1}^{n} i", "\\lim_{x\\to 0} f", "y_{j_k}"] {
+        var tight = 0
+        for latex in ["\\frac{a}{b}", "\\sum_{i=1}^{n} i", "\\lim_{x\\to 0} f", "y_{j_k}", "\\frac12"] {
             let link = try linkUnderline("\u{FFFC}", formulaAt: 0, latex: latex)
             let typeset = try inline(latex)
             var looks = Set<String>()
@@ -998,6 +1057,16 @@ final class PrintedFormulaTests: XCTestCase {
                 looks.insert("\(plan.look)")
                 let kept = plan.rects.reduce(0) { $0 + max(0, min($1.maxX, rect.maxX) - max($1.minX, rect.minX)) }
                 XCTAssertGreaterThanOrEqual(kept * 2, rect.width, "\(label): a line under half of it at least")
+                if plan.look == .ownTight {
+                    tight += 1
+                    let ink = try printedInk(typeset, in: rect)
+                    XCTAssertEqual(plan.rects.count, 1, "\(label): one line")
+                    guard let line = plan.rects.first else { continue }
+                    XCTAssertEqual(line.minX, rect.minX, accuracy: 0.01, "\(label): from its left edge")
+                    XCTAssertEqual(line.maxX, rect.maxX, accuracy: 0.01, "\(label): to its right edge")
+                    XCTAssertLessThanOrEqual(line.maxY, ink.bottom + 0.25, "\(label): under its ink's foot, never over it")
+                    XCTAssertGreaterThan(line.maxY, ink.bottom - 1.5, "\(label): right under its ink's foot")
+                }
                 guard plan.look == .own, let line = plan.rects.first else { continue }
                 let ink = try printedInk(typeset, in: rect)
                 XCTAssertFalse(ink.meets(line), "\(label): no ink in its rows")
@@ -1006,6 +1075,7 @@ final class PrintedFormulaTests: XCTestCase {
             }
             XCTAssertEqual(looks.count, 1, "\(latex): one look at every height, not \(looks.sorted())")
         }
+        XCTAssertGreaterThan(tight, 0, "½ alone: its own line, tight")
     }
 
     /// The link underline of the formula at `offset` of `string` (its whole

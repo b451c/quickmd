@@ -1114,6 +1114,136 @@ final class BodySpacingTests: XCTestCase {
         try body(math)
     }
 
+    /// Which texts can hold a space between two linked formulas
+    /// (`FittingMathAttachment.hasSpaceBetweenLinkedFormulas`, read once per
+    /// edit by `DocumentSelectionLayoutManager`: a text without one asks
+    /// nothing per draw): one link with two formulas and white space between
+    /// them, a no-break space too — not two links, a word between them, or
+    /// formulas outside a link. And the layout manager follows an edit: ½a½
+    /// in one link, drawn, then replaced in place by ½ ½ (the same length)
+    /// draws a line under their space.
+    @MainActor
+    func testATextKnowsWhetherItHoldsASpaceBetweenLinkedFormulas() throws {
+        try Self.withBlackFormulas { math in
+            @MainActor func strings(_ markdown: String) -> [NSAttributedString] {
+                viewStrings(markdown, .compact, zoom: 1, math: math)
+            }
+            @MainActor func has(_ markdown: String) -> Bool {
+                strings(markdown).contains { FittingMathAttachment.hasSpaceBetweenLinkedFormulas(in: $0) }
+            }
+            XCTAssertTrue(has(#"hello [$x^2$ $y^2$](https://e.com) world"#), "one link, a space")
+            XCTAssertTrue(has(#"hello [$x^2$&nbsp;$y^2$](https://e.com) world"#), "a no-break space")
+            XCTAssertFalse(has(#"hello [$x^2$](https://e.com) [$y^2$](https://e.com) world"#),
+                           "two links: the space between them is no link text")
+            XCTAssertFalse(has(#"hello [$x^2$ and $y^2$](https://e.com) world"#), "a word between them")
+            XCTAssertFalse(has(#"hello $x^2$ $y^2$ world"#), "no link")
+            guard let letter = strings(#"hello [$\frac12$a$\frac12$](https://e.com) world"#).first,
+                  let space = strings(#"hello [$\frac12$ $\frac12$](https://e.com) world"#).first else {
+                return XCTFail("no text")
+            }
+            XCTAssertEqual(letter.length, space.length, "the edit keeps the text's length")
+            let view = DrawnLines.laidOut(letter, width: 400)
+            view.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+            func draw() {
+                guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+                    return XCTFail("no bitmap")
+                }
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+            }
+            let first = FittingMathAttachment.spacePlansMadeForTesting
+            draw()
+            XCTAssertEqual(FittingMathAttachment.spacePlansMadeForTesting, first, "½a½: no space line")
+            view.textStorage!.setAttributedString(space)
+            draw()
+            XCTAssertGreaterThan(FittingMathAttachment.spacePlansMadeForTesting, first,
+                                 "½ ½ in its place: the line under their space")
+        }
+    }
+
+    /// The white space between two formulas of one link is underlined on
+    /// their line (round 6; the lead's window run of 2026-12-05 on the
+    /// release head: AppKit set the space's line by the formulas' depth,
+    /// about 2 pt under their words' line, where the page drew it level):
+    /// every inner device column of the space has the line in the rows of
+    /// the HIGHER of the two formulas' lines (`drawSpaceUnderline`; AppKit's
+    /// line of the words a row of slack either way) and no ink outside them
+    /// — drawn with room under the line, which a row's clip would hide.
+    /// x² y² (the lead's case), with two spaces and a no-break space: the
+    /// words' line, x²'s (never its own); ½ ½: one line under both; x² ½:
+    /// the words' line (the deep formula steps lower, as beside words). Both
+    /// spacings, the zoom ladder, 1x and 2x.
+    @MainActor
+    func testTheSpaceBetweenTwoLinkedFormulasIsUnderlinedOnTheirLine() throws {
+        let cases = [("x² y²", #"hello [$x^2$ $y^2$](https://e.com) world"#),
+                     ("x²  y²", #"hello [$x^2$&nbsp; $y^2$](https://e.com) world"#),
+                     ("x²~y²", #"hello [$x^2$&nbsp;$y^2$](https://e.com) world"#),
+                     ("½ ½", #"hello [$\frac12$ $\frac12$](https://e.com) world"#),
+                     ("x² ½", #"hello [$x^2$ $\frac12$](https://e.com) world"#)]
+        var drawnAsOwn = 0, checked = 0
+        try Self.withBlackFormulas { math in
+            for (name, markdown) in cases {
+                for spacing in BodySpacing.allCases {
+                    for zoom in [0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] as [CGFloat] {
+                        for scale in [1, 2] as [CGFloat] {
+                            let label = "\(name), \(spacing) @\(zoom) \(scale)x"
+                            guard let string = viewStrings(markdown, spacing, zoom: zoom, math: math).first else {
+                                XCTFail("\(label): no text"); continue
+                            }
+                            let recorded = FittingMathAttachment.plansRecordedForTesting
+                            FittingMathAttachment.plansRecordedForTesting = []
+                            let drawn = Self.drawnBitmap(string, width: 400 * zoom, scale: scale, room: 12 * zoom)
+                            let plans = FittingMathAttachment.plansRecordedForTesting ?? []
+                            FittingMathAttachment.plansRecordedForTesting = recorded
+                            let frames = FittingMathAttachment.linkUnderlineLooks(
+                                of: drawn.view.layoutManager!, at: drawn.view.textContainerOrigin).map(\.frame)
+                            guard plans.count == 2, frames.count == 2 else {
+                                XCTFail("\(label): \(plans.count) plans, \(frames.count) formulas"); continue
+                            }
+                            let high = drawn.bitmap.pixelsHigh, wide = drawn.bitmap.pixelsWide
+                            // Each plan's rows from the bitmap's top (`plannedUnderlines`).
+                            let bands = plans.map { plan -> (top: Int, rows: Range<Int>, words: Bool) in
+                                let offset = plan.baselineRow < 0 ? high : 0
+                                let band = (Int(plan.band.lowerBound) + offset)..<(Int(plan.band.upperBound) + offset)
+                                switch plan.look {
+                                case .own, .ownTight, .release(words: false, _): return (band.lowerBound, band, false)
+                                default: return (band.lowerBound, (band.lowerBound - 1)..<(band.upperBound + 1), true)
+                                }
+                            }
+                            let higher = bands[0].top != bands[1].top ? bands.min { $0.top < $1.top }!
+                                : (bands[0].words ? bands[0] : bands[1])
+                            if name.hasPrefix("x²") {
+                                XCTAssertTrue(bands[0].words, "\(label): x² keeps the words' line")
+                                XCTAssertEqual(higher.rows, bands[0].rows, "\(label): the words' line, x²'s")
+                            }
+                            if !higher.words { drawnAsOwn += 1 }
+                            let left = Int((frames[0].maxX * scale).rounded()) + 1
+                            let right = Int((frames[1].minX * scale).rounded()) - 1
+                            // (70 % at 1x: a space under three columns has no inner one.)
+                            guard right > left else { continue }
+                            checked += 1
+                            let bytes = [UInt8](drawn.data), rowBytes = drawn.bitmap.bytesPerRow
+                            func inked(_ x: Int, _ y: Int) -> Bool {
+                                let at = y * rowBytes + x * 4
+                                return (0..<3).contains { bytes[at + $0] < 230 }
+                            }
+                            let top = max(0, Int(frames.map(\.minY).min()! * scale))
+                            var outside = Set<Int>()
+                            for x in left..<min(right, wide) {
+                                XCTAssertTrue(higher.rows.contains { $0 >= 0 && $0 < high && inked(x, $0) },
+                                              "\(label): column \(x) of the space underlined on the line \(higher.rows)")
+                                for y in top..<high where inked(x, y) && !higher.rows.contains(y) { outside.insert(y) }
+                            }
+                            XCTAssertTrue(outside.isEmpty,
+                                          "\(label): nothing else under the space (line \(higher.rows)): rows \(outside.sorted())")
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(drawnAsOwn, 0, "½ ½: their own line across the space")
+        XCTAssertGreaterThanOrEqual(checked, 200, "spaces checked (of 220)")
+    }
+
     /// Deep formulas as link text where a line ends at their ink (Compact)
     /// or not (Comfortable): `F` is the formula.
     private static let deepLinkCases: [(name: String, markdown: String)] = [
@@ -1149,7 +1279,8 @@ final class BodySpacingTests: XCTestCase {
     /// - every gap of a line that is not its own (the words', the release's)
     ///   holds its ink: such a line is cut only where it crosses ink;
     /// - its plan's look is the one `linkUnderlineLooks` reports.
-    /// The words' line cut around the ink, the formula's own line and the
+    /// The words' line cut around the ink (√x: a descender-sized dip), the
+    /// formula's own line with air and tight (½: deep, round 6) and the
     /// release's each happen (the words' whole line: shallow formulas,
     /// `testOnlyADeepFormulasUnderlineChanges`).
     @MainActor
@@ -1157,7 +1288,7 @@ final class BodySpacingTests: XCTestCase {
         var happened = Set<String>()
         try Self.withBlackFormulas { math in
             for family in Self.installed(Self.pinnedFamilies) {
-                for (formula, latex) in [("p_n^2", "p_n^2"), ("a half", #"\frac{1}{2}"#)] {
+                for (formula, latex) in [("p_n^2", "p_n^2"), ("a half", #"\frac{1}{2}"#), ("a root", #"\sqrt{x}"#)] {
                     for (name, markdown) in Self.deepLinkCases {
                         let source = markdown.replacingOccurrences(of: "$F$", with: "$\(latex)$")
                         for spacing in BodySpacing.allCases {
@@ -1178,7 +1309,9 @@ final class BodySpacingTests: XCTestCase {
                                             XCTAssertGreaterThanOrEqual(underline.drawnColumns * 2, underline.columns - 2,
                                                                         "\(at): drawn across half of it")
                                             XCTAssertEqual(underline.outside, 0, "\(at): in the plan's rows")
-                                            if underline.look != .own {
+                                            // An own line (with air or tight) is cut at other ink
+                                            // only; every other line only at its own.
+                                            if underline.look != .own && underline.look != .ownTight {
                                                 XCTAssertEqual(underline.gapsWithoutInk, 0, "\(at): cut only at its ink")
                                             }
                                         }
@@ -1192,7 +1325,7 @@ final class BodySpacingTests: XCTestCase {
                 }
             }
         }
-        for look in ["wordsCut", "own", "release"] {
+        for look in ["wordsCut", "own", "ownTight", "release"] {
             XCTAssertTrue(happened.contains(look), "\(look) happens: \(happened.sorted())")
         }
     }
@@ -1297,9 +1430,9 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// The ladder (the lead's rule of 2026-12-04, round 5): thirteen
+    /// The ladder (the lead's rule of 2026-12-04, round 5): fifteen
     /// formulas (p_n², f_g, √x, √y, √2, x_{i_{j_k}}, ½, ∫f, lim_n, x_i, x, y,
-    /// ŷ) as link text in seven contexts (a paragraph's line with its next
+    /// ŷ, Σ, Σ with limits) as link text in seven contexts (a paragraph's line with its next
     /// line below, a paragraph's last line, alone in a paragraph, a list
     /// item, a table cell, a heading, a footnote), a regular and a bold link,
     /// in the pinned body fonts and both spacings, at every zoom from 70 % to
@@ -1307,7 +1440,12 @@ final class BodySpacingTests: XCTestCase {
     /// (`plansRecordedForTesting`, no pixels):
     /// - ONE look per formula, weight, context, font and spacing, at every
     ///   zoom and scale (rule C: chosen in ems; the grid only places it);
-    /// - every plan keeps at least half of the formula's width (rule A).
+    /// - every plan keeps at least half of the formula's width (rule A);
+    /// - its ink's role (round 6, `EmFont.descenderSized`): ½, ∫f, lim_n, Σ
+    ///   and Σ with limits are deep, every other formula descender-sized, in
+    ///   every font and weight — one role per formula at every zoom;
+    /// - a deep formula's line never runs through a glyph's body (the
+    ///   lead's answer B): its looks are `deepLadderLooks`.
     @MainActor
     func testALinkedFormulaKeepsOneLookOnTheLadder() throws {
         try Self.withBlackFormulas { math in
@@ -1316,6 +1454,7 @@ final class BodySpacingTests: XCTestCase {
                     for spacing in BodySpacing.allCases {
                         let label = "\(family.isEmpty ? "system" : family) \(bold ? "bold" : "regular") \(spacing)"
                         var looks: [String: Set<String>] = [:]
+                        var roles: [String: Set<Bool>] = [:]
                         var leastShare: [String: (share: CGFloat, at: String)] = [:]
                         for step in 7...30 {
                             let zoom = CGFloat(step) / 10
@@ -1327,6 +1466,7 @@ final class BodySpacingTests: XCTestCase {
                                     for scale in [1, 2] as [CGFloat] {
                                         for (key, plan) in Self.ladderPlans(view, scale: scale, label) {
                                             looks[key, default: []].insert(Self.lookName(plan.look))
+                                            roles[key, default: []].insert(plan.deep)
                                             let share = plan.kept / max(plan.whole, 1)
                                             if share < leastShare[key]?.share ?? .infinity {
                                                 leastShare[key] = (share, "@\(zoom) \(scale)x")
@@ -1343,6 +1483,13 @@ final class BodySpacingTests: XCTestCase {
                                        "\(label): every formula in every context")
                         for (key, found) in looks.sorted(by: { $0.key < $1.key }) {
                             XCTAssertEqual(found.count, 1, "\(label) \(key): one look at every zoom and scale, not \(found.sorted())")
+                            let formula = String(key.drop { $0 != " " }.dropFirst())
+                            XCTAssertEqual(roles[key], [Self.deepLadderFormulas.contains(formula)],
+                                           "\(label) \(key): deep only for ½, ∫f, lim_n and the sums")
+                            if let allowed = Self.deepLadderLooks[formula] {
+                                XCTAssertTrue(found.isSubset(of: allowed),
+                                              "\(label) \(key): \(found.sorted()), not a line through a glyph's body")
+                            }
                             if let least = leastShare[key] {
                                 XCTAssertGreaterThanOrEqual(least.share, 0.5, "\(label) \(key) \(least.at): at least half kept")
                             }
@@ -1403,7 +1550,24 @@ final class BodySpacingTests: XCTestCase {
     }
 
     private static let ladderFormulas = ["p_n^2", "f_g", #"\sqrt{x}"#, #"\sqrt{y}"#, #"\sqrt{2}"#, "x_{i_{j_k}}",
-                                         #"\frac12"#, #"\int f"#, #"\lim_{n}"#, "x_i", "x", "y", #"\hat{y}"#]
+                                         #"\frac12"#, #"\int f"#, #"\lim_{n}"#, "x_i", "x", "y", #"\hat{y}"#,
+                                         #"\sum"#, #"\sum_{k=0}^{n} k"#]
+    /// The ladder's formulas whose ink is deeper than a descender (round 6).
+    private static let deepLadderFormulas: Set<String> = [#"\frac12"#, #"\int f"#, #"\lim_{n}"#, #"\sum"#,
+                                                          #"\sum_{k=0}^{n} k"#]
+    /// The looks a deep ladder formula may take (round 6, the lead's answer
+    /// B of 2026-12-05): ½ and Σ stand on a flat foot — their own line, with
+    /// air or tight, never the words' line beside the 2's body; ∫f and lim_n
+    /// have no flat foot and a body the words' rows run through (∫'s tail,
+    /// the n) — their own line, else the release's at the line's bottom (the
+    /// stepped look); Σ with limits — its own line, else the words' line,
+    /// level under the Σ's foot, cut at the limits.
+    private static let deepLadderLooks: [String: Set<String>] = {
+        let release: Set<String> = ["release(words: false, cut: true)", "release(words: false, cut: false)"]
+        return [#"\frac12"#: ["own", "ownTight"], #"\sum"#: ["own", "ownTight"],
+                #"\int f"#: release.union(["own"]), #"\lim_{n}"#: release.union(["own"]),
+                #"\sum_{k=0}^{n} k"#: ["own", "words", "wordsCut"]]
+    }()
     private static let ladderContexts = ["line", "last", "alone", "item", "cell", "heading", "note"]
 
     /// One document with every ladder formula in every context; each link's
@@ -1620,12 +1784,12 @@ final class BodySpacingTests: XCTestCase {
     }
 
     /// The glyphs beside and below a linked formula are read only for an
-    /// underline under its own ink (`.own`), the one look placed among
-    /// them; every other look is cut at the formula's own ink alone (round
-    /// 5, rule E: reading them for every formula kept the first draw of
-    /// 2 000 linked fractions 37 % over the release's). A paragraph whose
-    /// links all take another look reads no line; one with an own line
-    /// reads each line once at most. A work count, never the clock; the
+    /// underline under its own ink (`.own`, `.ownTight`: round 6), the
+    /// looks placed among them; every other look is cut at the formula's
+    /// own ink alone (round 5, rule E: reading them for every formula kept
+    /// the first draw of 2 000 linked fractions 37 % over the release's). A
+    /// paragraph whose links all take another look reads no line; one with
+    /// an own line reads each line once at most. A work count, never the clock; the
     /// looks are the drawn plans' (`plansRecordedForTesting`).
     @MainActor
     func testOnlyTheOwnLineReadsTheGlyphsAroundIt() throws {
@@ -1653,8 +1817,11 @@ final class BodySpacingTests: XCTestCase {
                                 _, _, _, _, _ in lines += 1
                             }
                             XCTAssertFalse(plans.isEmpty, "\(label): drawn")
-                            looks.formUnion(plans.map { $0.look == .own ? "own" : "other" })
-                            if plans.contains(where: { $0.look == .own }) {
+                            func placedAmongGlyphs(_ plan: FittingMathAttachment.PlanRecord) -> Bool {
+                                plan.look == .own || plan.look == .ownTight
+                            }
+                            looks.formUnion(plans.map { placedAmongGlyphs($0) ? "own" : "other" })
+                            if plans.contains(where: placedAmongGlyphs) {
                                 XCTAssertGreaterThan(reads, 0, "\(label): its own line is set among the glyphs")
                                 XCTAssertLessThanOrEqual(reads, lines, "\(label): each line read once at most")
                             } else {
@@ -1677,12 +1844,15 @@ final class BodySpacingTests: XCTestCase {
 
     @MainActor
     private static func drawnBitmap(_ string: NSAttributedString, width: CGFloat, scale: CGFloat, asRelease: Bool = false,
-                                    underlines: Bool = true) -> (data: Data, view: NSTextView, bitmap: NSBitmapImageRep) {
+                                    underlines: Bool = true, room: CGFloat = 0)
+        -> (data: Data, view: NSTextView, bitmap: NSBitmapImageRep) {
         let view = DrawnLines.laidOut(string, width: width)
         view.linkTextAttributes = [:]
         view.drawsBackground = true
         view.backgroundColor = .white
-        let height = ceil(view.layoutManager!.usedRect(for: view.textContainer!).height)
+        // `room`: points drawn under the text's used rect (what a row's
+        // clip would hide).
+        let height = ceil(view.layoutManager!.usedRect(for: view.textContainer!).height) + room
         view.frame = NSRect(x: 0, y: 0, width: width, height: height)
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * scale),
                                       pixelsHigh: Int(height * scale), bitsPerSample: 8, samplesPerPixel: 4,
@@ -1752,12 +1922,14 @@ final class BodySpacingTests: XCTestCase {
         XCTAssertEqual(choice(shallowCut, descender: 0.1),
                        .init(look: .release(words: true, cut: true), rows: 4..<8, cuts: Array(repeating: 28..<36, count: 3)),
                        "4: the words' rows past the room (7 units), half kept: the words' line cut")
-        let deep = ink([-40..<20: [4..<60]])
-        XCTAssertEqual(choice(deep, depth: 0.2, text: false), .init(look: .release(words: false, cut: false), rows: 0..<0, cuts: []),
+        // Descender-sized ink (17 units, the font's boundary 17.28: round
+        // 6) with no room under it: the release's line.
+        let low = ink([-40..<17: [4..<60]])
+        XCTAssertEqual(choice(low, depth: 0.2, text: false), .init(look: .release(words: false, cut: false), rows: 0..<0, cuts: []),
                        "4: no text, no room under its ink: the line's bottom, whole (a line over ink beats none)")
-        let deepStroke = ink([-40..<16: [4..<60], 16..<20: [30..<34]])
-        XCTAssertEqual(choice(deepStroke, depth: 0.2, text: false),
-                       .init(look: .release(words: false, cut: true), rows: 16..<20, cuts: Array(repeating: 28..<36, count: 4)),
+        let lowStroke = ink([-40..<13: [4..<60], 13..<17: [30..<34]])
+        XCTAssertEqual(choice(lowStroke, depth: 0.2, text: false),
+                       .init(look: .release(words: false, cut: true), rows: 13..<17, cuts: Array(repeating: 28..<36, count: 4)),
                        "4: the line's bottom crossing a stroke: cut there")
         // Rule A across made-up inks: a cut look keeps half of the ink's
         // width (its pieces as the rule cuts them).
@@ -1788,6 +1960,107 @@ final class BodySpacingTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(cutLooks, 0, "cut looks happen")
+    }
+
+    /// A deep formula's look (round 6, the lead's answer B of 2026-12-05),
+    /// asked of the rule with made-up ink as above (the words' rows 4..<8,
+    /// the line's text 16 units deep; ink deeper than 17.28 units is deep):
+    /// 1. room under its ink with air: its own line;
+    /// 2. its ink ending in the room's last rows on a FLAT foot (½'s 2): its
+    ///    own line tight there; feet that only dot those rows: not;
+    /// 3. else the words' line, whole or cut, unless a glyph it crosses
+    ///    reaches below it by more than a quarter of its height (½'s 2,
+    ///    lim's n, ∫'s tail): a Σ whose bar only dips through it is cut;
+    /// 4. else the release's line.
+    /// A descender-sized glyph keeps the words' line cut, body or not.
+    func testADeepFormulasLookIsItsOwnLineFirst() {
+        typealias Attachment = FittingMathAttachment
+        let font = Attachment.EmFont(words: 4..<8, ascender: 60, letterTop: 46)
+        func ink(_ rows: [(Range<Int>, Range<Int>)]) -> Attachment.EmInk {
+            var unitRows: [Int: [Range<Int>]] = [:]
+            for (range, span) in rows { for row in range { unitRows[row, default: []].append(span) } }
+            for row in unitRows.keys { unitRows[row]?.sort { $0.lowerBound < $1.lowerBound } }
+            let columns = unitRows.values.flatMap { $0 }
+            return Attachment.EmInk(perEm: 64, rows: unitRows,
+                                    extent: (columns.map(\.lowerBound).min() ?? 0)..<(columns.map(\.upperBound).max() ?? 0),
+                                    bottom: (unitRows.keys.max() ?? -1) + 1)
+        }
+        func choice(_ ink: Attachment.EmInk, depth: CGFloat = 0) -> Attachment.UnderlineChoice {
+            Attachment.underlineChoice(ink: ink, engineDepth: depth, font: font,
+                                       context: .init(holdsText: true, descender: 0.25, joinsBefore: true, joinsAfter: true))
+        }
+        // ½: a numerator, a bar, a 2 whose stem crosses the words' rows and
+        // ends on a flat base (rows 26..<30, 40 of 64 columns).
+        let frac = ink([(-40 ..< -20, 20..<44), (-18 ..< -16, 0..<64), (-12..<26, 30..<34), (26..<30, 12..<52)])
+        XCTAssertTrue(choice(frac).deep, "½ is deep (30 units)")
+        XCTAssertEqual(choice(frac, depth: 0.6).look, .own, "1: room under it with air (39 units)")
+        XCTAssertEqual(choice(frac), .init(look: .ownTight, rows: 0..<0, cuts: [], deep: true, line: 26..<30),
+                       "2: its flat foot on the room's last rows: its own line tight there")
+        // lim_n: a word above the baseline, an n below whose stems reach the
+        // room's last rows (6 of 64 columns there) and cross the words' rows.
+        let limit = ink([(-40..<0, 0..<64), (6..<8, 24..<40), (8..<30, 24..<27), (8..<30, 37..<40)])
+        XCTAssertEqual(choice(limit).look, .release(words: false, cut: true),
+                       "4: no flat foot, the n's body under the words' rows: the release's line, cut at the stems")
+        // Σ with a lower limit: its stem crosses the words' rows and its bar
+        // ends 4 units below them (of 42); the limit lies wholly below.
+        let sum = ink([(-30..<8, 20..<26), (8..<12, 4..<60), (14..<20, 28..<36)])
+        XCTAssertTrue(choice(sum).deep, "Σ with a limit is deep (20 units)")
+        XCTAssertEqual(choice(sum), .init(look: .wordsCut, rows: 4..<8, cuts: Array(repeating: 18..<28, count: 4), deep: true),
+                       "3: no flat foot, the bar only dips through the words' rows: their line cut at the stem")
+        // The same Σ with its bar 16 units below the words' rows (of 54):
+        // the line would run through its body.
+        let lowSum = ink([(-30..<20, 20..<26), (20..<24, 4..<60), (26..<30, 28..<36)])
+        XCTAssertEqual(choice(lowSum).look, .release(words: false, cut: true),
+                       "4: the bar far below the words' rows: not their line")
+        // Descender-sized (17 units): a stem through the words' rows, deep in
+        // its body, is cut as text is at a descender.
+        let descender = ink([(-40..<0, 0..<64), (-10..<17, 30..<34)])
+        XCTAssertFalse(choice(descender).deep, "17 units is descender-sized")
+        XCTAssertEqual(choice(descender).look, .wordsCut, "a descender-sized stroke: the words' line cut")
+    }
+
+    /// A glyph's body (`FittingMathAttachment.cutsGlyphBody`): ink joined
+    /// across neighbouring rows, corners included, that has ink in the
+    /// words' rows and reaches below them by more than a quarter of its
+    /// height; and a flat foot (`hasFlatFoot`): no ink in the band, or ink
+    /// over at least half of the formula's width there.
+    func testTheWordsLineRunsThroughNoGlyphsBody() {
+        typealias Attachment = FittingMathAttachment
+        func ink(_ rows: [(Range<Int>, Range<Int>)]) -> Attachment.EmInk {
+            var unitRows: [Int: [Range<Int>]] = [:]
+            for (range, span) in rows { for row in range { unitRows[row, default: []].append(span) } }
+            for row in unitRows.keys { unitRows[row]?.sort { $0.lowerBound < $1.lowerBound } }
+            let columns = unitRows.values.flatMap { $0 }
+            return Attachment.EmInk(perEm: 64, rows: unitRows,
+                                    extent: (columns.map(\.lowerBound).min() ?? 0)..<(columns.map(\.upperBound).max() ?? 0),
+                                    bottom: (unitRows.keys.max() ?? -1) + 1)
+        }
+        let words = 4..<8
+        XCTAssertFalse(Attachment.cutsGlyphBody(rows: words, ink: ink([(-30..<10, 10..<14)])),
+                       "a stem 40 high ending 2 below the rows: its foot")
+        XCTAssertFalse(Attachment.cutsGlyphBody(rows: words, ink: ink([(-28..<10, 10..<14)])),
+                       "38 high, 2 below: a quarter is 9.5")
+        XCTAssertFalse(Attachment.cutsGlyphBody(rows: words, ink: ink([(-8..<13, 10..<14)])),
+                       "21 high, 5 below: not more than a quarter (5.25)")
+        XCTAssertTrue(Attachment.cutsGlyphBody(rows: words, ink: ink([(-8..<14, 10..<14)])),
+                      "22 high, 6 below: more than a quarter (5.5)")
+        XCTAssertFalse(Attachment.cutsGlyphBody(rows: words, ink: ink([(-40..<0, 0..<64), (10..<40, 20..<30)])),
+                       "a glyph wholly below the rows cuts nothing")
+        XCTAssertTrue(Attachment.cutsGlyphBody(rows: words, ink: ink([(-30..<8, 10..<12), (8..<30, 12..<14)])),
+                      "two strokes meeting at a corner are one glyph, 60 high and 22 below")
+        XCTAssertFalse(Attachment.cutsGlyphBody(rows: words, ink: ink([(-30..<8, 10..<12), (8..<30, 13..<15)])),
+                       "a column apart they are two: one ends at the rows, one lies below them")
+        XCTAssertTrue(Attachment.cutsGlyphBody(rows: words, ink: ink([(-30..<10, 0..<4), (-8..<30, 40..<44)])),
+                      "any glyph through its body is enough")
+        let band = 26..<30
+        XCTAssertTrue(Attachment.hasFlatFoot(ink([(-30..<20, 0..<64)]), in: band), "no ink in the band")
+        XCTAssertTrue(Attachment.hasFlatFoot(ink([(-30..<26, 0..<64), (26..<30, 0..<32)]), in: band),
+                      "ink over half of the width there")
+        XCTAssertFalse(Attachment.hasFlatFoot(ink([(-30..<26, 0..<64), (26..<30, 0..<31)]), in: band),
+                       "under half")
+        XCTAssertFalse(Attachment.hasFlatFoot(ink([(-30..<26, 0..<64), (26..<30, 0..<8), (26..<30, 30..<38),
+                                                   (26..<30, 56..<64)]), in: band),
+                       "three feet dotting it: 24 of 64")
     }
 
     /// A line cut around ink (`FittingMathAttachment.pieces`): cut where a
@@ -1896,7 +2169,7 @@ final class BodySpacingTests: XCTestCase {
             let offset = plan.baselineRow < 0 ? high : 0
             let band = (Int(plan.band.lowerBound) + offset)..<(Int(plan.band.upperBound) + offset)
             switch plan.look {
-            case .own, .release(words: false, _): return (band, band)
+            case .own, .ownTight, .release(words: false, _): return (band, band)
             default: return (band, (band.lowerBound - 1)..<(band.upperBound + 1))
             }
         }
