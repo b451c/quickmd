@@ -758,9 +758,10 @@ public class MTMathAtomFactory {
 				let list = MTMathList()
 				let baseChar = Array(symbol.1)[0]
 				// QuickMD (v1.17): the letter as typed, i and j included — the same list as
-				// `\hat{i}`. The typesetter draws a lone i or j under an accent dotless, in its
-				// style (`MTTypesetter.accenteeList`); an ordinary U+0131 here was never styled
-				// (only variables are) and came out upright.
+				// `\hat{i}`, marked as a character's (`isFromCharacter`). The typesetter draws a
+				// lone i or j under a character's mark dotless, in its style
+				// (`MTTypesetter.accenteeList`; a typed `\hat{i}` keeps the dot); an ordinary
+				// U+0131 here was never styled (only variables are) and came out upright.
 				list.add(atom(forCharacter: baseChar))
 				accent.innerList = list
 				accent.isFromCharacter = true
@@ -870,7 +871,7 @@ public class MTMathAtomFactory {
        breve, dot, ddot, check, mathring, vec, overleftarrow, overleftrightarrow): the base's own
        atom under those accents, nested in mark order — the first mark innermost (x + U+0302 +
        U+0307 is `\dot{\hat{x}}`), the same list as typed; an i or j is the letter as typed (the
-       typesetter draws it dotless under an accent: `MTTypesetter.accenteeList`).
+       typesetter draws it dotless under a character's mark: `MTTypesetter.accenteeList`).
      - Any other mark among them (x + U+0330, x + U+0330 + U+0302): one ordinary atom, the cluster
        whole — the fallback font draws the letter with every mark, as a script's vowel sign or a
        CJK character. Never the base letter dropped, never a mark.
@@ -936,6 +937,9 @@ public class MTMathAtomFactory {
             // Zero-width spaces, byte order marks, soft hyphens and the like draw nothing.
             return nil
         }
+        // QuickMD (v1.17): a cluster with more marks than a letter carries is no symbol and is
+        // never compared with one: the comparison reorders its marks (`exceedsMarkLimit`).
+        if exceedsMarkLimit(ch) { return MTMathAtom(type: .ordinary, value: String(ch)) }
         let chStr = String(ch)
         if !inTextMode {
             if chStr == "\u{2212}" {

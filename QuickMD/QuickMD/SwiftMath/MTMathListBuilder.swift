@@ -458,13 +458,13 @@ public struct MTMathListBuilder {
         // Check display delimiters first (more specific patterns)
 
         // \[...\] - LaTeX display math
-        if trimmed.hasPrefix("\\[") && trimmed.hasSuffix("\\]") && trimmed.count > 4 {
+        if Self.delimits(trimmed, with: "\\[", atEnd: false) && Self.delimits(trimmed, with: "\\]", atEnd: true) && trimmed.count > 4 {
             let content = String(trimmed.dropFirst(2).dropLast(2))
             return (content, .display)
         }
 
         // $$...$$ - TeX display math (check before single $)
-        if trimmed.hasPrefix("$$") && trimmed.hasSuffix("$$") && trimmed.count > 4 {
+        if Self.delimits(trimmed, with: "$$", atEnd: false) && Self.delimits(trimmed, with: "$$", atEnd: true) && trimmed.count > 4 {
             let content = String(trimmed.dropFirst(2).dropLast(2))
             return (content, .display)
         }
@@ -472,25 +472,51 @@ public struct MTMathListBuilder {
         // Check inline delimiters
 
         // \(...\) - LaTeX inline math
-        if trimmed.hasPrefix("\\(") && trimmed.hasSuffix("\\)") && trimmed.count > 4 {
+        if Self.delimits(trimmed, with: "\\(", atEnd: false) && Self.delimits(trimmed, with: "\\)", atEnd: true) && trimmed.count > 4 {
             let content = String(trimmed.dropFirst(2).dropLast(2))
             return (content, .inline)
         }
 
         // $...$ - TeX inline math (must check after $$)
-        if trimmed.hasPrefix("$") && trimmed.hasSuffix("$") && trimmed.count > 2 && !trimmed.hasPrefix("$$") {
+        if Self.delimits(trimmed, with: "$", atEnd: false) && Self.delimits(trimmed, with: "$", atEnd: true) && trimmed.count > 2 && !Self.delimits(trimmed, with: "$$", atEnd: false) {
             let content = String(trimmed.dropFirst(1).dropLast(1))
             return (content, .inline)
         }
 
         // Check if it's an environment (\begin{...}\end{...})
         // These are handled by existing logic and are display mode by default
-        if trimmed.hasPrefix("\\begin{") {
+        if Self.delimits(trimmed, with: "\\begin{", atEnd: false) {
             return (str, .display)
         }
 
         // No delimiters found - default to display mode (current behavior for backward compatibility)
         return (str, .display)
+    }
+
+    /// QuickMD (v1.17): `string` begins (`atEnd` false) or ends with the ASCII `delimiter`,
+    /// character by character as `hasPrefix` / `hasSuffix` read it, each character compared by its
+    /// scalars. `hasPrefix` compares characters by canonical equivalence, which reorders a run of
+    /// marks of mixed classes at the square of its length: a formula that began with a letter
+    /// carrying 8000 mixed marks paid 12 ms per compare, five compares per parse, after the guard in
+    /// `buildInternal` made the rest of the parse linear. No other character is canonically
+    /// equivalent to a delimiter's (`\ [ ] ( ) $ { b e g i n`: none is any scalar's canonical
+    /// decomposition), so a character equals one exactly when it is that one scalar: the answer is
+    /// `hasPrefix`'s.
+    static func delimits(_ string: String, with delimiter: String, atEnd: Bool) -> Bool {
+        let wanted = Array(delimiter.unicodeScalars)
+        var index = atEnd ? string.endIndex : string.startIndex
+        for k in wanted.indices {
+            if atEnd {
+                guard index > string.startIndex else { return false }
+                index = string.index(before: index)
+            } else {
+                guard index < string.endIndex else { return false }
+            }
+            var scalars = string[index].unicodeScalars.makeIterator()
+            guard scalars.next() == wanted[atEnd ? wanted.count - 1 - k : k], scalars.next() == nil else { return false }
+            if !atEnd { index = string.index(after: index) }
+        }
+        return true
     }
 
     // MARK: - MTMathList builder functions
@@ -610,7 +636,26 @@ public struct MTMathListBuilder {
             
             var atom: MTMathAtom? = nil
             let char = self.getNextCharacter()
-            
+
+            // QuickMD (v1.17): a character holding more marks than a letter carries
+            // (`MTMathAtomFactory.exceedsMarkLimit`) is one atom drawn whole, decided before any
+            // comparison below: Swift compares characters by canonical equivalence, which reorders
+            // a run of marks of mixed classes at the square of its length (x + 8000 marks: 12 ms
+            // per `==`, a dozen per character; it was parsed in 170 ms, 64 000 marks would
+            // take seconds). No character the parser looks for is equivalent to such a cluster,
+            // so this is the atom those comparisons led to.
+            if MTMathAtomFactory.exceedsMarkLimit(char) {
+                guard let whole = MTMathAtomFactory.atom(forMarkedCharacter: char, inTextMode: spacesAllowed)
+                        ?? MTMathAtomFactory.atom(forUnicodeCharacter: char, inTextMode: spacesAllowed) else { continue }
+                whole.fontStyle = currentFontStyle
+                list.add(whole)
+                prevAtom = whole
+                if oneCharOnly {
+                    return list
+                }
+                continue
+            }
+
             if oneCharOnly {
                 if char == "^" || char == "}" || char == "_" || char == "&" {
                     // this is not the character we are looking for.
