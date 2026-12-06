@@ -268,7 +268,7 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// (`HeadingFolds`): the last section of a document ends before it.
     let isFootnoteList: Bool
     /// A `.heading` that is a list item's FIRST content (`- ## h`,
-    /// `1. # Title`, `1. a⏎   ---`; 1.17, T5b): the item's marker as its
+    /// `1. # Title`, `1. a⏎   ---`; 1.17): the item's marker as its
     /// list lays it out (`MarkdownRenderer.ItemHeadingRow`, by
     /// `MarkdownBlockParser.renderPendingRows`) — four values, not the drawn
     /// row: every view of the heading (its row, the measurer, print, search
@@ -284,7 +284,7 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// reference, so a body line's index is no offset from `sourceLine`.
     /// What a quoted heading's `sourceLine` is read from
     /// (`QuotedHeadings.of`; constraint 15: parser-assigned, never
-    /// re-derived; rev-h1). Set for every quote and alert the parser
+    /// re-derived). Set for every quote and alert the parser
     /// builds; nil for every other block.
     let bodySourceLines: [Int]?
 

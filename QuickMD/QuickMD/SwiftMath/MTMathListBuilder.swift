@@ -134,7 +134,7 @@ public struct MTMathListBuilder {
     /// character read changes; the string never does (constraint 29).
     /// In text (`inText`: `\text{}` and its kin) no mark is taken away: an
     /// ideographic variation selector after a CJK letter picks the letter's
-    /// form, and the text font draws the character whole (rev-a1).
+    /// form, and the text font draws the character whole.
     /// A character with more marks than a letter can carry is read as typed
     /// (`MTMathAtomFactory.exceedsMarkLimit`): it is drawn whole, and composing
     /// it would cost the square of its length.
@@ -192,11 +192,11 @@ public struct MTMathListBuilder {
     /// (`operatorName(of:)`); anything else keeps its meaning and is drawn
     /// from the list (`MTLargeOperator.nameList`): flattened to its nuclei,
     /// `\operatorname{\hat{x}}` and `\operatorname{\dot{i}}` drew a bare
-    /// letter and `\operatorname{a^2}` an a (rev-a2). A name that draws
+    /// letter and `\operatorname{a^2}` an a. A name that draws
     /// nothing (`drawsNothing`: `\operatorname{\,}`, `{\ }`,
     /// `{\color{red}{}}`) is an error, as an empty one is: an operator no one
-    /// can see, whose spacing still moved its neighbours (rev-a3: `{\,}` typeset
-    /// at width 0; rev-a4: `{\ }` drew a blank 6.64 pt wide). Before v1.17 the
+    /// can see, whose spacing still moved its neighbours (`{\,}` typeset
+    /// at width 0; `{\ }` drew a blank 6.64 pt wide). Before v1.17 the
     /// nuclei were joined and only an empty join failed: `{\,}` and
     /// `{\color{red}{}}` were errors then too, `{\ }` a blank operator.
     mutating func buildOperatorName(limits: Bool) -> MTMathAtom? {
@@ -253,7 +253,7 @@ public struct MTMathListBuilder {
     /// nucleus is the mark alone (`MTMathAtomFactory.atom(forMarkedCharacter:)`,
     /// and é / ó / î through `supportedAccentedCharacters` since before
     /// v1.17): the nuclei put together drew `\operatorname{średnia}` as
-    /// "́rednia" and `\operatorname{długość}` as "długó́" (rev-a1). An
+    /// "́rednia" and `\operatorname{długość}` as "długó́". An
     /// accent gives back its letter and its mark, composed (a character with
     /// more marks than a letter can carry stays as typed:
     /// `MTMathAtomFactory.canonicallyComposed`).
@@ -273,7 +273,7 @@ public struct MTMathListBuilder {
     /// character of the syntax (`{`, `}`, `^`, `_`, `&`, `\`, `[`, `]`)
     /// detached from it: Swift reads "{" + U+0301 as ONE character, which is
     /// no brace, so `{\u{301}x}` failed as mismatched braces and `x^\u{301}`
-    /// drew a "^" (rev-a1). A zero-width space goes between them (it draws
+    /// drew a "^". A zero-width space goes between them (it draws
     /// nothing: `MTMathAtomFactory.atom(forUnicodeCharacter:inTextMode:)`):
     /// the syntax character is read as itself and the marks, with nothing to
     /// sit on, are their own character — an ordinary atom that draws them

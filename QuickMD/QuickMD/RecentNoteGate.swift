@@ -13,7 +13,7 @@ import ObjectiveC
 /// back on the system list the moment it closed, and the sidebar showed it
 /// again after a relaunch.
 ///
-/// The rule (owner, D17): after a clear a document is listed because it was
+/// The rule: after a clear a document is listed because it was
 /// opened AFTER the clear, never because it was merely still open and then
 /// closed. `refuse` takes the documents open at a clear; a note for one of
 /// them is refused for as long as that instance lives — its close, a rename,

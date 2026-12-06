@@ -214,13 +214,13 @@ extension BlockLayout {
         /// document's (`headingBelow`, the same distance, optically). At
         /// that scale the air under a heading is one such break and the air
         /// over it the document's share more, by level. A rhythm number:
-        /// the owner's (board of 12-03; D57).
+        /// the owner's.
         static let quoteScale: CGFloat = 0.75
 
         /// A quote's or an alert's paragraph break — its blank `>` line,
         /// a line of the body's text but none of its letters — in units:
-        /// one, 14 pt at 100 %, growing with the zoom, in both spacings
-        /// (D57). Until then the blank line had no font and TextKit drew it
+        /// one, 14 pt at 100 %, growing with the zoom, in both spacings.
+        /// Without it the blank line had no font and TextKit drew it
         /// at its default font's height, 14 pt at every zoom: at 200 % the
         /// break was half of what the text around it needed. Next to a
         /// quoted heading it takes no height (the heading's air is the
@@ -229,7 +229,7 @@ extension BlockLayout {
         static let quoteParagraphBreak: CGFloat = 1.0
 
         /// `quoteParagraphBreak` at `fontScale`, on whole points as the
-        /// item gap is (`BodyLeading`; owner 2026-12-03, variant W: every
+        /// item gap is (`BodyLeading`: every
         /// line starts on a whole point, or AppKit puts a link's underline
         /// a pixel off on a 1× screen): 10, 11, 13, 14, 15, 18, 21, 25, 28,
         /// 35, 42 pt at the zoom steps 70 … 300 %.
@@ -417,7 +417,7 @@ enum RowGeometry {
 /// when the jump lands would yank the view from where they scrolled to. A
 /// new table drops it too.
 ///
-/// A footnote link's jump (v1.17 T2d) is aimed the same way, at its line
+/// A footnote link's jump (v1.17) is aimed the same way, at its line
 /// (`footnote`) instead of the search match: the footnote list is one block.
 struct PendingMatchAim: Equatable {
     /// The block the jump went to; nil when nothing is pending.
@@ -693,20 +693,20 @@ enum PrintRhythm {
         /// Added to `repeatedHead` above a slice that starts inside a row
         /// (between two of its lines, not at a `cuts` point): the rule under
         /// the repeated header and the air a row keeps above its first line
-        /// (G of the rev-t8 review: the line sat 1.6 pt under the band, with
+        /// (else the line sat 1.6 pt under the band, with
         /// no rule). Set for a table only.
         var rowContinuationHead: CGFloat = 0
         /// A table whose rows are cut between their lines: a page ends at
         /// the last CLEAN line cut that fits within `minimumStartHere` of the
         /// room's end, when one does, not at the last gap — two cells in
-        /// different fonts share a clean gap only now and then (E of the
-        /// rev-t8 review: the narrow gaps they share put a line in the text
-        /// of both pages). Farther up, the last gap, as for text (K).
+        /// different fonts share a clean gap only now and then (the
+        /// narrow gaps they share put a line in the text
+        /// of both pages). Farther up, the last gap, as for text.
         var prefersCleanLineCuts = false
     }
 
     /// A place between two lines of text where a block taller than a page
-    /// may be cut (`PrintedLineCuts`, V3), as offsets from the block's top:
+    /// may be cut (`PrintedLineCuts`), as offsets from the block's top:
     /// the slice above ends at `end`, the slice below starts at `start`
     /// (`start >= end`). The strip between them holds no glyph and is drawn
     /// on neither page. Clean (`isClean`): both edges keep
@@ -770,14 +770,14 @@ enum PrintRhythm {
         head < pageHeight / 2 ? head : 0
     }
 
-    /// The rows of a table broken between rows that are taller than a page
-    /// (F of the rev-t8 review): taller than a page that continues the
+    /// The rows of a table broken between rows that are taller than a page:
+    /// taller than a page that continues the
     /// table holds under its repeated `head` — with the rule above the row
     /// (the overlap) and the one under it. Only these are cut between their
-    /// lines and print their cells from the top (E); every other row fits
+    /// lines and print their cells from the top; every other row fits
     /// a page and is never cut. The first row always sits under the whole
     /// header band, repeated or not: its room is the page less that band
-    /// (L of the rev-t8 delta review: under a header of half a page, which
+    /// (else, under a header of half a page, which
     /// is not repeated, it was measured against the whole page and its page
     /// ended through its lines).
     static func rowsTallerThanAPage(rows: [CGFloat], head: CGFloat, rule: CGFloat,
@@ -790,13 +790,13 @@ enum PrintRhythm {
     /// A printed table's height from its bands (`PrintedBands.bandHeights`:
     /// the header, nil without one, then each row; `rule`: the line between
     /// two bands) — the grid's own stack, so the page generator measures a
-    /// table without laying the whole grid out (V2 of the rev-t8 review: a
+    /// table without laying the whole grid out (a
     /// 5 000-row grid laid out at once peaked at 678 MB).
     static func tableHeight(header: CGFloat?, rows: [CGFloat], rule: CGFloat) -> CGFloat {
         (header.map { $0 + rule } ?? 0) + rows.reduce(0, +) + rule * CGFloat(max(0, rows.count - 1))
     }
 
-    /// The rows of a printed table one slice draws (H2 of the T3h review):
+    /// The rows of a printed table one slice draws :
     /// a slice of a table broken between rows is drawn as a table of ITS
     /// rows only — never the whole table clipped, which cost every page the
     /// whole table (quadratic) — with the header band when it starts the
@@ -817,13 +817,13 @@ enum PrintRhythm {
         let roundsTop: Bool
         let roundsBottom: Bool
         /// Rows taller than a page (`rowsTallerThanAPage`): their cells start
-        /// at the row's top, not centred (E of the rev-t8 review: centred
+        /// at the row's top, not centred (centred
         /// cells whose line counts differ by an odd number sit half a line
         /// apart, share no gap between lines, and the page ended through the
         /// lines of both).
         var topAlignedRows: Set<Int> = []
         /// An empty band this tall under the header's rule: the air above
-        /// the first line of a row continued between its lines (G).
+        /// the first line of a row continued between its lines.
         var air: CGFloat = 0
 
         /// The same slice, `rows` starting their cells at their tops.
@@ -881,8 +881,8 @@ enum PrintRhythm {
 
     /// A slice of a printed table that starts or ends inside a row — a row
     /// taller than a page, cut between its lines, where `tableSlice` is nil
-    /// — drawn as a table of only the rows it touches (R3 of the rev-t8
-    /// review: drawn as the whole table, clipped, a 3 000-row table with one
+    /// — drawn as a table of only the rows it touches (when
+    /// drawn as the whole table, clipped, a 3 000-row table with one
     /// tall row was laid out four times per page of that row).
     struct RowSlice: Equatable {
         /// The rows the slice touches; the table's header band only when the
@@ -939,7 +939,7 @@ enum PrintRhythm {
     static let minimumFirstSlice: CGFloat = 40
 
     /// The least of a block of text taller than a page that starts in the
-    /// room left below other blocks (V4): four lines of body text (17 pt
+    /// room left below other blocks: four lines of body text (17 pt
     /// each at 14 pt type). It is cut anyway, so it starts where the reader
     /// is; less than this at the foot of a page would be a stub.
     static let minimumStartHere: CGFloat = 72
@@ -990,10 +990,10 @@ enum PrintRhythm {
     ///   leave its frame — SwiftUI `Text` gives some fonts a line shorter
     ///   than their glyphs (Hiragino Sans: an H1's g and y 2.75 pt below
     ///   the frame, the ring of Å 6 pt above it), and clipped to the frame
-    ///   a printed heading lost them (P2 of the T3f review; in 1.16 too).
+    ///   a printed heading lost them (in 1.16 too).
     ///   The frame, its height and every block's place stay as they were:
     ///   only the clip is taller, and the gap to the next block holds the
-    ///   ink. Not the page's height (P3 of the rev-t9 review): stacked marks
+    ///   ink. Not the page's height: stacked marks
     ///   printed to the page's edge.
     /// - anything else: its frame, as before; a slice of a block taller than
     ///   a page: the slice — that cut is the page break.
@@ -1035,12 +1035,12 @@ enum PrintRhythm {
     ///   slice starts on the current page, below what is there, when it can
     ///   end at a cut point at least `minimumFirstSlice` down; else it starts
     ///   the next page (a heading run before it moves with it, as above).
-    /// - A block of text taller than a page (V4) starts in the room left on
+    /// - A block of text taller than a page starts in the room left on
     ///   the current page, below what is there, when its first slice can
     ///   end at a clean line cut at least `minimumStartHere` down; else it
     ///   starts the next page, as before. Blocks that fit on a page keep
-    ///   the rules above. So does a table's row taller than a page (V4 for
-    ///   rows, `tallRowStart`): it starts below the rows before it, its
+    ///   the rules above. So does a table's row taller than a page
+    ///   (`tallRowStart`): it starts below the rows before it, its
     ///   table's header too when it is the first row.
     static func paginate(_ blocks: [Block], pageHeight: CGFloat) -> [Slice] {
         var paginator = Paginator(pageHeight: pageHeight, capacity: blocks.count)
@@ -1049,8 +1049,8 @@ enum PrintRhythm {
     }
 
     /// `paginate` one block at a time: the page generator adds each block as
-    /// soon as it is measured and draws every page before `page` at once (J
-    /// of the 1.17 cost review: a block's renderer is kept from its measure
+    /// soon as it is measured and draws every page before `page` at once (a
+    /// block's renderer is kept from its measure
     /// to its drawing, so it is laid out once — kept for every block of the
     /// document, a 1 800-block list held 319 MB). A block added later never
     /// changes those pages: it goes on `page` or after it, and the one thing
@@ -1116,7 +1116,7 @@ enum PrintRhythm {
             while offset < block.height {
                 if !pageIsEmpty { newPage() }
                 // A slice that starts inside a row (between two of its lines)
-                // has the rule and the row's air under the header too (G).
+                // has the rule and the row's air under the header too.
                 let insideRow = block.rowContinuationHead > 0
                     && !block.cuts.contains { abs($0 - block.cutOverlap - offset) <= 0.001 }
                 let repeated = offset > 0 ? head + (head > 0 && insideRow ? block.rowContinuationHead : 0) : 0
@@ -1156,7 +1156,7 @@ enum PrintRhythm {
             return (line.end, line.start)
         }
         /// Where the first slice of a block of text taller than a page ends in
-        /// the `room` left below other blocks (V4), and where the next slice
+        /// the `room` left below other blocks, and where the next slice
         /// starts: its last CLEAN line cut that fits, at least
         /// `minimumStartHere` down. Nil for a block without line cuts (no
         /// place to end but the room's end, through a line) or with cut
@@ -1183,7 +1183,7 @@ enum PrintRhythm {
             if let line = lineCut(of: block, from: offset, room: room) { return (line.end, line.start) }
             return (offset + room, offset + room)
         }
-        /// V4 for rows: when the row of a table that starts at `top` (a row
+        /// For a table's rows: when the row of a table that starts at `top` (a row
         /// cut, or the first row's top) is taller than a page — it has line
         /// cuts: it will be cut anyway — the slice runs into it and ends at
         /// its last CLEAN line cut up to `end`, when that holds at least
@@ -1199,13 +1199,13 @@ enum PrintRhythm {
             return (line.end, line.start)
         }
         /// The line cut a slice from `offset` in `room` ends at: the last one
-        /// that fits, clean or not — the same gap V3 chose. Its `start` is
+        /// that fits, clean or not — the same gap the line cuts chose. Its `start` is
         /// at or below its `end`, so the next slice's room reaches at least
         /// as far down as before: never a page more. A table's rows
         /// (`prefersCleanLineCuts`) take the last CLEAN one that fits when it
-        /// lies within `minimumStartHere` of the room's end (the 72 pt V4
-        /// asks of a start): a page ends at most that much higher. A clean
-        /// cut higher up is not taken (K of the rev-t8 delta review: a
+        /// lies within `minimumStartHere` of the room's end (the 72 pt a
+        /// tall block's start asks): a page ends at most that much higher. A clean
+        /// cut higher up is not taken (a
         /// formula's taller line put two cells out of phase, page 1 ended at
         /// 274 pt instead of 699 and the table took a page more, the later
         /// pages ending at narrow gaps anyway).

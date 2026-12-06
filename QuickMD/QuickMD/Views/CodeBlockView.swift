@@ -38,7 +38,7 @@ struct CodeBlockView: View {
     /// The copy button's action: `MarkdownView.copyCode`, which writes what
     /// the button copies (`CopiedCode`: a shell session's commands without
     /// their prompts, else the block as it is) through `DocumentClipboard`
-    /// and shows the toast in the tab that owns this block (S-D9). A closure
+    /// and shows the toast in the tab that owns this block. A closure
     /// rather than a notification, because every open tab would observe a
     /// notification. Nil (previews): the text is still copied, just without
     /// a toast.
@@ -114,7 +114,7 @@ struct CodeBlockView: View {
             // block's height: see `BlockLayout.Code.copyButtonFloorHeight`,
             // which BlockHeightMeasurer applies from these same constants.
             Button {
-                // Only this button copies commands without prompts (T5o);
+                // Only this button copies commands without prompts;
                 // select + ⌘C and Copy Markdown keep the source.
                 let copied = CopiedCode.text(for: code, language: language)
                 if let onCopy {

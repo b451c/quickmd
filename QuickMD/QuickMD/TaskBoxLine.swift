@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - A task box never raises its line (T5h, 1.17)
+// MARK: - A task box never raises its line (1.17)
 
 /// The tag `MarkdownRenderer.renderItemLine` puts on a task item's box
 /// character ("☐", "☑"): what `TaskBoxLine` keeps out of the line's height.

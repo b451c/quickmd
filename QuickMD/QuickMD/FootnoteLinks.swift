@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Accessibility
 
-// MARK: - Footnote links (v1.17 T2d)
+// MARK: - Footnote links (v1.17)
 //
 // A footnote reference is a link to its note, and every note in the list
 // ends with a link back to the reference — both are in-document links
@@ -452,8 +452,8 @@ enum FootnoteLandingMark {
 
     /// The fill at full strength: the focused search match's colour
     /// (`SearchHighlight.focused`, the same in every theme), weaker — "what
-    /// you went to find", never a selection's colour (owner, T2d question
-    /// 22: B; the theme's link colour read as a selection and went).
+    /// you went to find", never a selection's colour (the theme's link
+    /// colour reads as a selection).
     static var color: NSColor { SearchHighlight.focused.withAlphaComponent(0.30) }
 }
 
@@ -527,7 +527,7 @@ struct FootnoteLandingMarkState: Equatable {
 
 /// Draws the one landing mark of a document window and fades it: owned by
 /// the document view (`MarkdownView`, `@State`), handed to its list, and
-/// cancelled by the view's close (T10: nothing scheduled outlives the
+/// cancelled by the view's close (nothing scheduled outlives the
 /// window — a pending step holds this object weakly, and `cancel()` stops
 /// it). Main thread by convention, like the list. The mark is a property of
 /// the text view's layout manager, never an attribute of its text: copy,

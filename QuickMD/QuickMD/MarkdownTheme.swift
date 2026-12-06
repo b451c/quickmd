@@ -373,8 +373,8 @@ struct MarkdownTheme: Sendable, Identifiable {
 /// label and front-matter keys (audit of 2026-11-27: Nord's #4C566A read at
 /// 1.69 : 1 on its page, Solarized Light's body text at 4.13). One rule
 /// for "a colour that does not read on its ground", the one a formula's
-/// author colours follow (`MathColorRule.adjusted`, the owner's board of
-/// 2026-11-26): the colour keeps its hue and only its OKLCH lightness moves,
+/// author colours follow (`MathColorRule.adjusted`):
+/// the colour keeps its hue and only its OKLCH lightness moves,
 /// exactly as far as the ground needs; a colour that reads is drawn as
 /// written.
 ///

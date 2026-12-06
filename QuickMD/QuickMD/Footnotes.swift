@@ -30,8 +30,8 @@ import Foundation
 /// GitHub numbers it and its ↩ goes nowhere). A `![` that is no picture
 /// opens like a link. Link tails are judged with the definitions too, as
 /// the renderer judges them: a full reference's label is read whole, so a
-/// backtick in it opens no code span (`[t][a`b] x[^1] `c` cites 1; until
-/// 1.17's second round it was hidden in a span, rev-c1), and so is a bare
+/// backtick in it opens no code span (`[t][a`b] x[^1] `c` cites 1, never
+/// hidden in a span), and so is a bare
 /// URL (`http://a.com/`b x[^1] `c`). A formula is skipped
 /// whole, as the renderer draws it before anything else
 /// (`InlineMathSegmenter.Cursor`): `$x^{[^a]}$` cites nothing. So is an
@@ -79,7 +79,7 @@ enum FootnoteReferenceScan {
 /// that draws the text does — until 1.17's second round it read a full
 /// reference's label, a defined footnote's label and a bare URL as text,
 /// so a backtick in one paired with a later one across a hard break and
-/// the break was drawn as `\` (rev-c1).
+/// the break was drawn as `\`.
 enum InlineDrawnWalk {
     /// What the document defines that the renderer's inline pass reads as
     /// ONE unit: its link definitions (`references`, ids as stored: a full
@@ -102,8 +102,8 @@ enum InlineDrawnWalk {
 
         #if DEBUG
         /// Tests: how many were built (`init`, each with its set of note
-        /// ids) — a few per parse, never one per quote's body (until 1.17
-        /// round 3 each body built its own: notes x quotes).
+        /// ids) — a few per parse, never one per quote's body (one per
+        /// body cost notes x quotes).
         static var builtForTesting = 0
         #endif
 
@@ -209,7 +209,7 @@ enum InlineDrawnWalk {
                 // Opened as the renderer opens it, never as a picture's:
                 // every picture it draws was taken whole above, so this `[`
                 // (after a `!` too) is a link's, and a link formed inside
-                // it turns it off (1.17 round 3: `[t \![x](u)][a`b]` kept
+                // it turns it off (without that, `[t \![x](u)][a`b]` kept
                 // the outer bracket and read `[a`b]` as its label, where the
                 // renderer opens a code span at that backtick).
                 brackets.open(labelStart: next, isImage: false, ())
@@ -235,7 +235,7 @@ enum InlineDrawnWalk {
 /// stand. A listed definition's own text is read where the definition
 /// stands, so a reference inside it counts at that point (`[^a]: see[^c]`
 /// above the paragraph that first cites `[^a]` gives c the lower number).
-/// A reference the reader never sees counts for nothing (v1.17 T2d): one
+/// A reference the reader never sees counts for nothing (v1.17): one
 /// inside a definition that is not listed (nothing drawn cites it, or a
 /// duplicate, which is never shown) or in a picture's alt
 /// (`FootnoteReferenceScan`). So a footnote cited only from such a place
@@ -253,7 +253,7 @@ enum InlineDrawnWalk {
 /// breaks joined (`MarkdownRenderer.joinSoftBreaks`): a code span may run
 /// over a line break and hide a `[^a]` on the next line. A quote is read
 /// as it is drawn (`keepQuoted`): its body's shown lines, so a display
-/// formula's `[^b]` cites nothing (v1.17, T5c; QuickMD's rule for a `$$`
+/// formula's `[^b]` cites nothing (v1.17; QuickMD's rule for a `$$`
 /// block and an inline formula, now in a quote too).
 struct FootnoteNumbering {
     /// Where a text stands: drawn in the body, or the text of a definition
@@ -301,8 +301,8 @@ struct FootnoteNumbering {
     }
 
     /// A `<br>`-only line, which the block loop makes a hard break on the
-    /// line above it (B8): the run's last line ends in one, so nothing joins
-    /// across it — the drawn rows split there too (review F1). No line of
+    /// line above it: the run's last line ends in one, so nothing joins
+    /// across it — the drawn rows split there too. No line of
     /// its own; nothing when the run is empty.
     mutating func lineBreak() {
         guard let last = run.indices.last else { return }
@@ -458,8 +458,8 @@ struct FootnoteDefinitionBody {
             // A lazy line, unless a block starts on it — a footnote
             // definition counted from the note's own container (an item's
             // text, `contentColumn - 4`), not the margin: `- i⏎⏎␣␣␣␣[^a]: A⏎
-            // ␣␣␣␣[^b]: B` is two notes of the item (fix/parser-small review:
-            // the margin's count made the second the first one's text).
+            // ␣␣␣␣[^b]: B` is two notes of the item (counted
+            // from the margin, the second was the first one's text).
             // A `<br>` line is inline HTML in the paragraph
             // (`MarkdownBlockParser.isLineBreakLine`): more of it.
             guard !afterBlank, fence == nil, paragraphOpen,
@@ -562,13 +562,13 @@ struct FootnoteDefinitionBody {
     /// (`MarkdownRenderer.joinSoftBreaks`: a soft break is a space, a hard
     /// break the line ending the inline pass draws as the `<br>` atom),
     /// leading indentation dropped — or, for a paragraph made only of
-    /// `$$…$$` formulas, each formula as a display formula (v1.17, T5c),
+    /// `$$…$$` formulas, each formula as a display formula (v1.17),
     /// read on the RAW lines as a quote's are
     /// (`MarkdownRenderer.quotedBodyLines`, one rule for both: a paragraph
     /// of only `<br>` lines is a line of space there, `.emptyLines`). A code
     /// line is never one: its `$` are escaped (`codeLine`). `definitions`:
     /// what the renderer drawing the note reads as one unit (the
-    /// document's, 1.17 round 2), so a code span the join reads is closed
+    /// document's), so a code span the join reads is closed
     /// where that renderer closes it; `.none` while the definitions are
     /// still being read (the pre-pass's `FootnoteNumbering`, which reads
     /// the lines' references, never their separators).

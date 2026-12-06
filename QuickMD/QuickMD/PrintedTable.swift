@@ -58,7 +58,7 @@ struct PrintedTableBox: ViewModifier {
             // as a whole table (`RoundedRectangle`'s corners —
             // `UnevenRoundedRectangle` is macOS 14), and a cut edge keeps only
             // its row's rule, never doubled by the translucent box line. Only
-            // the ground and the lines are cut, never the cells' text (K1).
+            // the ground and the lines are cut, never the cells' text.
             let past = 2 * Self.cornerRadius + Self.rule
             content
                 .background(RoundedRectangle(cornerRadius: Self.cornerRadius).fill(background)
@@ -266,7 +266,7 @@ extension PrintedGrid: PrintedBands {
     }
 }
 
-/// Where a block taller than a page may be cut (V3 of the rev-t8 review): a
+/// Where a block taller than a page may be cut: a
 /// cut never goes through a line of text, so no word is printed on two
 /// pages, and no line is in the text of two pages (a search hit or a copy
 /// on a page that does not show it). Read from the block drawn alone into a
@@ -274,7 +274,7 @@ extension PrintedGrid: PrintedBands {
 /// glyph's own ink, a fraction of a point larger) and every picture it
 /// paints (an emoji is a picture, not a glyph; so is a formula's image) —
 /// side by side ink too (a table row's cells). A cut is allowed only in a
-/// gap no ink crosses. Never PDFKit's line boxes (R1 of the rev-t8 review):
+/// gap no ink crosses. Never PDFKit's line boxes:
 /// in most fonts they touch or overlap while the ink is 2-5 pt apart
 /// (Helvetica Neue, Times New Roman, Charter, Avenir Next, Baskerville,
 /// Gill Sans, Courier New, Andale Mono, a line with an Arabic, Thai or
@@ -445,7 +445,7 @@ final class PrintedScratchPage {
 
     /// Every character's box on the page (cuts, a link's underline under a
     /// formula). Only the boxes: past a line break `characterBounds(at:)`
-    /// does not index `page.string` (T3k), and no character is looked up.
+    /// does not index `page.string`, and no character is looked up.
     private(set) lazy var glyphs: [CGRect] = page.map { read in
         (0..<read.numberOfCharacters).map { read.characterBounds(at: $0) }
     } ?? []
@@ -692,7 +692,7 @@ enum PrintedLayout {
 
     /// `view`'s size as the page generator lays a block out (`ImageRenderer`
     /// at scale 1, the scale it draws at): its layout only, nothing drawn —
-    /// no bitmap however tall it is (K4). The same size the bitmap had
+    /// no bitmap however tall it is. The same size the bitmap had
     /// (`PrintedTextTests`). Nil when the renderer hands no layout: the
     /// export then fails, never leaves the block out.
     @MainActor static func size(of view: some View) -> CGSize? {
@@ -710,7 +710,7 @@ enum PrintedLayout {
 
     /// `measure`, and the renderer that laid the view out: the page
     /// generator draws the block with it (every slice of it), so the block
-    /// is laid out once per export (J: a new renderer per drawing laid the
+    /// is laid out once per export (a new renderer per drawing laid the
     /// view out again — a short block twice, a tall one once per page).
     /// A renderer drawn again draws the very same thing: the PDFs of 57
     /// documents in two looks came out byte for byte as with a new renderer
@@ -775,7 +775,7 @@ enum PrintedLayout {
     static let pool = PoolCount()
 
     /// Unit tests only: the segments the page generator draws with new
-    /// renderers (J: a table's pages and a table drawn whole only — every
+    /// renderers (a table's pages and a table drawn whole only — every
     /// other block is drawn by the renderer that measured it), and the most
     /// measuring renderers it held at once (a page's blocks, never the
     /// document's).

@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - The list's size for SwiftUI (T9, 1.17)
+// MARK: - The list's size for SwiftUI (1.17)
 //
 // An accessibility client that asks about a row nobody can see makes AppKit
 // build that row's cell on the spot (`NSTableViewCellMockElement` →
@@ -8,8 +8,8 @@ import AppKit
 // the run loop and take it away again; every scroll step that brings a row in
 // puts one into the table too. `ListFitting` keeps each of those from paying
 // for an Auto Layout pass over every other view in the table, without changing
-// any size SwiftUI gets. Measured in the T9 probe (the app's own sources hosted
-// in a window that is never shown; numbers in the T9 report).
+// any size SwiftUI gets. Measured with a probe (the app's own sources hosted
+// in a window that is never shown).
 
 /// SwiftUI's size for the document list, answered by the list itself
 /// (`VirtualBlockList.sizeThatFits`).

@@ -47,7 +47,7 @@ struct ReviewPromptTrigger: ViewModifier {
     /// never asked over (`ReviewPromptEligibility`).
     let isBundledDocument: Bool
     /// The hosting window (`MarkdownView.hostWindow`), nil until attached.
-    /// Weak: this modifier lives in the graph the window owns (T10).
+    /// Weak: this modifier lives in the graph the window owns.
     let window: WeakWindowRef
 
     static let requiredDisplay: TimeInterval = 60

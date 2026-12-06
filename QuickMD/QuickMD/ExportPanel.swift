@@ -3,7 +3,7 @@ import AppKit
 // MARK: - Export as PDF: the save panel's choices (v1.17)
 //
 // Export as PDF's save panel carries an accessory with the reader's choices
-// for the file (owner, question 21, variant A): "Use the current theme
+// for the file: "Use the current theme
 // (<name>)" and "Page numbers". What the boxes are, their titles and states,
 // what they make of `ExportOptions` and when they are remembered is decided
 // here, in a pure value (`ExportPanelChoices`); the AppKit view only shows it
@@ -28,7 +28,7 @@ struct ExportPanelChoices: Equatable {
     enum BoxID: Equatable, CaseIterable {
         /// Draw the PDF in the theme the window shows (`ExportOptions.documentTheme`).
         case currentTheme
-        /// Number the pages (T3c, `PageNumbers`).
+        /// Number the pages (`PageNumbers`).
         case pageNumbers
     }
 
@@ -96,7 +96,7 @@ struct ExportPanelChoices: Equatable {
     }
 
     /// The window shows the theme `name` now (switched while the panel is
-    /// up; T1 of the delta review): the box names it. Auto stays "Auto" while
+    /// up): the box names it. Auto stays "Auto" while
     /// its side follows the system. Nil (the window closed) keeps the last
     /// name; a panel without the box never gets one.
     mutating func windowShows(themeName name: String?) {
@@ -115,7 +115,7 @@ struct ExportPanelChoices: Equatable {
     /// The export these choices ask for. `windowTheme`: the theme the window
     /// shows NOW (when the panel closes; the one at the command if it closed
     /// meanwhile). Without a theme to offer there is no box and the export is
-    /// the standard one. `title`: the PDF's (T3c; nil for the early
+    /// the standard one. `title`: the PDF's (nil for the early
     /// preparation, which a title never changes).
     func options(windowTheme: MarkdownTheme?, title: String? = nil) -> ExportOptions {
         ExportOptions.forExport(usesCurrentTheme: themeName != nil && usesCurrentTheme, windowTheme: windowTheme,

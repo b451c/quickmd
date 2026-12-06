@@ -340,7 +340,7 @@ enum InlineSyntaxScanner {
         // One pair table for the line, as `imageOnlyLine` builds one: every
         // image's `]` and `)` are looked up. A scan per image ran to the
         // line's end when an alt held an unclosed `<!--` (quadratic on
-        // `intro⏎` + 100 000 `![<!--](x)`, round 5); the table reads it once.
+        // `intro⏎` + 100 000 `![<!--](x)`); the table reads it once.
         // Its text is the trimmed line, so offsets are the same; its formulas
         // are the renderer's for that line.
         let text = String(trimmed)
@@ -378,7 +378,7 @@ enum InlineSyntaxScanner {
         /// line (false for the first).
         let spaceBefore: Bool
         /// An inline `<br>` between this picture and the one before it on
-        /// the line (false for the first): a line break of the row (T5n).
+        /// the line (false for the first): a line break of the row.
         var breakBefore = false
     }
 

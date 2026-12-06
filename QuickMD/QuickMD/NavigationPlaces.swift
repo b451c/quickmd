@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 
-// MARK: - Places (v1.17 T2a) and Go ▸ Back / Forward (T2b)
+// MARK: - Places and Go ▸ Back / Forward (v1.17)
 //
 // A PLACE is where a reader is in a document, in terms that outlive the
 // parse it was read from: the block at the top of the content area and how
@@ -74,7 +74,7 @@ struct NavigationPlace: Equatable {
                   blockHeight: blockHeight, gapAbove: gapAbove)
     }
 
-    /// Where the place is, as a share — what a stored place keeps (T2c),
+    /// Where the place is, as a share — what a stored place keeps,
     /// with the same rule as `offset(inBlockOfHeight:gapAbove:)`:
     /// - inside the block, of the block's height (0 = its top, 1 = its
     ///   bottom);
@@ -123,7 +123,7 @@ struct NavigationPlace: Equatable {
     }
 }
 
-// MARK: - A place inside a block whose height is still an estimate (review C6)
+// MARK: - A place inside a block whose height is still an estimate
 
 /// Where a scroll to a place puts the reader: points below the block's
 /// top, or a share of the block's height (a place inside it), which the
@@ -170,7 +170,7 @@ enum PlaceShare {
 /// Finds a block again in another parse — or another set of the list's
 /// rows — of the same document. The ONE rule for the list's scroll anchor
 /// (`restore` after a re-parse that changed the shape), for Go ▸ Back /
-/// Forward, and for whatever else stores a place (T2c: a document reopened
+/// Forward, and for whatever else stores a place (a document reopened
 /// where the reader stopped hands its own `matches`, a stored hash):
 ///
 /// 1. `sameRows` — the caller knows the rows are the ones the hint was read
@@ -226,7 +226,7 @@ enum AnchorResolver {
     /// content was compared (test seam: one when the hint holds; 2d + 1 at
     /// most for a match d rows away). `fallsBackToSourceLine` false: step 4
     /// is skipped — a reopened document whose block is found nowhere is not
-    /// that document any more (T2c G2); the list's anchor and Back / Forward
+    /// that document any more ; the list's anchor and Back / Forward
     /// keep it (the reader's own text, reloaded).
     static func resolve(rowHint: Int, sourceLine: Int, in blocks: [MarkdownBlock], sameRows: Bool,
                         fallsBackToSourceLine: Bool = true,
@@ -240,7 +240,7 @@ enum AnchorResolver {
         // Outward from the hint: `below` walks down, `above` up, the nearer
         // one next (`below` at equal distance). A hint outside the document
         // starts at its nearest end. Saturating arithmetic: a hint can come
-        // from stored data (review C3: a foreign `Int.max` trapped).
+        // from stored data (else a foreign `Int.max` trapped).
         var below = min(saturating(rowHint, plus: -1), blocks.count - 1)
         var above = max(saturating(rowHint, plus: 1), 0)
         while below >= 0 || above < blocks.count {
@@ -284,7 +284,7 @@ enum NavigationCommand: Equatable {
 /// Go ▸ Back / Forward of one tab: the reader's jumps, oldest first.
 ///
 /// A JUMP is a Contents click or an in-document link — to a heading, to
-/// the top, a footnote reference or a note's back link (v1.17 T2d): what
+/// the top, a footnote reference or a note's back link (v1.17): what
 /// takes the reader somewhere they did not scroll to. Not a jump: search (Find
 /// never adds history, as in Safari), the landing after Source Edit, a
 /// cross-document open, zoom, the list's own anchor restore, scrolling of
@@ -338,7 +338,7 @@ struct NavigationHistory: Equatable {
         /// For a place inside its block whose height was known: that share
         /// of the block (`NavigationPlace.fraction`), which the list puts
         /// against its own height of the block — and keeps while that height
-        /// is an estimate (review C6, `PlaceShare`). Nil above the block.
+        /// is an estimate (`PlaceShare`). Nil above the block.
         var share: CGFloat? = nil
         /// Forward to a footnote link's target: aim at that line of the
         /// block (`VirtualBlockList.Anchor.footnote`), not at its top.

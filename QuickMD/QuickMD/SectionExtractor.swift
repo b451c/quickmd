@@ -13,7 +13,7 @@ struct ToCEntry: Identifiable, Sendable {
     let title: String
     let sourceLine: Int
     /// The heading opens a section (`MarkdownBlock.sectionLevel`): one a
-    /// list item owns (1.17, T5b) is listed, but has no section to copy, so
+    /// list item owns (1.17) is listed, but has no section to copy, so
     /// its row offers no copy button.
     var opensSection = true
     /// Where the entry stands in the outline (Contents' indent and size, the
@@ -21,7 +21,7 @@ struct ToCEntry: Identifiable, Sendable {
     /// one below the section that holds its list (the last heading that
     /// opens one, `entries(of:)`), so `# Top⏎1. # Step` lists `Step` under
     /// `Top`, a leaf, and a heading after it nests as if it were not there
-    /// (rev-t5a 3; the PDF outline makes it a leaf too, `PDFOutlinePlan`).
+    /// (the PDF outline makes it a leaf too, `PDFOutlinePlan`).
     let outlineLevel: Int
 
     init(id: String, level: Int, title: String, sourceLine: Int, opensSection: Bool = true,
@@ -163,8 +163,8 @@ enum QuotedHeadings {
     /// in its text container's coordinates: the heading's line WITHOUT the
     /// air above it (its paragraph's `paragraphSpacingBefore`, the pair's
     /// gap, `spacingQuotedHeadings`), so its text lands at the content top
-    /// as a page heading's text does. rev-h1: the line fragment's top, its
-    /// air included, put an h2 under text 35 pt lower.
+    /// as a page heading's text does (the line fragment's top, its
+    /// air included, put an h2 under text 35 pt lower).
     static func landingLine(at index: Int, in layoutManager: NSLayoutManager, storage: NSTextStorage) -> NSRect? {
         guard index < storage.length else { return nil }
         let glyph = layoutManager.glyphIndexForCharacter(at: index)

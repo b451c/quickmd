@@ -27,7 +27,7 @@ import Foundation
 ///   after a hard break) changes nothing: it is in the paragraph's item.
 ///
 /// ONE tree answers both "whom is this item line drawn under" and "who owns
-/// this line or block" (1.17, T5j): what follows a nested item at its
+/// this line or block" (1.17): what follows a nested item at its
 /// parent's text is the parent's, as the drawing has it open.
 ///
 /// O(1) per line, apart from closing items (each one closed once).
@@ -140,14 +140,14 @@ struct ListNesting {
     /// the definitions pre-pass too: a link definition that is an item's
     /// first content inside such a block is the block's raw text, never
     /// defined (`<div>⏎- [x]: u⏎</div>`, as its plain twin; GitHub,
-    /// markdown-it-py keep both raw; rev-p6).
+    /// markdown-it-py keep both raw).
     private(set) var htmlBlockOpen = false
 
     /// The last line `readIndentedCode` read starts an HTML block right
     /// under paragraph text, which ends that paragraph (CommonMark kinds 1
     /// and 6 may interrupt one): the block loop ends its text run before
     /// the line — the joining (`MarkdownRenderer.joinSoftBreaksIndexed`)
-    /// would make it more of that text (review I4).
+    /// would make it more of that text.
     private(set) var htmlBlockEndedParagraph = false
 
     /// The open paragraph is an HTML block's text from one of its lines on
@@ -177,11 +177,11 @@ struct ListNesting {
     /// into the item's paragraph, as `QuoteTip` reads it. Off, such a line
     /// is read as a paragraph's first line, as the block loop starts one
     /// there (`- a⏎<span>⏎  ===` is "a", then the text "<span> ===").
-    /// rev-h6 round 5: `> - a⏎> </pre>⏎>   ===` lost the item's heading
+    /// Without it, `> - a⏎> </pre>⏎>   ===` lost the item's heading
     /// "a </pre>" (markdown-it's too). Every nesting of a quote's body sets
     /// it — the join's, `QuoteBodyItems` (its indented code) and the body's
     /// lists — and `read` then reads such a line as that paragraph's too:
-    /// until 1.17 headings round 6 the code reader took `</pre>` in `> 1.
+    /// without that the code reader took `</pre>` in `> 1.
     /// one⏎>\t</pre>⏎>     ===` for a block, so the underline was code where
     /// the join drew the heading "one </pre>", and `> text⏎> <span>⏎>     x`
     /// drew "x" as code (the page's twin: the text "text <span> x").
@@ -304,7 +304,7 @@ struct ListNesting {
                 paragraphOpen = false
                 emptyItem = (innermost.contentColumn, sourceLine, owner)
             } else if MarkdownBlockParser.itemHeading(line) != nil {
-                // Its first content is a heading (`- ## h`, T5b): a block,
+                // Its first content is a heading (`- ## h`): a block,
                 // no paragraph — nothing goes on from it lazily.
                 paragraphOpen = false
             } else {
@@ -366,7 +366,7 @@ struct ListNesting {
     /// item's FIRST content — the text of its item line with the lines that
     /// go on with it, or an empty item's first text: the item's line and its
     /// content column. An underline there makes the paragraph the item's
-    /// heading row (`1. a⏎   ---`, T5b). Nil for every other paragraph
+    /// heading row (`1. a⏎   ---`). Nil for every other paragraph
     /// (`setextParagraph` answers for those) and for an HTML block's text
     /// (`paragraphIsHTML`: `-⏎  <hr>⏎  ===`). Asks only.
     func itemSetextParagraph(endingWith line: String, sourceLine: Int) -> (itemLine: Int, contentColumn: Int)? {
@@ -388,7 +388,7 @@ struct ListNesting {
     }
 
     /// The open paragraph became a heading (an item's first paragraph over
-    /// its underline, T5b): it is over, the item goes on.
+    /// its underline): it is over, the item goes on.
     mutating func headingEndsParagraph() {
         paragraphOpen = false
     }
@@ -413,7 +413,7 @@ struct ListNesting {
     /// .itemTextEndsBlock`, the one test the soft-break join and a quote's
     /// reading ask too). After `1. > q`, `1. ***`, `1.     code`,
     /// `1. [x]: u`, `1. [^n]: n` or `1. <!-- c -->` no paragraph is open:
-    /// `   2. b` is a nested list from 2 (GitHub, markdown-it-py; rev-p4),
+    /// `   2. b` is a nested list from 2 (GitHub, markdown-it-py),
     /// though QuickMD draws that block as the item's text. Asked only of
     /// such an item line; true when no paragraph is open (nothing for the
     /// item to be the text of).
@@ -452,8 +452,8 @@ struct ListNesting {
     /// no block loop reads, and for the few lines of the definitions
     /// pre-pass no branch of the block loop takes apart (a quote's comment
     /// line): every other line it reports as the block loop's branch for
-    /// that line reports it (`MarkdownBlockParser`'s `readKeptLine`, 1.17
-    /// rev-hi round two — this classification called a table's rows
+    /// that line reports it (`MarkdownBlockParser`'s `readKeptLine`; else
+    /// this classification called a table's rows
     /// paragraph text). Returns the item the line belongs to: the one that owns
     /// the paragraph it starts or goes on with, or the one a block starting
     /// on it is in — nil for a blank line, an item line (it draws itself)
@@ -498,7 +498,7 @@ struct ListNesting {
         return owner
     }
 
-    /// A link definition taken out of the text (review I2): a block start
+    /// A link definition taken out of the text: a block start
     /// for ownership — at the margin it ends a list (`block(startingAt:)`) —
     /// and the opening text of a paragraph (CommonMark reads definitions off
     /// a paragraph's start): the next line goes on with that paragraph, so
@@ -536,7 +536,7 @@ struct ListNesting {
     ///   item's — code only four or more columns past its content column
     ///   (`- a⏎⏎      code`); `- a⏎⏎    - x` is a nested item, not code;
     /// - no open item reaches it (no list, or the list has ended): the top
-    ///   level (board 3, 1.17) — four or more columns make code, whatever
+    ///   level (1.17) — four or more columns make code, whatever
     ///   the line looks like (`Intro⏎⏎    - item` is code, as on GitHub),
     ///   unless an HTML block runs on (`htmlBlockOpen`).
     /// Returns the owning item (nil at the top level) and the columns to
@@ -553,7 +553,7 @@ struct ListNesting {
         // paragraph the line stands INSIDE: a top-level one, or an item's
         // under a line indented to that item's text. At the margin right
         // after an item's text it may, and the list ends (GitHub: cmark
-        // reads that lazy line against the item's parent; review I4). A
+        // reads that lazy line against the item's parent). A
         // `<br>`-only line under paragraph text is no HTML block start here:
         // it is that paragraph's line break (`HTMLBlockSyntax
         // .lineBreakCount`), so `- one⏎<br>⏎- two` stays one list.
@@ -565,8 +565,8 @@ struct ListNesting {
             // The HTML block is a block of its own: it ends the open
             // paragraph (`htmlBlockEndedParagraph`; where kind 7 may not
             // interrupt it, `htmlBlockStart` refuses it) and the items its
-            // indent does not reach — `- a⏎⏎<div>` (review I3) and
-            // `- a⏎<div>` (review I4): the list ends, GitHub. The block loop
+            // indent does not reach — `- a⏎⏎<div>` and
+            // `- a⏎<div>`: the list ends, GitHub. The block loop
             // draws a line of layout tags as nothing and told the nesting
             // nothing, so a `<div>` kept the item open where a comment, a
             // picture or a table closed it; right under the item's text it
@@ -684,7 +684,7 @@ struct ListMarker: Equatable {
     /// space is the marker's ONE space, whatever was written (`-   a` draws
     /// as `- a`, GitHub; until 1.17 the extra spaces were drawn) — else
     /// after the marker and one space or tab: five or more columns are the
-    /// content's own indentation (indented code, D44), drawn as written.
+    /// content's own indentation (indented code), drawn as written.
     /// Only the drawing: `contentColumn` decides what belongs to the item.
     let textStart: String.Index
     /// Nothing but spaces and tabs after the marker: an empty item. It

@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-// MARK: - Export options (v1.17, T3)
+// MARK: - Export options (v1.17)
 //
 // ONE value says how a Print or an Export as PDF looks. It is built once per
 // command (`PDFExportManager.exportToPDF`, `PrintManager.printDocument`),
@@ -26,7 +26,7 @@ struct ExportOptions {
     /// reader asks; never in Print.
     var pageNumbers = false
     /// The PDF outline from the headings (`PDFOutlinePlan`): always in
-    /// Export as PDF (O6), never in Print.
+    /// Export as PDF, never in Print.
     var outline = false
     /// The PDF's title (its info dictionary): the document's name in Export
     /// as PDF; none in Print.
@@ -105,8 +105,8 @@ struct ExportOptions {
     /// The PDF's title (its info dictionary, shown by browser viewers in the
     /// tab): the name the reader gave the PDF in the save panel — the saved
     /// file's name without ".pdf". Never a path, never the SOURCE file's
-    /// name (`salary-draft.md` saved as `Plan.pdf` says "Plan"; owner's rule,
-    /// T3c review C2). CoreGraphics adds only its Producer (the macOS
+    /// name (`salary-draft.md` saved as `Plan.pdf` says "Plan").
+    /// CoreGraphics adds only its Producer (the macOS
     /// version) and the dates; no Author, no Creator.
     static func title(forSavedFile url: URL) -> String {
         url.pathExtension.lowercased() == "pdf" ? url.deletingPathExtension().lastPathComponent
@@ -216,7 +216,7 @@ struct PrintPalette {
     let secondaryText: Color
     /// Code box, image placeholder box.
     let codeBackground: Color
-    /// Code text (T3e adds the token colours on top, from the theme).
+    /// Code text (the token colours go on top, from the theme).
     let codeText: Color
     /// A quote's level bars, its body's fallback text and its box.
     let quoteBar: Color
@@ -225,7 +225,7 @@ struct PrintPalette {
     /// A quote prints in print's own box, in `quoteBackground` (the standard
     /// look of 1.0–1.16), or — false — as the window draws it: its bars
     /// only, the window's indent and padding (`BlockLayout.Quote`). Print's
-    /// box lowered a themed quote's contrast (review of T3b: Solarized text
+    /// box lowered a themed quote's contrast (Solarized text
     /// on the code background 3.64, links 3.00), and "as in the window" is
     /// what the option promises. `PrintRhythm.row` reads it too, so the
     /// gaps follow the layout the quote really has.
@@ -419,10 +419,10 @@ struct PrintPalette {
     }
 }
 
-// MARK: - Code blocks (T3e)
+// MARK: - Code blocks
 
-/// A code block's ink in Print and Export as PDF (v1.17, T3e; the owner's
-/// O10 c): syntax-coloured as on screen. The tokens are the window's
+/// A code block's ink in Print and Export as PDF (v1.17):
+/// syntax-coloured as on screen. The tokens are the window's
 /// (`BlockTextConverter.codeTokens`, the one highlighter), their colours the
 /// ROLES of the theme the export uses (`ExportOptions.theme`): the light
 /// syntax palette in the standard look (Print, and Export as PDF by
@@ -437,8 +437,8 @@ struct PrintPalette {
 /// before, and so does a diagram's fallback code (the window never shows it
 /// as a coloured code block). A fenced block in a quote's or an alert's body
 /// (1.17, `PrintedQuotedCodeBlock`) is a printed code block too, and takes
-/// its tokens the same way (D52: "every exported PDF has the window's syntax
-/// colours"; the window paints them with `BlockTextConverter
+/// its tokens the same way (every exported PDF has the window's syntax
+/// colours; the window paints them with `BlockTextConverter
 /// .paintingQuotedCode`, from the same token list).
 enum PrintedCode {
 
@@ -478,11 +478,11 @@ enum PrintedCode {
     /// block, or no token to colour). The page generator makes it once per
     /// block, just before it measures the block, and hands it to that
     /// block's view alone: the renderer that measures the block draws every
-    /// slice of it and holds the ink as long as it lives (J drops it with
+    /// slice of it and holds the ink as long as it lives (dropped with
     /// the block's last page). Built up front for every block and kept to
     /// the end, the strings of a long document's code stood beside the
     /// page-bounded renderers: 7.8 MB per 3 000-line Swift block, about
-    /// 36x its source (review rev-pc).
+    /// 36x its source.
     ///
     /// A quote or an alert: the colours of each fenced block of its body, in
     /// the body's order (`PrintedCodeInk.colours(ofBox:)`), read from the

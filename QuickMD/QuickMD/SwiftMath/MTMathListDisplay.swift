@@ -972,16 +972,16 @@ class MTGlyphDisplay : MTDisplayDS {
 /// - The box is what is drawn (`inkBox`: the bounding box of the outline and of
 ///   its stroke with those corners, which `MathFormula.inkBounds` reads): padded
 ///   by half the stroke, the mitred corners reached past it and past the image
-///   the formula is placed in, where they were cut off (rev-a3).
+///   the formula is placed in, where they were cut off.
 /// - The width follows the rule of the engine's text runs (`MTCTLineDisplay`):
 ///   the advance, or the ink's right edge where a sheared top reaches past it,
-///   as the font's real italic letters are measured (rev-a3: an italic ł's top
+///   as the font's real italic letters are measured (an italic ł's top
 ///   stood 1.1 pt past its width at 20 pt in Latin Modern and its superscript, or the
 ///   next letter, ran into it). A sheared letter also keeps the air the font's
 ///   real italic l keeps after its ink (`MTMadeStyle.italicAir`): a script, or
 ///   the next letter, is placed at the width as after the real l (the engine
 ///   adds no italic correction to a letter), so `ł^{2}` and `\textit{łk}` stand
-///   as far apart as `l^{2}` and `\textit{lk}` (rev-a3: 1.40 pt against 3.00 at
+///   as far apart as `l^{2}` and `\textit{lk}` (1.40 pt against 3.00 at
 ///   40 pt in Latin Modern without it).
 /// - Built once per font, size, glyph and style (`Shape`): a word repeats its
 ///   letters and a document its words; the outline, its stroke and its box are
@@ -1072,7 +1072,7 @@ final class MTMadeGlyphDisplay: MTDisplay {
         /// The styled i or j `letter` (𝐢, 𝒊, 𝗂, 𝚒, 𝕚, 𝔦 and the j's) without its dot: the glyph's
         /// outline without the sub-paths lying wholly above the x-height — the dot is a closed
         /// sub-path of its own (two for the double-struck ring) above the stem in all twelve
-        /// fonts and every style they have (208 glyphs, gaps 3.4–14.7 per 100 pt; rev-a4).
+        /// fonts and every style they have (208 glyphs, gaps 3.4–14.7 per 100 pt).
         /// The letter stays the style's own design, where the font's plain ı drew sans serif,
         /// typewriter, double-struck and fraktur as one serif letter and a stroked ı stood
         /// for the real bold one. Drawn by the font that draws the dotted letter: the formula's,

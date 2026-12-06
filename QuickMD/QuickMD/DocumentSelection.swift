@@ -160,7 +160,7 @@ struct DocumentSelection: Equatable {
     /// What a list install does to the document selection — the decision
     /// `SelectionController.install` applies.
     enum AfterInstall: Equatable {
-        /// The same rows (a width-only reinstall, S-D11): the selection and
+        /// The same rows (a width-only reinstall): the selection and
         /// the per-row string lengths hold.
         case unchanged
         /// The rows changed: per-row lengths are dropped, and the selection
@@ -459,7 +459,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// is): each run's width rounded on its own, two runs that touch — a
     /// search match and the rest of the chip it lies in, a chip and a match
     /// right after it — left a column of the page between them, or filled
-    /// one twice (rev-s5 2026-12-04: a match and the wrapped rest of its
+    /// one twice (a match and the wrapped rest of its
     /// chip, x 314 at 1×; the release already left 37 such pixels at 1×
     /// between one-line runs).
     /// A rect nothing touches keeps AppKit's rule exactly.
@@ -515,7 +515,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         return NSRect(x: fill.minX, y: minY, width: fill.width, height: max(0, maxY - minY))
     }
 
-    /// A footnote landing's mark (v1.17 T2d, `FootnoteLandingMarkPresenter`):
+    /// A footnote landing's mark (v1.17, `FootnoteLandingMarkPresenter`):
     /// the characters and the fill, whose alpha is the fade's. Nil: none.
     var landingMark: (range: NSRange, color: NSColor)?
 
@@ -533,8 +533,8 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
 
     /// The ONE per-line walker for what is filled behind its own glyphs —
     /// a `code` chip and a search match, wrapped or not
-    /// (`wrappedBackgroundRects`, T5g / S1) and the footnote landing mark
-    /// (`landingMarkRects`, T2d): per line fragment, the rect of `glyphs` on
+    /// (`wrappedBackgroundRects`) and the footnote landing mark
+    /// (`landingMarkRects`): per line fragment, the rect of `glyphs` on
     /// that line alone, exactly what AppKit fills for a range on one line —
     /// never on to the container's edges, as a selection's wrapped lines
     /// run. A line's ending newline — a paragraph end, a `<br>`
@@ -610,7 +610,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     }
 
     /// `isPlain` of the text: found at the first background pass that asks
-    /// and kept until the text changes (`processEditing`, `storageEdited`)
+    /// and kept until the text changes (`processEditing`)
     /// or the storage does — a scan of the whole text on every pass cost a
     /// paragraph of 2000 chips about 1 % more per draw (measured 2026-12-05).
     /// The storage is held weakly, not by its `ObjectIdentifier`: a freed
@@ -627,28 +627,6 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// compared once a pass, not once a fill — once a fill cost 1.5–2 % per
     /// draw (rev-s10 2026-12-06).
     private var passPlain: Bool?
-
-    /// The storage whose edits `storageEdited` hears. An edit made while the
-    /// storage has no layout manager reaches no `processEditing`, yet the
-    /// storage still posts `didProcessEditingNotification` (measured
-    /// 2026-12-06), so the same storage detached, edited and attached again
-    /// is looked at again. Not an override of `textStorage`, which AppKit
-    /// reads all through a draw: a Swift override of it (even one that only
-    /// adds a `didSet`) cost every draw 6–8 % (measured 2026-12-06).
-    private weak var watchedStorage: NSTextStorage?
-
-    @objc private func storageEdited(_ notification: Notification) {
-        plainText = nil
-    }
-
-    private func watchEdits(of storage: NSTextStorage) {
-        guard watchedStorage !== storage else { return }
-        let center = NotificationCenter.default
-        center.removeObserver(self, name: NSTextStorage.didProcessEditingNotification, object: nil)
-        center.addObserver(self, selector: #selector(storageEdited(_:)),
-                           name: NSTextStorage.didProcessEditingNotification, object: storage)
-        watchedStorage = storage
-    }
 
     override func processEditing(for textStorage: NSTextStorage, edited editMask: NSTextStorageEditActions,
                                  range newCharRange: NSRange, changeInLength delta: Int,
@@ -675,7 +653,6 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         } else {
             found = Self.isPlain(storage)
             plainText = PlainFlag(storage: storage, plain: found)
-            watchEdits(of: storage)
         }
         passPlain = found
         return found
@@ -754,14 +731,14 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// run that wraps AppKit computes its rects as it computes a SELECTION's,
     /// so every line but the last runs on to the container's right edge and
     /// every line but the first starts at its left edge, under a list item's
-    /// hang (T5g, since 1.11; S1 for matches). Here each line fragment gets
+    /// hang (since 1.11; search matches too). Here each line fragment gets
     /// the rects of the run's glyphs on that line alone (`lineGlyphRects`) —
     /// exactly what AppKit fills for a run that fits on one line, which comes
     /// here too since 1.17 (`fillBackgroundRectArray` puts every run's rects
     /// on device pixel rows). A space the line ends with is a glyph of the
     /// run and stays covered, as print (SwiftUI `Text`) covers it. A line
     /// break (`MarkdownRenderer.lineBreak`) the line ends with is NOT: a
-    /// search match may run across a `<br>` (B7), and AppKit's rect for the
+    /// search match may run across a `<br>`, and AppKit's rect for the
     /// break runs on to the right edge, as a selected line end's does; a run
     /// that is nothing but a break draws nothing.
     ///
@@ -805,7 +782,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// by the characters' order the chip's neighbour was the match's first
     /// letter, drawn at its right end, and the left rect was rounded on its
     /// own (16 columns of the page between them and 8 filled twice in 352
-    /// checks, rev-s6 2026-12-04). There the glyph right of each of the
+    /// checks). There the glyph right of each of the
     /// run's glyphs in the line's drawn order (`DrawnLine.mixed`) that is
     /// not the run's: the glyph each of its rects meets on the right, where
     /// `onDevicePixelGrid` moves a side (a rect's left side is rounded on
@@ -813,15 +790,15 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// two glyphs of the characters' order are candidates too: the sides are
     /// compared (`onDevicePixelGrid`), so a candidate that is not beside the
     /// run is passed over, and the result is never worse than the
-    /// characters' order alone (rev-s7 2026-12-04).
+    /// characters' order alone.
     ///
     /// A neighbour is the next glyph that holds a place on the line
     /// (`holdsAPlace`): a direction mark, a joiner, a soft hyphen inside a
     /// line, a combining mark (its rect is its base's) stood in for the
     /// fill behind it ("abc `abc קוד`" U+200F "עולם xyz", Find "עולם": 36
-    /// gaps and 42 overlaps of the reviewer's checks, rev-s7; U+200D,
-    /// U+200C, U+034F, rev-s8; U+093F, rev-s9); a default-ignorable that
-    /// TextKit draws with an advance (U+3164) holds one (rev-s9). A tab and
+    /// gaps and 42 overlaps; likewise U+200D,
+    /// U+200C, U+034F and U+093F); a default-ignorable that
+    /// TextKit draws with an advance (U+3164) holds one. A tab and
     /// a formula hold a place: the fill a tab is part of meets its
     /// neighbours there, the fills on a formula's two sides do not meet. A
     /// glyph that holds a place but is drawn with no width parts nothing:
@@ -830,8 +807,8 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// its two sides touch ("שלום `abc`" TAB "def
     /// סוף", Find "def": 76 gaps and 27 overlaps in 328 checks, as in the
     /// release, measured 2026-12-05). A rect of no width is kept: the sides
-    /// are compared by position (0ad3fc4 dropped them, and with its rule the
-    /// U+200C a chip ends in lost the chip: "abc `می‌`خواهم xyz", rev-s8).
+    /// are compared by position (with them dropped, the
+    /// U+200C a chip ends in lost the chip: "abc `می‌`خواهم xyz").
     /// Empty — the common case — when no fill touches the run. Drawing only,
     /// no layout: the levels the typesetter gave the line, read once per
     /// line per pass.
@@ -887,7 +864,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         // the subscript letter of "ក្ក" — is filled over that glyph too, and
         // its neighbour lies before it. Likewise a neighbour that holds no
         // other fill is filled when one of the glyphs drawn in its rect is
-        // (rev-s10 2026-12-05: "abc `code`ក្ក xyz", Find "ក", 61 gaps and 74
+        // ("abc `code`ក្ក xyz", Find "ក", 61 gaps and 74
         // overlaps of 792 checks, as in the release). Not the whole composed
         // sequence: NSString's runs on across a joiner ("e" U+200D "x" is
         // one), TextKit draws "e" and "x" each in its own rect.
@@ -905,7 +882,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         /// component, whatever its sequence) is held by another fill.
         /// Lam-alef is one glyph on the lam, its alef a null glyph and a
         /// sequence of its own: a match on that alef holds the lam's rect
-        /// (rev-s11 2026-12-06: "كلوا حلالا طيبا", Find "ا", 52 gaps and 18
+        /// ("كلوا حلالا طيبا", Find "ا", 52 gaps and 18
         /// overlaps of 264 checks, none in the release).
         func filledInItsRect(_ glyph: Int, character: Int) -> Bool {
             var next = glyph + 1
@@ -992,18 +969,18 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// U+2060, U+FEFF, variation selectors, the soft hyphen). The non-base
     /// property does not say a glyph is part of its base's cluster: a LONE
     /// Hangul vowel or final jamo has it, yet begins its sequence and is
-    /// drawn on its own, 11.24 pt wide at 14 pt (rev-s10 2026-12-05: "abc
+    /// drawn on its own, 11.24 pt wide at 14 pt ("abc
     /// xyz`ᅡcode` end", Find "xyz", 36 gaps and 16 overlaps of 472 checks;
     /// of the 368 conjoining jamo, every one of U+1161–U+11F9 — the
     /// extended blocks U+A960–A97F and U+D7B0–D7FF are plain glyphs,
     /// properties 0, measured 2026-12-06).
     /// A mark's glyph property does not say it either: the
     /// Devanagari i-matra U+093F and the Thai U+0E34 have none, and their
-    /// rect is their cluster's (rev-s9 2026-12-05: "abc कि`code` xyz", Find
+    /// rect is their cluster's ("abc कि`code` xyz", Find
     /// "क", 23 gaps and 36 overlaps of 528 checks). Nor does being
     /// default-ignorable say it is not drawn: U+3164 (11.84 pt at 14 pt),
     /// U+FFA0, U+180E and every unassigned one (a 15.40 pt box) are drawn
-    /// with an advance of their own (rev-s9: "abc xyz`ㅤcode` end", Find
+    /// with an advance of their own ("abc xyz`ㅤcode` end", Find
     /// "xyz", 72 gaps and 33 overlaps of 504 — a page column between the
     /// match and the chip). One exception, measured 2026-12-05: where a
     /// line wraps after a soft hyphen TextKit adds a glyph for it, a hyphen
@@ -1022,7 +999,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             // Only a conjoining jamo may be drawn on its own; every other
             // non-base glyph (each Arabic haraka) holds none at once — the
             // rect check for all of them cost an Arabic paragraph's drawing
-            // 1.4 % (rev-s11 2026-12-06).
+            // 1.4 %.
             guard (0x1100...0x11FF).contains(string.character(at: character)) else { return false }
             return drawnOnItsOwn(glyph, property: property, character: character, in: string, sequence: &sequence)
         }
@@ -1068,8 +1045,8 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// (`sequence` keeps the last one; inside it a character begins it only
     /// at its start): the lookup scans to both ends of the sequence, and a
     /// run of K joiners or marks is ONE sequence, so a walk across it cost
-    /// K × K — 2.6 s per draw for 8 000 U+200D beside a chip, linear before
-    /// (rev-s10 2026-12-05). Where NSString's lookups disagree with each
+    /// K × K — 2.6 s per draw for 8 000 U+200D beside a chip (linear with one lookup per sequence).
+    /// Where NSString's lookups disagree with each
     /// other the sequence does not decide: right after a U+200D (a lookup at
     /// "a" in "a" U+200D U+3164 runs on over U+3164, one at U+3164 starts
     /// there) and after a jungseong U+11A3–U+11A7 (the second of two:
@@ -1114,7 +1091,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// (`getGlyphs(in:…bidiLevels:)`) are from BEFORE Unicode's rule L1, and
     /// TextKit draws a line's trailing white space at the paragraph's level —
     /// a wrapped line's last space on the paragraph's side, not inside the
-    /// run of the other direction it was resolved into (rev-s7 2026-12-04:
+    /// run of the other direction it was resolved into (
     /// "… qq `קוד עולם` xyz" wrapped after "קוד ", Find "קוד": the match's ק
     /// had no right neighbour, 307 gaps and 282 overlaps of 13 728 checks).
     /// So L1 (`levelsAsDrawn`), then L2 (`drawnLine(levels:)`). Internal for
@@ -1130,7 +1107,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         let count = line.length
         var levels = [UInt8](repeating: 0, count: count)
         // The levels alone first: a line all at level 0 — every line of
-        // left-to-right text — needs nothing more (rev-s8: reading all three
+        // left-to-right text — needs nothing more (reading all three
         // buffers cost 2000 chips 5.3 %).
         let read = levels.withUnsafeMutableBufferPointer {
             getGlyphs(in: line, glyphs: nil, properties: nil, characterIndexes: nil, bidiLevels: $0.baseAddress)
@@ -1281,7 +1258,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         // fills whatever it is given out to every pixel its sides cut into:
         // a chip on the line next to a selection's edge covered the
         // selection's edge row in the chip's colour (Compact lists, `<br>`
-        // lines: 34 configurations, rev-s3 2026-12-04), and a one-line run
+        // lines: 34 configurations), and a one-line run
         // and a wrapped one on one line sat a row apart. Off the grid a side
         // moves by less than a pixel. A wrapped run's lines, filled out to
         // every column their sides cut into until 1.17, are aligned as a
@@ -1308,7 +1285,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// the fill is put on whole device columns. A chip AppKit filled out to
     /// the column its side cut into, and the hole cut that column only in
     /// part: a column of the chip's colour showed at each end of every
-    /// selected chip (rev-s3 2026-12-04: x 110 and 158 at 1×, 221 and 317 at
+    /// selected chip (x 110 and 158 at 1×, 221 and 317 at
     /// 2×, f2f2f2 in dcdcdc). On the fill's side, the hole takes exactly the
     /// columns the fill covers, and the selection shows there as it does with
     /// no chip. A side inside the fill — where a selection starts or ends
@@ -1319,7 +1296,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// the hole's rows count: a wrapped chip's next line ending within a
     /// pixel of a selection's edge on the line above moved that edge, and
     /// the column it cuts showed the selection where the chip's unselected
-    /// part belongs (rev-s5 2026-12-04: x 289 at 2×).
+    /// part belongs (x 289 at 2×).
     static func onFillSides(_ hole: NSRect, fills: UnsafeBufferPointer<NSRect>, in context: CGContext) -> NSRect {
         func fillSide(near x: CGFloat) -> CGFloat? {
             var nearest: (side: CGFloat, distance: CGFloat)?
@@ -1454,7 +1431,7 @@ enum SelectionPiece {
 /// What a copy writes to the pasteboard. `plain` is `rtf.string` with every
 /// `<br>` break (U+2028, `MarkdownRenderer.lineBreak`) as a new line: plain
 /// text has no line inside a paragraph, and every app reads "\n" as one;
-/// RTF keeps U+2028, the break inside its paragraph as drawn (T5n). Every
+/// RTF keeps U+2028, the break inside its paragraph as drawn. Every
 /// other character is the same in both, except the characters plain text
 /// writes after a break in an item or a definition (`plainText`): the way
 /// to the item's text that RTF's paragraph style gives the line.
@@ -1561,7 +1538,7 @@ enum DocumentCopyBuilder {
     /// it with (`CopiedLineLeadAttribute`: the item's text column in
     /// spaces): plain text has no hanging indent, so `- a␣␣⏎  b` pastes as
     /// "• a⏎    b", the second line under the item's text, where the window
-    /// and print draw it and as copy wrote it before T5p (a hard break was
+    /// and print draw it and as copy wrote it before 1.17 (a hard break was
     /// then a new paragraph that started with those characters). A line the break
     /// leaves empty (another break, the end) gets none: an empty line is
     /// copied empty (`emptyWhitespaceLines`). One pass over the breaks.

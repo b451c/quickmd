@@ -114,11 +114,11 @@ enum ReferenceLinks {
     /// raw lines as the renderer reads them
     /// (`MarkdownRenderer.displayFormulaLines`, `quotedBodyLines`) — are kept
     /// as written: a formula cites nothing and links nothing, in a quote as
-    /// at the top level (v1.17, T5c; until then `x[^b]` in one became the
+    /// at the top level (v1.17; until then `x[^b]` in one became the
     /// number marker inside the LaTeX). So are a fenced block's lines (1.17:
     /// code, `QuotedBodyLine.code`). A formula is no line of the groups
     /// (`standIns`, as the renderer joins around it): a paragraph's text
-    /// before or after it is a group of its own, scanned (1.17 review: with
+    /// before or after it is a group of its own, scanned (else, with
     /// a formula drawn as the page draws it, beside text, the text after it
     /// was kept unscanned, `> $$x$$⏎y[^b]` drew a bare `[^b]` for a listed
     /// note, and text scanned with the formula would have joined it).
@@ -143,8 +143,8 @@ enum ReferenceLinks {
     /// Nil: nothing to carry. `walkDefinitions`: `definitions` and
     /// `footnoteIds` as the walk reads them (`MarkdownRenderer
     /// .inlineDefinitions`), used by a quote's body: the parser passes its
-    /// renderer's, built once per parse (1.17 round 3: built here for each
-    /// body, a quote cost every note's id, notes x quotes).
+    /// renderer's, built once per parse (built here for each
+    /// body, a quote would cost every note's id, notes x quotes).
     static func inlined(_ text: String, definitions: [String: String], footnoteIds: [String] = [],
                         quoteBody: Bool = false, walkDefinitions: InlineDrawnWalk.Definitions,
                         lineSources: inout [Int]?) -> String {
@@ -165,7 +165,7 @@ enum ReferenceLinks {
         // before its references are written in, so a span is closed where
         // the renderer drawing the inlined body closes it with these
         // definitions and notes (a label or note holding a backtick is one
-        // unit to it, 1.17 round 2).
+        // unit to it).
         var joints: [Int: [(offset: Int, line: Int)]] = [:]
         let groups = MarkdownRenderer.joinSoftBreaksIndexed(
             lines, quoteBody: true, fencesAreBlocks: true,
@@ -244,7 +244,7 @@ enum ReferenceLinks {
     /// its own indentation. So every reader of the body's LINES
     /// (`takesHTMLLine`, the HTML block start of `makesHTMLBlockText`, the
     /// Setext guard, the quote's items) reads the same lines with a
-    /// definition in the document as without one — 1.17 review: `> <div>⏎>
+    /// definition in the document as without one — else `> <div>⏎>
     /// t[a][r]⏎> ---` was the heading "<div> t[a][r]" without `[r]: /u` and
     /// the text "<div> ta" and a rule with it ("<div> t…" is no lone wrapper
     /// line). The renderer's join makes the rewritten line of them again. A

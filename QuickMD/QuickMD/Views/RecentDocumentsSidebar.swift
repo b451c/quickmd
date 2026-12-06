@@ -408,7 +408,7 @@ struct SidebarResizeHandle: View {
     @Binding var width: Double
     let minWidth: Double
     let maxWidth: Double
-    /// The widest a drag starting at the given width may go (T5i: where the
+    /// The widest a drag starting at the given width may go (where the
     /// document column of any visible window would drop under its floor),
     /// asked once as the drag starts — no window changes during it.
     /// Nil: `maxWidth`.
@@ -444,7 +444,7 @@ struct SidebarResizeHandle: View {
                 .gesture(
                     // Measured in the window's space: the handle moves with
                     // the edge it drags, and in its own space the edge
-                    // followed the pointer at half speed (F6).
+                    // followed the pointer at half speed.
                     DragGesture(minimumDistance: 0, coordinateSpace: .global)
                         .updating($isDragging) { _, dragging, _ in dragging = true }
                         .onChanged { value in

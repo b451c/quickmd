@@ -2,7 +2,7 @@ import AppKit
 import PDFKit
 import SwiftUI
 
-// MARK: - Links in Export as PDF (v1.17, T3k)
+// MARK: - Links in Export as PDF (v1.17)
 //
 // Export as PDF keeps the document's links working: a web or mail link
 // (http, https, mailto) becomes a link annotation that opens it, an
@@ -257,7 +257,7 @@ enum PrintedLinks {
     /// `<` counts only where an autolink or an HTML link can start — a
     /// scheme and its colon (`<https:`, `<mailto:`), an address (`<a@b.c>`),
     /// `<a ` — and `@` only inside an address (`a@b.c`): `<br>`, `<T>`, a
-    /// lone `@` or `@team` are no way in (F6 of the rev-pl review).
+    /// lone `@` or `@team` are no way in.
     static func mayLink(_ source: String) -> Bool {
         let bytes = Array(source.utf8)
         var last: (UInt8, UInt8, UInt8) = (0, 0, 0)   // the three bytes before, the nearest first
@@ -422,7 +422,7 @@ enum PrintedLinks {
             } else if BlockTextConverter.containsDisplayMath(attributed) {
                 // `PrintableTextWithFormulas` (the footnote list with display
                 // formulas): its runs of text lines, each formula a view of
-                // its own with no characters (F2 of the rev-pl review).
+                // its own with no characters.
                 strings = PrintedText.formulaPieces(of: attributed).compactMap { piece in
                     if case .text(let lines) = piece { return (lines, nil) }
                     return nil
@@ -435,8 +435,8 @@ enum PrintedLinks {
         case .blockquote(let content, _), .alert(_, let content):
             // What `PrintableBlockquoteView` and `PrintableAlertView` draw:
             // `printedQuotedBody`'s lines — list markers, counted numbers and
-            // boxes as printed, never the source's `-`, `1.` or `[ ]` (F1 of
-            // the rev-pl review: `- [mail](…)` was looked for as "-mail" and
+            // boxes as printed, never the source's `-`, `1.` or `[ ]` (else
+            // `- [mail](…)` was looked for as "-mail" and
             // found inside "e-mail") — consecutive lines one `Text`
             // (`PrintedText.quoteRuns`); an alert's title first, a `Text` of
             // its own (a body `[Note](…)` is then the second "Note", by
@@ -472,8 +472,8 @@ enum PrintedLinks {
                             headingsOf: mayHoldQuotedHeading(block) ? block.id : nil)
             unit.band = string.1
             unit.order = index
-            // A unit holding right-to-left script keeps no link (L1 of the
-            // rev-t5a review, a recorded limit): PDFKit reads such a line in
+            // A unit holding right-to-left script keeps no link (a recorded
+            // limit): PDFKit reads such a line in
             // its own order, and a mirrored word (`שלום` / `םולש`) was found
             // where the other one stands. It is still placed, so no shorter
             // unit lands inside it.
@@ -550,7 +550,7 @@ enum PrintedLinks {
     /// offset in its unit is counted in folded scalars on both:
     /// - compatibility-composed (NFKC): PDFKit reads a CJK ideograph back as
     ///   the Kangxi radical that shares its glyph (大 as U+2F24 ⼤, 文 as
-    ///   U+2F42; rev-pl round two: 19 of 48 characters of a Japanese and
+    ///   U+2F42; 19 of 48 characters of a Japanese and
     ///   Chinese sample), and a ligature, a full-width form or ½ as either
     ///   form;
     /// - then each CJK radical or stroke to its equivalent unified ideograph
@@ -855,7 +855,7 @@ enum PrintedLinks {
     /// table cell, unless it holds pictures: a row's cells are centred beside
     /// each other and read into each other's lines, and a longer cell of
     /// another row that starts with the cell's whole text would take its
-    /// link (rev-f2 2026-12-06: micromatch's noextglob and noglobstar rows).
+    /// link (micromatch's noextglob and noglobstar rows).
     /// `reading`: the page's, as PDFKit gives it (tests hand in another).
     static func locate(_ units: [Unit], on page: PDFPage, frames: [CGRect] = [], reading: Reading? = nil) -> Located {
         let read = reading ?? Reading(string: page.string ?? "")
@@ -1151,7 +1151,7 @@ enum PrintedLinks {
     /// `text` (`Matcher`), whatever the units share: the work grows with the
     /// text, the units' length and the occurrences found — each found once,
     /// its freedom checked in a logarithmic step (`Taken`) — so units that
-    /// start alike cost no more (`placeWork`; F3 of the rev-pl review: 2 400
+    /// start alike cost no more (`placeWork`; else 2 400
     /// lines that start alike cost 4 s through a three-scalar index). A page
     /// that repeats a unit's text N times pays N steps for it: 200 units
     /// "x", "x x", … over 20 000 "x" are 4 million occurrences.

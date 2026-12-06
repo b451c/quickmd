@@ -3,7 +3,7 @@ import WebKit
 #if DEBUG
 import os
 
-/// Timing of the offscreen diagram renders (T3f), DEBUG only: Instruments'
+/// Timing of the offscreen diagram renders, DEBUG only: Instruments'
 /// os_signpost instrument, category "PrintDiagrams".
 private let printDiagramSignpost = OSSignposter(subsystem: "pl.falami.studio.QuickMD", category: "PrintDiagrams")
 #endif
@@ -25,7 +25,7 @@ private let printDiagramSignpost = OSSignposter(subsystem: "pl.falami.studio.Qui
 /// taken once WebKit has drawn that size). The source travels as JSON via
 /// `evaluateJavaScript`, NEVER concatenated into the HTML (constraints.md).
 ///
-/// Measured with the T3f probe (12 and 40 never-shown diagrams): until 1.17
+/// Measured with a probe (12 and 40 never-shown diagrams): until 1.17
 /// each diagram had a page of its own — a new web view, mermaid.min.js
 /// loaded again (0.22 s), a fixed 0.45 s before the snapshot — 0.65-0.78 s a
 /// diagram.
@@ -40,8 +40,8 @@ private let printDiagramSignpost = OSSignposter(subsystem: "pl.falami.studio.Qui
 /// - A diagram that times out (or a cancelled job) leaves the page: its
 ///   render may still land, on top of the next diagram, so the next render
 ///   loads a fresh page.
-/// - The page holds the session through `WeakScriptMessageHandler` (T10:
-///   WebKit keeps a page's controller after its web view is gone).
+/// - The page holds the session through `WeakScriptMessageHandler`
+///   (WebKit keeps a page's controller after its web view is gone).
 /// - `close()` takes the window and the web view away; the session is
 ///   nothing after it. `MermaidPDFRenderer.renderAll` closes it when the
 ///   job's diagrams are done, cancelled or not.
@@ -257,7 +257,7 @@ final class OffscreenDiagramSession: NSObject, WKNavigationDelegate, WKScriptMes
         // The window first: its content size is whole pixels (16.6 pt
         // becomes 17), and it would size the web view to that. The web view
         // then gets the page's own height, as the 1.16 path ended up giving
-        // it — the same pictures, pixel for pixel (T3f probe). No wait for
+        // it — the same pictures, pixel for pixel. No wait for
         // the page's `resize`: a change inside one CSS pixel fires none.
         let size = NSSize(width: width, height: height)
         window?.setContentSize(size)
@@ -291,7 +291,7 @@ final class OffscreenDiagramSession: NSObject, WKNavigationDelegate, WKScriptMes
     var webViewForTesting: WKWebView? { webView }
     private(set) var pagesOpenedForTesting = 0
 
-    /// The timing probe only (T3f): each phase as it happens — `open` (a
+    /// The timing probe only: each phase as it happens — `open` (a
     /// window and a web view), `loaded` (the template and mermaid.min.js),
     /// then per diagram `asked`, `reported` (the page's height report),
     /// `checked` (the SVG is there), `finished` — with the session's identity

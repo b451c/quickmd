@@ -830,7 +830,7 @@ enum HTMLBlockSyntax {
     }
 
     /// The index after an inline line break tag at the start of `text`, nil
-    /// for anything else (T5n). A break is CommonMark's open tag named `br`,
+    /// for anything else. A break is CommonMark's open tag named `br`,
     /// any case: `<br>`, `<br/>`, `<br />`, `<BR>`, with attributes
     /// (`<br class="x">`, `<br clear=all>`), white space before the `>`.
     /// Text, as on GitHub: `< br>`, `<br/ >`, `<br =x>`, `<brx>`, an

@@ -4,8 +4,8 @@ import AppKit
 
 /// What colour a formula's author asked for is drawn in.
 ///
-/// The owner's rule (2026-11-26, board 2 of round 8, candidate C with its
-/// exception): a colour written in a formula (`\color`, `\textcolor`,
+/// The rule:
+/// a colour written in a formula (`\color`, `\textcolor`,
 /// `\colorbox`'s content; a name, a model or `#RRGGBB`, see
 /// `MathColorNames`) is drawn as written when its contrast (WCAG 2) against
 /// what it is drawn on is `minimumContrast` (4.5 : 1, WCAG AA for text) or
@@ -19,8 +19,8 @@ import AppKit
 /// one are the formula's own colour (`formulaInk`) — the author's "ink" on
 /// the other theme. Why OKLCH: its lightness is perceptual and its hue does
 /// not drift when the lightness moves (in CIELAB a blue made lighter turns
-/// purple). Until board 2 the rule kept a colour down to 3 : 1 (greys) or
-/// 1.75 : 1 (colours) and replaced it with the text colour below: pure blue
+/// purple). A rule that kept a colour down to 3 : 1 (greys) or
+/// 1.75 : 1 (colours) and replaced it with the text colour below is too weak: pure blue
 /// on Auto dark's page stayed at 1.93 : 1, hard to read.
 ///
 /// "What it is drawn on" is the formula's ground (`MathGround`: the page, a
@@ -80,7 +80,7 @@ enum MathColorRule {
         }
     }
 
-    /// Never a colour with LESS contrast than the written one (round 10:
+    /// Never a colour with LESS contrast than the written one (else
     /// pure white on a #777777 box in Auto dark became the theme's light
     /// grey at 3.39 : 1, worse than its own 4.48): the written colour then.
     private static func decide(_ written: NSColor, on ground: NSColor, textColor: NSColor) -> Drawn {
@@ -390,15 +390,15 @@ enum MathColorNames {
                         mentionsColor: true, topLevelSwitches: rewriter.switches)
     }
 
-    /// `prepare`'s pass. Until round 7 each colour command looked for its
-    /// `}` (and `]`) by scanning on to the end of the formula, so one whose
-    /// brace never closed cost the length of the rest: `\color{` × 20 000
+    /// `prepare`'s pass. A colour command that scans for its `}` (and `]`)
+    /// on to the end of the formula costs the length of the rest when its
+    /// brace never closes: `\color{` × 20 000
     /// (140 KB) took 2.5 s, × 80 000 40 s, on the main thread, twice per
-    /// inline formula. Now `closing` and `nextBracket` are built once, before
+    /// inline formula. So `closing` and `nextBracket` are built once, before
     /// the pass, and every lookup is constant time; no model or value longer
     /// than `maximumColourBytes` is decoded, and a command whose argument is
     /// missing is copied up to where its reading stopped, the pass going on
-    /// after it (round 9: before, `\fcolorbox{` × k then `}` × k decoded
+    /// after it (else `\fcolorbox{` × k then `}` × k decoded
     /// the same text k times). Each byte is read a bounded number of times.
     private struct Rewriter {
         let bytes: [UInt8]
@@ -594,7 +594,7 @@ enum MathColorNames {
         /// before the switches — never an empty base's — and take the last
         /// switch's colour; then the runs start: the rest of the group,
         /// wrapped in braces, or (separating, the top level) taken out as
-        /// `TopLevelSwitch`es. Both passes take this one rule (round 10: a
+        /// `TopLevelSwitch`es. Both passes take this one rule (else a
         /// second switch let the main pass give `^` an empty base while the
         /// separating pass gave it to `x`). A prime is not a script here: the
         /// engine reads `'` as an ordinary atom (U+0027, its `upquote`), so
@@ -740,8 +740,8 @@ enum MathColorNames {
         /// The colour argument at `start` (`[model]{value}`, spaces allowed
         /// before each). A model or value longer than
         /// `MathColorNames.maximumColourBytes` is no colour and is never
-        /// decoded: until round 9 a failing command decoded its whole
-        /// argument and the pass went on inside it, so `\fcolorbox{` × k then
+        /// decoded: when a failing command decoded its whole
+        /// argument and the pass went on inside it, `\fcolorbox{` × k then
         /// `}` × k decoded the same text k times (0.28 s at 75 KB, 4.4 s at
         /// 240 KB).
         private mutating func colourArgument(at start: Int, defaultModel: String? = nil) -> ColourArgument {
@@ -1000,7 +1000,7 @@ enum MathColorNames {
 
 // MARK: - Where a `$$` formula breaks into lines (v1.17)
 
-/// The owner's rule (2026-11-26, boards 3 and 4; rounds 6 and 7): a `$$`
+/// The rule: a `$$`
 /// formula that does not fit its column even at 0.7 (`minimumDisplayScale`) breaks into lines
 /// by THIS rule — not the engine's own fitter, which broke between
 /// juxtaposed factors (`6a^2 | b^2`), split `A =` from its matrix and broke
@@ -1018,7 +1018,7 @@ enum MathColorNames {
 ///   (`MathColorNames.prepare(_:separatingTopLevelSwitches:)`), and each
 ///   line carries the colour of its run (`MathFormula.BreakableList`);
 /// - only BEFORE a relation or a binary operator, which then starts its
-///   line (round 7: the TeXbook's rule for displays, and what users of
+///   line (the TeXbook's rule for displays, and what users of
 ///   amsmath's `multline` and `split` write — "= …", "+ …"), by the
 ///   engine's own atom types after TeX's rules 5 and 6
 ///   (`MTMathList.finalized`, so a unary minus is no break point); never
@@ -1045,7 +1045,7 @@ enum MathColorNames {
 ///   `a = b = c` has its lines start at `=`, as TeX displays are set — and
 ///   of those the narrowest. A break inside parentheses (`(a + b)` written without
 ///   `\left…\right` is atoms of its own) is taken only where that many
-///   lines in the wrap width cannot do without it (round 6's rule), at the
+///   lines in the wrap width cannot do without it, at the
 ///   price of one line more at most: the chain at 285 pt is four lines that
 ///   keep its parentheses whole, not three that split `(a^2 + 2ab | + b^2)`.
 /// The pieces between breaks are measured once (one typeset each, kept per
@@ -1132,13 +1132,13 @@ enum MathLineBreaking {
     }
 
     /// THE rule for how many lines a formula that breaks gets (one function:
-    /// the owner's board on when a formula breaks may replace only this):
+    /// a change to when a formula breaks replaces only this):
     /// the count filling each line to the wrap width gives (`filling`, the
     /// fewest), or ONE more when that keeps more parentheses whole —
     /// `parentheses(n)`: the fewest breaks inside parentheses any `n` lines
-    /// in the wrap width need, nil when no `n` lines fit. Never more: until
-    /// round 9 the fewest breaks inside parentheses came first at any count,
-    /// so eight `(a + … + f)` groups at 200 pt took 8 lines where filling
+    /// in the wrap width need, nil when no `n` lines fit. Never more: with
+    /// the fewest breaks inside parentheses first at any count,
+    /// eight `(a + … + f)` groups at 200 pt took 8 lines where filling
     /// takes 5. `lines` asks it for `filling` and `filling + 1` only.
     static func lineCount(filling: Int, parentheses: (Int) -> Int?) -> Int {
         guard let atFilling = parentheses(filling) else { return filling }
@@ -1150,13 +1150,13 @@ enum MathLineBreaking {
     /// break points, each starting with its operator but the first) breaks
     /// into, as ranges of pieces, or nil when it does not break (a single
     /// piece, or all of it on one line).
-    /// - A piece wider than the wrap width widens it (round 10, B2): the
+    /// - A piece wider than the wrap width widens it: the
     ///   lines are filled to the widest piece, and the scale
     ///   (`BlockLayout.Math.displayScale`) shrinks the whole formula until
     ///   that piece fits its column — one type size for the formula, never
     ///   the whole of it on one shrunk line (`E=\left(a_1+…\right)^2+b_1+…`
     ///   at 400 pt was one line at 7.9 pt, at 500 pt two lines at 14). No
-    ///   threshold on the column (team lead, round 10, D's own reason): the
+    ///   threshold on the column: the
     ///   type is min(0.7, column / widest line), continuous and never
     ///   decreasing in the width, and the lines do not change while it
     ///   scales.
@@ -1324,10 +1324,10 @@ enum MathLineBreaking {
     /// first), with what stands before it on the first line, and what comes
     /// after it to the end, whenever breaking that off would save less than
     /// a continuation line's `indent` — ONE rule for both ends: a break must
-    /// save at least the indent it costs (team lead, round 10). A piece
-    /// wider than the wrap width widens the lines to this (B2).
+    /// save at least the indent it costs. A piece
+    /// wider than the wrap width widens the lines to this.
     /// - `A = \begin{pmatrix}…`: `A` would save nothing (`A =` is about the
-    ///   indent), so the line is the whole formula: it stays one line (B2
+    ///   indent), so the line is the whole formula: it stays one line (widening
     ///   alone put `A` by itself above `= matrix` for no larger type).
     /// - `E = \left(…\right)^2 + b_1 + …`: `E` stays with the parenthesis.
     /// - `\begin{pmatrix}…\end{pmatrix} = A`: `= A` saves about 2 em and
@@ -1372,8 +1372,8 @@ enum MathLineBreaking {
     /// extent is found by parsing what comes before it and what ends with it:
     /// the count of top-level atoms grows by the group's own.
     ///
-    /// Only those groups are parsed and counted (round 9: every top-level `{`
-    /// counted, so 33 fractions, `\frac{1}{1} + … + \frac{1}{33}`, were 66
+    /// Only those groups are parsed and counted (with every top-level `{`
+    /// counted, 33 fractions, `\frac{1}{1} + … + \frac{1}{33}`, were 66
     /// groups and never broke). Skipped, unparsed, as one atom: the
     /// arguments of a command that is neither a font command nor a symbol
     /// (`\frac{…}{…}`, `\sqrt[3]{…}`, `\hat{…}`, `\textcolor{…}{…}`,
@@ -1721,7 +1721,7 @@ enum MathFormula {
     /// The display is shared between images, so nothing may change it after
     /// `typeset` (nothing does: the colour rule runs inside `typeset`).
     /// Main thread only, like the engine. Kept in `pictures`, its size in
-    /// `geometry` (round 11).
+    /// `geometry`.
     static func cachedDisplay(_ latex: String, fontSize: CGFloat, textColor: NSColor,
                               background: NSColor) -> Typeset? {
         let key = CacheKey(latex: latex, fontSize: fontSize, textColor: CacheKey.components(textColor),
@@ -1744,7 +1744,7 @@ enum MathFormula {
         return size
     }
 
-    // MARK: The formula caches (v1.17, round 11)
+    // MARK: The formula caches (v1.17)
 
     /// Every formula cache lives in one of two `MathCache`s, each bounded by
     /// the bytes its entries keep alive (estimated: `estimatedBytes`,
@@ -1764,15 +1764,15 @@ enum MathFormula {
     ///   document of about 3 500 such formulas resized through ten buckets.
     ///   At 8 MiB it cycled past about 2 000 (2 500 formulas, the same ten
     ///   widths twice: 17 029 typesets again in the second pass, none at
-    ///   16 MiB; round 11, M3). Measured, the entries hold about 1.8 times
+    ///   16 MiB). Measured, the entries hold about 1.8 times
     ///   their estimate (20.7 MB for those 2 500 formulas, estimated
     ///   11.6 MB; with the pictures, 56.7 MB in all).
     /// The measurer measures every row again at each width and reads only
     /// `geometry` (`displayGeometry`), so a document of any length resizes
-    /// without its pictures: until round 11 the caches were emptied
-    /// wholesale at a COUNT (512 formulas), and a longer document typeset
-    /// every formula again at each width; and 500 formulas left 336 MB
-    /// behind after their window closed. Both caches are emptied when the
+    /// without its pictures (caches emptied
+    /// wholesale at a COUNT, 512 formulas, made a longer document typeset
+    /// every formula again at each width, and 500 formulas left 336 MB
+    /// behind after their window closed). Both caches are emptied when the
     /// last document window closes (`ClosedDocumentCaches`) and on memory
     /// pressure (`releaseCaches`).
     static let pictureBudget = 32 << 20
@@ -1815,10 +1815,10 @@ enum MathFormula {
     /// process's font caches once): about 1.0 KB per display and 270 B per
     /// glyph. 400 letters in one run hold 108 KB, 800 hold 215 KB; a 20 × 20
     /// matrix 931 KB; `\frac{a}{b}` 5 KB; the generated corpus 60–460 KB,
-    /// each within 0.7–1.4 times its estimate. Until round 11, M2, glyphs
-    /// were not counted (a run of 400 letters was 3.5 KB of a 108 KB
+    /// each within 0.7–1.4 times its estimate. Glyphs must be counted
+    /// (without them a run of 400 letters is 3.5 KB of a 108 KB
     /// picture, so the 32 MiB could hold about 500 MB), and 1.6 KB per
-    /// display was measured cold, with that one-time growth in it.
+    /// display measured cold holds that one-time growth.
     static let bytesPerDisplay = 1_000
     static let bytesPerGlyph = 270
     /// What the line breaker's atoms keep alive per byte of LaTeX: measured
@@ -1987,8 +1987,7 @@ enum MathFormula {
     ///   `brokenLineGap`), the first at the left edge and the next ones with
     ///   their operator `indent` ems further right;
     ///   A piece wider than a line widens the lines to it, and
-    ///   `displayFrame` shrinks the whole broken formula until it fits
-    ///   (round 10, B2);
+    ///   `displayFrame` shrinks the whole broken formula until it fits;
     /// - else (no break point — `aligned`, `cases`, a wide fraction —, or no
     ///   break that saves the indent it costs: a matrix after `A =`) the one
     ///   line, which `displayFrame` shrinks below the floor to the column.
@@ -2234,7 +2233,7 @@ enum MathFormula {
             // The engine's box ends at the last atom that draws: the spaces a
             // piece ends with (`\,`, `\quad` before the next operator) are
             // drawn only when another piece follows on its line — they
-            // belong to the join (round 10, M1: `a_1 \, + \, a_2 …` was
+            // belong to the join (else `a_1 \, + \, a_2 …` was
             // drawn 3.3 pt wider per join than the lines were filled for).
             let spaces = piece > 0 ? trailingSpace(of: list.atoms[starts[piece - 1]..<starts[piece]], muUnit: muUnit) : 0
             // And the engine's box of a glyph is its ink when the ink reaches
@@ -2307,7 +2306,7 @@ enum MathFormula {
     /// nil when it cannot break there. The stacked box — the ink past the
     /// engine's box, rounded up to a whole point — is no wider than
     /// `wrapWidth`, so a broken formula is drawn at exactly
-    /// `BlockLayout.Math.minimumDisplayScale` (round 10, B4: the chain's
+    /// `BlockLayout.Math.minimumDisplayScale` (without it the chain's
     /// lines filled 137.1 of a 137.14 pt wrap and its box rounded up to 138,
     /// so at a 96 pt column it was drawn at 13.91 pt, not 14, and the type
     /// shrank as the column widened from 95). The lines are filled to the
@@ -2343,9 +2342,9 @@ enum MathFormula {
     /// `lines` stacked (`stackPicture`): its size and line count, kept in
     /// `geometry` by the LINES (which pieces go on which line), so a width
     /// change that keeps a formula's lines typesets nothing — every width
-    /// while one piece is wider than a line (B2: the lines are filled to that
+    /// while one piece is wider than a line (the lines are filled to that
     /// piece, whatever the column), and the buckets where a formula's lines
-    /// stay the same (round 10, M2: B2 re-stacked the same lines at every
+    /// stay the same (else the widening re-stacked the same lines at every
     /// bucket). nil: the lines do not typeset.
     private static func stackSize(_ lines: [ClosedRange<Int>], latex: String, fontSize: CGFloat,
                                   textColor: NSColor, background: NSColor,
@@ -2543,8 +2542,8 @@ enum MathFormula {
 /// context under a scale transform, nothing is rasterised before the scale,
 /// so it is as sharp on Retina at 60 % as at 100 %.
 ///
-/// Why the column is data and never read back from the view's width
-/// (round 10, found in the window): SwiftUI rounds the view's frame to the
+/// Why the column is data and never read back from the view's width:
+/// SwiftUI rounds the view's frame to the
 /// pixel grid (a box of 251.3 pt became 252 pt), and a broken formula's box
 /// is narrower than its column, so a width does not identify a column: the
 /// view laid out another column's lines (five instead of four) and drew
@@ -2694,7 +2693,7 @@ extension MathRendering {
                                    columnWidth: columnWidth)?.size ?? .zero
         },
         // A display formula on its own line in text — a quote's, an alert's,
-        // a footnote's (v1.17, T5c): the `$$` block's layout at the line's
+        // a footnote's (v1.17): the `$$` block's layout at the line's
         // width, from the same caches (keyed by ink and ground), in the
         // text's ink (a note's) on the text's ground; nothing drawn → nil
         // (the text shows the LaTeX instead).

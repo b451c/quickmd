@@ -1636,11 +1636,11 @@ class MTTypesetter {
     /// `\overrightarrow{j}`: every accent command) draws its content as typed:
     /// i and j keep their dot, as TeX draws them and as v1.16 did — TeX
     /// never takes the dot away under an accent, the author writes `\imath`
-    /// / `\jmath` for a dotless letter (the lead, 2026-12-06).
+    /// / `\jmath` for a dotless letter.
     /// A character with its mark (a pasted ï, í, ĵ, i + U+0302:
     /// `MTAccent.isFromCharacter`) follows Unicode's soft-dotted rule
     /// instead: its i has no dot of its own under a mark above, as text shows
-    /// it (ï has two dots, never three), in EVERY style (rev-a3:
+    /// it (ï has two dots, never three), in EVERY style (
     /// `\textbf{naïve}` drew three dots). Which dotless letter: the font's
     /// own where the style has one — the italic ı / ȷ (U+1D6A4, U+1D6A5) for
     /// the default and italic styles and for script (the letter `\mathcal`
@@ -1649,8 +1649,8 @@ class MTTypesetter {
     /// typewriter, double-struck, fraktur; Unicode has no dotless letter in
     /// them) and a style whose dotless letter the font lacks (Asana Math's
     /// roman ȷ) draws ITS OWN i or j without the dot (`dotCutLetter`), so the
-    /// letter keeps its style: the plain serif ı stood for four styles (the
-    /// lead, 2026-12-05). Where that cut cannot be made the letter before it
+    /// letter keeps its style (else the plain serif ı stood for four styles).
+    /// Where that cut cannot be made the letter before it
     /// stays: bold the font's ı / ȷ made bold and bold italic its italic one
     /// made bold (`dotlessMadeLetter`), the other styles the upright ı / ȷ,
     /// and a font without any dotless form keeps the dot. A new list with a
@@ -1795,7 +1795,7 @@ class MTTypesetter {
     /// combining mark. A font names its glyphs as it likes: "arrowright" is
     /// glyph 0 in KpMath Light and Sans, XITS, Euler, Fira and Lete Sans, which
     /// all hold U+2192, and the engine drew a missing-glyph box stretched up to
-    /// 24 times (rev-a2); `\widehat`, `\widetilde`, `\vec` the same in four or
+    /// 24 times; `\widehat`, `\widetilde`, `\vec` the same in four or
     /// five fonts. 0 only when the font has none of them.
     func stretchyAccentGlyph(named name: String, for accent: MTAccent) -> CGGlyph {
         let named = styleFont.get(glyphWithName: name)
@@ -2109,7 +2109,7 @@ class MTTypesetter {
     /// ink, and nothing is drawn outside the box. Padded by 0.083 em a side
     /// past the box, `\overrightarrow{AB}\overrightarrow{CD}` overlapped by
     /// 3.34 pt, with `\,` the arrows touched, and a formula starting with one
-    /// was drawn wider than its box (rev-a2). Scripts follow the box.
+    /// was drawn wider than its box. Scripts follow the box.
     func makeStretchyArrow(_ accent: MTAccent, glyph: CGGlyph, glyphAscent: CGFloat, height: CGFloat,
                            accentee: MTMathListDisplay, contentInk: CGRect) -> MTDisplay? {
         var inkGlyph = glyph
@@ -2125,7 +2125,7 @@ class MTTypesetter {
         // A script stays on the accent and attaches after this box, as for `\overrightarrow{AB}^2`.
         // Moved onto a one-letter content (TeX's rule for an accent over a character), it sat
         // under the arrow's tip, which reaches past the letter (`\overrightarrow{x}^2` in 11 of
-        // the 12 fonts; rev-a3).
+        // the 12 fonts).
 
         // The box, in the content's coordinates.
         let left = min(0, start - max(0, covered.minX))

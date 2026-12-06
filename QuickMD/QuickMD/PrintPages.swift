@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - PDF outline and page numbers (v1.17, T3c)
+// MARK: - PDF outline and page numbers (v1.17)
 //
 // Export as PDF writes an outline (the bookmarks sidebar of Preview and
 // Acrobat) from the export's own headings, and can number its pages. Both are
@@ -37,7 +37,7 @@ enum PDFOutlinePlan {
         /// `ToCEntry.shownTitle`: what Contents shows.
         let title: String
         /// `ToCEntry.opensSection`: false for a heading a list item owns
-        /// (1.17, T5b) and for a quoted heading, each a leaf of the outline
+        /// (1.17) and for a quoted heading, each a leaf of the outline
         /// (`plan`).
         var opensSection = true
     }
@@ -65,7 +65,7 @@ enum PDFOutlinePlan {
     /// (`opensSection` false) is never a parent: a leaf under the section
     /// that holds its list (the last heading that opens one, whatever its
     /// own level), and the next heading nests as if it were not there —
-    /// `# Top⏎1. # Step⏎## Next` is Top(Step Next) (rev-t5a 3; Contents:
+    /// `# Top⏎1. # Step⏎## Next` is Top(Step Next) (Contents:
     /// `ToCEntry.outlineLevel`).
     ///
     /// A heading inside a quote or an alert (1.17, `QuotedHeadings`) opens
@@ -211,8 +211,8 @@ enum PageNumbers {
     /// The least contrast a number may have on its page (WCAG AA for text).
     static let minimumContrast: CGFloat = 4.5
 
-    /// The number's colour (owner's rule, T3c review C3; one rule, no
-    /// exception — 2026-11-27): the palette's secondary text role when it
+    /// The number's colour (one rule, no
+    /// exception): the palette's secondary text role when it
     /// reads on the page at `minimumContrast` or more, else the text role.
     /// Some themes' secondary role is nearly the page (Nord 1.69 : 1, Dracula
     /// 3.03 : 1), and the standard look's grey reads at 3.98 : 1 only, so the

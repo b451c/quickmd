@@ -74,7 +74,7 @@ enum PrintPreparation {
     }
 
     /// The parse as paper shows it: the footnote list without its back links
-    /// (v1.17 T2d) — a ↩ on a page goes nowhere, so the notes print as
+    /// (v1.17) — a ↩ on a page goes nowhere, so the notes print as
     /// they did before the links. A reference prints as before: the same
     /// superscript in the theme's link colour (the parse's theme is the
     /// options'), as plain text (`FootnoteLinks.onPaper`).
@@ -106,8 +106,8 @@ enum PrintPreparation {
                                  diagramsOutOfTime: collected.outOfTime, options: options)
     }
 
-    /// The parse in `theme` at actual size, OFF the main thread (R1 of the
-    /// T3f review): a 1.1 MB document takes about 1 s, and the GitHub build's
+    /// The parse in `theme` at actual size, OFF the main thread:
+    /// a 1.1 MB document takes about 1 s, and the GitHub build's
     /// save panel runs in our process — up while Export prepares, it froze
     /// while the reader typed a name. The same parser runs off main for the
     /// window (`MarkdownView`'s detached parse). Not the window's own blocks:
@@ -277,7 +277,7 @@ enum PrintPreparation {
     }
 
     /// Export as PDF prepares its document from the moment its save panel
-    /// OPENS, with the text and the options at the command (T3f): the
+    /// OPENS, with the text and the options at the command: the
     /// diagrams render while the reader picks a place. After the panel, the
     /// document to write — always drawn in the options at Save.
     enum ExportPreparation: Equatable {
@@ -376,14 +376,14 @@ enum PrintPreparation {
     }
 }
 
-/// Export as PDF's preparation from the moment its save panel OPENS (T3f),
+/// Export as PDF's preparation from the moment its save panel OPENS,
 /// and what the panel's end makes of it: Cancel stops it (no render starts
 /// after, the one in flight ends and the page closes), Save takes its pages
 /// — drawn in the options at Save, prepared again when the text or the
 /// theme changed meanwhile (`exportPreparation`): a box clicked in the panel
 /// never writes the early look. Both ends are ONE call, `pages(afterPanelSaving:options:)`, so the
-/// app cannot take the pages without also stopping them on Cancel (R2 of
-/// the review: without the cancel, Cancel rendered on for up to 20 s and no
+/// app cannot take the pages without also stopping them on Cancel (without
+/// the cancel, Cancel rendered on for up to 20 s and no
 /// test saw it).
 @MainActor
 final class EarlyExportPreparation {
@@ -441,7 +441,7 @@ final class EarlyExportPreparation {
 ///    document's budget; the outcome is recorded — a success as a print
 ///    picture, a failure as a mark. A timeout records nothing: a busy
 ///    machine may manage it later.
-/// The budget bounds the time WITHOUT an answer (the 1.17 window run, W1):
+/// The budget bounds the time WITHOUT an answer:
 /// a render that answers — drawn or failed — takes nothing of it, however
 /// long the document, so every diagram the screen can draw prints; renders
 /// that time out use it up, then the rest prints as source (and is told).
@@ -474,7 +474,6 @@ enum DiagramPictures {
 
     /// What the window says after a Print or an Export in which `count`
     /// diagrams printed as their source only for lack of time; nil for none.
-    /// Accepted for 1.17 (2026-11-27; the owner may still change the words).
     static func outOfTimeMessage(count: Int, exported: Bool) -> String? {
         guard count > 0 else { return nil }
         let diagrams = count == 1 ? "1 diagram" : "\(count) diagrams"
@@ -485,8 +484,8 @@ enum DiagramPictures {
     /// sentence to read.
     static let outOfTimeMessageDuration: TimeInterval = 4
 
-    /// Longest offscreen render of one diagram (the 420-edge flowchart of
-    /// the window run: 0.6 s offscreen, 1.4 s on screen).
+    /// Longest offscreen render of one diagram (a 420-edge flowchart:
+    /// 0.6 s offscreen, 1.4 s on screen).
     static let perDiagramTimeout: TimeInterval = 8
     /// A render is not started with less than this left of the budget.
     static let minimumTimeLeft: TimeInterval = 1

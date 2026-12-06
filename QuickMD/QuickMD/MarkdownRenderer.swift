@@ -556,9 +556,9 @@ struct MarkdownRenderer: Sendable {
     /// the code "a\ b" and `` `a␣␣⏎b` `` "a␣␣␣b" (until 1.17 both drew
     /// "a b"); so is the white space ending a line there that makes no
     /// break (CommonMark: the line ending is the one space, nothing else
-    /// goes): `` `a␣⏎b` `` is "a␣␣b" (1.17 round 2; a continuation line's
+    /// goes): `` `a␣⏎b` `` is "a␣␣b" (a continuation line's
     /// LEADING white space still goes, as the CommonMark reference parsers
-    /// and GitHub drop it at block level — owner 2026-12-05). Which line
+    /// and GitHub drop it at block level). Which line
     /// ends those are is decided once per paragraph with its code spans
     /// known (`joinReadingCodeSpans`), never per line: a span closes where
     /// the inline pass closes it, lines later — read with `definitions`,
@@ -792,7 +792,7 @@ struct MarkdownRenderer: Sendable {
         /// header and separator rows both in it, as the block loop reads a
         /// table (`MarkdownBlockParser.startsTable`): a body draws a table as
         /// its text, so an underline under it makes no heading — `---` is a
-        /// rule there, `===` text, as in 78f4d89 (1.17 rev-h8 R1:
+        /// rule there, `===` text (else
         /// `> | a | b |⏎> |---|---|⏎> ---` was a heading of the whole table,
         /// Contents entry and all).
         func holdsTable(from first: Int, to end: Int) -> Bool {
@@ -907,7 +907,7 @@ struct MarkdownRenderer: Sendable {
                 // $$x$$⏎> b⏎> ---` went on with the item's paragraph past
                 // the formula, so `---` reached no paragraph of its own and
                 // drew a rule under "b", where the page ends the item at the
-                // formula and draws the heading "b" (1.17 review).
+                // formula and draws the heading "b".
                 nesting.read(line, sourceLine: index)
                 emptyItemColumn = nil
                 openParagraph = false
@@ -938,7 +938,7 @@ struct MarkdownRenderer: Sendable {
             // own — the paragraph above ends before it (an empty item's first
             // content stays on its marker's line) — and nothing goes on with
             // it, so no underline under it or two lines on takes its tag into
-            // a heading, as on the page (1.17 review).
+            // a heading, as on the page.
             let endsHTMLBlock = quoteBody && nesting.endedHTMLBlockOnItsLine
             if endsHTMLBlock, !(awaitingText.map { MarkdownBlockParser.indentColumns(line) >= $0 } ?? false) {
                 openParagraph = false
@@ -979,7 +979,7 @@ struct MarkdownRenderer: Sendable {
                     // paragraph text is more of that text — drawn, copied and
                     // searched as such — and so is `2. b` inside an item's
                     // own paragraph (`1. a⏎   2. b` is "a 2. b": a nested
-                    // list would interrupt it; until the review a nested
+                    // list would interrupt it; else a nested
                     // item). Left of that item's text it is the next item;
                     // after an item whose text is a block that ends on its
                     // line (`1. > q`, `1. ***`) it nests, as `ListNesting`
@@ -1102,7 +1102,7 @@ struct MarkdownRenderer: Sendable {
     /// ending itself, the one character no source line holds. The inline pass
     /// draws it as the `<br>` atom (`lineBreak`, U+2028), so a hard break and
     /// a `<br>` are ONE line break — drawn, measured, printed, copied and
-    /// searched alike, inside one paragraph at the text column (T5p). Being a
+    /// searched alike, inside one paragraph at the text column. Being a
     /// line ending, CommonMark's other readers of it hold too: a code span
     /// over it reads a space (`codeSpan`), a formula never spans it
     /// (`InlineMathSegmenter`), emphasis takes it for white space. Not the
@@ -1115,7 +1115,7 @@ struct MarkdownRenderer: Sendable {
     /// right of its neighbours and a line after a hard break kept them all),
     /// and text whatever it then starts with (`asParagraphLine`: `␣␣␣␣# x`
     /// after a definition is no heading). Which line is indented code the
-    /// block parser decided before (D44): what reaches a text row is text.
+    /// block parser decided before: what reaches a text row is text.
     /// A quote's body (`quoteBody`) draws no indented code, so there a
     /// paragraph's FIRST line indented four columns or more — GitHub's code
     /// block — stays as it was written. ONE rule for every text row, quote
@@ -1557,7 +1557,7 @@ struct MarkdownRenderer: Sendable {
     /// `*important*`, `**bold**` and code faces were gone. Fonts only:
     /// characters, links and colours are untouched. A formula's run is
     /// tagged with the note's size (`FormulaTextSizeAttribute`): its formula
-    /// is typeset to match the note (v1.17, T5c), not the body; and drawn in
+    /// is typeset to match the note (v1.17), not the body; and drawn in
     /// the note's ink (`FormulaTextInkAttribute`: the run's own colour, the
     /// secondary one the list gives the note).
     func footnoteLook(_ text: AttributedString) -> AttributedString {
@@ -1661,7 +1661,7 @@ struct MarkdownRenderer: Sendable {
 
     /// `renderedQuotedBodyLines` with, for a display formula under a list
     /// item, that item's column (v1.17): the formula is drawn in the item's
-    /// column, as a `$$` block under an item at the top level is (T7) — its
+    /// column, as a `$$` block under an item at the top level is — its
     /// line carries the item's text x as its paragraph's indents
     /// (`displayMathLine(_:under:)`), which the converter keeps, so it is
     /// fitted to and centred in that column; print indents it by the item's
@@ -1734,8 +1734,8 @@ struct MarkdownRenderer: Sendable {
         return rows
     }
 
-    /// Each display formula's air in a quote's or an alert's body (1.17,
-    /// D59): the quote's paragraph break (`Spacing.quoteParagraphBreak`,
+    /// Each display formula's air in a quote's or an alert's body (1.17):
+    /// the quote's paragraph break (`Spacing.quoteParagraphBreak`,
     /// whole points at every zoom) between its line and the body's line
     /// above and below it — text, a list line, a line of `<br>`s, a rule, a
     /// heading (whose own air counts it, `spacingQuotedHeadings`) — where
@@ -1997,7 +1997,7 @@ struct MarkdownRenderer: Sendable {
         /// text x, 0 at the body's margin; print draws an item's text at
         /// that x, `PrintedText`); `box`: which fenced block of the body it
         /// is, from 0 — where its token colours are in the block's printed
-        /// ink (`PrintedCodeInk.colours(ofBox:)`, D52: the window's syntax
+        /// ink (`PrintedCodeInk.colours(ofBox:)`: the window's syntax
         /// colours on paper, made once per block by the page generator).
         case code(String, indent: CGFloat, box: Int)
         /// A heading of the body (1.17): its line as the window draws it (a
@@ -2022,7 +2022,7 @@ struct MarkdownRenderer: Sendable {
         // A line of `<br>`s a heading's air counted prints as nothing: its
         // height goes back to that air (below). Printed as a line it came on
         // top of the air: a stack gap and a line of print's text more than
-        // the window, which counts it in the air (rev-h4's twin: `> # A⏎>⏎>
+        // the window, which counts it in the air (`> # A⏎>⏎>
         // <br>⏎>⏎> # B` 7 pt taller on paper than `> # A⏎> # B`, the same
         // height in the window).
         let inHeadingAir = rendered.contains { if case .heading = $0.line { return true }; return false }
@@ -2089,8 +2089,8 @@ struct MarkdownRenderer: Sendable {
                 // counted it (`spacingQuotedHeadings`: none under a heading
                 // with another heading next below it). Every one of the run
                 // of blank lines and `<br>` lines on that side, as the
-                // window's air counts them (rev-h3: only the one next to the
-                // heading, so "blank, <br>, blank" lost a point on paper);
+                // window's air counts them (counting only the one next to the
+                // heading, "blank, <br>, blank" lost a point on paper);
                 // a `<br>` line it counted gives back its whole height.
                 /// The air the collapsed blank lines and the counted `<br>`
                 /// lines took from `row` on in `step`'s direction, up to the
@@ -2129,7 +2129,7 @@ struct MarkdownRenderer: Sendable {
                     line.text, above: above.air, below: below.endsAtHeading ? 0 : below.air)
                 // Beside `<br>` lines drawn as space (at the body's edge,
                 // no air of its own there): print's stack gap would stand
-                // it off further than the window does (rev-h5's chains).
+                // it off further than the window does.
                 if above.drawnBreaks || below.drawnBreaks {
                     heading[BlockLayout.QuotedHeading.BesideDrawnBreaks.self] =
                         .init(above: above.drawnBreaks, below: below.drawnBreaks)
@@ -2190,8 +2190,8 @@ struct MarkdownRenderer: Sendable {
                 case .displayMath, .code, .emptyLines:
                     // A display formula, a fenced block (`entry.first`: its
                     // opening line) or a line of space stands in for its
-                    // block or paragraph, owned as the document's (B8,
-                    // `MarkdownBlockParser`); under the item that owns it, a
+                    // block or paragraph, owned as the document's
+                    // (`MarkdownBlockParser`); under the item that owns it, a
                     // formula or a fenced block is drawn in its column.
                     lines.append(MarkdownBlockParser.blockStandIn)
                     lineOwners.append(owners[entry.first])
@@ -2262,7 +2262,7 @@ struct MarkdownRenderer: Sendable {
             switch roles[row] {
             case .item:
                 // The item's heading row as the document draws one
-                // (`renderHeading(_:level:row:)`, D47): its marker in the
+                // (`renderHeading(_:level:row:)`): its marker in the
                 // heading's size and weight, the title after it.
                 let headingRow = renderer.itemHeadingRow(
                     source, level: level, marker: layout.markers[row], parent: layout.parentColumn(atRow: row),
@@ -2511,7 +2511,7 @@ struct MarkdownRenderer: Sendable {
         case text(String)
         /// A paragraph of nothing but `count` `<br>` tags standing alone
         /// between blank lines: `count` empty lines (`emptyLines`), as at
-        /// the top level (B8, `MarkdownBlockParser.standingLineBreaks`).
+        /// the top level (`MarkdownBlockParser.standingLineBreaks`).
         case emptyLines(Int)
         /// A display formula: its LaTeX, line breaks as written.
         case displayMath(latex: String)
@@ -2538,8 +2538,8 @@ struct MarkdownRenderer: Sendable {
     /// The lines a quote or alert body shows — screen (`renderQuotedBody`)
     /// and print (`PrintableBlockquoteView`, `PrintableAlertView`) alike.
     ///
-    /// Display math inside a quote is what the page draws (1.17 review,
-    /// rev-h4; `formulaParagraphs`): a `$$x$$` line, or `$$` / LaTeX lines /
+    /// Display math inside a quote is what the page draws
+    /// (`formulaParagraphs`): a `$$x$$` line, or `$$` / LaTeX lines /
     /// `$$`, is a display formula wherever it stands — "Before⏎$$E$$⏎after"
     /// is a paragraph, a formula and a paragraph — and `$$x$$ text` or an
     /// unclosed `$$` is text, where the segmenter reads an inline formula.
@@ -2606,7 +2606,7 @@ struct MarkdownRenderer: Sendable {
         }
         let none = [Bool](repeating: false, count: raw.count)
         // A paragraph of `<br>` tags alone is read over the WHOLE body: a
-        // fenced block next to it is no blank line (B8, as at the top level).
+        // fenced block next to it is no blank line (as at the top level).
         let zeros = [Int](repeating: 0, count: raw.count)
         return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none, zeros), headings: true,
                                                            definitions: definitions, &columns),
@@ -2756,10 +2756,10 @@ struct MarkdownRenderer: Sendable {
     /// (`MarkdownBlockParser.foldLineBreaks`, the block loop's wrapper-only
     /// branch) and nothing at the paragraph's start — `> a⏎> <br>⏎> b⏎> ===`
     /// is titled "a⏎b" ("a b" in the Contents), as `a⏎<br>⏎b⏎===` is,
-    /// never "a <br> b" (1.17 review) — unless the line end is inside a
+    /// never "a <br> b" — unless the line end is inside a
     /// code span, where the tags are the span's text (`` > `a⏎> <br>⏎> b`⏎>
     /// === `` is the code "a <br> b", `unfoldingLineBreaksInCode`), as the
-    /// page's title reads them (1.17 round 2).
+    /// page's title reads them.
     private static func setextHeading(level: Int, source: String, lines: ArraySlice<String>,
                                       definitions: InlineDrawnWalk.Definitions) -> QuotedBodyLine {
         var lines = Array(lines)
@@ -2769,9 +2769,9 @@ struct MarkdownRenderer: Sendable {
         if let first = lines.first, let innermost = itemMarkers(first).last {
             // A task's title starts after its box, which the row draws from
             // `source` (`> - [ ] x⏎>   ===` is "☐ x", as the page's `- [ ] x⏎  ===`;
-            // until 1.17 headings round 6 the quote drew "☐ [ ] x"), only when a
+            // never "☐ [ ] x"), only when a
             // title is left: `> - [ ] ⏎>   ===` is the h1 "[ ]" under a bullet, as
-            // the page's (`MarkdownBlockParser`'s item Setext branch, rev-p6),
+            // the page's (`MarkdownBlockParser`'s item Setext branch),
             // its row drawn from the item line without the white space that
             // made the box. The box is the joined line's, as the row draws it
             // (`> - [ ]⏎>   b⏎>   ===` draws one: its line joins "- [ ] b"), and
@@ -2979,7 +2979,7 @@ struct MarkdownRenderer: Sendable {
 
     /// `lines` with every line of nothing but `<br>` tags
     /// (`HTMLBlockSyntax.lineBreakCount`) read by the page's decision on such
-    /// a line (B8, the block loop's wrapper-only branch), inside a quote or an
+    /// a line (the block loop's wrapper-only branch), inside a quote or an
     /// alert: after paragraph text it is that text's line break (the join has
     /// made it part of that line already); standing alone — a blank line or
     /// the body's edge on both sides, in the body's RAW lines — `.emptyLines`,
@@ -2987,7 +2987,7 @@ struct MarkdownRenderer: Sendable {
     /// now); anywhere else nothing, as if the line were not there: next to a
     /// heading, a rule, a block, and at a paragraph's start, where no text is
     /// before it and the paragraph goes on after it
-    /// (`droppingLeadingLineBreaks`). Until the 1.17 review such a line stayed
+    /// (`droppingLeadingLineBreaks`). Without it such a line was
     /// a line of text that drew an empty line: `> # A⏎> <br>⏎> # B` stood a
     /// line apart from `> # A⏎> # B`, `> # A⏎> <br>⏎> text` from `> # A⏎>
     /// text`; the page draws each pair alike.
@@ -2995,7 +2995,7 @@ struct MarkdownRenderer: Sendable {
     /// "Alone" is the page's own function (`MarkdownBlockParser
     /// .standingLineBreaks`), asked about the raw lines: never the shown lines
     /// around it, which lose what draws nothing — `> <br>⏎> $$$$` stood alone
-    /// there and drew an empty line where the page draws nothing (rev-h5).
+    /// there and drew an empty line where the page draws nothing.
     /// `raw`: the body's lines (`first` indexes them).
     ///
     /// A blank line is a paragraph break BETWEEN two shown lines: one with
@@ -3004,7 +3004,7 @@ struct MarkdownRenderer: Sendable {
     /// draws nothing puts one there — an empty formula (`$$$$`, `$$ $$`: no
     /// line, `formulaParagraphs`) or a tag line that does not stand alone:
     /// `> $$$$⏎>⏎> end` stood a paragraph break lower than `> end`, `> a⏎>⏎>
-    /// $$$$⏎>⏎> b` two breaks apart (1.17 review).
+    /// $$$$⏎>⏎> b` two breaks apart.
     private static func standingLineBreaks(_ lines: [(line: QuotedBodyLine, first: Int)], raw: [String])
         -> [(line: QuotedBodyLine, first: Int)] {
         var result: [(line: QuotedBodyLine, first: Int)] = []
@@ -3077,8 +3077,8 @@ struct MarkdownRenderer: Sendable {
     /// each one's first line and its formulas, in order (none for an empty
     /// `$$$$`, which the page draws as nothing).
     ///
-    /// A quote's or an alert's body (`blockFences` given; 1.17 review,
-    /// rev-h4): every `$$` line outside its blocks of code is read as the
+    /// A quote's or an alert's body (`blockFences` given):
+    /// every `$$` line outside its blocks of code is read as the
     /// block loop reads a page's (`MarkdownBlockParser.BodyFormulaReader`)
     /// — a formula of one line or a block to its closing line, which ends
     /// the paragraph around it; `$$x$$ text` and an unclosed `$$` stay
@@ -3218,7 +3218,7 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// Where an item line's markers and its text sit, in points from the
-    /// list gutter. ONE rule for every nested marker (1.17, T5f): it starts
+    /// list gutter. ONE rule for every nested marker (1.17): it starts
     /// at its level's indent (`indentSpaces`; the level is the item's depth
     /// in the nesting, not its indentation), but never left of the text of
     /// the item that owns it — `max(level indent, parent's text x)`. A
@@ -3391,7 +3391,7 @@ struct MarkdownRenderer: Sendable {
             content.setDualStrikethrough()
             content.setDualForeground(theme.secondaryTextColor)
         }
-        // The innermost item owns the line, and its hard break's line (B1).
+        // The innermost item owns the line, and its hard break's line.
         Self.markBreaks(&content, lead: bodyCharacters(Self.indentSpaces(layout.levels[layout.levels.count - 1] + 1)))
         attr.append(content)
         let hangWidth = layout.textXs[layout.textXs.count - 1]
@@ -3400,14 +3400,14 @@ struct MarkdownRenderer: Sendable {
         return attr
     }
 
-    /// What an item's heading row draws besides its title (1.17, T5b): the
+    /// What an item's heading row draws besides its title (1.17): the
     /// item's marker as its list lays it out, every x measured once, by the
     /// parser (`itemHeadingRow`). Kept on the block
     /// (`MarkdownBlock.itemHeading`) as these values, never as the drawn
     /// string: the row is drawn when a view asks (`renderHeading`), as every
     /// heading is — kept drawn, a document of heading rows parsed 17 %
     /// slower and held 90 % more memory; measured at each draw, every
-    /// re-measure (a window resize) paid the marker's width again (rev-t5a 5).
+    /// re-measure (a window resize) paid the marker's width again.
     struct ItemHeadingRow: Equatable, Sendable {
         /// The marker glyphs as the list draws them, the spaces placing them
         /// first (`ItemLineLayout.glyphs`, joined).
@@ -3424,7 +3424,7 @@ struct MarkdownRenderer: Sendable {
         let markerKern: CGFloat
         /// The item is a task (its box is the last of `glyphs`): whether it is
         /// checked; nil for any other item. The box is drawn as a task item
-        /// line's box and a checked task's title as its text (rev-p6).
+        /// line's box and a checked task's title as its text.
         var task: Bool? = nil
     }
 
@@ -3464,7 +3464,7 @@ struct MarkdownRenderer: Sendable {
     /// box (`renderItemLine`): the checkbox colour when checked, tagged for
     /// `TaskBoxLine`; a checked task's title is struck through in the
     /// secondary colour, as its text would be — still the heading's size,
-    /// weight, Contents entry and outline (rev-p6, the lead's decision).
+    /// weight, Contents entry and outline.
     /// Every view of a heading asks this: its row, the measurer, print,
     /// search and copy.
     func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
@@ -3506,7 +3506,7 @@ struct MarkdownRenderer: Sendable {
 
     /// Tags the task box in `markers` (an item line's markers, its box last)
     /// for `TaskBoxLine`: the box keeps TextKit's own glyph and font, and its
-    /// line is laid out as tall as a plain item's (T5h; the fallback font
+    /// line is laid out as tall as a plain item's (the fallback font
     /// that draws "☐" made it 2.17 pt taller). Characters, colours, fonts and
     /// every x stay as they were; print never sees the tag.
     private func tagTaskBox(_ markers: inout AttributedString, box: Character) {
@@ -4017,7 +4017,7 @@ struct MarkdownRenderer: Sendable {
                 }
             case UInt8(ascii: "\n") where !commentSpacesKept:
                 // A hard break inside the paragraph (`hardBreakJoin`): the
-                // `<br>` atom, by the tag's own rule just above (T5p). A
+                // `<br>` atom, by the tag's own rule just above. A
                 // heading's id text keeps a Setext title's "\n" as text.
                 parse.dropTrailingSpaces()
                 let rest = text[utf8.index(after: remaining.startIndex)...].drop(while: { $0 == " " || $0 == "\t" })
@@ -4114,7 +4114,7 @@ struct MarkdownRenderer: Sendable {
         private var plain: Range<String.Index>?
         /// The text so far ends with a `<br>`: white space is not drawn until
         /// something visible comes — across a closing delimiter or a link's
-        /// end too (`**a <br>** b`: a browser starts the line at "b", B5).
+        /// end too (`**a <br>** b`: a browser starts the line at "b").
         private var atLineStart = false
 
         private struct Opener {
@@ -4524,11 +4524,11 @@ struct MarkdownRenderer: Sendable {
         return (attr, remaining.dropFirst(2))
     }
 
-    /// What an inline `<br>` draws (T5n): U+2028 LINE SEPARATOR, a new line
+    /// What an inline `<br>` draws: U+2028 LINE SEPARATOR, a new line
     /// inside the SAME paragraph — an item's next line keeps the item's text
     /// column, a table cell stays one paragraph (as a front-matter list's
     /// items, `FrontMatter.itemLineSeparator`). A hard break is this same
-    /// atom (`hardBreakJoin`, T5p). Copy writes it as a new line
+    /// atom (`hardBreakJoin`). Copy writes it as a new line
     /// (`DocumentCopyBuilder`); the Contents sidebar as a space.
     static let lineBreak = "\u{2028}"
 
@@ -4551,7 +4551,7 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// A paragraph of `count` empty lines: a run of `<br>` tags standing
-    /// alone between blank lines (B8, `MarkdownBlockParser
+    /// alone between blank lines (`MarkdownBlockParser
     /// .standingLineBreaks`), where GitHub draws a line of space per tag.
     /// Each line holds one space in the body font, the lines joined by
     /// breaks: a break ending a text draws nothing in print (SwiftUI `Text`)
@@ -4570,21 +4570,21 @@ struct MarkdownRenderer: Sendable {
     /// with `lead`: the indent characters that text's first line starts
     /// with there (`bodyCharacters` of
     /// `indentSpaces(level + 1)` for an item, of `definitionPrintIndent` for
-    /// a definition) — never in the run the break sits in (N1: bold, strike
+    /// a definition) — never in the run the break sits in (bold, strike
     /// or a link would ride along). On screen the paragraph style puts the
     /// line at the text column and the mark draws nothing; print, whose
     /// `Text` has no hanging indent, writes the characters after the break
-    /// (`printedLines`), so the line starts at the text in print too (B1).
+    /// (`printedLines`), so the line starts at the text in print too.
     /// Copy writes the same characters after the new line it writes for the
     /// break (`CopiedLineLeadAttribute`, `DocumentCopyBuilder`): the line
     /// after a hard break pastes under the item's text, as it did when a
-    /// hard break was a new paragraph that started with them (before T5p).
+    /// hard break was a new paragraph that started with them (before 1.17).
     ///
     /// One walk over the text's scalars, the marked text built by appending
     /// (a break is a scalar of its own, always between characters): a
     /// search per break made a String of the rest of the text each time —
     /// 40 000 `<br>` lines under an item or a definition cost seconds
-    /// (rev-p5). Not private: its cost is pinned on its own
+    /// to parse. Not private: its cost is pinned on its own
     /// (`LineBreakTagTests`), as a whole parse in a Debug test spends its time
     /// elsewhere and hides the search's quadratic share.
     static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {
@@ -4903,7 +4903,7 @@ struct MarkdownRenderer: Sendable {
             return nil // Unknown footnote reference, don't parse
         }
 
-        // Render as superscript number, a link to its note (v1.17 T2d): in
+        // Render as superscript number, a link to its note (v1.17): in
         // the link colour as before, no underline — only the link is new
         // (`FootnoteLinks`; a click goes through `handleLinkActivation`).
         var attr = AttributedString(FootnoteLinks.superscript(number))
@@ -4966,7 +4966,7 @@ struct MarkdownRenderer: Sendable {
 
 /// The number a footnote reference draws as superscript digits, for
 /// `headingAnchorText` (GitHub's heading id reads it as plain digits), and
-/// what tells a reference in a text view's string (v1.17 T2d,
+/// what tells a reference in a text view's string (v1.17,
 /// `AttributeScopes.DocumentTextAttributes`): also one inside an outer
 /// link's text, whose link it carries. Draws nothing.
 enum FootnoteNumberAttribute: AttributedStringKey {

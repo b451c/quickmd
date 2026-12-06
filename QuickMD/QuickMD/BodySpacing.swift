@@ -4,7 +4,7 @@ import AppKit
 // MARK: - Body spacing (Settings ▸ Fonts ▸ Spacing, #67)
 
 /// How far apart the lines of body text are (Settings ▸ Fonts ▸ Spacing,
-/// #67; the owner's decision D37). ONE stored value with two named looks —
+/// #67). ONE stored value with two named looks —
 /// no slider, no third value:
 /// - `compact`: the body font's own line (17 pt at 14 pt) and nothing
 ///   between list items — the look of every release before the setting.
@@ -12,7 +12,7 @@ import AppKit
 ///   returns nil);
 /// - `comfortable`: every line of body text 1.4 × the body size tall, to
 ///   a whole point (20 pt at 14 pt), and 0.25 × the body size between list items,
-///   to a whole point (4 pt) — `BodyLeading`. The DEFAULT (owner, 2026-12-03): everyone
+///   to a whole point (4 pt) — `BodyLeading`. The DEFAULT: everyone
 ///   who has not chosen reads Comfortable, after an update too — no
 ///   migration, no marker.
 ///
@@ -69,19 +69,18 @@ enum BodySpacing: String, CaseIterable, Sendable {
 }
 
 /// What `BodySpacing` gives the lines of BODY text one render pass draws
-/// (D37: Comfortable — every body line 1.4 × its text size tall, and
+/// (Comfortable — every body line 1.4 × its text size tall, and
 /// 0.25 × the body size between list items). `make` returns nil for
 /// compact: the renderer then sets nothing, and every string is the one
 /// it drew before the setting existed.
 ///
-/// The mechanism (chosen on TextKit 1 measurements for the line-spacing
-/// board; `build/line-spacing-board/notes.txt`) is CSS's half-leading:
+/// The mechanism (chosen on TextKit 1 measurements) is CSS's half-leading:
 /// - the paragraph style's `minimumLineHeight` is the line height: TextKit
 ///   puts the extra ABOVE the glyphs;
 /// - every run of the line is raised by half the extra (`baselineOffset`),
 ///   so the glyphs sit in the middle of the taller line box.
-/// Both are WHOLE points (owner, 2026-12-03, variant W), and so is the item
-/// gap below (2026-12-03, rev-s2): text and its underline then move by the
+/// Both are WHOLE points, and so is the item
+/// gap below: text and its underline then move by the
 /// same whole number of points — wherever a line starts, after any number
 /// of items — so AppKit draws
 /// a link's underline as far below the glyphs as in Compact on every line,
