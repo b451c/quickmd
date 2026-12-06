@@ -6,6 +6,11 @@ import AppKit
 /// characters it covers for which jump, when it is due and when it goes,
 /// how it fades, and how it is drawn — behind its own glyphs, line by line,
 /// never on to the column's edges, never in the text itself.
+/// A document view that grows downwards, as the list's table does.
+private final class FlippedDocument: NSView {
+    override var isFlipped: Bool { true }
+}
+
 final class FootnoteLandingMarkTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -165,19 +170,19 @@ final class FootnoteLandingMarkTests: XCTestCase {
 
     /// The document's scroller says when it moves the document, before the
     /// scroll view scrolls by it — a value set through accessibility (as
-    /// VoiceOver or an assistive app sets it) posts no live scroll — and the
-    /// reader's value stands when what it is told (stopping a jump in
-    /// flight) puts the knob back where the clip is.
+    /// VoiceOver or an assistive app sets it) posts no live scroll, a drag of
+    /// the knob does — and the reader's value stands when what it is told
+    /// (stopping a jump in flight) puts the knob back where the clip is.
+    @MainActor
     func testTheScrollerSaysWhenTheReaderMovesTheDocument() throws {
         _ = NSApplication.shared
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
-        scrollView.hasVerticalScroller = true
-        let scroller = ReaderScroller()
-        scrollView.verticalScroller = scroller
-        scrollView.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 2300))
+        let (scrollView, relay) = Self.documentScrollView(edgeInset: 0)
+        scrollView.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+        scrollView.documentView = FlippedDocument(frame: NSRect(x: 0, y: 0, width: 300, height: 2300))
         scrollView.tile()
+        let scroller = try XCTUnwrap(scrollView.verticalScroller)
         var told: [Double] = []
-        scroller.onAction = {
+        relay.onAction = {
             told.append(scroller.doubleValue)
             scrollView.reflectScrolledClipView(scrollView.contentView)   // what stopping a glide does
         }
@@ -191,18 +196,153 @@ final class FootnoteLandingMarkTests: XCTestCase {
                        "the document went where the reader set the scroller")
     }
 
-    /// The document's scroller is still an overlay scroller where the
-    /// system shows those: AppKit takes a scroller subclass for legacy-only
-    /// unless it says otherwise, which would put an always-visible track in
-    /// every document window and narrow the column.
-    func testTheDocumentsScrollerFollowsTheSystemsScrollerStyle() {
-        XCTAssertTrue(ReaderScroller.isCompatibleWithOverlayScrollers)
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
-        scrollView.hasVerticalScroller = true
-        scrollView.verticalScroller = ReaderScroller()
-        scrollView.scrollerStyle = .overlay
-        XCTAssertEqual(scrollView.scrollerStyle, .overlay)
-        XCTAssertEqual(scrollView.verticalScroller?.scrollerStyle, .overlay)
+    /// A drag of the document scroller's knob (the scroller's own tracking,
+    /// fed events posted to this process — none leaves it) tells the list
+    /// before the clip view first moves.
+    @MainActor
+    func testADragOfTheScrollersKnobTellsTheListBeforeTheDocumentMoves() throws {
+        _ = NSApplication.shared
+        let (scrollView, relay) = Self.documentScrollView(edgeInset: 0)
+        scrollView.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+        scrollView.documentView = FlippedDocument(frame: NSRect(x: 0, y: 0, width: 300, height: 2300))
+        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 300, height: 300),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        window.contentView = scrollView
+        scrollView.tile()
+        scrollView.layoutSubtreeIfNeeded()
+        let scroller = try XCTUnwrap(scrollView.verticalScroller)
+        var order: [String] = []
+        relay.onAction = { order.append("told") }
+        let moved = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                                                           object: scrollView.contentView, queue: nil) { _ in
+            order.append("moved")
+        }
+        defer { NotificationCenter.default.removeObserver(moved) }
+        let knob = scroller.rect(for: .knob)
+        XCTAssertFalse(knob.isEmpty, "the knob is shown")
+        func event(_ type: NSEvent.EventType, down: CGFloat) throws -> NSEvent {
+            let point = scroller.convert(NSPoint(x: knob.midX, y: knob.midY + (scroller.isFlipped ? down : -down)), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+                                                    clickCount: 1, pressure: 1))
+        }
+        while NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: nil, inMode: .default,
+                              dequeue: true) != nil {}
+        for step in 1...4 { NSApp.postEvent(try event(.leftMouseDragged, down: CGFloat(step) * 15), atStart: false) }
+        NSApp.postEvent(try event(.leftMouseUp, down: 60), atStart: false)
+        scroller.mouseDown(with: try event(.leftMouseDown, down: 0))
+        XCTAssertGreaterThan(scrollView.contentView.bounds.origin.y, 0, "the drag moved the document down")
+        XCTAssertEqual(order.first, "told", "told before the document first moved: \(order)")
+    }
+
+    /// The document's scroller follows the system's scroller style: an
+    /// overlay scroller where the system shows those (AppKit takes a
+    /// scroller subclass for legacy-only unless it says otherwise, which put
+    /// an always-visible track in every document window and narrowed the
+    /// column), a legacy one otherwise.
+    @MainActor
+    func testTheDocumentsScrollerFollowsTheSystemsScrollerStyle() throws {
+        let (scrollView, relay) = Self.documentScrollView(edgeInset: 24)
+        defer { withExtendedLifetime(relay) {} }
+        scrollView.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+        let scroller = try XCTUnwrap(scrollView.verticalScroller)
+        XCTAssertTrue(type(of: scroller).isCompatibleWithOverlayScrollers)
+        for style in [NSScroller.Style.overlay, .legacy] {
+            scrollView.scrollerStyle = style
+            XCTAssertEqual(scrollView.scrollerStyle, style)
+            XCTAssertEqual(scrollView.verticalScroller?.scrollerStyle, style)
+        }
+    }
+
+    /// The document's scroller is drawn as the system draws its own: the
+    /// list's scroll view (`DocumentScrollView`) and a scroll view set
+    /// up the same way with its own `NSScroller` (the list's in 1.16,
+    /// `ListMaterializationTests.listScrollView`), in windows that are never
+    /// shown, give the same picture of the scroller — what it paints
+    /// (`cacheDisplay`), byte for byte — and the same layers under it (the
+    /// system's scroller is a rounded track and knob of its own layers, which
+    /// no offscreen capture renders), at the same frames, so the column
+    /// (the clip view) is as wide as with the system's scroller too; for
+    /// both scroller styles, light and dark, the knob at the top and further
+    /// down. An `NSScroller` subclass — even one that overrides nothing — is
+    /// drawn the old way (a square track with a border line, painted into
+    /// bitmaps), which 1.17's first document scroller was (macOS 27.2).
+    /// Where AppKit draws a subclass as its own class, this passes for one
+    /// too.
+    @MainActor
+    func testTheDocumentsScrollerIsDrawnAsTheSystemsOwn() throws {
+        _ = NSApplication.shared
+        struct Picture: Equatable {
+            let pixels: Data
+            let layers: [String]
+            let clip: CGRect
+            let scroller: CGRect
+        }
+        func picture(of scrollView: NSScrollView, style: NSScroller.Style, dark: Bool, down: Double) throws -> Picture {
+            let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 600, height: 400),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.contentView = nil; window.close() }
+            let appearance = try XCTUnwrap(NSAppearance(named: dark ? .darkAqua : .aqua))
+            window.appearance = appearance
+            scrollView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+            window.contentView = scrollView
+            scrollView.scrollerStyle = style
+            scrollView.tile()
+            scrollView.layoutSubtreeIfNeeded()
+            let clip = scrollView.contentView
+            let range = (scrollView.documentView?.frame.height ?? 0) - clip.bounds.height
+            clip.scroll(to: NSPoint(x: 0, y: -24 + (range + 24) * down))
+            scrollView.reflectScrolledClipView(clip)
+            window.displayIfNeeded()
+            let scroller = try XCTUnwrap(scrollView.verticalScroller)
+            let rep = try XCTUnwrap(scrollView.bitmapImageRepForCachingDisplay(in: scroller.frame))
+            appearance.performAsCurrentDrawingAppearance { scrollView.cacheDisplay(in: scroller.frame, to: rep) }
+            let bytes = try XCTUnwrap(rep.bitmapData)
+            func describe(_ layer: CALayer) -> [String] {
+                let colour = layer.backgroundColor.map { "\($0.components ?? [])" } ?? "none"
+                let radius = layer.cornerRadius.isNaN ? "capsule" : "\(layer.cornerRadius)"
+                return ["\(layer.frame) background \(colour) radius \(radius) opacity \(layer.opacity) "
+                        + "picture \(layer.contents != nil) hidden \(layer.isHidden)"]
+                    + (layer.sublayers ?? []).flatMap(describe)
+            }
+            return Picture(pixels: Data(bytes: bytes, count: rep.bytesPerRow * rep.pixelsHigh),
+                           layers: scroller.layer.map(describe) ?? [], clip: clip.frame, scroller: scroller.frame)
+        }
+        for style in [NSScroller.Style.legacy, .overlay] {
+            for dark in [false, true] {
+                for down in [0.0, 0.6] {
+                    let label = "\(style == .legacy ? "legacy" : "overlay"), \(dark ? "dark" : "light"), knob at \(down)"
+                    let (list, relay) = Self.documentScrollView(edgeInset: 24)
+                    list.documentView = FlippedDocument(frame: NSRect(x: 0, y: 0, width: 600, height: 20_000))
+                    list.documentView?.autoresizingMask = [.width]
+                    let system = ListMaterializationTests.listScrollView(style: style, rows: 0)
+                    system.contentView.drawsBackground = false   // as the list (1.16 too)
+                    system.documentView = FlippedDocument(frame: NSRect(x: 0, y: 0, width: 600, height: 20_000))
+                    system.documentView?.autoresizingMask = [.width]
+                    let mine = try picture(of: list, style: style, dark: dark, down: down)
+                    let own = try picture(of: system, style: style, dark: dark, down: down)
+                    XCTAssertEqual(mine.clip, own.clip, "\(label): the column")
+                    XCTAssertEqual(mine.scroller, own.scroller, "\(label): the scroller's frame")
+                    XCTAssertEqual(mine.layers, own.layers, "\(label): the layers that draw the scroller")
+                    XCTAssertTrue(mine.pixels == own.pixels, "\(label): what the scroller paints")
+                    withExtendedLifetime(relay) {}
+                }
+            }
+        }
+    }
+
+    /// A scroll view set up as the list sets up its own
+    /// (`DocumentScrollView.configure`), with the relay the list keeps (the
+    /// scroller does not retain its target).
+    @MainActor
+    private static func documentScrollView(edgeInset: CGFloat) -> (NSScrollView, ReaderScrollerRelay) {
+        let scrollView = NSScrollView()
+        let relay = ReaderScrollerRelay()
+        DocumentScrollView.configure(scrollView, edgeInset: edgeInset, relay: relay)
+        return (scrollView, relay)
     }
 
     /// Full strength for `hold`, then down to nothing over `fade`; with

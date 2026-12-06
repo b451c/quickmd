@@ -276,30 +276,7 @@ struct VirtualBlockList: NSViewRepresentable {
         tableView.addTableColumn(column)
 
         let scrollView = BlockScrollView()
-        scrollView.hasVerticalScroller = true
-        // A scroller that says when it moves the document (`ReaderScroller`):
-        // the scroller set through accessibility posts no live scroll.
-        scrollView.verticalScroller = ReaderScroller()
-        scrollView.hasHorizontalScroller = false
-        // Deliberately NOT autohiding: with the system set to "Show scroll bars:
-        // Always" a scroller that appears and disappears changes the clip width,
-        // which would change the measured heights, which changes the content
-        // height — a loop with the same shape as the one this design removes.
-        scrollView.autohidesScrollers = false
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        // The 24 pt (48 in reading mode) that used to be `.padding(.vertical:)`
-        // on the stack. As content insets they scroll with the document exactly
-        // as before, but AppKit — not us — owns the arithmetic (see
-        // `contentTopY`). `LayoutStyle.edgeInset` is the value; the coordinator
-        // re-applies it when the style changes.
-        scrollView.automaticallyAdjustsContentInsets = false
-        let edgeInset = layoutStyle.edgeInset
-        scrollView.contentInsets = NSEdgeInsets(top: edgeInset, left: 0,
-                                               bottom: edgeInset, right: 0)
-        scrollView.contentView.drawsBackground = false
-        scrollView.contentView.postsBoundsChangedNotifications = true
-        scrollView.contentView.postsFrameChangedNotifications = true
+        DocumentScrollView.configure(scrollView, edgeInset: layoutStyle.edgeInset, relay: scrollView.scrollerRelay)
         scrollView.documentView = tableView
         // Width follows the clip view (the table's own height is AppKit's job).
         tableView.autoresizingMask = [.width]
@@ -575,7 +552,7 @@ struct VirtualBlockList: NSViewRepresentable {
                 self?.clipFrameChanged(afterLiveResize: true)
             }
             scrollView.onReaderScroll = { [weak self] in self?.readerScrolled() }
-            (scrollView.verticalScroller as? ReaderScroller)?.onAction = { [weak self] in self?.readerScrolled() }
+            scrollView.scrollerRelay.onAction = { [weak self] in self?.readerScrolled() }
             scrollView.onScrollWheel = { [weak self] event in self?.scrollWheel(event) }
             liveScrollObserver = NotificationCenter.default.addObserver(
                 forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: nil
@@ -1912,6 +1889,10 @@ final class BlockScrollView: NSScrollView {
     /// Every wheel / trackpad event, before it scrolls (the coordinator's
     /// `scrollWheel(_:)` decides what it means for an aim and a glide).
     var onScrollWheel: ((NSEvent) -> Void)?
+    /// The vertical scroller moved the document: a drag, a click in its
+    /// track or a value set through accessibility (the coordinator sets
+    /// `onAction`).
+    let scrollerRelay = ReaderScrollerRelay()
 
     override func scrollWheel(with event: NSEvent) {
         onScrollWheel?(event)
