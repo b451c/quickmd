@@ -277,7 +277,7 @@ enum BlockLayout {
         /// in `font` alone — NOT the middle of its line box: a font with a
         /// large line gap (leading, which TextKit 1 adds below the text) has
         /// its text in the upper part of the box, and the triangle sat
-        /// visibly below the caption (a custom body font, round 6). At the
+        /// visibly below the caption (a custom body font). At the
         /// system font the capitals sit about half a point below the box's
         /// middle (TextKit puts the baseline on the whole point below the
         /// ascender). A first
@@ -390,10 +390,10 @@ enum BlockLayout {
     /// A fenced block inside a quote's or an alert's body
     /// (`MarkdownRenderer.QuotedBodyLine.code`): its lines in the quote's
     /// one text view, on a box (`QuotedCodeBox`). Every number of its look
-    /// in the WINDOW is here, for the owner's board (question 27): the
+    /// in the WINDOW is here: the
     /// window and the measurer read them, at 1.0 zoom (scaled where used).
     /// On paper it is a printed code block (`PrintedCode`): code in a quote
-    /// never prints larger than code outside one (the lead's call, 1.17).
+    /// never prints larger than code outside one.
     enum QuotedCode {
         /// From the box's edges to its text, left and right (paragraph
         /// indents, so it is layout).
@@ -420,15 +420,15 @@ enum BlockLayout {
         static let printedScale: CGFloat = 12.0 / 14.0
         /// The stack spacing between a printed body's runs: the ONE value
         /// `PrintableBlockquoteView.quoteBody`'s and `PrintableAlertView`'s
-        /// stacks use and every printed air here takes off (until the 1.17
-        /// review the stacks wrote their own literal 4).
+        /// stacks use and every printed air here takes off — never a literal
+        /// 4 of a stack's own.
         static let printedRunGap: CGFloat = 4
 
         /// A quote's or an alert's paragraph break on paper (a blank `>`
         /// line, `PrintedQuoteLine.blank`): the window's at print's 1.0 zoom
         /// (`Spacing.quoteParagraphBreak`, one unit) at print's text size,
         /// 12 pt between the two paragraphs' lines — less the stack's gap on
-        /// either side of it: 4 pt of its own (D57). Until then a line of
+        /// either side of it: 4 pt of its own. Not a line of
         /// print's 12 pt text in the theme's font (15 pt) and the gaps: 23 pt
         /// between the lines, near two of print's units where the window
         /// keeps one.
@@ -441,8 +441,8 @@ enum BlockLayout {
         /// `>` lines the source has around it
         /// (`MarkdownRenderer.spacingQuotedHeadings` counts it in the air,
         /// so the heading's spacing is that much less). A whole point, so
-        /// every line after it still starts on one (variant W, D55 / D56;
-        /// rev-h1: 0.01 pt per collapsed line put a long quote's later
+        /// every line after it still starts on one (0.01 pt per collapsed
+        /// line put a long quote's later
         /// lines off by their sum, and a row a point taller). Not 0, which
         /// TextKit reads as "no limit".
         static let collapsedLine: CGFloat = 1
@@ -522,7 +522,7 @@ enum BlockLayout {
         /// heading stands as close to the printed `<br>` line as in the
         /// window (1 pt per collapsed blank line between); clamped at 0 it
         /// stood the whole gap off — 3 pt more on paper than in the window
-        /// for `> <br>⏎>⏎> # B` (rev-h5's chains: +21 for the window's +18).
+        /// for `> <br>⏎>⏎> # B` (+21 for the window's +18).
         static func printedPadding(of heading: AttributedString) -> (top: CGFloat, bottom: CGFloat) {
             let style = paragraphStyle(of: heading)
             let beside = heading.runs.first?[BesideDrawnBreaks.self]
@@ -555,7 +555,7 @@ enum BlockLayout {
         /// stack's gap and the heading's printed air (`printedAir`) — so the
         /// pair prints at the window's distance, as every other pair does,
         /// also where the heading's air is less than the gap and its printed
-        /// padding stops at 0. Until the 1.17 review the formula printed its
+        /// padding stops at 0. Not the formula's
         /// own air at print's size beside it: `> # H⏎> $$x$$` 0 + 4 + 12 = 16
         /// pt for the window's 3 + 14 = 17 (14.6 at print's size), `> ## H⏎>⏎>
         /// $$x$$` 16 for 20 (17.1). None stays none.
@@ -1022,9 +1022,8 @@ enum BlockLayout {
         /// every zoom. A formula that would need less breaks into lines
         /// (`MathLineBreaking`) and stays at this scale: lines are added, the
         /// type never shrinks further and never grows back while broken; one
-        /// that cannot break shrinks below it to the column (owner, board 3,
-        /// 2026-11-26: nothing is ever cut). Why "continuous" (owner, board 1
-        /// of round 9, candidate D): a broken formula that grew to fill its
+        /// that cannot break shrinks below it to the column (nothing is ever
+        /// cut). Why "continuous": a broken formula that grew to fill its
         /// column made the type jump DOWN when the window widened (a saw of
         /// up to 9 pt at the half-size floor, 5.5 pt at 0.7); held at the
         /// floor, a wider window never shows a smaller formula. Inline
@@ -1060,11 +1059,11 @@ enum BlockLayout {
         static let brokenLineSpacing: CGFloat = 1.2
         /// … and at least this many ems between the ink of one line and the
         /// next, so the limits of a sum or a tall fraction keep clear of the
-        /// line above (the engine's own fitter let them touch, board W3).
+        /// line above (the engine's own fitter let them touch).
         static let brokenLineGap: CGFloat = 0.25
         /// The first line starts at the column's left edge; the lines after it
         /// start this many ems (a quad) further right, so a continuation reads
-        /// as one (owner's board, round 6).
+        /// as one.
         static let continuationIndent: CGFloat = 1
 
         /// How a `$$` formula whose layout (`MathFormula.displayLayout`) is
@@ -1283,7 +1282,7 @@ struct MathRendering {
     var displayBox: ((_ latex: String, _ theme: MarkdownTheme, _ fontScale: CGFloat,
                       _ columnWidth: CGFloat) -> CGSize)?
     /// A display formula on its own line inside text — a quote's, an
-    /// alert's (`DisplayMathAttribute`, v1.15) or a footnote's (v1.17, T5c)
+    /// alert's (`DisplayMathAttribute`, v1.15) or a footnote's (v1.17)
     /// — typeset at `fontSize` points, display style, in `ink` (nil: the
     /// theme's text colour; a note's: the note's, `FormulaTextInkAttribute`)
     /// on `ground` (`MathGround`: the page, an alert's tint), laid out
@@ -1829,7 +1828,7 @@ final class FittingMathAttachment: NSTextAttachment {
     /// rows: as thick as the text's underline in whole device rows (rounded
     /// up), its bottom on the line's bottom, across the formula's columns —
     /// device columns and rows (down), absolute. The last resort of the
-    /// round-5 rule (`UnderlineLook.release`) draws where it drew.
+    /// underline's looks (`UnderlineLook.release`) draws where the release drew.
     private static func releaseLine(_ underline: LinkUnderline, frame: CGRect, lineBottom: CGFloat, rows: DeviceRows,
                                     context: CGContext) -> (columns: Range<CGFloat>, rows: Range<CGFloat>) {
         let bottom = rows.down(lineBottom).rounded()
@@ -2008,7 +2007,7 @@ final class FittingMathAttachment: NSTextAttachment {
             UnderlineChoice(look: look, rows: rows, cuts: cuts, deep: deep, line: line)
         }
         if deep {
-            // Round 6: a deep formula's line is its own, lower than the
+            // A deep formula's line is its own, lower than the
             // words' (the stepped look); a tight line through scattered feet
             // or the words' line cut beside the body of a digit is no
             // underline.
@@ -2188,7 +2187,7 @@ final class FittingMathAttachment: NSTextAttachment {
     /// device rows and the next line's only cut pieces out of it (a column
     /// of air each way, no piece under a quarter em but at an edge that
     /// joins the words); whether it is cut at all, the look decided in ems.
-    /// Round 8:
+    /// Also:
     /// - a piece of a line cut at the formula's ink with its own ink on both
     ///   sides and below it (an island inside a Σ) is left out; where less
     ///   than half is then left, the formula's own line under its ink, where
@@ -2585,8 +2584,8 @@ final class FittingMathAttachment: NSTextAttachment {
         /// formula reached no deeper than the descender and its line held the
         /// text's descent (its rule, on Compact's line), else its line at the
         /// line's bottom, whole — inside the clip, as thick as a header's line
-        /// where it may grow. Every fallback and the guard's reference (round
-        /// 8: a fallback is never worse than the release at its placement).
+        /// where it may grow. Every fallback and the guard's reference (a
+        /// fallback is never worse than the release at its placement).
         /// Made once per plan (`releasePlan`): the cut, the own line and the
         /// guard all compare against it.
         func asRelease() -> UnderlinePlan {
@@ -3784,7 +3783,7 @@ final class FittingMathAttachment: NSTextAttachment {
     }
 }
 
-/// A display formula on its own line inside text (v1.17, T5c: a `$$`
+/// A display formula on its own line inside text (v1.17: a `$$`
 /// paragraph of a footnote): the `$$` block's rule, at the width of the line
 /// it sits on instead of a column (`MathRendering.DisplayInText`, through
 /// `MathFormula.displayBlock`) — on one line when it fits at
@@ -3795,7 +3794,7 @@ final class FittingMathAttachment: NSTextAttachment {
 /// The width is the line fragment TextKit offers less the paragraph's head
 /// and tail indents (`FittingMathAttachment.availableWidth`), so an indent
 /// narrows it, and less what follows the formula on its line (`reserved`:
-/// a note's ↩, which stays on the formula's line; v1.17 T2d + T5c), on both
+/// a note's ↩, which stays on the formula's line; v1.17), on both
 /// sides of the formula, on every formula of the footnote list, the ↩ there
 /// or not (`BlockTextConverter.roomReserve`). What follows it also decides
 /// where the formula sits (`placement`): as much room left of it is part of
@@ -3826,7 +3825,7 @@ final class DisplayMathAttachment: NSTextAttachment {
     /// points, rounded down (0: nothing). Whole, so the rule does not hang on
     /// a fraction of a point and the formula's strokes keep the pixel phase
     /// they have without the room; rounded down, so the formula's centre sits
-    /// less than half a point left of the column's (rev-t7 on 2639466). The
+    /// less than half a point left of the column's. The
     /// fit leaves the follower's exact width on both sides (`reserved`), so
     /// the room, the formula and the follower always fit the line.
     let lead: CGFloat
@@ -3865,15 +3864,15 @@ final class DisplayMathAttachment: NSTextAttachment {
     /// twice the ↩'s width, and a note's last one carries the ↩'s width as
     /// room left of it, so every formula of the list sits on the hanging
     /// column's centre and the same formula is laid out the same anywhere in
-    /// the list (the lead's ruling E2; `BlockTextConverter.roomReserve`).
+    /// the list (`BlockTextConverter.roomReserve`).
     ///
     /// The fit never depends on the room or on whether the ↩ follows
-    /// (rev-t7 on a086f55: the binomial expansion twice at 300 pt was scaled
+    /// (the binomial expansion twice at 300 pt was scaled
     /// once and broken once). The room — `lead`, what follows the formula on
     /// its line — is always given: the fit left it on both sides, so the
     /// formula, the room and the ↩ fit the line, and the formula and its ↩,
-    /// centred together, put the formula's centre on the line's (rev-t7 on
-    /// 47bca62). One layout: the line is the one `attachmentBounds` is
+    /// centred together, put the formula's centre on the line's.
+    /// One layout: the line is the one `attachmentBounds` is
     /// offered, the box the one it returns.
     func placement(onLine line: CGFloat) -> (width: CGFloat, box: CGRect, pad: CGFloat) {
         let width = formulaWidth(onLine: line)
@@ -3916,7 +3915,7 @@ final class DisplayMathAttachment: NSTextAttachment {
     /// of its room, `placement`). Outside a layout (no line to read) the
     /// bounds are taken as `attachmentBounds` gives them, the room included,
     /// as the main path draws: the formula right of `lead`, laid out at the
-    /// width left (rev-t7 on 2639466: the room was drawn over).
+    /// width left (not the whole width: the formula was drawn over the room).
     override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?,
                         characterIndex charIndex: Int) -> NSImage? {
         guard imageBounds.width > 0, imageBounds.height > 0 else { return nil }
@@ -3952,7 +3951,7 @@ enum BlockTextConverter {
     /// row to the main actor to typeset nothing.
     ///
     /// A display formula counts too (`needsMath`): the footnote list draws
-    /// one per `$$` paragraph of a note (v1.17, T5c), so the list's row
+    /// one per `$$` paragraph of a note (v1.17), so the list's row
     /// needs the engine like a paragraph with an inline formula.
     static func containsInlineMath(_ attributed: AttributedString) -> Bool {
         needsMath(attributed)
@@ -3961,7 +3960,7 @@ enum BlockTextConverter {
     /// The size an inline formula is typeset at when its caller names none
     /// (a heading names its own): the body's 14 × zoom, exactly, unless the
     /// formula stands in smaller text that says so (`textSize`,
-    /// `FormulaTextSizeAttribute`: the footnote list's 12 × zoom; v1.17, T5c
+    /// `FormulaTextSizeAttribute`: the footnote list's 12 × zoom; v1.17
     /// — until then 14 pt formulas stood in 12 pt notes).
     static func inlineFormulaSize(textSize: CGFloat?, fontScale: CGFloat) -> CGFloat {
         let body = 14 * fontScale
@@ -3993,7 +3992,7 @@ enum BlockTextConverter {
     /// cells); a heading passes its own (`makeMathString`). `ground`: what
     /// the formulas are drawn on when it is not the page (`MathGround`).
     ///
-    /// A string with display formula lines (the footnote list, v1.17 T5c)
+    /// A string with display formula lines (the footnote list, v1.17)
     /// is converted line by line as a quote's is (`makeMathString`); every
     /// other string is converted here exactly as before.
     ///
@@ -4071,7 +4070,7 @@ enum BlockTextConverter {
                     }
                     // A heading's formula: a page heading's (its size given)
                     // or a quoted heading's (its mark) — never told by a size,
-                    // an h6 is as large as the body's text (rev-h3: `> a⏎>⏎>
+                    // an h6 is as large as the body's text (`> a⏎>⏎>
                     // ###### $x$` lost its mark, its air and its line).
                     if givenSize != nil || source.runs.first?[QuotedHeadingAttribute.self] != nil {
                         heading = HeadingLine(of: source)
@@ -4165,7 +4164,7 @@ enum BlockTextConverter {
                         latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink))
                     line?.apply(to: fallback)
                     // A heading's line and mark, the literal keeping its own
-                    // italic face (rev-h3: `> a⏎>⏎> ## $\badcmd$` lost both).
+                    // italic face (`> a⏎>⏎> ## $\badcmd$` lost both).
                     heading?.apply(to: fallback, keepingFont: true)
                     asSource(fallback)
                     if holdsRightToLeft == true, direction == nil {
@@ -4184,8 +4183,8 @@ enum BlockTextConverter {
     /// A formula's source is NEUTRAL for the direction of a paragraph of
     /// the natural direction, as a typeset formula (a picture) is: in
     /// "$\foo{a}$ שלום עולם." the words decide, and the line reads right to
-    /// left like "$y^2$ שלום עולם." (the lead's decision of 2026-12-04;
-    /// before, TextKit's first strong letter was the source's "f" and the
+    /// left like "$y^2$ שלום עולם." (else TextKit's first strong letter is
+    /// the source's "f" and the
     /// line read left to right). TextKit takes the first strong letter of
     /// each line between hard breaks (an embedding's letters count; only an
     /// isolate's would not, and an attribute makes no isolate), so where a
@@ -4203,7 +4202,7 @@ enum BlockTextConverter {
     /// paragraph's FIRST character (a source's own run carries none in
     /// compact, `inlineFallback`: read there, the guard never fired and an
     /// item's "١٢٣ $\foo{a}$ `שלום` hello" got the mark, its digits moved
-    /// right of the source — rev-r3 on a4e1ea0). `sources`: the ranges of
+    /// right of the source). `sources`: the ranges of
     /// the sources in `string`, in order. Linear: each break is looked for
     /// once, between one source and the next.
     static func leadingSourcesAreNeutral(_ string: NSMutableAttributedString, sources: [NSRange]) {
@@ -4285,7 +4284,7 @@ enum BlockTextConverter {
     /// TextKit sizes a line of attachments by their images alone, so the
     /// style gets the heading font's line height as its minimum: the line's
     /// box is the heading's whatever it holds (`## $x$` as tall as `## a`;
-    /// rev-h1: 26 pt where `## a` is 30). The style also keeps the heading's
+    /// not 26 pt where `## a` is 30). The style also keeps the heading's
     /// air, and the mark its place, when the formula opens the line (TextKit
     /// reads a paragraph's style at its first character: `> text⏎>⏎> ## $x$`
     /// lost the pair's gap above it, and a jump found no heading).
@@ -4460,7 +4459,7 @@ enum BlockTextConverter {
     /// attachment for copy (`.qmdDisplayMathSource`); one that does not
     /// typeset shows its LaTeX in the code font, as a `$$` block that does
     /// not typeset becomes a ```latex block. What follows the formula on its
-    /// line (a note's ↩, v1.17 T2d) stays after it, on its line and in its
+    /// line (a note's ↩, v1.17) stays after it, on its line and in its
     /// paragraph style, the formula fitted to leave it room
     /// (`DisplayMathAttachment.reserved`). Lines without `$` are converted in
     /// runs, as one string.
@@ -4556,7 +4555,7 @@ enum BlockTextConverter {
     }
 
     /// One printed piece of a text block with display formula lines (the
-    /// footnote list, v1.17 T5c): a run of text lines, or one display
+    /// footnote list, v1.17): a run of text lines, or one display
     /// formula with the size the screen typesets it at and the ink of the
     /// text it stands in (`printedInk`: a note's; nil = the formula ink).
     enum PrintedPiece: Equatable {
@@ -4619,7 +4618,7 @@ enum BlockTextConverter {
     /// (`BlockLayout.Math.fontSize` × zoom) in text at the body size (quotes,
     /// alerts), and as much smaller as its text is (`textSize`,
     /// `FormulaTextSizeAttribute`) — the footnote list's 12 pt notes take
-    /// 20 × 12/14 (v1.17, T5c). Exactly the `$$` size at the body size.
+    /// 20 × 12/14 (v1.17). Exactly the `$$` size at the body size.
     static func displayFormulaSize(textSize: CGFloat, fontScale: CGFloat) -> CGFloat {
         let ratio = textSize / (14 * fontScale)
         return abs(ratio - 1) < 0.001 ? BlockLayout.Math.fontSize * fontScale : BlockLayout.Math.fontSize * fontScale * ratio
@@ -4629,8 +4628,8 @@ enum BlockTextConverter {
     /// follower (a note's ↩; `FormulaRoomAttribute` on every formula of the
     /// footnote list, whether the ↩ follows it or not): the room on BOTH
     /// sides of the formula, in whole points — the ↩ on its right, as much
-    /// left of it (`DisplayMathAttachment.placement`). One rule (the lead's
-    /// ruling E2): every display formula of the footnote list is fitted to
+    /// left of it (`DisplayMathAttachment.placement`). One rule:
+    /// every display formula of the footnote list is fitted to
     /// its line less twice the ↩'s width, and a note's last one carries the
     /// ↩'s width as room left of it, so every formula of the list sits on
     /// the hanging column's centre and the same formula is laid out the same
@@ -4650,8 +4649,8 @@ enum BlockTextConverter {
     /// The FORMULA is what is centred, never the formula with what follows
     /// it (a note's ↩): with `trailing`'s width as room left of it in its
     /// box (`DisplayMathAttachment.placement`), the formula and its ↩,
-    /// centred together, put the formula's centre on the column's (rev-t7 on
-    /// 47bca62: until then a note's last formula sat half a ↩ left of the
+    /// centred together, put the formula's centre on the column's (else a
+    /// note's last formula sat half a ↩ left of the
     /// others). `room`: a formula of the footnote list
     /// (`FormulaRoomAttribute`), fitted to its line less twice the ↩'s width
     /// whether the ↩ follows it or not (`roomReserve`). With an engine
@@ -4683,7 +4682,7 @@ enum BlockTextConverter {
             // Right after another display formula the gap is ONE padding, not
             // two (its spacing after already gives it).
             // In a quote or an alert the air is the quote's paragraph break
-            // (D59, `QuotedFormulaAirAttribute`: decided by the renderer,
+            // (`QuotedFormulaAirAttribute`: decided by the renderer,
             // which sees the formula's neighbours and the blank lines beside
             // it); the `$$` block's 8 pt stays the footnote list's.
             if let air {
@@ -4700,7 +4699,7 @@ enum BlockTextConverter {
             return embedded
         }
         /// A fallback (the LaTeX in the code font) on the line's own style —
-        /// in a quote or an alert with the formula's air (D59): the blank
+        /// in a quote or an alert with the formula's air: the blank
         /// lines beside it take no height, so without it the source would
         /// touch the text around it.
         func styled(_ fallback: NSAttributedString) -> NSAttributedString {
@@ -4778,7 +4777,7 @@ enum BlockTextConverter {
     /// - `text` is GitHub Linguist's "Text" language (`tm_scope: none`), and
     ///   `fundamental` / `parindent` its one-word aliases; `plaintext` is the
     ///   plain-text id of highlight.js, Prism and VS Code (1.15).
-    /// - Board 2 (1.17), the words writers use for "do not highlight this":
+    /// - The words writers use for "do not highlight this":
     ///   `plain`, `none`, `nohighlight` / `no-highlight` (highlight.js's own
     ///   opt-out), `output` and `log` (a program's output, a log file).
     ///   GitHub draws every one uncoloured (`gh api markdown`, no `pl-*`
@@ -4795,7 +4794,7 @@ enum BlockTextConverter {
     /// The language is the info string's first word, case-insensitive
     /// (Linguist matches names and aliases that way; ```` ```text title=x ````
     /// is still text). No info string — a bare fence, and code indented
-    /// under a list item — is plain (board 2, 1.17): GitHub draws it without
+    /// under a list item — is plain: GitHub draws it without
     /// colours, and the generic highlighter's guess painted log output,
     /// directory trees, ASCII tables and prose in code colours.
     static func colorsCodeTokens(language: String) -> Bool {
@@ -4808,7 +4807,7 @@ enum BlockTextConverter {
     /// overlaps, in the order they were found; none for a plain-text
     /// language (`colorsCodeTokens`). The window's colours
     /// (`highlightedCode`, and a fenced block's in a quote or an alert:
-    /// `paintingQuotedCode`) and print's (`PrintedCode`, v1.17 T3e) are all
+    /// `paintingQuotedCode`) and print's (`PrintedCode`, v1.17) are all
     /// made from this list, so they cannot disagree on a token.
     static func codeTokens(_ code: String, language: String) -> [CodeToken] {
         guard colorsCodeTokens(language: language) else { return [] }

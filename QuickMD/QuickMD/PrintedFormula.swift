@@ -399,7 +399,7 @@ enum PrintedFormula {
         /// it (`MathFormula.rendered`), cut at its edge as the image was: the
         /// engine's ink may pass its box by a fraction of a point
         /// (`\sqrt[3]{x+1}` at 20 pt: half a point to the right), and nothing
-        /// may reach the next word or line (G4). The engine sets its colours
+        /// may reach the next word or line. The engine sets its colours
         /// on the current AppKit context, so that is this one while it draws.
         /// A formula printed again (`key` seen before in the job's PDF) is
         /// its form placed in `rect` (`FormulaForms`): the form's box is the
@@ -605,11 +605,11 @@ enum PrintedFormula {
         /// formula as `Text` resolves it: a letter's direction (a combining
         /// mark goes with the letter it sits on); a digit's left to right —
         /// numbers lie on an even level in text of either direction
-        /// (rev-r3 on a4e1ea0: "שלום [$x^2$١٢](u) עוד." left half a point
+        /// ("שלום [$x^2$١٢](u) עוד." left half a point
         /// open between the digits' line and the formula's, read as the
         /// Hebrew text's); else a space or sign stands between, and that goes
         /// with the words beside it where they read left to right, else with
-        /// its text — as `Text` lays them out (measured at 8× on rev-r2's cases:
+        /// its text — as `Text` lays them out (measured at 8×:
         /// in "- שלום [$x^2$ hello](u) עוד." the space before "hello" ran
         /// left to right with it, in "- hello [שלום $x^2$](u) world." the
         /// space after "שלום" left to right with its text, in "טקסט [$y^2$
@@ -768,7 +768,7 @@ enum PrintedFormula {
             // (a space has no glyph box; `Text` underlines it): its line runs
             // through the space's, as a word's does — two formulas with a
             // space between left a point open on each side of the space's
-            // line (rev-r3 on a4e1ea0: "hello [$x^2$ $y^2$](u) world.").
+            // line ("hello [$x^2$ $y^2$](u) world.").
             // Formulas that touch draw one line already.
             let others = line.formulas.map(\.rect).filter { $0 != rect }
             let joinsLeft = (rightToLeft ? precedesUnderlined : followsUnderlined) && (text.contains {
@@ -788,7 +788,7 @@ enum PrintedFormula {
             // right to left — so where that end faces the formula the line
             // reaches that much further toward the words: decided by the
             // direction of the RUN beside the formula (`Reading.runBefore`),
-            // not the formula's (rev-r2 on 7f26df7: in "- שלום [$x^2$
+            // not the formula's (in "- שלום [$x^2$
             // hello](u) עוד." the formula reads right to left, the run beside
             // it left to right, and half a point stayed open between them;
             // in "- hello [שלום $x^2$](u) world." a whole point). Where the

@@ -615,7 +615,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// paragraph of 2000 chips about 1 % more per draw (measured 2026-12-05).
     /// The storage is held weakly, not by its `ObjectIdentifier`: a freed
     /// storage's identifier was handed out again in 999 of 1000 allocations
-    /// (rev-s9 2026-12-05); a freed one leaves nil, which matches no storage.
+    /// (measured 2026-12-05); a freed one leaves nil, which matches no storage.
     private var plainText: PlainFlag?
 
     private struct PlainFlag {
@@ -625,7 +625,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
 
     /// `textIsPlain` of the background pass running: the weak storage is
     /// compared once a pass, not once a fill — once a fill cost 1.5–2 % per
-    /// draw (rev-s10 2026-12-06).
+    /// draw (measured 2026-12-06).
     private var passPlain: Bool?
 
     override func processEditing(for textStorage: NSTextStorage, edited editMask: NSTextStorageEditActions,
