@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 import PDFKit
 
-// MARK: - Body spacing (Settings ▸ Fonts ▸ Spacing, #67, D37)
+// MARK: - Body spacing (Settings ▸ Fonts ▸ Spacing, #67)
 
 /// The spacing setting: Compact (the default) draws every string exactly as
 /// before the setting; Comfortable gives every line of BODY text 1.4 × its
@@ -222,12 +222,12 @@ final class BodySpacingTests: XCTestCase {
 
     // MARK: - Compact is the release
 
-    /// The SETTING defaults to Comfortable (owner, 2026-12-03): a missing
+    /// The SETTING defaults to Comfortable: a missing
     /// key and garbage read as Comfortable, "compact" as Compact. A theme as
     /// it is made stays compact (print, tests, every theme built directly),
     /// and Compact's strings — every block kind, every attribute — are the
     /// ones a theme without the setting draws (the release's: the probe dump
-    /// of 36 documents compared byte for byte at 8521de0). No compact string
+    /// of 36 documents compared byte for byte). No compact string
     /// holds a minimum line height, an item gap or a raised run.
     func testComfortableIsTheDefaultAndCompactDrawsWhatItAlwaysDrew() throws {
         let suite = try TemporaryDefaults("BodySpacing")
@@ -495,7 +495,7 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// A task box keeps its line (T5h) at the taller line too: unchecked,
+    /// A task box keeps its line at the taller line too: unchecked,
     /// checked and plain items are as tall as each other at every zoom, the
     /// box's fallback font adding nothing (`TaskBoxLine` measures its probes
     /// at the line's minimum height).
@@ -576,7 +576,7 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    // MARK: - A quote's paragraph break (D57)
+    // MARK: - A quote's paragraph break
 
     /// Quotes and alerts with a paragraph break (a blank `>` line): plain, an
     /// alert, a nested quote, a quoted list's loose items, a break of two
@@ -614,8 +614,8 @@ final class BodySpacingTests: XCTestCase {
     /// A quote's or an alert's paragraph break — its blank `>` line, in a
     /// nested quote and between a quoted list's loose items alike — is one
     /// rhythm unit at every zoom step, on whole points (14 pt at 100 %, 18 at
-    /// 125 %, 28 at 200 %), in both spacings (D57); next to a heading it
-    /// still takes no height. Until D57 the blank line had no font and was
+    /// 125 %, 28 at 200 %), in both spacings; next to a heading it
+    /// still takes no height. Before, the blank line had no font and was
     /// TextKit's default font's 14 pt at every zoom. In Comfortable every line
     /// of the bodies still starts on a whole point.
     func testAQuotesParagraphBreakIsOneUnitAtEveryZoom() {
@@ -656,7 +656,7 @@ final class BodySpacingTests: XCTestCase {
     /// every line on a whole point in Comfortable at 100 % and 125 % (and
     /// each line of Compact as far from the next as without the blank
     /// lines), and a quote measures the same with and without the blank
-    /// lines next to its headings, in both spacings. rev-h1: the line was
+    /// lines next to its headings, in both spacings. Before, the line was
     /// 0.01 pt, which the whole-point spacing could not take back, so the
     /// last line started 0.59 pt off and such a row measured a point taller.
     func testABlankLineNextToAQuotedHeadingKeepsEveryLineOnWholePoints() {
@@ -742,7 +742,7 @@ final class BodySpacingTests: XCTestCase {
 
     /// On paper the break is the window's share of print's text size: 12 pt
     /// between the two paragraphs' lines beyond a line's own step (14 pt × 12
-    /// / 14), in a quote and an alert, two blank lines too (D57). Until then a
+    /// / 14), in a quote and an alert, two blank lines too. Before, a
     /// line of 12 pt text in the theme's font sat between print's run gaps:
     /// 23 pt, near two units where the window keeps one.
     @MainActor
@@ -1155,7 +1155,7 @@ final class BodySpacingTests: XCTestCase {
     }
 
     /// The body fonts the underline pins run with: the system font and the
-    /// families a half-point line got wrong (rev-s, 2026-12-03). A family
+    /// families a half-point line got wrong. A family
     /// missing on this Mac is skipped, never failed (CI).
     private static let pinnedFamilies = ["", "Georgia", "Times New Roman", "Helvetica Neue", "Optima"]
 
@@ -1168,8 +1168,8 @@ final class BodySpacingTests: XCTestCase {
     /// every zoom step of the app, in every pinned body font and for
     /// footnotes, from the code's own numbers: text and its underline then
     /// move by the same whole points wherever a line starts, so AppKit draws
-    /// the underline as in Compact (owner, 2026-12-03, variant W; the item
-    /// gap since rev-s2: on half points it put every other item of a tight
+    /// the underline as in Compact (the item
+    /// gap too: on half points it put every other item of a tight
     /// list of wrapped links a pixel off at 125 % on a 1× screen). And in a
     /// list, every item's line starts on a whole point.
     func testLinesAndRaisesAreWholePointsAtEveryZoom() {
@@ -1438,8 +1438,8 @@ final class BodySpacingTests: XCTestCase {
          "[xxxx $F$ and $\\sum_{k=0}^{n} k$ xxx](https://e.com)\\\nÀÉÎÀÉÎ ÀÉÎÀÉÎ ÀÉÎÀÉÎ ÀÉÎÀÉÎ"),
     ]
 
-    /// What the window draws is the plan it made, and never nothing (the
-    /// lead's rule of 2026-12-04, round 5, rule A): p_n² and ½ as link text
+    /// What the window draws is the plan it made, and never nothing
+    /// (rule A): p_n² and ½ as link text
     /// in every deep case (mid-line with words, capitals or accented
     /// capitals below, a paragraph's last line, two lines, a list item, a
     /// quote with a line or a paragraph after it, a heading, a table cell,
@@ -1454,7 +1454,7 @@ final class BodySpacingTests: XCTestCase {
     ///   holds its ink: such a line is cut only where it crosses ink;
     /// - its plan's look is the one `linkUnderlineLooks` reports.
     /// The words' line cut around the ink (√x: a descender-sized dip), the
-    /// formula's own line with air and tight (½: deep, round 6) and the
+    /// formula's own line with air and tight (½: deep) and the
     /// release's each happen (the words' whole line: shallow formulas,
     /// `testOnlyADeepFormulasUnderlineChanges`).
     @MainActor
@@ -1506,11 +1506,11 @@ final class BodySpacingTests: XCTestCase {
 
     /// Only a formula whose ink reaches the words' line changes: a link of
     /// words and a formula whose ink stays above that line (x, y, n) draws
-    /// exactly as the release (6b03eee, `drawsAsReleaseForTesting`), pixel
+    /// exactly as the release (`drawsAsReleaseForTesting`), pixel
     /// for pixel, at 100 % and 125 %, on 1× and 2×, in the pinned body fonts
     /// and both spacings; a deep formula does change. (x², ϕ(n), y₁ reach
     /// the words' line at their feet, and a+b — centred lower for its b — on
-    /// 2×: the line is cut there now, round 5, rule B.2 and C —
+    /// 2×: the line is cut there now, rule B.2 and C —
     /// `testALinkedFormulasUnderlineIsDrawnAsPlanned`.)
     @MainActor
     func testOnlyADeepFormulasUnderlineChanges() throws {
@@ -1604,7 +1604,7 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// The ladder (the lead's rule of 2026-12-04, round 5): fifteen
+    /// The ladder: fifteen
     /// formulas (p_n², f_g, √x, √y, √2, x_{i_{j_k}}, ½, ∫f, lim_n, x_i, x, y,
     /// ŷ, Σ, Σ with limits) as link text in seven contexts (a paragraph's line with its next
     /// line below, a paragraph's last line, alone in a paragraph, a list
@@ -1615,11 +1615,11 @@ final class BodySpacingTests: XCTestCase {
     /// - ONE look per formula, weight, context, font and spacing, at every
     ///   zoom and scale (rule C: chosen in ems; the grid only places it);
     /// - every plan keeps at least half of the formula's width (rule A);
-    /// - its ink's role (round 6, `EmFont.descenderSized`): ½, ∫f, lim_n, Σ
+    /// - its ink's role (`EmFont.descenderSized`): ½, ∫f, lim_n, Σ
     ///   and Σ with limits are deep, every other formula descender-sized, in
     ///   every font and weight — one role per formula at every zoom;
-    /// - a deep formula's line never runs through a glyph's body (the
-    ///   lead's answer B): its looks are `deepLadderLooks`.
+    /// - a deep formula's line never runs through a glyph's body:
+    ///   its looks are `deepLadderLooks`.
     /// In the pinned body fonts and Palatino (`ladderFamilies`).
     @MainActor
     func testALinkedFormulaKeepsOneLookOnTheLadder() throws {
@@ -1676,14 +1676,14 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// The ladder's lines on the ink (round 8, rev-u4's S-3): look names
-    /// alone let B-3 through (Times New Roman bold, Comfortable, last lines:
+    /// The ladder's lines on the ink: look names
+    /// alone let a line on the ink through (Times New Roman bold, Comfortable, last lines:
     /// the line through p_n²'s subscript, fused with Σ's bar). The ladder
     /// in the system face, Times New Roman, Helvetica Neue and Palatino, a
     /// regular and a bold link, both spacings, at 80, 160 and 300 %, 1x and
     /// 2x: every linked formula's line lies on no more of its ink than the
-    /// release's line at the same placement (`assertNoMoreInkThanTheRelease`,
-    /// item 1's invariant). A family missing on this Mac is skipped, never
+    /// release's line at the same placement (`assertNoMoreInkThanTheRelease`).
+    /// A family missing on this Mac is skipped, never
     /// failed (CI).
     @MainActor
     func testTheLaddersLinesLieOnNoMoreInkThanTheRelease() throws {
@@ -1741,21 +1741,21 @@ final class BodySpacingTests: XCTestCase {
     }
 
     /// The page chooses the window's look in a table's header cells and in
-    /// right-to-left text too (round 7). Header cells (rev-u3's S2): the
+    /// right-to-left text too. Header cells: the
     /// header row is raised to its weight after conversion
     /// (`TableTextBuilder.raiseToHeaderWeight`), and now its formulas' link
     /// font with it — the window read the regular font's metrics where the
     /// page read the semibold's: x², j and \vec{v} took `.own` on paper and
     /// `.wordsCut` in the window, \sum_i and the large fraction two other
-    /// pairs. Round 8 (the lead's decision on rev-u4's B-4): both choose the
+    /// pairs. Now both choose the
     /// look with the REGULAR link font, as in a body cell; the header's
     /// weight gives only the line's thickness (`FittingMathAttachment
-    /// .withLineFont`, `HeaderWeightAttribute` on paper). Right to left (S1): the page
+    /// .withLineFont`, `HeaderWeightAttribute` on paper). Right to left: the page
     /// counts what follows a formula on its line in the text's order, on its
     /// LEFT (`PrintedFormula.LinkUnderline.plan`) — counted on its right it
     /// found nothing, and the next paragraph's line set `nextIsParagraph`: ½
-    /// own on paper, tight in the window. rev-u3's 30 formulas in a header
-    /// cell; its five right-to-left formulas and a left-to-right ½, each
+    /// own on paper, tight in the window. 30 formulas in a header
+    /// cell; five right-to-left formulas and a left-to-right ½, each
     /// followed by another paragraph.
     @MainActor
     func testThePageChoosesTheWindowsLookInHeaderCellsAndRightToLeftText() async throws {
@@ -1784,7 +1784,7 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// rev-u3's thirty formulas (its header cells, its alone sweep).
+    /// Thirty linked formulas, checked in header cells and alone.
     private static let headerCellFormulas = [
         #"\frac{\frac{a}{b}}{c}"#, #"\dfrac{1}{2}"#, #"\binom{n}{k}"#, #"\sqrt[3]{x}"#,
         #"\begin{pmatrix}a\\b\end{pmatrix}"#, #"\underbrace{a+b}_{n}"#, #"\overline{x}"#, #"\vec{v}"#, #"\text{gy}"#,
@@ -1825,11 +1825,11 @@ final class BodySpacingTests: XCTestCase {
     }
 
     /// A formula alone on its paragraph's LAST line keeps its whole line in
-    /// the window, drawn with no room under the text (round 7, rev-u3's B1:
-    /// a row's clip ends at its text; the pins drew 12 pt × zoom more, which
-    /// hid it). 547ad2a drew AppKit's rows for the words' looks without
-    /// asking where the row ends (only `.own` was kept in it) and read the
-    /// raise from the font's ascender, descender and leading (Palatino: 0.15
+    /// the window, drawn with no room under the text (a row's clip ends at
+    /// its text; the pins drew 12 pt × zoom more, which hid it). Before,
+    /// AppKit's rows were drawn for the words' looks without
+    /// asking where the row ends (only `.own` was kept in it), the
+    /// raise read from the font's ascender, descender and leading (Palatino: 0.15
     /// em of raise TextKit's line does not have): ∛x alone in Compact at
     /// 80 % lost its line, a_max in Palatino Comfortable at every zoom. Now
     /// a words' band that ends past the row's last device row is the own
@@ -1838,9 +1838,9 @@ final class BodySpacingTests: XCTestCase {
     /// quote, in an item; the system face, Palatino, Georgia; both spacings;
     /// 80, 100, 160 and 220 %; 1x and 2x: every row of the planned line lies
     /// inside the drawn text and holds the line over at least half of the
-    /// formula's columns. Round 8 (rev-u4's S-3): the system face, Palatino,
+    /// formula's columns. In the system face, Palatino,
     /// Georgia and Helvetica Neue in a regular link, Times New Roman in a
-    /// regular and a bold one (B-3), and the line lies on no more of the
+    /// regular and a bold one, and the line lies on no more of the
     /// formula's ink than the release's at the same placement
     /// (`assertNoMoreInkThanTheRelease`). A family missing on this Mac is
     /// skipped, never failed (CI).
@@ -1888,7 +1888,7 @@ final class BodySpacingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(checked, 384, "drawn (the system face alone: 384)")
     }
 
-    /// Rule H in the window (round 8, rev-u4's B-2): no piece of a linked
+    /// Rule H in the window: no piece of a linked
     /// formula's line is left enclosed by the formula's own ink
     /// (`inkAgainstTheRelease`'s `enclosed`: the bar of a sigma, the inside
     /// of a cup) under Σ and ∏ with limits and ⋃ with a subscript, and Σ
@@ -1897,10 +1897,10 @@ final class BodySpacingTests: XCTestCase {
     /// line, `cutsGlyphBody`), alone, in an item and on a last line, in
     /// Palatino on Comfortable and the system face on both spacings, at
     /// three zooms, 1x and 2x. The control: with the islands kept
-    /// (`keepsIslandsForTesting`) the same drawings hold enclosed pieces. And the two lines rev-u4 found cut too eagerly (S-2:
-    /// a wide formula with no ink below its line inside it, a subscript word
-    /// on a last line) are drawn exactly as with the islands kept: rule H
-    /// takes nothing of them.
+    /// (`keepsIslandsForTesting`) the same drawings hold enclosed pieces.
+    /// And two lines once cut too eagerly (a wide formula with no ink below
+    /// its line inside it, a subscript word on a last line) are drawn
+    /// exactly as with the islands kept: rule H takes nothing of them.
     @MainActor
     func testNoPieceOfALinkedFormulasLineIsEnclosedByItsInk() {
         let formulas = [#"\sum_{i=1}^{n}"#, #"\bigcup_{i}"#, #"\prod_{i=1}^n"#, #"\sum_{i=1}^{n} x_i"#,
@@ -2245,13 +2245,13 @@ final class BodySpacingTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(checked, 24, "drawn (the system face alone: 24)")
     }
 
-    /// The ink a line is placed by is read per size (round 8, `EmInk.key`
+    /// The ink a line is placed by is read per size (`EmInk.key`
     /// holds the em's size): a formula's line never depends on the zoom
     /// drawn first. f_g in a list item drawn at 100 % 2x after a fresh start
     /// and after the same item at 70 % 2x: the same pixels, in the system
     /// face, Palatino and Times New Roman on both spacings. The control:
     /// with the size left out of the key (`keysInkWithoutSizeForTesting`,
-    /// 421bf35's key) 70 %'s reading is handed on and one drawing differs.
+    /// the earlier key) 70 %'s reading is handed on and one drawing differs.
     @MainActor
     func testALinkedFormulasLineDoesNotDependOnTheZoomDrawnFirst() {
         let markdown = "- [$f_g$](https://e.com/item) and words"
@@ -2299,7 +2299,7 @@ final class BodySpacingTests: XCTestCase {
         XCTAssertGreaterThan(differedWithoutSize, 0, "control: without the size in the key, a drawing depends on the order")
     }
 
-    /// B-3 (round 8, rev-u4): a bold link's formula on a last line in Times
+    /// A bold link's formula on a last line in Times
     /// New Roman on Comfortable — p_n² and Σ — lies on no more of its ink
     /// than the release's line (`inkAgainstTheRelease`): AppKit's line ran
     /// through the subscript at every zoom. The cause: the raise floored to
@@ -2310,7 +2310,7 @@ final class BodySpacingTests: XCTestCase {
     /// stand beside it, which the guard takes); the controls: floored and
     /// unguarded (`floorsRaiseForTesting`, `skipsReleaseGuardForTesting`) a
     /// line lies on more of the ink, and floored with the guard none lies on
-    /// or beside more of it (item 1 catches the cause too).
+    /// or beside more of it (`assertNoMoreInkThanTheRelease` catches the cause too).
     @MainActor
     func testABoldLinksFormulaOnALastLineInTimesLiesOnNoMoreInkThanTheRelease() throws {
         let family = "Times New Roman"
@@ -2370,8 +2370,8 @@ final class BodySpacingTests: XCTestCase {
         XCTAssertGreaterThan(worseFlooredUnguarded, 0, "control: the raise floored and unguarded lies on more ink")
     }
 
-    /// The guard reads the formula as this device draws it (round 8,
-    /// `makePlan`'s `inkDrawn`): p_n² in a bold link on a last line, the
+    /// The guard reads the formula as this device draws it
+    /// (`makePlan`'s `inkDrawn`): p_n² in a bold link on a last line, the
     /// system face on Compact at 80 %, 2x (the ladder's ink bound found it).
     /// The readings in units of an em put the chosen line on less ink than
     /// the release's, but a thin serif under the p, split between two device
@@ -2411,7 +2411,7 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// Header cells (round 8, rev-u4's B-4 and S-1; the lead's decision): a
+    /// Header cells: a
     /// formula's look in a header cell comes from the regular link font, as
     /// in a body cell; only the line's thickness from the header's weight
     /// (`withLineFont`), grown downward where the clip allows. ŷ, √2, a_max
@@ -2507,10 +2507,10 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// rev-u4's ink measures (round 8, item 7) for every linked formula of
+    /// Ink measures for every linked formula of
     /// `string`, laid out `width` wide and drawn at `scale` three times on
-    /// the same grid: as the window draws it, as the release (78f4d89,
-    /// `drawsAsReleaseForTesting`) and with no formula's line
+    /// the same grid: as the window draws it, as the release
+    /// (`drawsAsReleaseForTesting`) and with no formula's line
     /// (`drawsNoLinkUnderlineForTesting`). A line pixel is one in the link's
     /// colour that the bare drawing has not, in the formula's device columns,
     /// from its top down to the next linked formula in those columns (a list
@@ -2518,9 +2518,9 @@ final class BodySpacingTests: XCTestCase {
     /// ink (dark, or the link's colour); `touch`: line pixels on or beside
     /// (4-neighbour) a gray pixel of the formula's columns; `releaseHolds`:
     /// the release's line covers at least half of the columns (else it was
-    /// lost or clipped at this placement, B-1's case); `enclosed`: pieces of
-    /// the window's line with the formula's own ink on both sides (rev-u4's
-    /// measure: inside a glyph, the bar of a sigma, the bowl of a cup).
+    /// lost or clipped at this placement); `enclosed`: pieces of
+    /// the window's line with the formula's own ink on both sides
+    /// (inside a glyph, the bar of a sigma, the bowl of a cup).
     @MainActor
     private static func inkAgainstTheRelease(_ string: NSAttributedString, width: CGFloat, scale: CGFloat)
         -> [(formula: String, onInk: (now: Int, release: Int), touch: (now: Int, release: Int), releaseHolds: Bool,
@@ -2575,7 +2575,7 @@ final class BodySpacingTests: XCTestCase {
                         }
                     }
                 }
-                // rev-u4's enclosed pieces: a run of lined columns at no
+                // Enclosed pieces: a run of lined columns at no
                 // edge of the formula's with its gray ink within 2 + scale
                 // columns on each side, in the run's rows and one more each way.
                 var enclosed = 0, x = x0
@@ -2599,7 +2599,7 @@ final class BodySpacingTests: XCTestCase {
         return measured
     }
 
-    /// Item 1's invariant in pixels (round 8): every linked formula's line
+    /// The ink invariant in pixels: every linked formula's line
     /// lies on no more of its ink than the release's line at the same
     /// placement, a device pixel of tolerance, unless the release's line is
     /// lost or clipped there (`inkAgainstTheRelease`).
@@ -2618,11 +2618,11 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// The window's joins are geometric (round 7, rev-u3's N1): a linked
+    /// The window's joins are geometric: a linked
     /// formula's underlined neighbours are read on the side they STAND
     /// (`InkAround.underlinedLeft` / `.underlinedRight`, the edges of the
     /// line's columns `pieces(of:cutAt:shortest:joinsLeft:joinsRight:)`
-    /// keeps whole), as the page reads them. 547ad2a passed the text's order
+    /// keeps whole), as the page reads them. Read in the text's order
     /// (the glyph before as the left): in right-to-left text the formula
     /// ending a link joined toward the words after it, on its left, and cut
     /// its line short on its right, where the link's words stand. Hebrew:
@@ -2675,19 +2675,19 @@ final class BodySpacingTests: XCTestCase {
 
     /// The ladder's body fonts: the pinned ones and Palatino, whose line
     /// TextKit lays out a fifth of an em taller than its ascender, descender
-    /// and leading (round 7, rev-u3's S3: a raise read from those gave its
+    /// and leading (a raise read from those gave its
     /// Comfortable footnotes two looks across the zoom ladder, and its
-    /// formulas alone on a last line a line under the row's end, B1).
+    /// formulas alone on a last line a line under the row's end).
     private static let ladderFamilies = pinnedFamilies + ["Palatino"]
 
     private static let ladderFormulas = ["p_n^2", "f_g", #"\sqrt{x}"#, #"\sqrt{y}"#, #"\sqrt{2}"#, "x_{i_{j_k}}",
                                          #"\frac12"#, #"\int f"#, #"\lim_{n}"#, "x_i", "x", "y", #"\hat{y}"#,
                                          #"\sum"#, #"\sum_{k=0}^{n} k"#]
-    /// The ladder's formulas whose ink is deeper than a descender (round 6).
+    /// The ladder's formulas whose ink is deeper than a descender.
     private static let deepLadderFormulas: Set<String> = [#"\frac12"#, #"\int f"#, #"\lim_{n}"#, #"\sum"#,
                                                           #"\sum_{k=0}^{n} k"#]
-    /// The looks a deep ladder formula may take (round 6, the lead's answer
-    /// B of 2026-12-05): ½ and Σ stand on a flat foot — their own line, with
+    /// The looks a deep ladder formula may take:
+    /// ½ and Σ stand on a flat foot — their own line, with
     /// air or tight, never the words' line beside the 2's body; ∫f and lim_n
     /// have no flat foot and a body the words' rows run through (∫'s tail,
     /// the n) — their own line, else the release's at the line's bottom (the
@@ -2695,12 +2695,12 @@ final class BodySpacingTests: XCTestCase {
     /// the line's bottom: its lower limit lies under at least half its
     /// width, so the words' line would run between the Σ and the limit
     /// (`cutsGlyphBody`).
-    /// Round 7 let ∫f, lim_n and Σ with limits take their own line tight
-    /// too: the raise read from the line TextKit lays out was floored a unit
-    /// of 64 lower (the system face 6.78 to 6, Times New Roman 7.81 to 7),
-    /// and in bold the three missed `.own`'s unit of air. Round 8 (rev-u4's
-    /// B-3) rounds the raise to the nearest unit and the round-6 looks hold
-    /// again; the ladder's lines are bound by their ink as well
+    /// ∫f, lim_n and Σ with limits once took their own line tight too: the
+    /// raise read from the line TextKit lays out was floored a unit of 64
+    /// lower (the system face 6.78 to 6, Times New Roman 7.81 to 7), and in
+    /// bold the three missed `.own`'s unit of air. The raise is rounded to
+    /// the nearest unit, so these looks hold; the ladder's lines are bound
+    /// by their ink as well
     /// (`testTheLaddersLinesLieOnNoMoreInkThanTheRelease`).
     private static let deepLadderLooks: [String: Set<String>] = {
         let release: Set<String> = ["release(words: false, cut: true)", "release(words: false, cut: false)"]
@@ -2788,7 +2788,7 @@ final class BodySpacingTests: XCTestCase {
     }
 
     /// The underline is planned once per placement, never per draw
-    /// (constraint 7; rev-u1 measured 4cdf1f7 reading a glyph's outline into
+    /// (constraint 7; an earlier version read a glyph's outline into
     /// a bitmap per next-line glyph per draw): fifteen linked fractions over
     /// lines of accented capitals, drawn once, then drawn again three times
     /// in the same view — no new plan, no new reading of a formula's ink, no
@@ -2825,8 +2825,8 @@ final class BodySpacingTests: XCTestCase {
         }
     }
 
-    /// A formula's ink is read once per formula, never per placement (the
-    /// lead's rule of 2026-12-04, round 5, rule E): ten and forty linked
+    /// A formula's ink is read once per formula, never per placement
+    /// (rule E): ten and forty linked
     /// fractions in one paragraph, each drawn with every reading forgotten
     /// first, in both spacings, on 1× and 2× — the same readings for both
     /// (its reference in ems and its picture at this size: at most two),
@@ -2869,7 +2869,7 @@ final class BodySpacingTests: XCTestCase {
     }
 
     /// The ink around linked formulas is read once per line per drawing
-    /// pass, never once per formula on it (rev-u1's cost: a paragraph of 200
+    /// pass, never once per formula on it (a paragraph of 200
     /// linked fractions spent 41 ms of its first draw at 2x reading the same
     /// lines again): twelve fractions in one wrapped paragraph, drawn once —
     /// no more lines read than the paragraph has —, and the ink found around
@@ -2927,9 +2927,9 @@ final class BodySpacingTests: XCTestCase {
     }
 
     /// The glyphs beside and below a linked formula are read only for an
-    /// underline under its own ink (`.own`, `.ownTight`: round 6), the
+    /// underline under its own ink (`.own`, `.ownTight`), the
     /// looks placed among them; every other look is cut at the formula's
-    /// own ink alone (round 5, rule E: reading them for every formula kept
+    /// own ink alone (rule E: reading them for every formula kept
     /// the first draw of 2 000 linked fractions 37 % over the release's). A
     /// paragraph whose links all take another look reads no line; one with
     /// an own line reads each line once at most. A work count, never the clock; the
@@ -3015,7 +3015,7 @@ final class BodySpacingTests: XCTestCase {
     }
 
     /// The look is the first of four that keeps a line over at least half
-    /// the formula's width (the lead's rule of 2026-12-04, round 5, rule B),
+    /// the formula's width (rule B),
     /// asked of the rule directly (`FittingMathAttachment.underlineChoice`)
     /// with made-up ink in units of 64 an em: the words' underline in unit
     /// rows 4..<8 below the baseline, the line's text 16 units deep (a
@@ -3105,7 +3105,7 @@ final class BodySpacingTests: XCTestCase {
         XCTAssertGreaterThan(cutLooks, 0, "cut looks happen")
     }
 
-    /// A deep formula's look (round 6, the lead's answer B of 2026-12-05),
+    /// A deep formula's look,
     /// asked of the rule with made-up ink as above (the words' rows 4..<8,
     /// the line's text 16 units deep; ink deeper than 17.28 units is deep):
     /// 1. room under its ink with air: its own line;

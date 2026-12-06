@@ -305,7 +305,7 @@ final class PrintedFormulaTests: XCTestCase {
                                                                columnWidth: column), latex)
             let size = PrintedFormula.blockSize(block.layout, box: block.box)
             let image = MathFormula.rendered(block.layout).image
-            // Release's view (`PrintableMathBlockView` at 8521de0).
+            // The release's view (`PrintableMathBlockView`).
             let release = Image(nsImage: image).resizable()
                 .frame(width: block.box.width, height: image.size.height * block.box.width / max(image.size.width, 1))
                 .frame(width: column, height: block.box.height)
@@ -372,7 +372,7 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertTrue(PrintedFormula.Overlay.match([a], found: [picture]).isEmpty, "a picture of its own")
     }
 
-    /// Nothing of a formula is drawn outside its placeholder (G4) and
+    /// Nothing of a formula is drawn outside its placeholder and
     /// nothing of it is cut: the placeholder is the box of all its ink — a
     /// root's degree, limits, a tall fraction, `\left…\right`, an accent —
     /// so its outlines, clipped to it, are its whole drawing; and the half
@@ -705,7 +705,7 @@ final class PrintedFormulaTests: XCTestCase {
     }
 
     /// A formula that is link text is underlined as the link's words are
-    /// (ruling A, 2026-12-03): SwiftUI `Text` underlines no image, so the
+    /// on paper: SwiftUI `Text` underlines no image, so the
     /// page draws the line under the formula (`PrintedFormula.LinkUnderline`).
     /// Pinned on the printed ink, in the standard look, Auto (light) and
     /// Nord: under the formula the underline takes exactly the rows of the
@@ -716,7 +716,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// start of a wrapped line). In a heading, a table cell and a note. A
     /// formula outside a link gets none. Release printed a gap the formula's
     /// width. These formulas' ink stays clear of the words' line
-    /// (`UnderlineLook.words`, the first look of the round-5 rule: x and v
+    /// (`UnderlineLook.words`, the rule's first look: x and v
     /// as the window centres them; x² sits low enough to be cut at its feet,
     /// `testAPrintedCutUnderlineHasAGapAtTheInk`; a formula deeper than the
     /// text: `…WhereTheWindowUnderlinesIt`; y, whose tail the page's line
@@ -795,7 +795,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// words before it. A formula ending the link (in an item), starting it
     /// and inside it (Hebrew paragraphs). Release took the logically earlier words
     /// for the left side: a formula ending a Hebrew link left about a point
-    /// of gap toward the link's words (rev-r1 on 06efca0). Formulas with no
+    /// of gap toward the link's words. Formulas with no
     /// ink under the baseline: a tail that crosses the words' line (y²) is
     /// cut around on paper as in the window (`LinkUnderline.plan`).
     func testARightToLeftLinkFormulaIsUnderlinedTowardItsWords() async throws {
@@ -825,7 +825,7 @@ final class PrintedFormulaTests: XCTestCase {
             try assertUnderlined(page, formula: rect, beside: box, before: before, after: after, rightToLeft: true,
                                  options: options, markdown)
         }
-        // y² inside a Hebrew link (round 7, N2): its tail crosses the words'
+        // y² inside a Hebrew link: its tail crosses the words'
         // rows, on paper as in the window (`.wordsCut`): the words' line
         // (not the formula's own: `ownUnderInkRecordedForTesting` empty), cut
         // at the tail — a gap in its columns, at least half kept, no pixel
@@ -858,8 +858,8 @@ final class PrintedFormulaTests: XCTestCase {
     /// left to right, the space after the word left to right with its text)
     /// too, and its word's boxes fall short (looked for an em further). The
     /// joins have no gap; the formula's other end is as its own direction
-    /// gives. rev-r2 on 7f26df7: half a point of gap in the first, a whole
-    /// point in the second (decided by the formula's direction). The lead's
+    /// gives. Before: half a point of gap in the first, a whole
+    /// point in the second (decided by the formula's direction). The
     /// mirror, "- hello [$x^2$ שלום](u) world.", had no gap and has none.
     func testALinkFormulaJoinsWordsThatReadAgainstIt() async throws {
         let cases: [(markdown: String, word: String, before: Bool, after: Bool, rightToLeft: Bool)] = [
@@ -890,8 +890,8 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
-    /// A link's underline on paper is ONE unbroken line per visual run
-    /// (rev-r3 on a4e1ea0): two formulas with a space between them join each
+    /// A link's underline on paper is ONE unbroken line per visual run:
+    /// two formulas with a space between them join each
     /// other — the formula beside a formula counts as a word does
     /// (`LinkUnderline.rect`) — left to right, in a Hebrew item and in a
     /// Hebrew paragraph: they left a point of gap at each side of the space
@@ -900,7 +900,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// to right, `Reading.runBefore` / `.runAfter`): it left a half-point
     /// notch. Across the named span every column of the underline's rows is
     /// in its colour (4 px/pt, the page's grid). Digits after a formula in an
-    /// English link never had a gap and have none. x² and z²: y² (rev-r3's)
+    /// English link never had a gap and have none. x² and z²: y²
     /// has a tail across the words' line, cut around on paper as in the
     /// window (`testThePrintedSpaceBetweenTwoLinkedFormulasIsUnderlinedOnTheirLine`).
     func testALinksUnderlineRunsUnbrokenAcrossFormulasAndDigits() async throws {
@@ -953,7 +953,7 @@ final class PrintedFormulaTests: XCTestCase {
 
     /// On every line after a hard break that holds a linked formula, the
     /// formula stands among its link's words on paper where the window puts
-    /// it, in every text kind (rev-r3 on a4e1ea0: the hard-break pin,
+    /// it, in every text kind (the hard-break pin,
     /// `RightToLeftPrintedItemTests
     /// .testEveryHardBreakLineOfEveryTextKindPrintsInTheWindowsDirection`,
     /// compares only the full stop's side on a link's line — PDFKit's box of
@@ -1074,7 +1074,7 @@ final class PrintedFormulaTests: XCTestCase {
     }
 
     /// WHICH line a linked formula is underlined with on paper is the
-    /// window's (the lead's rule of 2026-12-04, round 5, rule D): the
+    /// window's (rule D): the
     /// window's own code on its own layout of the same paragraph in Compact
     /// decides (`windowLooks`), the page records its own choice
     /// (`looksRecordedForTesting`), and they are the same — ϕ(n) and y²
@@ -1148,12 +1148,12 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
-    /// On paper a link's line never touches a formula's glyphs (the lead's
-    /// decision, round 7, rev-u3's B2): where the words' line, or the
+    /// On paper a link's line never touches a formula's glyphs: where
+    /// the words' line, or the
     /// release's, would cross the formula's ink on the page and a cut around
     /// it keeps less than half, the page draws the formula's own line under
     /// its ink (`PrintedFormula.LinkUnderline.plan`, `clear`; the page has no
-    /// clip, the room is there). 547ad2a ran the line through them: f's tail
+    /// clip, the room is there). Before, the line ran through them: f's tail
     /// and g's bowl ("hello [$f_g$](u) world.": 29 pixels beside ink at
     /// 4 px/pt), p's descender, y's tail. The window keeps its look (its row
     /// clips the line; p_n² beside words keeps the words' line,
@@ -1195,7 +1195,7 @@ final class PrintedFormulaTests: XCTestCase {
     }
 
     /// A chosen body face prints line by line at the window's pitch
-    /// (d1898c8) while a formula is drawn on its own baseline, so a tall one
+    /// while a formula is drawn on its own baseline, so a tall one
     /// reaches into the next line. Its link's line is never drawn on that
     /// line's words where the release's line is not (the page's guard reads
     /// the next lines' character boxes): under 1/√2 and x_{i_{j_k}} the own
@@ -1306,13 +1306,13 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(checked, 2, "printed (the system face alone: 2)")
     }
 
-    /// Rule H on paper (round 8, rev-u4's B-2), as in the window: no piece
+    /// Rule H on paper, as in the window: no piece
     /// of a linked formula's line is left enclosed by its own ink
     /// (`printedLines`' `enclosed`) under Σ and ∏ with limits and ⋃ with a
     /// subscript, alone, in an item and on a last line, and at least half of
     /// each formula is underlined. The control: with the islands kept
     /// (`keepsIslandsForTesting`) the same pages hold enclosed pieces. The
-    /// two lines rev-u4 found cut too eagerly (S-2) print exactly as with
+    /// two lines once cut too eagerly print exactly as with
     /// the islands kept.
     func testNoPieceOfAPrintedLinkedFormulasLineIsEnclosedByItsInk() async throws {
         let formulas = [#"\sum_{i=1}^{n}"#, #"\bigcup_{i}"#, #"\prod_{i=1}^n"#]
@@ -1371,7 +1371,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// antialiased in two colours is no line); ink: a tenth off the ground.
     /// `enclosed`: runs of lined columns at no edge of the formula's with
     /// ink within three pixels on each side, in the run's rows and one more
-    /// each way (rev-u4's measure, round 8: a piece inside a glyph).
+    /// each way (a piece inside a glyph).
     private func printedLines(_ markdown: String, options: ExportOptions) async throws
         -> [(columns: Int, underlined: Int, touching: Int, enclosed: Int)] {
         let link = try NSRegularExpression(pattern: #"\[((?:[^\[\]]|\[[^\]]*\])*)\]\([^)]*\)"#)
@@ -1468,7 +1468,7 @@ final class PrintedFormulaTests: XCTestCase {
 
     /// The pieces of a line cut around a formula's ink on paper
     /// (`PrintedFormula.LinkUnderline.plan`): beside words, √x's ink (a
-    /// descender-sized dip; ½ is deep and takes its own line, round 6)
+    /// descender-sized dip; ½ is deep and takes its own line)
     /// crosses the words' rows and its cut keeps more than half
     /// (`UnderlineLook.wordsCut`): the line lies at the words' height, in at
     /// least two pieces, none on its ink (its own drawing, at 4 px/pt), all
@@ -1728,9 +1728,9 @@ final class PrintedFormulaTests: XCTestCase {
     /// page (rule C): a fraction, a sum with limits, a limit and y_{j_k},
     /// each alone, at 50 heights a fiftieth of a point apart — one look
     /// each, a line under at least half of its width at every height; where
-    /// the look is its own line, under its INK (rev-u1, 2026-12-04; its own
+    /// the look is its own line, under its INK (its own
     /// drawing at 4 px/pt), never among its rows, within a point and a half
-    /// of its lowest ink; where it is its own line tight (round 6: ½ alone,
+    /// of its lowest ink; where it is its own line tight (½ alone,
     /// no room under its ink for air), one line across its whole width right
     /// under its ink's foot — touching it at most, never over it, within a
     /// point and a half of it.

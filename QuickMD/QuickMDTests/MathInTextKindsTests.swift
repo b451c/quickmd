@@ -126,7 +126,7 @@ final class MathInTextKindsTests: XCTestCase {
     }
 
     /// A `$$` line written one to three spaces in is still a display formula
-    /// wherever a paragraph's leading white space is dropped (1.17, T5k:
+    /// wherever a paragraph's leading white space is dropped (1.17:
     /// `MarkdownRenderer.paragraphLine`): a top-level paragraph, under a list
     /// item, in a quote and an alert, under an item in a quote (in the
     /// item's column, `displayMathLine(_:under:)`), and in a note's
@@ -186,7 +186,7 @@ final class MathInTextKindsTests: XCTestCase {
 
     /// Prices, an escaped `$` and a code span's stay text in a quote, as on
     /// GitHub. (A `$$` block that shares its paragraph with text was text
-    /// too until the 1.17 review, GitHub's reading; a quote draws what the
+    /// too before 1.17, GitHub's reading; a quote draws what the
     /// page draws since, a display formula: the two blocks at the end, and
     /// `testADisplayFormulaInAQuoteIsThePages`.)
     @MainActor
@@ -205,7 +205,7 @@ final class MathInTextKindsTests: XCTestCase {
         }
         XCTAssertEqual(recorder.latex, [], "nothing was typeset")
         // A `$$` block after a line of text and a `$$` block before one were
-        // text here until the 1.17 review (GitHub's one paragraph); a quote
+        // text here before 1.17 (GitHub's one paragraph); a quote
         // draws what the page draws since: the text, then a display formula
         // (`testADisplayFormulaInAQuoteIsThePages`).
         let blocks: [(String, String, String)] = [
@@ -236,7 +236,7 @@ final class MathInTextKindsTests: XCTestCase {
     }
 
     /// Inline math typeset, and the `$$` lines after the text a display
-    /// formula, as the page draws them (1.17 review; GitHub: `<p>Alert
+    /// formula, as the page draws them (1.17; GitHub: `<p>Alert
     /// <math-renderer class="js-inline-math">$\alpha$</math-renderer>
     /// and<br>$$<br>\sum…$$</p>`, the `$$` lines text, as here until then).
     @MainActor
@@ -630,7 +630,7 @@ final class MathInTextKindsTests: XCTestCase {
     /// `<blockquote><p>Text <M>$$x$$</M> more</p>`, `<td><M>$$z$$</M></td>`,
     /// `<td>in <M>$$w$$</M> cell</td>`. It copies back with `$$`. A quote's
     /// `$$y$$` line before a line of text is a display formula, as the page
-    /// draws it (1.17 review; GitHub: `<blockquote><p><M>$$y$$</M><br>after`,
+    /// draws it (1.17; GitHub: `<blockquote><p><M>$$y$$</M><br>after`,
     /// inline, as here until then).
     @MainActor
     func testInTextDoubleDollarIsInlineMathEverywhere() {
@@ -656,7 +656,7 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(measured.converted[blocks[1].id]?.string, "Text \u{FFFC} more")
         XCTAssertEqual(measured.converted[blocks[2].id]?.string, "\u{FFFC}\nafter")
         // Two `$$…$$` on one line are two INLINE formulas in a quote, as the
-        // page draws the same line (`mathOpening`: `.text`; rev-h5).
+        // page draws the same line (`mathOpening`: `.text`).
         XCTAssertEqual(measured.converted[blocks[3].id]?.string, "\u{FFFC} \u{FFFC}")
         XCTAssertEqual(measured.converted[blocks[4].id]?.string, "\u{FFFC} \u{FFFC}")
         XCTAssertEqual(measured.tables[blocks[5].id]?.string.string, "A\nB\n\u{FFFC}\nin \u{FFFC} cell\n")
@@ -667,7 +667,7 @@ final class MathInTextKindsTests: XCTestCase {
     }
 
     /// A display formula in a quote keeps the quote's paragraph break
-    /// (D59, `Spacing.quoteParagraphBreak`) from its text as paragraph
+    /// (`Spacing.quoteParagraphBreak`) from its text as paragraph
     /// spacing of its own line, so the measured height includes it; a blank
     /// line beside it takes no height (its share comes off the formula's
     /// air). Until 1.17 the `$$` block's 8 pt, at every zoom, on top of the
@@ -693,7 +693,7 @@ final class MathInTextKindsTests: XCTestCase {
 
     /// A quote's display formula keeps its source as written: `[^b]` in it
     /// is LaTeX, never the footnote number marker, and `[a][r]` never a link
-    /// (v1.17, T5c; QuickMD's rule, as for a `$$` block and an inline
+    /// (v1.17; QuickMD's rule, as for a `$$` block and an inline
     /// formula: a formula cites nothing. GitHub instead stops reading the
     /// `$$` as math: `$$<br>x<sup>1</sup><br>$$`). Before, the quote's
     /// `$$` lines were joined and rewritten, so the drawn LaTeX held the
@@ -714,7 +714,7 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(MarkdownRenderer.quotedBodyLines(alert, definitions: .none), [.displayMath(latex: "x[^b]")])
     }
 
-    // MARK: - A note's display formula (v1.17, T5c)
+    // MARK: - A note's display formula (v1.17)
 
     /// The footnote list with a display formula in a note (`$$` paragraphs,
     /// `FootnoteDefinitionBody.shownLines`) needs the engine: its row waits
@@ -734,7 +734,7 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertTrue(raw.mathPendingRows.contains(blocks.count - 1), "measured on the main actor")
         let measured = measure(blocks, math: engine(recorder))
         let shown = measured.converted[list.id] ?? NSAttributedString()
-        // The note's ↩ stays after its formula, on its line (T2d + T5c).
+        // The note's ↩ stays after its formula, on its line.
         XCTAssertEqual(shown.string, "────────────────────────────────\n1. Note with \u{FFFC} and\n\u{FFFC}"
                        + FootnoteLinks.backLinkText)
         XCTAssertEqual(recorder.latex, ["y", "\\frac{a}{b}"])
@@ -865,7 +865,7 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(second?.paragraphSpacing, 0)
     }
 
-    // MARK: - A quote's display formula is one paragraph break from its neighbours (D59)
+    // MARK: - A quote's display formula is one paragraph break from its neighbours
 
     /// A quote's or an alert's body (the document's first block) laid out
     /// as the measurer lays it out (`TaskBoxLine`'s rule at the body's
@@ -909,7 +909,7 @@ final class MathInTextKindsTests: XCTestCase {
         return (lines, measured.table.heights[0])
     }
 
-    /// D59 (the owner's decision): a display formula in a quote or an alert
+    /// A display formula in a quote or an alert
     /// sits ONE paragraph break (`Spacing.quoteParagraphBreak`: 14 pt x
     /// zoom, whole points) from the text above and below it — box to box,
     /// in both spacings, at every zoom, written tight (`a / $$x$$ / b`) or
@@ -979,7 +979,7 @@ final class MathInTextKindsTests: XCTestCase {
 
     /// On paper a quote's formula is as far from its text as two printed
     /// paragraphs are from each other across a blank line (the window's
-    /// break at print's size, D57 + D59), from a heading as the window's
+    /// break at print's size), from a heading as the window's
     /// air says (the heading's printed air takes the stack's gap), from the
     /// formula above it once; at the body's start and end it keeps none,
     /// as in the window (until 1.17 print added the `$$` block's 8 pt
@@ -1013,7 +1013,7 @@ final class MathInTextKindsTests: XCTestCase {
         // size: the heading's printed air (which gives the collapsed blank
         // lines between back), the stack's gap and the formula's share add up
         // to the window's two airs and those lines, times 12/14, whatever
-        // the level and the side (rev-h6, N1: `# H⏎$$x$$` printed 0 + 4 + 12 =
+        // the level and the side (`# H⏎$$x$$` printed 0 + 4 + 12 =
         // 16 for the window's 3 + 14 = 17, 14.6 at print's size; `## H⏎⏎$$x$$`
         // 16 for 20). The air on the formula's other side stays its own.
         func pair(_ content: String) -> (printed: CGFloat, window: CGFloat, other: CGFloat)? {
@@ -1570,7 +1570,7 @@ final class MathInTextKindsTests: XCTestCase {
     /// rows AppKit underlines the link text beside it, in the link colour, at
     /// 1× and 2×; a formula whose ink reaches well below the text is
     /// underlined just under its own ink (one or two rows of air: the air is
-    /// two units of 64 an em under the unit row its ink ends in, round 5,
+    /// two units of 64 an em under the unit row its ink ends in,
     /// placed on the device's rows), inside its line —
     /// which one is decided from its INK, not its box (v1.17): the tall box
     /// here is inked to 90 % of its height; a formula scaled down to fit
@@ -1812,7 +1812,7 @@ final class MathInTextKindsTests: XCTestCase {
                        [.displayMath(latex: "a"), .displayMath(latex: "b")], "GitHub: two display formulas")
         XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\begin{matrix} a \\\\\nb \\end{matrix}\n$$", definitions: .none),
                        [.displayMath(latex: "\\begin{matrix} a \\\\\nb \\end{matrix}")], "a LaTeX \\\\ is no hard break")
-        // As the page draws the lines (1.17 review; GitHub: one paragraph
+        // As the page draws the lines (1.17; GitHub: one paragraph
         // with an inline formula, as here until then; an empty `$$$$`
         // draws nothing).
         XCTAssertEqual(MarkdownRenderer.quotedBodyLines("Before\n$$E=mc^2$$\nafter", definitions: .none),
