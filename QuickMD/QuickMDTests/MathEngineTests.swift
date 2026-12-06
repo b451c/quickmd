@@ -411,6 +411,57 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(drawn(#"\begin{aligned} a &= b^2 \\ c &= d \end{aligned}"#), "a=b2c=d")
     }
 
+    /// A list that draws nothing (a colour with an empty or missing argument,
+    /// a lone style switch) inside a structure: the typesetter gave nil for
+    /// it and every structure that unwraps its inner line trapped, taking the
+    /// app down with the document (in 1.16 too; side by side typesets at each
+    /// keystroke). Each is drawn as its twin with `{}` inside, through the
+    /// engine's entry and the app's (the colour pass rewrites `\color` first),
+    /// and typesetting twice leaves the list as it was (constraint 29).
+    func testAListThatDrawsNothingInsideAStructureIsDrawnAsItsEmptyTwin() {
+        let cases = [
+            (#"\left(\color{red}{}\right)"#, #"\left(\right)"#),
+            (#"\left(\color{red}\right)"#, #"\left(\right)"#),
+            (#"\left[\color{blue}\right]"#, #"\left[\right]"#),
+            (#"\sqrt{\color{red}{}}"#, #"\sqrt{}"#),
+            (#"\overline{\color{red}{}}"#, #"\overline{}"#),
+            (#"\left(\displaystyle\right)"#, #"\left(\right)"#)
+        ]
+        for (latex, twin) in cases {
+            // The app's entry first: without the fix this is where it trapped.
+            let app = MathFormula.typeset(latex, fontSize: 20, textColor: .black, background: .white)
+            let appTwin = MathFormula.typeset(twin, fontSize: 20, textColor: .black, background: .white)
+            XCTAssertNotNil(app, latex)
+            XCTAssertEqual(app?.size, appTwin?.size, latex)
+            guard let list = build(latex), let expected = display(twin) else { continue }
+            let source = MTMathListBuilder.mathListToString(build(latex))
+            let first = MTTypesetter.createLineForMathList(list, font: font, style: .display)
+            let second = MTTypesetter.createLineForMathList(list, font: font, style: .display)
+            XCTAssertNotNil(first, latex)
+            for drawn in [first, second] {
+                XCTAssertEqual(drawn?.width ?? -1, expected.width, accuracy: 0.01, latex)
+                XCTAssertEqual(drawn?.ascent ?? -1, expected.ascent, accuracy: 0.01, latex)
+                XCTAssertEqual(drawn?.descent ?? -1, expected.descent, accuracy: 0.01, latex)
+            }
+            XCTAssertEqual(MTMathListBuilder.mathListToString(list), source, "the list changed: \(latex)")
+        }
+    }
+
+    /// The same missing argument in a root's degree takes its `]`; a `}`
+    /// met while the degree still waits for it is the input's mismatched
+    /// brace. A Release build reported it (the source shown as an error);
+    /// a Debug build trapped on an assert.
+    func testAMissingArgumentInARootsDegreeIsAnError() {
+        XCTAssertNil(MathFormula.parse(#"{\sqrt[\textcolor{green}]{y}}"#), "shown as its source")
+        for latex in [#"\overbrace{\sqrt[\color{green}]{y}}"#, #"{\sqrt[\textcolor{green}]{y}}"#,
+                      #"\lim_{\sqrt[\scriptstyle\color{red}]{y}}"#] {
+            var error: NSError?
+            XCTAssertNil(MTMathListBuilder.build(fromString: latex, error: &error), latex)
+            XCTAssertNotNil(error, latex)
+        }
+        XCTAssertNotNil(display(#"\sqrt[\color{green}{}]{y}"#), "the argument given: a root")
+    }
+
     // MARK: - The invariant
 
     private static let invariantCases = [

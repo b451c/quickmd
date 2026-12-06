@@ -54,7 +54,13 @@ extension MTTypesetter {
         let tokenizer = MTAtomTokenizer(font: font, style: style, cramped: cramped, maxWidth: maxWidth)
         let elements = tokenizer.tokenize(preprocessedAtoms)
 
-        guard !elements.isEmpty else { return nil }
+        // A list that draws nothing (`\color{red}{}`, `\displaystyle` alone)
+        // is an empty list: the same empty display, never nil. Nil trapped
+        // every caller that unwraps its inner line (`\left(\color{red}{}
+        // \right)`, `\sqrt{\displaystyle}`, `\overline{\color{red}{}}`,
+        // in 1.16 too); the callers that test for nil now draw what they
+        // draw for `{}`.
+        guard !elements.isEmpty else { return MTMathListDisplay(withDisplays: [], range: NSMakeRange(0, 0)) }
 
         // Phase 2: Fit elements into lines
         let margin = spaced ? font.mathTable?.muUnit ?? 0 : 0
