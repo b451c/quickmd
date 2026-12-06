@@ -187,13 +187,10 @@ final class RecentDocumentsStore: ObservableObject {
     /// Read once (init), written only when they change.
     private var removedOrder: [UInt64] = []
     private var removedKeys: Set<UInt64> = []
+    #if DEBUG
     /// Writes of the removed keys so far (tests: only on a change).
     private(set) var removedKeysWrites = 0
-
-    /// Windows remembered right now (tests read it to prove the cap).
-    var rememberedWindowCount: Int { rememberedWindows.count }
-    /// Removed rows remembered right now (tests).
-    var removedKeyCount: Int { removedOrder.count }
+    #endif
 
     init(environment: Environment) {
         self.environment = environment
@@ -543,7 +540,9 @@ final class RecentDocumentsStore: ObservableObject {
         guard capped != removedOrder else { return }
         removedOrder = capped
         removedKeys = Set(capped)
+        #if DEBUG
         removedKeysWrites += 1
+        #endif
         if capped.isEmpty {
             environment.defaults.removeObject(forKey: Self.removedKeysDefaultsKey)
         } else {
@@ -707,6 +706,15 @@ final class RecentDocumentsStore: ObservableObject {
         return true
     }
 }
+
+#if DEBUG
+extension RecentDocumentsStore {
+    /// Windows remembered right now (tests read it to prove the cap).
+    var rememberedWindowCount: Int { rememberedWindows.count }
+    /// Removed rows remembered right now (tests).
+    var removedKeyCount: Int { removedOrder.count }
+}
+#endif
 
 extension RecentDocumentsStore.Environment {
     /// The system's list and documents through the document controller

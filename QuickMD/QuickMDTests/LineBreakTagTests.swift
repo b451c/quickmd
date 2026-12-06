@@ -2,7 +2,7 @@
 //  LineBreakTagTests.swift
 //  QuickMDTests
 //
-//  An inline `<br>` is a line break (T5n, 1.17).
+//  An inline `<br>` is a line break (1.17).
 //
 
 import XCTest
@@ -69,7 +69,7 @@ final class LineBreakTagTests: XCTestCase {
         ])
     }
 
-    /// A closing `</br>` is a break too (B5: browsers read it as `<br>`, and
+    /// A closing `</br>` is a break too (browsers read it as `<br>`, and
     /// GitHub draws one): inline, as a line of its own, between pictures,
     /// in a `<details>` summary. A closing tag has no attributes and no `/`
     /// before its `>`: those stay text.
@@ -137,7 +137,7 @@ final class LineBreakTagTests: XCTestCase {
     }
 
     /// A closing delimiter or a link's end between the break and the next
-    /// word does not bring the space back (B5): a browser starts the line
+    /// word does not bring the space back: a browser starts the line
     /// at the word. Visible text in between keeps its spaces.
     func testSpacesAfterABreakAreNotDrawnAcrossAClosingDelimiter() {
         check([
@@ -264,7 +264,7 @@ final class LineBreakTagTests: XCTestCase {
                      // A quote's two-space hard break is lost before 1.17
                      // (reported, not this task's): the backslash one.
                      ("> Alpha<br>beta gamma", "> Alpha\\\n> beta gamma"),
-                     // A code span first on the line after the break (N2).
+                     // A code span first on the line after the break.
                      ("- a<br>`code` rest", "- a  \n  `code` rest"),
                      ("a<br>`code` rest", "a  \n`code` rest"),
                      ("- **a<br>b**", "- **a**  \n  **b**")]
@@ -352,7 +352,7 @@ final class LineBreakTagTests: XCTestCase {
 
     /// Print draws through SwiftUI `Text`, which has no hanging indent: the
     /// line after a break in a list item or a definition starts where the
-    /// line after a hard break starts there (B1) — measured on the printed
+    /// line after a hard break starts there — measured on the printed
     /// pixels, the hard break's twin as the reference: an item, a nested
     /// item, a task, an ordered item, a definition.
     @MainActor
@@ -373,9 +373,9 @@ final class LineBreakTagTests: XCTestCase {
 
     /// The printed lead of the line after a break is the hard break's own
     /// characters EXACTLY: body font and colour, never the run the break
-    /// sits in (N1: inside bold it printed 1 px left; strike and a link rode
+    /// sits in (inside bold it printed 1 px left; strike and a link rode
     /// along), and the line is as tall as the twin's when a code span
-    /// starts it (N2). Same x, same height as the hard-break twin.
+    /// starts it. Same x, same height as the hard-break twin.
     @MainActor
     func testThePrintedLeadIsTheBodysWhateverRunTheBreakSitsIn() throws {
         let pairs = [("- **Item br<br>second**", "- **Item br**\\\n  **second**"),
@@ -404,7 +404,7 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(output.rtf.string, "one\(br)two")
     }
 
-    /// What each pasteboard type carries (B5): plain text a new line where
+    /// What each pasteboard type carries: plain text a new line where
     /// the break is (every app reads it as one), RTF the break inside its
     /// paragraph, as drawn (U+2028, read back as such); every other
     /// character the same in both.
@@ -421,7 +421,7 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(NSAttributedString(rtf: rtf, documentAttributes: nil)?.string, "one\(br)two\(br)three")
     }
 
-    // MARK: - A `<br>` line standing alone (B8)
+    // MARK: - A `<br>` line standing alone
 
     /// Each block of `markdown`: a text block as its characters, any other
     /// kind as its id's kind (`image`, `heading`, …).
@@ -443,7 +443,7 @@ final class LineBreakTagTests: XCTestCase {
     func testABreakLineStandingAloneIsALineOfSpace() {
         let one = " ", two = " \(br) ", three = " \(br) \(br) "
         // Inside a paragraph the line is its line break: the paragraph's
-        // next line (the hard break's one atom, T5p).
+        // next line (the hard break's one atom).
         let inside = parse("para one\n<br>\npara two")
         XCTAssertEqual(inside.count, 1)
         DrawnLines.assertBreaks(DrawnLines.of(inside.first), ["para one", "para two"])
@@ -525,7 +525,7 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(numbers, ["1", "2"])
     }
 
-    /// Inside a quote or an alert the same rule (review nit c): a run of
+    /// Inside a quote or an alert the same rule: a run of
     /// `<br>` alone between two of its paragraphs is a paragraph of one empty
     /// line per tag, as tall as a paragraph of that many lines (it was an
     /// empty line 3 pt short of one). A `<br>` line inside a paragraph stays
@@ -540,7 +540,7 @@ final class LineBreakTagTests: XCTestCase {
         XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>text\n\ntwo", definitions: .none),
                        [.text("one"), .blank, .text("<br>text"), .blank, .text("two")])
         // ONE decision, the page's, on the raw lines
-        // (`MarkdownBlockParser.standingLineBreaks`; rev-h5: the quote
+        // (`MarkdownBlockParser.standingLineBreaks`; before 1.17 the quote
         // decided on its drawn lines, where an empty formula, which draws
         // nothing, left the `<br>` line alone): beside `$$$$` or `$$ $$` the
         // line is nothing, as on the page; and a blank line stays only
@@ -572,7 +572,7 @@ final class LineBreakTagTests: XCTestCase {
     /// (`MarkdownRenderer.hardBreakJoin`), read as CommonMark reads one
     /// (GitHub, `gh api markdown`): a formula never spans it (`$x<br>y$` is
     /// text), emphasis and a link run over it (`<em>em<br>phasis</em>`,
-    /// `<a>link<br>text</a>`). Before T5p the break cut the paragraph's line,
+    /// `<a>link<br>text</a>`). Before 1.17 the break cut the paragraph's line,
     /// so all three were drawn as their characters. A line end inside a code
     /// span is no break at all: the span is one span whose backslash or
     /// spaces are code (`<code>code   span</code>`, `<code>code\ span</code>`;
@@ -619,7 +619,7 @@ final class LineBreakTagTests: XCTestCase {
 
     /// A quote paragraph whose reference link is inlined
     /// (`ReferenceLinks.inlined`, quote bodies) is written back as ONE joined
-    /// line; since T5p its hard breaks are inside that line
+    /// line; since 1.17 its hard breaks are inside that line
     /// (`MarkdownRenderer.hardBreakJoin`) and must come back as breaks, not
     /// as soft breaks of a re-split line.
     func testAHardBreakInAQuoteSurvivesItsReferenceLink() throws {
@@ -663,7 +663,7 @@ final class LineBreakTagTests: XCTestCase {
                                .components(separatedBy: "\n")), ["1.", "2."])
     }
 
-    /// Copy writes a line of space as an EMPTY line (review nit c: it wrote
+    /// Copy writes a line of space as an EMPTY line (before 1.17 it wrote
     /// a space, or nothing): between two paragraphs, inside a quote, two
     /// tags as two empty lines; no space anywhere, plain text and RTF.
     func testALineOfSpaceCopiesAsAnEmptyLine() throws {
@@ -711,7 +711,7 @@ final class LineBreakTagTests: XCTestCase {
             return total
         }
         // `<br a=b<br a=b…`: an unquoted value runs into the next tag — the
-        // `<` stop is what keeps it linear (B4).
+        // `<` stop is what keeps it linear.
         for unit in ["<br a=\"x ", "<br a ", "<br title='", "<br\t", "<br a=b c=d ", "<br a=b", "<br a='b<br"] {
             let line = String(repeating: unit, count: 500)
             let small = work(line)
@@ -734,7 +734,7 @@ final class LineBreakTagTests: XCTestCase {
         }
     }
 
-    /// A run of `<br>` lines is read once (B8): standing alone or followed by
+    /// A run of `<br>` lines is read once: standing alone or followed by
     /// text, and a line of many tags; CPU cost at n and 8n, never the clock.
     func testStandingBreakLinesAreReadOnce() {
         let parser = MarkdownBlockParser(theme: theme)
@@ -757,10 +757,10 @@ final class LineBreakTagTests: XCTestCase {
     /// The pin of the walk that marks an item's or a definition's `<br>`
     /// lines (each break was found by a search of the text after the last
     /// one: 0.86 s for 20 000 under an item, 2.9 s for 40 000 under a
-    /// definition, rev-p5). A parse-level pin cannot hold it: the parse runs
+    /// definition). A parse-level pin cannot hold it: the parse runs
     /// as Debug code in a test, so at sizes a test can afford its linear
     /// share hides the old search's quadratic one (measured: such a pin
-    /// passed with the search back, so it is gone, rev-p6). Marking n
+    /// passed with the search back, so it is gone). Marking n
     /// breaks costs linear time, and marks exactly what the search marked:
     /// each break, none of its neighbours, every other attribute and
     /// character kept.
@@ -798,7 +798,7 @@ final class LineBreakTagTests: XCTestCase {
     }
 
     /// Each byte another inline scanner reads ends a tag as text — quoted
-    /// or not (B4: `$`, a backtick and a backslash each pinned, as the
+    /// or not (`$`, a backtick and a backslash each pinned, as the
     /// brackets and `<` are).
     func testEveryRefusedByteMakesTheTagText() {
         for byte in ["[", "]", "(", ")", "`", "$", "\\", "<"] {
@@ -811,7 +811,7 @@ final class LineBreakTagTests: XCTestCase {
     }
 }
 
-/// Since T5p a hard break is a line break INSIDE its paragraph, so an item
+/// Since 1.17 a hard break is a line break INSIDE its paragraph, so an item
 /// with hard breaks is one joined line of the text run, and a long list is
 /// cut into rows of at most `textChunkLineLimit` drawn lines BETWEEN items,
 /// never inside one (a long plain paragraph at its breaks). Everything that
@@ -883,7 +883,7 @@ final class HardBreakPlacesTests: XCTestCase {
     }
 
     /// A plain paragraph of more hard-broken lines than a row holds is cut at
-    /// its breaks into rows of `textChunkLineLimit` lines (as before T5p):
+    /// its breaks into rows of `textChunkLineLimit` lines (as before 1.17):
     /// one row would lay the whole paragraph out at the first paint (10 000
     /// lines: 1.7x its CPU). Each row starts at its first line's source
     /// line, draws its lines once and in order at the paragraph's x — an
@@ -934,12 +934,12 @@ final class HardBreakPlacesTests: XCTestCase {
 
     /// Copy writes the line after a hard break under its item's text, with
     /// the characters `markBreaks` marks the break with — what copy wrote
-    /// before T5p, when the break was a new paragraph starting with them: in
+    /// before 1.17, when the break was a new paragraph starting with them: in
     /// an item, nested items (each level its own indent), an ordered and a
     /// task item, an item's later paragraph, items in quotes, definitions.
     /// A plain paragraph, a quote's and an alert's own text have none: their
     /// line starts the line, as it did. A `<br>` in an item is the same atom
-    /// (T5p) and copies the same way; an empty line stays empty. RTF keeps
+    /// (1.17) and copies the same way; an empty line stays empty. RTF keeps
     /// the break inside its paragraph, whose style places the line: no
     /// characters after it.
     func testAHardBrokenLineCopiesUnderItsText() throws {
@@ -1054,7 +1054,7 @@ final class HardBreakPlacesTests: XCTestCase {
         }
     }
 
-    /// The reopened place (T2c), Back / Forward and the list's own anchor
+    /// The reopened place, Back / Forward and the list's own anchor
     /// after a re-parse (the side-by-side preview) find the list's second
     /// row again.
     func testAPlaceInAHardBrokenListIsFoundAgain() throws {
@@ -1132,7 +1132,7 @@ final class HardBreakPlacesTests: XCTestCase {
     }
 }
 
-/// A hard break, since T5p the `<br>` atom inside its paragraph, is measured
+/// A hard break, since 1.17 the `<br>` atom inside its paragraph, is measured
 /// as it is drawn (constraint 1): in every text kind, at three widths and
 /// three zooms, the row the measurer gives is the height the row's text view
 /// lays its string out at — the view's own stack (`SelfSizingTextView`, the
@@ -1243,7 +1243,7 @@ final class HardBreakMeasureTests: XCTestCase {
 /// in a quote kept its escape (`\===`). The join decides it once per
 /// paragraph with the paragraph's code spans known
 /// (`MarkdownRenderer.joinSoftBreaksIndexed`); outside a code span every
-/// break is what it was (D50: one drawn break per `<br>` tag).
+/// break is what it was (one drawn break per `<br>` tag).
 final class CodeSpanLineEndTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -1367,7 +1367,7 @@ final class CodeSpanLineEndTests: XCTestCase {
     /// and after it (markdown-it-py `<code>a\ &lt;br&gt; b</code>`): never
     /// folded into a break the span drew as a space (the tag was lost, or
     /// drawn with the backslash gone). Outside a code span the fold is as
-    /// before (D50): `a\⏎<br>⏎b` two breaks.
+    /// before: `a\⏎<br>⏎b` two breaks.
     func testABreakLineInsideACodeSpanIsCode() {
         check([
             ("`a\\\n<br>\nb`", ["a\\ <br> b"]),
@@ -1468,7 +1468,7 @@ final class CodeSpanLineEndTests: XCTestCase {
             return { _ = parser.parse(markdown) }
         }
         XCTAssertLessThan(parsed.ratio, 24, "parse: \(parsed)")
-        // With the definitions read (1.17 round 2): every line a bare URL,
+        // With the definitions read (1.17): every line a bare URL,
         // a full reference and a note holding a backtick, and a hard break.
         let definitions = InlineDrawnWalk.Definitions(references: ["a`b": "/u"], footnotes: ["a`b"])
         let units = CostScaling.compare(small: 1_000, limit: 24) { count in
@@ -1484,7 +1484,7 @@ final class CodeSpanLineEndTests: XCTestCase {
         XCTAssertLessThan(parsedUnits.ratio, 24, "parse with units: \(parsedUnits)")
     }
 
-    // MARK: - What the renderer reads as one unit (1.17 round 2, rev-c1)
+    // MARK: - What the renderer reads as one unit (1.17)
 
     /// The join pairs backticks as the renderer drawing the text does: a
     /// backtick inside a bare URL, a defined full reference's label or a
@@ -1520,8 +1520,8 @@ final class CodeSpanLineEndTests: XCTestCase {
     /// The footnotes are numbered past the same units (`FootnoteNumbering`
     /// reads with the document's definitions and bare URLs): a reference
     /// after a backtick inside a full reference's label or a bare URL is a
-    /// reference — drawn as its number, and the note is listed (until 1.17
-    /// round 2 a literal `[^1]` and no list).
+    /// reference — drawn as its number, and the note is listed (else
+    /// a literal `[^1]` and no list).
     func testANoteAfterABacktickInsideALinkIsCited() {
         for (markdown, shown) in [("[t][a`b] x[^1] `c\n\n[a`b]: /u\n[^1]: n", "t x¹ `c"),
                                   ("http://a.com/`b x[^1] `c\n\n[^1]: n", "http://a.com/`b x¹ `c")] {
@@ -1535,7 +1535,7 @@ final class CodeSpanLineEndTests: XCTestCase {
     /// walk as in the renderer, also after a `!` (`\![x](u)` is no picture):
     /// a defined label or a destination holding a backtick after it is text,
     /// its backtick opens the span, and the line end inside the span keeps
-    /// its `\` or spaces (CommonMark). Until 1.17 round 3 the walk kept the
+    /// its `\` or spaces (CommonMark). An earlier walk kept the
     /// outer bracket and read `[a`b]` or `(v`w)` as its tail: the break and
     /// its characters went, and a reference inside the span was listed.
     func testABracketAfterABangOpensAsALink() {
@@ -1553,7 +1553,7 @@ final class CodeSpanLineEndTests: XCTestCase {
     /// built once per parse (`ReferenceLinks.inlined(walkDefinitions:)`),
     /// never per quote: n cited notes and 4n quotes holding a link build the
     /// same few walk definitions at n = 50 and 200
-    /// (`InlineDrawnWalk.Definitions.builtForTesting`; until 1.17 round 3
+    /// (`InlineDrawnWalk.Definitions.builtForTesting`; earlier,
     /// each quote built a set of every note: notes x quotes). A work
     /// counter, not the clock (constraint 28): the CPU ratio this pin used
     /// had too little room under its limit on a loaded machine.
@@ -1590,7 +1590,7 @@ final class CodeSpanLineEndTests: XCTestCase {
     /// A Setext heading's line end inside a code span is the code's, as a
     /// paragraph's (CommonMark: `` `a\⏎b`⏎=== `` is `<h1><code>a\ b</code>`):
     /// the backslash, the trailing spaces and a `<br>` line stay code, in a
-    /// paragraph, a quote, an item and an alert. Until 1.17 round 2 the
+    /// paragraph, a quote, an item and an alert. Earlier the
     /// title dropped each line's backslash and folded the `<br>` line ("a
     /// b").
     func testASetextTitlesLineEndInsideACodeSpanIsTheCodes() {
@@ -1614,8 +1614,8 @@ final class CodeSpanLineEndTests: XCTestCase {
     /// removed): one space or a tab is kept, after a soft line end too, on
     /// a `<br>` line and on a lazy underline line. The LEADING white space
     /// of the next line is the paragraph's indentation, stripped before
-    /// inline reading (the reference parsers and GitHub; the lead's
-    /// decision, 2026-12-05) — these four stay as they were.
+    /// inline reading (the reference parsers and GitHub)
+    /// — these four stay as they were.
     func testTrailingWhiteSpaceInsideACodeSpanIsKeptLeadingIsNot() {
         check([
             ("`a \nb`", ["a  b"]),

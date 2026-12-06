@@ -50,7 +50,7 @@ final class HTMLBlockTests: XCTestCase {
 
     func testCommentIndentedFourSpacesIsNotAComment() {
         // Four spaces: not an HTML block start (CommonMark) but indented code
-        // (board 3, 1.17), so the line stays visible. GitHub:
+        // (1.17), so the line stays visible. GitHub:
         // `<pre><code>&lt;!-- shown --&gt;`.
         let blocks = parse("    <!-- shown -->")
         guard case .codeBlock(let code, _)? = blocks.first?.content else { return XCTFail("no code block") }

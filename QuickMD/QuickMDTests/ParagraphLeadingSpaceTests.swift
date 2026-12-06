@@ -12,7 +12,7 @@ import AppKit
 /// (`MarkdownRenderer.paragraphLine` in `joinSoftBreaksIndexed`): a
 /// paragraph line loses all of its leading white space and stays text
 /// (`    # x` is no heading) — which line is indented code the parser decided
-/// before (D44); only a quote, which draws no indented code, keeps a
+/// before; only a quote, which draws no indented code, keeps a
 /// paragraph's first line indented four columns or more as it was. Item and
 /// footnote paragraphs were stripped already and are pinned unchanged.
 /// Expected structures from `gh api markdown` (2026-11-27), quoted at each
@@ -35,7 +35,7 @@ final class ParagraphLeadingSpaceTests: XCTestCase {
 
     /// Each line of `string` as it is cut, unwrapped: a paragraph, and each
     /// line a line break inside it starts (a hard break and a `<br>` are
-    /// one line break, U+2028, T5p) — the role, never the character.
+    /// one line break, U+2028) — the role, never the character.
     private func lines(_ string: NSAttributedString) -> [String] {
         var result: [String] = []
         let text = string.string as NSString

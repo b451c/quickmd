@@ -542,7 +542,7 @@ final class RendererTests: XCTestCase {
     /// line before the cut was CommonMark's hard break before that line,
     /// which the cut draws: it is no text (`MarkdownBlockParser
     /// .breakBeforeCut`, at every such cut). Since the backslash at a
-    /// paragraph's end became text (9a3045c) these drew "a\"; the release
+    /// paragraph's end became text these drew "a\"; the release
     /// drew "a", CommonMark a break. A blank line before the picture, white
     /// space after the backslash, `\\`, and a line that interrupts the
     /// paragraph (an item) keep it literal, as CommonMark.
@@ -567,7 +567,7 @@ final class RendererTests: XCTestCase {
             ("a\\\n<br>\nb", ["a⏎⏎b"]),
             ("Term\n: def\\\n<br>\nmore", ["Term\n    def⏎⏎more"]),
             ("a\\\n$$x$$", ["a", "formula"]),
-            // The ends of a quote and of a definition (rev-p4: "a\" here).
+            // The ends of a quote and of a definition ("a\" here).
             ("> a\\\n![x](y.png)", ["a", "image"]),
             ("> [!NOTE]\n> a\\\n![x](y.png)", ["a", "image"]),
             ("> a\\\nb\\\n![x](y.png)", ["a⏎b", "image"]),
@@ -586,12 +586,12 @@ final class RendererTests: XCTestCase {
         }
     }
 
-    /// Every hard break is one drawn break (D50), a `<br>` line folded into
+    /// Every hard break is one drawn break, a `<br>` line folded into
     /// the paragraph above too: after a line that ends in a break already
     /// (`a\`, `a␣␣`), after another `<br>` line, with two tags on its line,
     /// two breaks — as CommonMark (markdown-it-py `a<br />⏎<br>⏎b`) and as a
     /// quote's body draws the same lines; one tag after plain text is one
-    /// break as before, a literal backslash stays text. rev-p4: the fold
+    /// break as before, a literal backslash stays text. Before the fix the fold
     /// drew one break for each of them, the quote two.
     func testEachLineBreakTagIsABreakOfItsOwn() {
         let theme = MarkdownTheme.cached(for: .light)
@@ -622,8 +622,8 @@ final class RendererTests: XCTestCase {
     /// so is every line after it that would be one: a tag alone cannot
     /// interrupt a paragraph (CommonMark, HTML block kind 7; markdown-it-py
     /// `<blockquote><p>a <br> b</p>`), as in an item (`- a⏎<br>⏎b`). Each
-    /// draws as its twin with the markers / indent written out. rev-p4
-    /// re-check: the quote and the note ended at the `<br>` line, `b` a
+    /// draws as its twin with the markers / indent written out. Before
+    /// the fix the quote and the note ended at the `<br>` line, `b` a
     /// paragraph of its own (the release drew it so too). A note's indented
     /// `<br>` no longer closes its paragraph either. A blank line still ends
     /// them, and a picture line is still our cut.
@@ -671,7 +671,7 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(ended.dropFirst().first, "b")
         XCTAssertEqual(drawn("> a\n<img src=\"x.png\">\nb").first, "a")
         // Fewer markers than the quote: both passes group the `<br>` line
-        // with the inner quote (rev-p5), so a definition after it is the
+        // with the inner quote, so a definition after it is the
         // quote's text, as in its written-out twin, and `[t][x]` stays
         // literal (markdown-it).
         for (lazy, written) in [
@@ -708,8 +708,8 @@ final class RendererTests: XCTestCase {
     /// picture, `<img>`, `<br>`, `$$x$$`, a `$$` block): the backslash
     /// ending the text is a break, never drawn. × each line that starts a
     /// block in CommonMark too (a heading, a fence, a bullet, a rule): it
-    /// stays text. rev-p4 found a quote's lazy end and a definition's end
-    /// drawing "a\" before a cut (754ba4f); the sweep found the nested
+    /// stays text. Checks found a quote's lazy end and a definition's end
+    /// drawing "a\" before a cut; a sweep found the nested
     /// quote's outer line, a footnote's lazy end, an `<img>` line and a
     /// table's header at the margin under an item's text too.
     func testEveryReaderDrawsABackslashBeforeOurCutAsABreak() {
@@ -1274,7 +1274,7 @@ final class RendererTests: XCTestCase {
     /// `plainCode` exactly: one colour (the text colour), the same font, the
     /// same characters. Case and words after the language do not matter
     /// (`text title=a` → `<pre lang="text" data-meta="title=a">`).
-    /// Board 2 (1.17): NO info string is plain too (GitHub: `<pre><code>`,
+    /// Since 1.17 NO info string is plain too (GitHub: `<pre><code>`,
     /// no span: log output, directory trees and prose were painted in code
     /// colours by a guess), and so are the words that say "do not
     /// highlight": `plain`, `none`, `nohighlight`, `no-highlight`, `output`,
@@ -1299,7 +1299,7 @@ final class RendererTests: XCTestCase {
     }
 
     /// Every other info string keeps the generic colouring, unchanged: real
-    /// languages, an unknown word (board 2 leaves it as it was), `console`
+    /// languages, an unknown word (1.17 leaves it as it was), `console`
     /// (GitHub colours a shell session), and a word that only STARTS like a
     /// plain one (`textile`, `plainly`, `logo`, `outputs`: the word, not a
     /// prefix). Only the colours differ from `plainCode`: characters and
@@ -1328,7 +1328,7 @@ final class RendererTests: XCTestCase {
         }
     }
 
-    /// Board 2 through the parser: a fence with no info string, and code
+    /// Plain code through the parser: a fence with no info string, and code
     /// indented under a list item (which has none), come out plain; a named
     /// language keeps its colours.
     func testBlocksWithoutALanguageAreParsedToPlainCode() {
@@ -1341,7 +1341,7 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(languages.map(BlockTextConverter.colorsCodeTokens(language:)), [false, false, true])
     }
 
-    /// Board 3 meets board 2: top-level indented code (1.17) has no info
+    /// Top-level indented code (1.17) has no info
     /// string, so it is drawn plain like a bare fence — the same
     /// `plainCode`, in both schemes. GitHub: `<pre><code>` with no spans.
     func testTopLevelIndentedCodeIsPlain() throws {
@@ -1361,7 +1361,7 @@ final class RendererTests: XCTestCase {
         }
     }
 
-    /// Board 2 changes colours only: the same block laid out coloured (as it
+    /// Plain code changes colours only: the same block laid out coloured (as it
     /// was) and plain (as it is now) has the same lines and every glyph in
     /// the same place, at a width that wraps — so the row the measurer sizes
     /// on `plainCode` is the view's either way.
@@ -1529,9 +1529,9 @@ final class RendererTests: XCTestCase {
     }
 
     /// An opener the language has, in a place where it is no comment, opens
-    /// none: the line's strings keep their colour (review rev-pc: each of
+    /// none: the line's strings keep their colour (else each of
     /// these swallowed the rest of its line, a false `/*` the rest of the
-    /// block). Where 947cadb (strings first) drew them right, they draw as
+    /// block). Where an earlier 1.17 highlighter (strings first) drew them right, they draw as
     /// it did (the 1.16 highlighter as reference); the others are better.
     func testAnOpenerWhereItIsNoCommentOpensNone() {
         let asBefore: [(String, String)] = [
@@ -1578,7 +1578,7 @@ final class RendererTests: XCTestCase {
     /// Python, a `#` in Swift or C, a `--` in a shell or C opens none (the
     /// generic comment painted them grey up to the line's end, or dropped
     /// the language's real comment after them). `#if DEBUG` in Swift is
-    /// code, as on GitHub (the lead's call on the review).
+    /// code, as on GitHub.
     func testOnlyTheLanguagesOwnOpenersAreComments() {
         let yaml = "url: http://x.io  # the \"main\" one"
         assertRole(yaml, "yaml", "# the \"main\" one", "c")
@@ -1614,10 +1614,10 @@ final class RendererTests: XCTestCase {
         assertRole(powershell, "powershell", "\"x\"", "s")
     }
 
-    /// A `/*` inside a JavaScript regex literal opens nothing (review
-    /// rev-t10: it ran to a later doc comment's `*/`, and the lines between
+    /// A `/*` inside a JavaScript regex literal opens nothing (else
+    /// it ran to a later doc comment's `*/`, and the lines between
     /// lost their colours). The regex line and the lines after it draw as
-    /// 947cadb drew them; the doc comment is a comment.
+    /// the earlier highlighter drew them; the doc comment is a comment.
     func testARegexLiteralHoldingACommentOpenerOpensNone() {
         let code = "const re = /[/*]/g;\nfunction f() { return \"x\"; }\n/** Doc */"
         let docStart = (code as NSString).range(of: "/** Doc */").location
@@ -1654,8 +1654,8 @@ final class RendererTests: XCTestCase {
     }
 
     /// A line that starts with `/` continues the line before it, as
-    /// JavaScript reads it (no semicolon is inserted before a `/`; review
-    /// rev-t10: dprint puts the operator first on the next line, and
+    /// JavaScript reads it (no semicolon is inserted before a `/`;
+    /// dprint puts the operator first on the next line, and
     /// `/ count /` was read as a regex): after an operand it divides, after
     /// `;` or an operator it begins a regex, and blank lines and comments
     /// between do not count.
@@ -1675,7 +1675,7 @@ final class RendererTests: XCTestCase {
     /// A `/*` inside a `[…]` that opens right after a `/` (or `/^`) opens
     /// nothing: that class belongs to a regex the walk does not step over
     /// (after `)` in JavaScript, Swift's regex literal), and its `/*` ran to
-    /// a later `*/` (review rev-t10; right at 947cadb, which had no `/* */`).
+    /// a later `*/` (right in the earlier highlighter, which had no `/* */`).
     /// Brackets elsewhere hold real comments.
     func testAClassRightAfterASlashHoldsNoBlockComment() {
         for (language, code) in [("js", "if (ok) /[/*]/.test(s)\nlet t = \"x\" /* real */"),
@@ -1698,7 +1698,7 @@ final class RendererTests: XCTestCase {
     }
 
     /// A `<<` inside shell arithmetic is a shift and opens no heredoc, even
-    /// when a later line is its right operand alone (review rev-t10: the
+    /// when a later line is its right operand alone (else the
     /// lines between lost their comments).
     func testAShiftInArithmeticOpensNoHeredoc() {
         let code = "echo $(( a << b ))\n# c1\nb\n(( x = a << y ))\n# c2\ny\ncat <<EOF\n# body\nEOF"
@@ -1708,7 +1708,7 @@ final class RendererTests: XCTestCase {
     }
 
     /// `#` is a line comment again in a ```sql block (MySQL's) and in
-    /// AppleScript (review rev-t10: the comment table had dropped it). In
+    /// AppleScript (the comment table had dropped it). In
     /// a generic sql block it is one where it begins the line or stands
     /// alone after white space; touching a word it stays code (a T-SQL
     /// temporary table, PostgreSQL's `#>`).
@@ -1723,7 +1723,7 @@ final class RendererTests: XCTestCase {
         assertRole(applescript, "applescript", "# more", "c")
     }
 
-    /// A label before `//` is no URL scheme (review rev-t10: `default:`
+    /// A label before `//` is no URL scheme (else `default:`
     /// read as one, and the comment after it lost its colour): a URL has
     /// its next character right after `://`, never a blank or the line's
     /// end. `/*` after a `:` is no URL either. A real URL stays uncoloured.
@@ -1736,8 +1736,8 @@ final class RendererTests: XCTestCase {
         assertNoComment(c, "c", "char *u = \"https://a/b\";")
     }
 
-    /// Make reads `#` as a comment anywhere unless written `\#` (review
-    /// rev-t10: `-O2#c` lost its comment); a recipe line (a tab first) is
+    /// Make reads `#` as a comment anywhere unless written `\#` (else
+    /// `-O2#c` loses its comment); a recipe line (a tab first) is
     /// the shell's, where `a#b` holds none.
     func testAHashAnywhereInAMakefileLineIsAComment() {
         let make = "CFLAGS = -O2#c\nFOO = a\\#b # d\nall:\n\techo a#b # e"
@@ -1750,7 +1750,7 @@ final class RendererTests: XCTestCase {
     }
 
     /// A shell here-document's body opens no comment and its strings are
-    /// strings, as 947cadb drew them (review rev-t10: `# Title "x"` was one
+    /// strings, as the earlier highlighter drew them (else `# Title "x"` was one
     /// comment): every opener form, the body ending at the terminator line,
     /// two bodies of one line in order. A `<<` whose terminator line never
     /// comes opens nothing, so the rest of the block is read as without it.
@@ -1825,10 +1825,10 @@ final class RendererTests: XCTestCase {
     }
 
     /// The scan stays linear on the inputs that could make it search again
-    /// and again (rev-pc): runs of one quote, of slashes, 12 500 `/*` with
+    /// and again: runs of one quote, of slashes, 12 500 `/*` with
     /// no `*/`, an unclosed `/*` over 48 000 lines, 48 000 short Python
     /// lines, a session's prompts, a shell's `$( # …`, unclosed `"${`; and
-    /// (rev-t10) regex literals holding `/*` before one late `*/`, a line of
+    /// regex literals holding `/*` before one late `*/`, a line of
     /// regex classes that never close, many here-documents, one without its
     /// terminator, many stray `<<` with distinct words, a long Make recipe
     /// line of `#`, operator-first lines, line-start `/` after comments,
@@ -1846,7 +1846,7 @@ final class RendererTests: XCTestCase {
             ("$( #", "bash", 12_500, { "x=$(" + String(repeating: "a # ", count: $0) + ")" }),
             ("unclosed ${", "kotlin", 12_500, { String(repeating: "\"${a ", count: $0) }),
             ("closed ${", "kotlin", 6_000, { String(repeating: "\"${a + \"b\"}\" ", count: $0) }),
-            // rev-t10: regex literals, here-documents, Make's recipe lines.
+            // Regex literals, here-documents, Make's recipe lines.
             ("regexes holding /*", "js", 3_000, { String(repeating: "x = /[/*]/g;\n", count: $0) + "/* late */" }),
             ("unclosed regex classes", "js", 12_500, { "= " + String(repeating: "/[ ", count: $0) }),
             ("heredocs", "bash", 2_000, { String(repeating: "cat <<EOF\n# t \"x\"\nEOF\n", count: $0) }),
@@ -2196,9 +2196,9 @@ extension RendererTests {
                 return line
             }
         }
-        /// The task box's layout tag (`TaskBoxAttribute`, T5h), which splits
+        /// The task box's layout tag (`TaskBoxAttribute`), which splits
         /// a run without changing its look, and print's count of a hanging
-        /// paragraph's prefix (`HangingPrefixLengthAttribute`, T3a), which
+        /// paragraph's prefix (`HangingPrefixLengthAttribute`), which
         /// does not; `FontTests` and `PrintedListTests` pin them.
         func withoutTaskBoxTag(_ attributed: AttributedString) -> AttributedString {
             var result = attributed
@@ -2232,9 +2232,9 @@ extension RendererTests {
     /// gone since formulas are decided on the source (v1.15 seam review):
     /// with nothing left to tell them apart, the escaped characters are one
     /// run with the text around them — same characters, same look. Changed
-    /// on purpose in 1.17 (S2): the footnote's `*emphasis*` is italic at the
+    /// on purpose in 1.17: the footnote's `*emphasis*` is italic at the
     /// list's 12 pt — every run of a note was the plain body font before.
-    /// And (T2d): the footnote reference is a link to its note (same font,
+    /// And: the footnote reference is a link to its note (same font,
     /// colour, no underline: only `link=#fn:1` is new) and the note ends
     /// with its back link (a word joiner, a no-break space and ↩ in the link
     /// colour), after the note's own runs.
@@ -2411,7 +2411,7 @@ extension RendererTests {
 extension RendererTests {
     /// `decidedDocument` as the branch renders it after the owner accepted
     /// the board (policy B, CJK-friendly flanking, 2026-11-11); since v1.17
-    /// with the footnote links (T2d, as in `ordinaryDocumentDump`).
+    /// with the footnote links (as in `ordinaryDocumentDump`).
     static let decidedDocumentDump = #"""
     text
       "Nested: " font=14.00 fg=text bg=- ui=fc-

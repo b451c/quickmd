@@ -339,7 +339,7 @@ final class FolderAccessBrokerTests: XCTestCase {
         XCTAssertTrue(later.saves.isEmpty, "already under its key from the earlier launch")
     }
 
-    /// A bookmark that failed (spec T5d, R8): it no longer resolves, or it
+    /// A bookmark that failed: it no longer resolves, or it
     /// resolves and access does not start. The BROKER forgets it in its list
     /// for this session (`restore`; `savedFolders(_:forgetting:)`, by
     /// bookmark key only); the fake reports the outcome and forgets nothing

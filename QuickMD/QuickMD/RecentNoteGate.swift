@@ -83,7 +83,10 @@ final class RecentNotePolicy: @unchecked Sendable {
         defer { lock.unlock() }
         return refused.filter { $0.object != nil }.count
     }
+}
 
+#if DEBUG
+extension RecentNotePolicy {
     /// Entries stored, alive or not (tests: an entry whose document went
     /// away is dropped at the next `refuse`, so nothing of it can match).
     var storedEntryCount: Int {
@@ -92,6 +95,7 @@ final class RecentNotePolicy: @unchecked Sendable {
         return refused.count
     }
 }
+#endif
 
 /// Puts a step in front of one Objective-C method of the shape
 /// `- (void)name:(id)argument`, without subclassing: the method's

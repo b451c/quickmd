@@ -41,7 +41,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         var openGate: (@MainActor (AnyObject) -> Void)?
         /// The test's own defaults (`TemporaryDefaults`), never the real ones.
         let defaults: UserDefaults
-        /// The remembered reading places the store forgets (T2c), over the
+        /// The remembered reading places the store forgets, over the
         /// same test defaults; nil for the tests that are not about them.
         var readingPlaces: ReadingPlacesStore?
         /// Canonical paths by path (a symlink's target, the volume's letter
@@ -586,7 +586,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(store.documents, [doc("z"), doc("x3"), doc("y")])
     }
 
-    /// The GUI case (G1): a file under /tmp was listed as `/tmp/…` (its
+    /// The GUI case: a file under /tmp was listed as `/tmp/…` (its
     /// existing spelling), and after the rename the view reports
     /// `/private/tmp/…` — the old path is gone, so standardizing it no longer
     /// drops "/private". None of these paths exist here.
@@ -670,7 +670,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(store.documents, [doc("y"), doc("n")], "another spelling is not a move")
     }
 
-    /// Review S1 (G2): a listed document renamed onto a name that was
+    /// A listed document renamed onto a name that was
     /// removed earlier is the reader's open file under that name: shown.
     func testAListedDocumentRenamedOntoARemovedNameIsShown() {
         system.urls = [doc("z")]
@@ -819,7 +819,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(store.removedKeyCount, 0)
     }
 
-    // MARK: - An open document opened again from outside (review K1)
+    // MARK: - An open document opened again from outside
 
     /// The window case: listed, removed (the tab stays open), then opened
     /// again by a double-click in Finder / `open` / the Dock / File ▸ Open….
@@ -870,7 +870,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(system.noted, noted)
     }
 
-    // MARK: - Two spellings of one file (review N1): the canonical path, resolved off the main thread
+    // MARK: - Two spellings of one file: the canonical path, resolved off the main thread
 
     /// `/RDST/link` is a symlink of the reader's to `/RDST/real` (in the fake:
     /// a canonical-path table; nothing exists on disk).
@@ -985,7 +985,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(store.documents.count, 1)
     }
 
-    /// Review H1: a click resolves at most the clicked URL, never every open
+    /// A click resolves at most the clicked URL, never every open
     /// document (one of them may sit on a share that went away).
     func testAClickWithManyOpenDocumentsReadsAtMostOnePath() {
         let store = makeStore()
@@ -1034,7 +1034,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(system.canonicalReads, 0)
     }
 
-    /// Review N2 (H3): a link's target that still has `..` names, across a
+    /// A link's target that still has `..` names, across a
     /// symlinked folder, another file than its lexical form. It is never
     /// keyed as written: only its resolved spelling counts.
     func testALinkTargetWithDotDotIsMatchedOnlyByItsResolvedPath() {
@@ -1084,7 +1084,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(store.shownSystemRecents(), [])
     }
 
-    // MARK: - Each window owns its row (review N1 of the delta, H2)
+    // MARK: - Each window owns its row
 
     func testAReplacedDocumentFollowingItsFileToTheTrashLeavesTheOtherWindowsRowAlone() {
         let store = makeStore()
@@ -1117,7 +1117,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(store.documents, [doc("y3")], "not the closed window's older token of that name")
     }
 
-    /// Review J3: the window shows the file in another spelling than the one
+    /// The window shows the file in another spelling than the one
     /// re-opened; it still owns the row, and its rename follows.
     func testAnExplicitReopenInTheOtherSpellingGivesTheRowToItsWindow() {
         linkTheFolders(["x"])
@@ -1146,7 +1146,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(store.documents, [real("x")])
     }
 
-    // MARK: - One rule for every late answer (review J1)
+    // MARK: - One rule for every late answer
 
     func testALateCanonicalAnswerDoesNotUndoARemoveOfTheOtherSpelling() {
         linkTheFolders(["x"])
@@ -1203,7 +1203,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(store.shownSystemRecents(), [])
     }
 
-    // MARK: - `..` is never folded as text at an entry point (review J2)
+    // MARK: - `..` is never folded as text at an entry point
 
     /// A document whose file URL keeps a link's `..`: neither the row of the
     /// file its text names (a decoy) nor that file's removed key is touched.
@@ -1267,7 +1267,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
                        "/tmp/" + volume.dropFirst(9) + "/missing/c.md")
     }
 
-    // MARK: - A document inside the app's bundle (Help ▸ Acknowledgements, spec T8)
+    // MARK: - A document inside the app's bundle (Help ▸ Acknowledgements)
 
     /// Inside the running bundle (`BundledDocuments.contains`): the test
     /// runner's bundle here, the app's in the app.
@@ -1316,7 +1316,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(system.noted, [])
     }
 
-    // MARK: - Reading places (T2c, O2): "Clear Menu" and "Clear list" forget all, a removed row its own
+    // MARK: - Reading places: "Clear Menu" and "Clear list" forget all, a removed row its own
     //
     // Negative controls (each checked by breaking the code on purpose):
     // no forgetting in the clear policy → `testEveryClearForgetsEveryReadingPlace`;
@@ -1389,7 +1389,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
         XCTAssertEqual(placesOnDisk().count, names.count, "on disk before the clear")
     }
 
-    /// Every clear reaches the DISK at once (review round 4 G1: the system's
+    /// Every clear reaches the DISK at once (else the system's
     /// Clear Menu left the places in the preferences file until the next
     /// quit): Clear list, our Open Recent's Clear Menu, AppKit's own Clear
     /// Menu through the gate, a process without the gate — and a row's
@@ -1481,7 +1481,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
 
     /// A place stored in an EARLIER launch by a window on a symlinked folder,
     /// or in another letter case, is forgotten by a remove of the row in any
-    /// spelling (review C2): it was stored under the canonical key, which the
+    /// spelling: it was stored under the canonical key, which the
     /// list's remove forgets at once (the real path) or once resolved (the
     /// link, the other case). No window of this launch shows the file.
     func testARemoveInAnySpellingForgetsAPlaceStoredInAnEarlierLaunch() {
@@ -1509,7 +1509,7 @@ final class RecentDocumentsStoreTests: XCTestCase {
 
     /// A window open at a clear (or at its row's remove) stores no place
     /// at any save point until its document is opened again — the flag is
-    /// set by the clear itself (review C4), so it holds whether or not
+    /// set by the clear itself, so it holds whether or not
     /// AppKit still lists the document when the window closes — and the
     /// list's own "opened again" releases it.
     func testAWindowOpenAtAClearStoresNoPlaceUntilItsDocumentIsOpenedAgain() {

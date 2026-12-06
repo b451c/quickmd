@@ -21,11 +21,11 @@ import AppKit
 /// - containers and folds not unioned (the folds ignored in `rebuild`) →
 ///   `testAFoldAndAClosedDetailsHideOneUnion`;
 /// - keys made at every install → `testKeysAreMadeOnlyWhileSomethingIsFolded`;
-/// - keys from the rendered title (`HeadingAnchors`, round 1) →
+/// - keys from the rendered title (`HeadingAnchors`) →
 ///   `testAFoldIsKeyedByTheTitleAsWrittenAndRendersNothing` (cost ratio, and
 ///   `**A**` / `A` keyed alike);
 /// - a fold carried without its title count → `testATitleRepeatedAboveUnfoldsInsteadOfMovingTheFold`;
-/// - sections that ignore their container (round 1) →
+/// - sections that ignore their container →
 ///   `testASectionEndsWithItsContainerAndKeepsANestedBoxWhole`,
 ///   `testSectionCopyCutsAtTheSameBoundsAndKeepsContainerTagsBalanced`;
 /// - a hidden anchor placed at the hiding row's top, not where it was →
@@ -34,8 +34,8 @@ import AppKit
 ///   `testTheChevronSitsInTheGutterOnTheTitlesCapitals`.
 ///
 /// What only the window shows (no view is in the test target): the chevron
-/// under the pointer and always while folded, the hint, the click. The
-/// board probe draws them through the app's own views; with nothing folded
+/// under the pointer and always while folded, the hint, the click. A
+/// probe draws them through the app's own views; with nothing folded
 /// and no pointer the rows are pixel-identical to 1.16. The probe also reads
 /// the hosted rows' accessibility tree (every foldable heading has its
 /// button, named by the title, pressable, shown or not) and hands mouse
@@ -477,7 +477,7 @@ final class HeadingFoldTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(Fold.hitLeading, -BlockLayout.Document.contentHorizontalPadding,
                                     "inside the row's leading padding")
         XCTAssertLessThanOrEqual(Fold.hitLeading + Fold.hitWidth, 0, "never over the title")
-        // A small square around the glyph (review round 2): most of the
+        // A small square around the glyph : most of the
         // margin beside a heading stays free for a selection drag; the
         // glyph keeps its place (centre half the gutter before the title).
         XCTAssertLessThanOrEqual(Fold.hitWidth, 18)
@@ -504,11 +504,11 @@ final class HeadingFoldTests: XCTestCase {
         }
     }
 
-    // MARK: - Round 2: containers, keys, the top inset band
+    // MARK: - Containers, keys, the top inset band
 
     /// A section ends with its heading's own container, and a heading
     /// inside a box nested in a section does not end it: a box is folded
-    /// (and copied) whole or not at all. Cases from the review.
+    /// (and copied) whole or not at all.
     func testASectionEndsWithItsContainerAndKeepsANestedBoxWhole() {
         // (a) A heading inside a box does not take what follows the box.
         let a = parse("<details open>\n<summary>Box</summary>\n\n## Inside\n\ninside text\n</details>\n\nafter the box\n\n## Next\n\nnext text")
@@ -575,7 +575,7 @@ final class HeadingFoldTests: XCTestCase {
     /// The key is the title as written: no title is rendered when a section
     /// is folded. Two titles that render to the same text are two keys, and
     /// the first fold of a parse costs a few times one scan of the blocks,
-    /// not one inline pass per heading (round 1 rendered every title: about
+    /// not one inline pass per heading (rendering every title cost about
     /// 100 times a scan here).
     func testAFoldIsKeyedByTheTitleAsWrittenAndRendersNothing() {
         let blocks = parse("## **A**\n\none\n\n## A\n\ntwo")

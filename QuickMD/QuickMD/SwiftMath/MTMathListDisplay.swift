@@ -287,10 +287,6 @@ public class MTDisplay:NSObject {
         /// The glyphs drawn once so far, as paths: the next use makes the form.
         private var usedOnce: Set<Key> = []
 
-        /// How many forms were made (tests: once per glyph and colour used
-        /// twice or more).
-        var count: Int { forms.count }
-
         /// `count` glyphs of `font` in `color`, each with its origin at
         /// `origin` + its position (the context's user space).
         func draw(_ glyphs: UnsafePointer<CGGlyph>, _ positions: UnsafePointer<CGPoint>, _ count: Int,
@@ -440,6 +436,14 @@ public class MTDisplay:NSObject {
     var localBackgroundColor: MTColor?
     
 }
+
+#if DEBUG
+extension MTDisplay.GlyphForms {
+    /// How many forms were made (tests: once per glyph and colour used
+    /// twice or more).
+    var count: Int { forms.count }
+}
+#endif
 
 /// Special class to be inherited from that implements the DownShift protocol
 class MTDisplayDS : MTDisplay, DownShift {

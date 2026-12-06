@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 
-/// Footnote links (v1.17 T2d): a reference is a link to its note, every
+/// Footnote links (v1.17): a reference is a link to its note, every
 /// listed note ends with one link back (↩) to the first reference, and both
 /// land INSIDE their block. Numbers, characters and the reference's look are
 /// the ones `FootnoteTests` pins; only the links and the ↩ are new.

@@ -29,7 +29,7 @@ import SwiftUI
 /// brought that a reader can see, the app's own checks around the engine
 /// (`MathInk`, the colour rule `MathColorRule`, the one renderer
 /// `MathFormula`) and the invariants of constraint 29 that the update had to
-/// keep. Negative controls: against the engine of 1.16 (57974da; the few
+/// keep. Negative controls: against the engine of 1.16 (the few
 /// lines of `MathInk` / `MathFormula` naming the new atom and display kinds
 /// taken out so it compiles) every "what the engine update draws" test, the
 /// `MathInk` test and the colour-rule path tests fail. The rest have
@@ -64,7 +64,7 @@ import SwiftUI
 /// written as nothing), the dot accents keep i / j's dot (`accenteeList`;
 /// control: dotless) but a pasted character's do not (`MTAccent.isFromCharacter`;
 /// control: the flag ignored), stretched arrows by ink, centred (control: by
-/// advance, at the left edge). Round 3 of the accents: stretched arrows and
+/// advance, at the left edge). Stretched arrows and
 /// wide accents keep i / j's dot (control: arrows dotless); a character's mark
 /// leaves i / j dotless in every style (`accenteeList`, `dotlessMadeLetter`;
 /// control: styled letters keep the dot); a made letter's ink box holds what
@@ -77,7 +77,7 @@ import SwiftUI
 /// mark on the box middle (`accentAttachment`; control: the missing glyph's
 /// advance); `\operatorname{\,}` an error (control: spaces count as a name);
 /// glyph names kept per font (`GlyphNames`; control: one table for all fonts).
-/// Round 4: a letter with more than eight marks is one atom drawn whole
+/// A letter with more than eight marks is one atom drawn whole
 /// (`MTMathAtomFactory.maximumMarks`; control: no limit); a character's mark
 /// over a styled i / j stands over the style's own letter without its dot
 /// (`MTTypesetter.dotCutLetter`, `MTMadeGlyphDisplay.Shape.withoutDot`;
@@ -85,7 +85,7 @@ import SwiftUI
 /// (`MTMathListBuilder.drawsNothing`; control: only spaces and style changes
 /// count); a typed accent over a letter the font lacks sits on the letter's
 /// middle (`accentAttachment`'s `glyph != 0` guard; control: no guard).
-/// Round 5: a typed accent draws i / j as typed, a character's mark alone
+/// A typed accent draws i / j as typed, a character's mark alone
 /// leaves them dotless (`accenteeList` under `isFromCharacter`; control:
 /// typed accents dotless); a character with more marks than a letter
 /// carries is read whole before any comparison, and the delimiters are
@@ -867,7 +867,7 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// Upstream's switch for KaTeX-like inline layout (`.tex`) stays at its
-    /// default: the look the owner chose on the board.
+    /// default: the look chosen for QuickMD.
     func testTheLayoutConventionsStayReadable() {
         XCTAssertEqual(MTLayoutConventions.current, .readable)
     }
@@ -1005,7 +1005,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(Set(found), Set(known), "a display class the colour rule does not know")
     }
 
-    // MARK: - v1.17: the colour rule (owner 2026-11-26)
+    // MARK: - v1.17: the colour rule
 
     /// Every built-in theme (Auto light and dark included) with each ground
     /// a formula is drawn on: the page, the table's header band, every
@@ -1025,7 +1025,7 @@ final class MathEngineTests: XCTestCase {
                 blue: CGFloat(hex & 255) / 255, alpha: 1)
     }
 
-    /// F6 (owner, board 2): an author's colour below 4.5 : 1 against what it
+    /// An author's colour below 4.5 : 1 against what it
     /// is drawn on keeps its hue and only moves in lightness (OKLCH), exactly
     /// to 4.5 : 1, lighter on a dark ground and darker on a light one; one at
     /// 4.5 or more is drawn as written. A grid of 6 × 6 × 6 sRGB colours on
@@ -1073,7 +1073,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(MathColorRule.OKLCH(fromDarker).lightness, MathColorRule.OKLCH(box).lightness,
                              "on a box white reads on better: lighter, even from below")
         XCTAssertEqual(MathColorRule.contrast(fromDarker, on: box) ?? 0, 4.5, accuracy: 0.01)
-        // The board's case: pure blue on Auto dark's page.
+        // A sample case: pure blue on Auto dark's page.
         let page = MathGround.page(Self.darkTheme), blue = Self.srgb(0x0000FF)
         XCTAssertLessThan(MathColorRule.contrast(blue, on: page) ?? 9, 2)
         let lighter = MathColorRule.drawnColor(blue, on: page, textColor: NSColor(Self.darkTheme.textColor))
@@ -1081,7 +1081,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(MathColorRule.OKLCH(lighter).lightness, MathColorRule.OKLCH(blue).lightness)
     }
 
-    /// F6: PURE black on a dark ground and PURE white on a light one are the
+    /// PURE black on a dark ground and PURE white on a light one are the
     /// formula's own colour (the author's ink on the other theme), on every
     /// ground; a near-black or near-white is a colour like the others (moved
     /// to 4.5 : 1, still a grey); black on a light ground and white on a dark
@@ -1111,7 +1111,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertTrue(Self.same(MathColorRule.drawnColor(black, on: navy, textColor: black), .white))
     }
 
-    /// F6: the drawn colour is monotone and continuous in the written
+    /// The drawn colour is monotone and continuous in the written
     /// lightness — for a hue and chroma on a ground, every lightness below
     /// the one that reads is drawn AT it, every one above as written — so
     /// two shades an author tells apart never swap, and no step of the
@@ -1141,17 +1141,17 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// F6: the rule runs once per (written colour, ground, formula colour)
+    /// The rule runs once per (written colour, ground, formula colour)
     /// and is kept: the key carries the ground (the same colour on the page
     /// and on a header band is two decisions with two results), and a
     /// document of 5 000 formulas in two colours on one ground pays two
     /// decisions, not one per formula (work counter).
     func testTheColourRuleRunsOncePerColourAndGround() {
-        // Start from a clean cache, whatever ran before (B3): the worst
+        // Start from a clean cache, whatever ran before: the worst
         // start first — the cache this test reads emptied, then filled to its
         // limit, every further decision pushing out the oldest — then the
-        // seam. (Until round 11 the fill aimed at one short of the limit; an
-        // LRU that ran full before never comes back below it: round 11, M1.)
+        // seam. (Earlier the fill aimed at one short of the limit; an
+        // LRU that ran full before never comes back below it.)
         MathColorRule.resetCacheForTesting()
         for index in 0..<MathColorRule.drawnCacheLimit {
             _ = MathColorRule.drawnColor(NSColor(srgbRed: CGFloat(index % 256) / 255, green: CGFloat(index / 256) / 255,
@@ -1363,7 +1363,7 @@ final class MathEngineTests: XCTestCase {
     /// `HTML`, `named`) or defined in the formula (`\definecolor`) is drawn
     /// as that colour; one we do not read (another model, a value out of
     /// range, an xcolor expression) never costs the formula: its argument is
-    /// drawn in the text colour. Until round 5 the parser refused all of them
+    /// drawn in the text colour. Earlier the parser refused all of them
     /// and the whole formula showed its source.
     func testAColourModelIsReadOrItsArgumentIsKept() {
         let theme = Self.lightTheme
@@ -1435,7 +1435,7 @@ final class MathEngineTests: XCTestCase {
             .allSatisfy { Self.same($0, white) }, "white on a black box stays")
     }
 
-    // MARK: - v1.17: colour review (round 7)
+    // MARK: - v1.17: colour commands
 
     /// `colour` as the colour rule draws it on the light theme's page (red,
     /// at 3.8 : 1 there, a darker red; blue as written).
@@ -1492,7 +1492,7 @@ final class MathEngineTests: XCTestCase {
 
     /// P2: `\color{c}` is a switch (LaTeX, MathJax 3 on GitHub): it colours
     /// the rest of its group, up to the group's `}`, a cell's `&` / `\\`,
-    /// `\right`, `\end`, a `\over`, or the formula's end. Until round 7 the
+    /// `\right`, `\end`, a `\over`, or the formula's end. Earlier the
     /// engine took one argument: `{\color{red}Red}` drew only the R red,
     /// `{\color{blue} a+b=c}` only the a, `\text{\color{red} word}` only the
     /// space. Each case below is (formula, drawn in the colour, drawn in the
@@ -1606,7 +1606,7 @@ final class MathEngineTests: XCTestCase {
 
     /// P3: `\fcolorbox{f}{b}{x}` draws its content on the box colour (the
     /// frame is left out: the engine strokes a frame in the colour it hands
-    /// its content); until round 7 the formula showed its source.
+    /// its content); earlier the formula showed its source.
     func testAFramedColourBoxDrawsItsContent() {
         let yellow = NSColor(red: 1, green: 1, blue: 0, alpha: 1)
         for latex in [#"\fcolorbox{red}{yellow}{x}"#, #"a + \fcolorbox{#F00}{#FFFF00}{x}"#,
@@ -1631,7 +1631,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertNil(MTMathListBuilder.build(fromString: #"\fcolorbox{red}{yellow}{x}"#, error: &error))
     }
 
-    /// P1: the colour pass finds every argument in constant time — braces
+    /// The colour pass finds every argument in constant time — braces
     /// and brackets are matched once, before it. Before, each colour command
     /// whose brace or bracket never closed looked for it to the end of the
     /// formula: `\color{` × 20 000 cost 2.5 s, × 80 000 40 s, on the main
@@ -2112,8 +2112,8 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(checked, 12, "stretched accents checked")
     }
 
-    /// Every accent is a glyph of the formula's font, in all twelve fonts
-    /// (rev-a2): the engine found the stretchy ones by glyph NAME, and where
+    /// Every accent is a glyph of the formula's font, in all twelve fonts.
+    /// Before the fix the engine found the stretchy ones by glyph NAME, and where
     /// a font names them otherwise ("arrowright" in none of KpMath Light and
     /// Sans, XITS, Euler, Fira, Lete Sans; "circumflex", "tilde" in some) it
     /// drew glyph 0, a missing-glyph box stretched up to 24×, although every
@@ -2211,7 +2211,7 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// A TYPED accent draws its letter as typed: i and j keep their dot, as
-    /// TeX draws them and as v1.16 did (the lead, 2026-12-06; dotless
+    /// TeX draws them and as v1.16 did (dotless
     /// letters under typed accents were a change of look nobody had asked
     /// for). Every accent command the engine has × i, j × the
     /// fourteen styles, Latin Modern: the letter under the accent is the
@@ -2346,7 +2346,7 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// An operator's name keeps what its commands mean (rev-a2): a name is
+    /// An operator's name keeps what its commands mean: a name is
     /// typed text only where it IS plain characters. `\operatorname{\hat{x}}`
     /// and `\operatorname{\dot{i}}` draw the upright letter under its accent
     /// (they drew a bare letter), `a^2` keeps its script, `\,` its space,
@@ -2417,8 +2417,8 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertGreaterThan(MathInk.nesting(of: build(#"\operatorname{\frac{\frac{a}{b}}{c}}"#), limit: 10), 2,
                              "the list walks see the name")
-        // A name that draws nothing is no name: an error (`MTMathListBuilder.drawsNothing`; rev-a3:
-        // `\operatorname{\,}` typeset at width 0, rev-a4: `{\ }` and `{\color{red}{}}` were accepted).
+        // A name that draws nothing is no name: an error (`MTMathListBuilder.drawsNothing`; else
+        // `\operatorname{\,}` typeset at width 0, and `{\ }` and `{\color{red}{}}` were accepted).
         // Before v1.17 `{\,}`, `{\color{red}{}}` and `{\colorbox{red}{\ }}` were errors too, and `{\ }` a blank
         // operator 6.64 pt wide. A space beside a letter, and a colour around one, are kept.
         for latex in [#"\operatorname{}"#, #"\operatorname{\,}"#, #"\operatorname{\quad}"#, #"\operatorname*{\;}_{n}"#,
@@ -2433,8 +2433,8 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(drawn(#"\operatorname{\colorbox{red}{a}}"#), "a", "the control: a box around a letter")
     }
 
-    /// A letter that came as a character is written back as that character
-    /// (rev-a2): a pasted ï stays ï. Written as `\ddot{i}` it read back as a
+    /// A letter that came as a character is written back as that character:
+    /// a pasted ï stays ï. Written as `\ddot{i}` it read back as a
     /// time derivative that keeps the i's dot (testATypedAccentDrawsIAndJAsTyped):
     /// drawn differently. Composed (NFC) where Unicode has the letter; a
     /// letter with marks of no precomposed form stays the letter and its
@@ -2458,7 +2458,7 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// In styled text a marked letter is the STYLED letter under its mark
-    /// (rev-a2: since ab551ec `\textbf{café}` drew a regular upright é among
+    /// (earlier `\textbf{café}` drew a regular upright é among
     /// bold letters, and `\textit{Größe}`, `\textsf`, `\texttt`,
     /// `\text{\textbf{é}}` the same); the cluster whole only in roman text.
     /// The ß of Größe, which no mark builds, is made italic
@@ -2483,7 +2483,7 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// A styled word is ONE design (owner, 2026-12-04: in `\textbf{źdźbło}`
+    /// A styled word is ONE design (in `\textbf{źdźbło}`
     /// the ź and ł read as another font beside the bold letters; both were
     /// the font's regular upright letters). A letter the style has under
     /// accents above it is the STYLED letter under the font's accents (rule
@@ -2546,7 +2546,7 @@ final class MathEngineTests: XCTestCase {
 
     /// Rule 3: never a glyph of another font while the formula's font holds
     /// the letter in any form (its own letter, or its base and every mark)
-    /// — in every style, in an operator's name (rev-a2) and all twelve fonts. Before: in a styled word the
+    /// — in every style, in an operator's name and all twelve fonts. Before: in a styled word the
     /// font's regular letter, or Helvetica's / Times New Roman's where the
     /// font has no precomposed letter (KpMath, Euler, Noto Sans, Lete Sans,
     /// Asana). What no form of a font holds (đ in Latin Modern, ł in KpMath)
@@ -2728,7 +2728,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(single.ascent, letter.inkBox.maxY, accuracy: 0.01, "the box's top is the ink's")
         XCTAssertEqual(MathFormula.drawnBox(of: single).height, single.ascent + single.descent, accuracy: 0.01,
                        "nothing drawn outside the box")
-        // Upright styles have no made form: the font's own letter (proposal on the board).
+        // Upright styles have no made form: the font's own letter.
         for latex in [#"\text{ł}"#, #"\mathrm{ł}"#, #"\textsf{ł}"#, #"\texttt{ł}"#] {
             XCTAssertEqual(drawn(latex), "ł", latex)
             let display = build(latex).flatMap { MTTypesetter.createLineForMathList($0, font: font, style: .display) }
@@ -2739,7 +2739,7 @@ final class MathEngineTests: XCTestCase {
     /// A letter with its mark that came as a CHARACTER (a pasted í ï î ì ĩ ĵ,
     /// precomposed or decomposed) follows Unicode's soft-dotted rule in
     /// EVERY style: its i or j has no dot of its own under the mark, as text
-    /// shows it (rev-a3: `\textbf{naïve}` drew three dots). The default,
+    /// shows it (`\textbf{naïve}` drew three dots). The default,
     /// italic and script styles draw the font's italic ı / ȷ, roman its
     /// upright one (roman text keeps the font's own precomposed letter where
     /// it has one). Every other style — bold, bold italic, sans serif,
@@ -2748,7 +2748,7 @@ final class MathEngineTests: XCTestCase {
     /// `withoutDot`, never stroked) wherever the dot stands apart from the
     /// stem (`dotApart`, read from pixels: every letter of the twelve fonts and
     /// of the fallback font), else what it drew before (bold the ı made bold,
-    /// the others the upright ı). Before (the lead, 2026-12-05): the plain
+    /// the others the upright ı). Before: the plain
     /// serif ı stood for sans serif, typewriter, double-struck and fraktur, a
     /// stroked ı for bold. So does a style whose dotless letter the font
     /// lacks (Asana Math's roman ȷ): its own j cut. Never a missing glyph; a
@@ -2829,8 +2829,8 @@ final class MathEngineTests: XCTestCase {
 
     /// A character's mark over a styled i or j (`\mathbf{í}`, `\textsf{naïve}`,
     /// `\mathbb{ĵ}`) stands over the style's OWN letter without its dot
-    /// (`MTTypesetter.dotCutLetter` → `MTMadeGlyphDisplay.Shape.withoutDot`;
-    /// the lead, 2026-12-05). The letter has no ink where the dotted letter's
+    /// (`MTTypesetter.dotCutLetter` → `MTMadeGlyphDisplay.Shape.withoutDot`).
+    /// The letter has no ink where the dotted letter's
     /// dot is, and none above the x-height but its stem's own overshoot
     /// (fraktur's stem rises 0.044 em above it in Latin Modern, in the dotted
     /// letter too); from the dot down its ink IS the dotted letter's, pixel
@@ -2913,7 +2913,7 @@ final class MathEngineTests: XCTestCase {
     /// coverage), the mark where a typed accent over the dotted letter is
     /// (0.1 pt); elsewhere the letter drawn
     /// before (the ı made bold, the upright ı). Every letter of the fonts'
-    /// own alphabets has its dot apart (rev-a4 measured 208 glyphs).
+    /// own alphabets has its dot apart (208 glyphs measured).
     func testAStyledIOrJIsCutWhereItsDotStandsApartInEveryFont() {
         let size: CGFloat = 20, scale: CGFloat = 8
         let styles: [(String, MTFontStyle)] = [(#"\mathbf{%@}"#, .bold), (#"\bm{%@}"#, .boldItalic), (#"\mathsf{%@}"#, .sansSerif),
@@ -2981,7 +2981,7 @@ final class MathEngineTests: XCTestCase {
     /// font — is centred on the letter's box (`accentAttachment`'s
     /// `glyph != 0` guard): the font has no attachment for a glyph it does
     /// not hold, and the missing glyph's own put Latin Modern's `\hat{đ}` at
-    /// 2.80 pt on its 11.12 pt box (rev-a4; 5.56 now). The control: a letter
+    /// 2.80 pt on its 11.12 pt box (5.56 now). The control: a letter
     /// the font holds keeps its own glyph's attachment, off the middle.
     func testATypedAccentOverALetterTheFontLacksIsCentredOnItsBox() {
         var checked = 0
@@ -3009,7 +3009,7 @@ final class MathEngineTests: XCTestCase {
     /// A letter with more marks than any language puts on one (more than
     /// `MTMathAtomFactory.maximumMarks`, 8) is never taken apart: one ordinary
     /// atom, the cluster drawn whole as text, in math and in `\textbf`,
-    /// `\textit`, `\textsf` (rev-a4: there the typesetter built one nested
+    /// `\textit`, `\textsf` (there the typesetter built one nested
     /// accent per mark after the parser's depth limit had passed the letter
     /// — 1000 marks 0.28 s a typeset, growing with the square; 4000 a crash).
     /// Exactly 8 marks are still 8 accents, 9 are one atom. The typeset costs
@@ -3108,7 +3108,7 @@ final class MathEngineTests: XCTestCase {
     /// corners are mitred only up to `miterLimit`. At the limit of 4 the
     /// acute ends of ł's bar and ø's slash drew spikes up to 0.16 em past a
     /// box padded by half the stroke (Termes `\bm{Ø}`), cut off by the image
-    /// the formula is placed in (rev-a3). Every font, 20 and 40 pt, bold,
+    /// the formula is placed in. Every font, 20 and 40 pt, bold,
     /// bold italic and italic.
     func testAMadeLettersInkBoxHoldsWhatItDraws() {
         let scale: CGFloat = 8
@@ -3272,7 +3272,7 @@ final class MathEngineTests: XCTestCase {
         return box
     }
 
-    /// A stretched arrow's scripts follow its BOX (rev-a3): the box holds
+    /// A stretched arrow's scripts follow its BOX: the box holds
     /// the arrow, so a superscript or subscript set after it meets none of
     /// its ink. TeX moves the scripts of a one-letter accentee under the
     /// accent, onto the letter, which suits a mark the letter's width; an
@@ -3332,7 +3332,7 @@ final class MathEngineTests: XCTestCase {
         return result
     }
 
-    /// A made italic letter stands as the font's real italic l does (rev-a3):
+    /// A made italic letter stands as the font's real italic l does:
     /// as wide as its ink where a sheared top reaches past its advance (the
     /// rule of the engine's text runs), with the air the real italic l keeps
     /// after its ink, so a script or the next letter is at least as far from
@@ -3406,7 +3406,7 @@ final class MathEngineTests: XCTestCase {
     /// Modern's script e, g, o, which Unicode keeps apart) is the font's own
     /// letter. Where the font lacks the WHOLE alphabet, the styled letter is
     /// drawn as it is, by the system's fallback font, as before v1.17: a
-    /// script L must stay a script L (the lead's decision on rev-a3: the
+    /// script L must stay a script L (the
     /// ASCII rule had drawn an italic L for `\mathcal{L}` in a font with no
     /// script capitals). Every font, every letter; the twelve fonts hold an
     /// alphabet they have all but at most three letters, and at most one
@@ -3580,7 +3580,7 @@ final class MathEngineTests: XCTestCase {
     /// All twelve fonts draw their own arrow — the glyph found by its
     /// character where its name ("arrowright") is not the font's: KpMath
     /// Light and Sans, XITS, Euler, Fira and Lete Sans drew a missing-glyph
-    /// box stretched up to 24 times (rev-a2). Before: scaled by its advance
+    /// box stretched up to 24 times. Before: scaled by its advance
     /// and set at the left edge, `\overrightarrow{ABCDEFGH}` started 4.9 pt
     /// inside the content in Latin Modern; padded past the box, it reached
     /// 0.083 em beyond it on each side.
@@ -3630,7 +3630,7 @@ final class MathEngineTests: XCTestCase {
     /// 4×, all twelve fonts). A formula that starts or ends with one is drawn inside
     /// its box: not clipped, not indented. Before, padded past its box,
     /// `\overrightarrow{AB}\overrightarrow{CD}` overlapped by 3.34 pt in
-    /// Latin Modern and with `\,` the arrows touched (rev-a2).
+    /// Latin Modern and with `\,` the arrows touched.
     func testArrowsSideBySideKeepTheirContentsGap() {
         for mathFont in MathFont.allCases {
             let font = mathFont.mtfont(size: 20)
@@ -3949,7 +3949,7 @@ final class MathEngineTests: XCTestCase {
 
     // MARK: - v1.17: a `$$` formula wider than its column
 
-    /// Too wide for a 300 pt column (the board's fixtures: test-math-delimiters.md
+    /// Too wide for a 300 pt column (sample fixtures: test-math-delimiters.md
     /// F, I, J and upstream's two multiline cases), and two that fit.
     private static let tooWide = [
         #"\left(2x+1\right)^2 + \left[ab\right] + \left|12ab\right| + \left(\left(12ab\right)\right)"#,
@@ -4003,13 +4003,13 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// The rule alone: a layout on one line that fits is not scaled; a wider
-    /// one is scaled to the column — never wider than it (owner, board 3:
-    /// nothing is cut); the box is centred and as tall as the scaled layout,
+    /// one is scaled to the column — never wider than it
+    /// (nothing is cut); the box is centred and as tall as the scaled layout,
     /// rounded up to a whole point. A formula breaks only when even 0.7
     /// would not fit (`needsBreaking`), at a wrap width that stays the same
     /// within a 32 pt bucket of column; a BROKEN layout is drawn at 0.7
     /// whatever room the column leaves, less only if a line would not fit
-    /// (owner, board 1 of round 9: D, continuous).
+    /// (continuous).
     func testADisplayFormulaIsScaledToItsColumnAndNeverWiderThanIt() {
         let formula = CGSize(width: 401, height: 37)
         var previous: CGFloat = 0
@@ -4170,7 +4170,7 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    // MARK: - v1.17: a `$$` too wide even at half size breaks into lines (owner, board 3, rounds 6 and 7)
+    // MARK: - v1.17: a `$$` too wide even at half size breaks into lines
 
     /// The top-level atoms of `latex` as the line breaker reads them (its
     /// top-level colour switches taken out) with a "|" before every break
@@ -4188,7 +4188,7 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// A line starts only at a relation or a binary operator of the
-    /// formula's own top level (round 7: BEFORE it, so the line starts with
+    /// formula's own top level (BEFORE it, so the line starts with
     /// it), by the engine's types after TeX's rules 5 and 6 — each place the
     /// rule forbids is checked here.
     func testABreakFallsOnlyBeforeATopLevelRelationOrBinaryOperator() {
@@ -4222,8 +4222,8 @@ final class MathEngineTests: XCTestCase {
             (#"(a =) , b =, c"#, "(a=),b=,c"),
             // Spaces and style changes are not atoms (TeX's).
             (#"a \quad + \, b"#, "a|+b"),
-            // A colour switch of the top level: its run breaks like the rest
-            // (A4); one in a group, and \textcolor, stay one atom.
+            // A colour switch of the top level: its run breaks like the rest;
+            // one in a group, and \textcolor, stay one atom.
             (#"\color{red} a + b = c"#, "a|+b|=c"),
             (#"x + \color{red} a + b"#, "x|+a|+b"),
             (#"\color{red} a + {\color{blue} b + c} + d"#, "a|+□|+d"),
@@ -4325,10 +4325,10 @@ final class MathEngineTests: XCTestCase {
         ranks[14] = .binary
         XCTAssertEqual(lines(twenty, ranks, wrap: 90), [0...13, 14...19], "70 wide, 40 % past the narrowest")
         XCTAssertEqual(lines(twenty, [Rank](repeating: .insideParentheses, count: 20), wrap: 90), [0...9, 10...19])
-        // A piece wider than a line widens the lines to it (B2, no
+        // A piece wider than a line widens the lines to it (no
         // threshold), and a break must save at least the indent it costs:
         // what stands before the widest piece, or comes after it, stays on
-        // its line when breaking it off would save less (round 10).
+        // its line when breaking it off would save less.
         XCTAssertEqual(lines([10, 40, 10], wrap: 35), [0...0, 1...1, 2...2])
         XCTAssertEqual(lines([40, 10, 10, 10], wrap: 35, indent: 5), [0...0, 1...3])
         XCTAssertNil(lines([20, 40], wrap: 35, indent: 15), "the head saves 60 − 55 < 15: one line")
@@ -4349,7 +4349,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(lines(many, wrap: 100), filled(many, wrap: 100))
         // Linear in the pieces for a count of lines: the search's steps per
         // piece and line stay the same as the pieces double (each pass is one
-        // sweep over the pieces per count of lines, round 9).
+        // sweep over the pieces per count of lines).
         var perPiece: [Double] = []
         for count in [32, 64, 128] {
             let widths = (0..<count).map { CGFloat(($0 * 5) % 11 + 4) }
@@ -4366,7 +4366,7 @@ final class MathEngineTests: XCTestCase {
     /// The pieces' widths add up to the lines the engine typesets, exactly: a
     /// line of pieces i…j is as wide as their widths, the joins between them
     /// (the space after a script, the spaces a piece ends with, a glyph's
-    /// ink past its advance — round 10, M1), less the space a continuation
+    /// ink past its advance), less the space a continuation
     /// line's empty first atom leaves — so choosing lines needs no typeset
     /// per choice.
     func testThePiecesAddUpToTheLinesTheEngineTypesets() {
@@ -4395,7 +4395,7 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// The five formulas of the W3 board (the window run's 26-term sum, a
+    /// Five wide formulas (a 26-term sum, a
     /// chain of `=`, a 3 × 16 matrix, an `aligned` of two long lines, a
     /// fraction of 30 terms over 30).
     private static var wideBoard: [String] {
@@ -4497,7 +4497,7 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// A4: a top-level colour switch does not make the rest of the formula
+    /// A top-level colour switch does not make the rest of the formula
     /// unbreakable (the engine's \color would hold it as one atom): its run
     /// breaks like the rest and every line carries its colour; text before
     /// the switch keeps the formula's colour; a colour group nested in the
@@ -4617,9 +4617,9 @@ final class MathEngineTests: XCTestCase {
     @MainActor
     func testAResizeTypesetsOnlyWhenTheBucketChanges() {
         let theme = Self.lightTheme
-        // Whatever ran before: until round 11 the shared caches were dropped
+        // Whatever ran before: earlier the shared caches were dropped
         // wholesale at their limits, so a count of typesets depended on how
-        // full they were (round 10, B3: 473 / 490 / 511 entries gave 39 /
+        // full they were (473 / 490 / 511 entries gave 39 /
         // 22 / 1 typesets where 0 was asserted). The worst start — a full
         // picture cache —, then the seam.
         Self.fillPictureCache()
@@ -4774,7 +4774,7 @@ final class MathEngineTests: XCTestCase {
         let theme = Self.lightTheme
         let latex = #"\frac{a}{b} + \text{"# + UUID().uuidString + "}"
         let parsed = MarkdownBlockParser(theme: theme, fontScale: 1).parse("$$\n" + latex + "\n$$")
-        MathFormula.resetCachesForTesting()   // B3: whatever ran before
+        MathFormula.resetCachesForTesting()   // whatever ran before
         let before = MathFormula.typesetsForTesting
         // The parse task's main-actor step, then a width change.
         let blocks = MathRendering.swiftMath.substitutingUntypesettableMath(in: parsed)
@@ -4830,12 +4830,12 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(Self.visiblePixels(shown, on: background), 0)
     }
 
-    // MARK: - v1.17: review of rounds 6–7 (round 9)
+    // MARK: - v1.17: wide formulas — bounds and line counts
 
-    /// F1: only a group the parser flattens into the list — a bare one, a
+    /// Only a group the parser flattens into the list — a bare one, a
     /// font command's argument — and that could hold a break point counts
-    /// toward `maximumGroups` (each such group costs two parses). Until
-    /// round 9 every top-level `{` counted, a fraction's two arguments too:
+    /// toward `maximumGroups` (each such group costs two parses). Earlier
+    /// every top-level `{` counted, a fraction's two arguments too:
     /// 33 fractions (66 groups), 33 second derivatives and 69 terms with
     /// `\mathrm{d}x` never broke and shrank to about 0.3 at 300 pt (now
     /// broken and drawn at the floor's 0.7). Control:
@@ -4860,9 +4860,9 @@ final class MathEngineTests: XCTestCase {
             (#"x^{2}{a + b} = c"#, "xa+b|=c"),
             (#"\mathrm{d}x + {a + b} = c"#, "dx|+a+b|=c"),
             (#"\hat{a} + \textcolor{red}{b + c} = {d - e}"#, "\u{0302}|+□|=d−e"),
-            // Round 10 (B7): a command takes as many groups as it has
+            // A command takes as many groups as it has
             // arguments; the group after them is bare, so no line starts
-            // inside it (until round 10 every group after a command was
+            // inside it (earlier every group after a command was
             // read as one of its arguments).
             (#"\frac{a}{b}{c + d} + e = f"#, "□c+d|+e|=f"),
             (#"\textcolor{red}{a}{b + c} = d"#, "□b+c|=d"),
@@ -4871,8 +4871,8 @@ final class MathEngineTests: XCTestCase {
         for (latex, expected) in cases { XCTAssertEqual(Self.breaks(latex), expected, latex) }
     }
 
-    /// F2: the colour pass reads each byte a bounded number of times, closed
-    /// nested chains too. Until round 9 a command whose second or third
+    /// The colour pass reads each byte a bounded number of times, closed
+    /// nested chains too. Earlier a command whose second or third
     /// argument (or the `{` after a `[model]`) was missing decoded its first
     /// argument and went on INSIDE it, so the next nested command decoded the
     /// same text again: `\fcolorbox{` × k then `}` × k took 0.28 s at 75 KB
@@ -4916,9 +4916,9 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// F3: a formula that breaks gets the lines filling gives, or ONE more
+    /// A formula that breaks gets the lines filling gives, or ONE more
     /// when that keeps more parentheses whole (`MathLineBreaking.lineCount`,
-    /// the one place it is decided). Until round 9 the fewest breaks inside
+    /// the one place it is decided). Earlier the fewest breaks inside
     /// parentheses came first at any count: eight `(a + … + f)` groups at a
     /// 200 pt column took 8 lines where filling takes 5, and a fuzz of 20 000
     /// inputs found 472 past filling + 1. Here: eight four-term groups at a
@@ -5004,12 +5004,12 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(checked, 500)
     }
 
-    /// F4: a switch right after `^` or `_` colours only the script's atom
-    /// (`x^\color{red}2 + y`: the 2 — until round 9 the rest of the group,
+    /// A switch right after `^` or `_` colours only the script's atom
+    /// (`x^\color{red}2 + y`: the 2 — earlier the rest of the group,
     /// `2 + y`, became the script); a script right after a switch keeps its
     /// base and takes the colour (`x\color{red}^2 + y`: x's red 2, then a red
-    /// `+ y` — until round 9 a script of an empty base, which is TeX's own
-    /// reading). Control: the round-7 pass writes `x^\color{red}{2 + y}` and
+    /// `+ y` — earlier a script of an empty base, which is TeX's own
+    /// reading). Control: the earlier pass writes `x^\color{red}{2 + y}` and
     /// `x\color{red}{^2 + y}`.
     func testAColourSwitchNextToAScriptKeepsTheScriptsBase() {
         let red = Self.drawnOnTheLightPage(NSColor(red: 1, green: 0, blue: 0, alpha: 1))
@@ -5042,9 +5042,9 @@ final class MathEngineTests: XCTestCase {
         // The line breaker reads the same: x keeps its script, the run breaks like the rest.
         XCTAssertEqual(Self.breaks(#"x\color{red}^2 + y = z"#), "x|+y|=z")
         XCTAssertEqual(Self.breaks(#"x^\color{red}2 + y = z"#), "x|+y|=z")
-        // Round 10 (B6): switches written one after another keep the atom's
+        // Switches written one after another keep the atom's
         // script in BOTH passes — the main one (drawn) and the separating one
-        // (the line breaker). Control: until round 10 a second switch gave
+        // (the line breaker). Control: a second switch giving
         // `^` an empty base in the main pass only.
         let blue = Self.drawnOnTheLightPage(NSColor(red: 0, green: 0, blue: 1, alpha: 1))
         for latex in [#"x\color{red}\color{blue}^2 + y"#, #"x\color{red} \color{blue}_1 + y"#] {
@@ -5084,12 +5084,12 @@ final class MathEngineTests: XCTestCase {
         XCTAssertTrue(primed.coloured.contains("+") && primed.coloured.contains("y"), primed.coloured)
     }
 
-    /// F5: CGContext's text matrix is NOT part of the graphics state
+    /// CGContext's text matrix is NOT part of the graphics state
     /// (`saveGState` does not keep it), and the engine draws glyphs with
     /// `CTLineDraw` / `CTFontDrawGlyphs`, which use it. A text field drawn
     /// before a formula into the same context (one bitmap: `cacheDisplay`,
     /// a print page) left it flipped, and the formula's glyphs came out
-    /// upside down (seen on the round-8 board). Each path that draws a
+    /// upside down. Each path that draws a
     /// formula — the `$$` view, the formula image (inline, quotes, print),
     /// and SwiftUI's renderer that print and PDF use — draws the same ink
     /// after a text as alone. Control: without `MathFormula.drawUpright`
@@ -5196,8 +5196,8 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// The `$$` view draws the column its row was measured for — handed in
-    /// as data — whatever frame SwiftUI gives it. Found in the window
-    /// (round 10): the view inferred its column from its own width, but
+    /// as data — whatever frame SwiftUI gives it. Found in the window:
+    /// the view inferred its column from its own width, but
     /// SwiftUI rounds frames to the pixel grid (a 251.3 pt box got 252 pt)
     /// and a broken box is narrower than its column, so the width matched
     /// no column: the view laid out the column of its own width (five lines
@@ -5240,20 +5240,20 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(checked, 20, "broken formulas at every column")
     }
 
-    /// F7 (owner, board 1 of round 9: D, continuous, f = 0.7): a `$$`
+    /// Continuous, f = 0.7: a `$$`
     /// formula's type never shrinks when the column widens, and never jumps.
     /// Every 1 pt, as the view draws it (`lastDrawForTesting`):
     /// non-decreasing; continuous (at most 0.2 pt × zoom per point of
     /// column); while broken exactly 0.7 × the formula's size (the body
     /// text) — unless one piece between break points is wider than the
     /// column at 0.7: then the whole formula is drawn so that piece fits
-    /// (round 10, B2), one size for the formula; and the row height changes
-    /// only where the line count or that size does. The board's sum and
-    /// chain, three of its probe formulas, and the review's B2 probes (a
+    /// (the piece rule), one size for the formula; and the row height changes
+    /// only where the line count or that size does. A long sum and
+    /// chain, three probe formulas, and two wide-piece probes (a
     /// formula with a wide `\left(…\right)^2`, a sum beside a 24-entry
-    /// matrix) at 100 %, and at 200 % / 300 % the probes the review named.
-    /// Control: the rule of rounds 6–9 (a broken formula grows to fill its
-    /// column) drops as the window widens; before B2 a piece wider than the
+    /// matrix) at 100 %, and at 200 % / 300 % the wide-piece probes.
+    /// Control: the older rule (a broken formula grows to fill its
+    /// column) drops as the window widens; without the piece rule a piece wider than the
     /// wrap put the whole formula on one shrunk line (6.2 → 14 pt jumps).
     @MainActor
     func testAWideFormulasTypeNeverShrinksAsTheColumnWidens() {
@@ -5307,7 +5307,7 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertGreaterThan(brokenColumns, 1000, "the range exercises broken layouts")
         XCTAssertGreaterThan(widened, 50, "the range exercises pieces wider than the column at 0.7")
-        // `E` stays with `= \left(…\right)^2` (round 10: it stood alone).
+        // `E` stays with `= \left(…\right)^2` (it stood alone).
         XCTAssertEqual(MathFormula.displayLayout(wideParenthesis, fontSize: 20, textColor: .black, background: .white,
                                                  columnWidth: 400)?.lineCount, 2, "E = (…)², then the b's")
         // Control: the broken formula scaled to fill its column, as rounds 6–9 drew it.
@@ -5325,14 +5325,14 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(drops, 0, "growing to fill the column makes the type drop as the column widens")
     }
 
-    /// B4 (round 10): a broken formula is drawn at EXACTLY 0.7 × its size,
+    /// A broken formula is drawn at EXACTLY 0.7 × its size,
     /// at every zoom — its placed box (the ink past the engine's box, rounded
     /// up to a whole point) is never wider than the wrap width. The chain's
     /// lines filled 137.1 of a 137.14 pt wrap and the box rounded up to 138:
     /// at a 96 pt column it was drawn at 13.91 pt (14 at 95), and at 300 % at
-    /// 288 pt 41.94 (42 at 287). The board's formulas, every 1 pt, at 100,
+    /// 288 pt 41.94 (42 at 287). Sample formulas, every 1 pt, at 100,
     /// 200 and 300 %. A column where one piece, drawn alone, is wider than
-    /// the wrap width is B2's (the formula shrinks until that piece fits:
+    /// the wrap width is the piece rule's (the formula shrinks until that piece fits:
     /// `testAWideFormulasTypeNeverShrinksAsTheColumnWidens`). Control: the
     /// lines filled to the wrap width itself.
     @MainActor
@@ -5370,7 +5370,7 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertGreaterThan(broken, 5000, "the range exercises broken layouts")
         XCTAssertLessThan(widened, broken / 10, "few columns are B2's")
-        // The reviewer's columns.
+        // Columns that failed once.
         for (fontSize, column) in [(CGFloat(20), CGFloat(96)), (60, 288)] {
             let block = MathFormula.displayBlock(Self.wideBoard[1], fontSize: fontSize, textColor: .black,
                                                  background: .white, columnWidth: column)
@@ -5379,13 +5379,13 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// The window's check, headless (round 10): the window run's document
+    /// The window's check, headless: a window check's document
     /// (`math19.md`: an ordinary formula, the 26-term sum, the chain, a
     /// matrix that cannot break, a `\color` sum after a table of colours),
     /// measured by the REAL measurer and drawn by the REAL row view
     /// (`MathBlockView` in an `NSHostingView`, inside the outer padding the
-    /// row adds) at the columns of the window run — both sidebars (330 pt;
-    /// 371 and 386, what the run's screenshots show), 270, side by side
+    /// row adds) at the columns of that check — both sidebars (330 pt;
+    /// 371 and 386, what its screenshots show), 270, side by side
     /// (286), 610 — at 100 % and 125 %, after a wider
     /// column first (the launch). Every broken formula is drawn in exactly
     /// 0.7 × 20 pt × zoom with the measured lines, and its ink — drawn
@@ -5482,7 +5482,7 @@ final class MathEngineTests: XCTestCase {
                     if expected.layout.lineCount > 1 {
                         broken += 1
                         // 0.7 × 20 pt × zoom exactly, unless one piece is wider
-                        // than the column at 0.7 (B2: the matrix after `A =`).
+                        // than the column at 0.7 (the matrix after `A =`).
                         let fontSize = BlockLayout.Math.fontSize * fontScale
                         let pieces = MathFormula.breakAnalysis(latex, fontSize: fontSize)
                         let widestPiece = pieces.map {
@@ -5507,7 +5507,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(broken, 12, "the sum, the chain and the colour sum break at these columns")
     }
 
-    /// B5 (round 10): the rule never draws a colour with LESS contrast
+    /// The rule never draws a colour with LESS contrast
     /// against its ground than the colour as written — it keeps the written
     /// one then. Pure white on a mid-grey box in Auto dark became the theme's
     /// text colour (#E0E0E0-ish) at 3.39 : 1, worse than white's 4.48. Over
@@ -5538,12 +5538,12 @@ final class MathEngineTests: XCTestCase {
             }
         }
         XCTAssertEqual(checked, 11 * 14 * 3)
-        // The reviewer's case: pure white on #777777 with a light-grey text colour stays white.
+        // The failing case: pure white on #777777 with a light-grey text colour stays white.
         let white = Self.srgb(0xFFFFFF)
         XCTAssertTrue(MathColorRule.drawnColor(white, on: Self.srgb(0x777777), textColor: Self.srgb(0xE0E0E0)) === white)
     }
 
-    /// B1 (round 10, the reviewer's mechanism): SwiftUI centres the box in
+    /// SwiftUI centres the box in
     /// the column and puts each edge on a whole point, so the view's frame is
     /// the box ± 1 pt — and the round-9 view, which read its column back from
     /// that width, drew another column's lines in 703 of 3 903 (formula,
@@ -5552,9 +5552,9 @@ final class MathEngineTests: XCTestCase {
     /// earlier column, the real one), framed the way SwiftUI frames it (edges
     /// rounded) and at every width from box − 1 to box + 1 in 0.25 pt steps,
     /// and DRAWN: the drawing — lines, scale — never depends on the frame;
-    /// it is the measurer's (0.7 while broken), for the board's formulas at
-    /// every column 250–900 pt. The window run's three cases are pinned with
-    /// their ink: the fixture sum at 360 (box 324.8 × 71: round 9 drew 4
+    /// it is the measurer's (0.7 while broken), for the sample formulas at
+    /// every column 250–900 pt. Three window cases are pinned with
+    /// their ink: the fixture sum at 360 (box 324.8 × 71: an earlier rule drew 4
     /// lines at 18.05 pt, 112.8 pt tall), the `\color` sum at 360 (82 pt in
     /// a 47 pt row), the chain at 353 (15.1 pt). Control: reading the column
     /// back from the width.
@@ -5596,7 +5596,7 @@ final class MathEngineTests: XCTestCase {
             }
         }
         XCTAssertEqual(cases, 4 * 651 * 10)
-        // The window run's cases, with their ink (no taller than the row's box).
+        // The window cases, with their ink (no taller than the row's box).
         for (latex, column, lines) in [(sum, CGFloat(360), 3), (coloured, 360, 0), (chain, 353, 0)] {
             let view = MathFormulaView()
             view.show(latex, fontSize: 20, textColor: text, background: page, columnWidth: column)
@@ -5613,7 +5613,7 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// A `$$` its list item owns (T4: it starts at the item's text) is
+    /// A `$$` its list item owns (it starts at the item's text) is
     /// fitted, measured, drawn and printed in the ITEM's column — the
     /// content width less the item's indent — never the whole content width:
     /// fitted to 819 pt and drawn from the item's text 26 pt in, a formula
@@ -5755,21 +5755,21 @@ final class MathEngineTests: XCTestCase {
         XCTAssertGreaterThan(differs, 10, "the item's column changes the layout: the pin is width-dependent")
     }
 
-    /// Round 10 (team lead: the proposal built): a break must save at least
+    /// A break must save at least
     /// the continuation indent it costs (1 em). What stands before the
     /// widest piece stays on its first line, and what comes after it to the
     /// end stays on its line, when breaking it off would save less — ONE
     /// rule for both ends, a property of the formula's pieces, never of the
     /// column, so the lines cannot flip while the window is resized.
     /// `A = \begin{pmatrix}…`: `A` saves nothing (`A =` is about the indent),
-    /// so the formula stays one line at every column (B2 alone put `A` by
+    /// so the formula stays one line at every column (the piece rule alone put `A` by
     /// itself above `= matrix` for no larger type); `E = \left(…\right)^2 + …`
     /// keeps `E` with the parenthesis; the tails `matrix = A` and
     /// `\left(…\right)^2 = E` save about 2 em and take a line of their own.
     /// Every column 150–900 pt at 100, 200 and 300 %; while one piece is
-    /// wider than a line (B2) the lines are the same at every column. The
-    /// board-3 sizes of e9d88b0 are unchanged (to 0.05 pt). Control: B2
-    /// without the rule (e9d88b0).
+    /// wider than a line the lines are the same at every column. The
+    /// earlier sizes are unchanged (to 0.05 pt). Control: the piece rule
+    /// without this rule.
     @MainActor
     func testABreakMustSaveTheIndentItCosts() {
         let row = { (i: Int) in (1...16).map { "a_{\(i),\($0)} x_{\($0)}" }.joined(separator: " & ") }
@@ -5807,7 +5807,7 @@ final class MathEngineTests: XCTestCase {
             XCTAssertEqual(MathFormula.displayLayout(latex, fontSize: 20, textColor: .black, background: .white,
                                                      columnWidth: 330)?.lineCount, 2, String(latex.suffix(4)) + ": its own line")
         }
-        // Board 3's sizes (e9d88b0, B2 without the rule), unchanged.
+        // The earlier sizes (the piece rule without this rule), unchanged.
         let sum = (1...26).map { "a_{\($0)}" }.joined(separator: " + ") + #" = \sum_{i=1}^{26} a_i"#
         let besideMatrix = sum + #" + \begin{pmatrix} "# + (1...24).map { "m_{\($0)}" }.joined(separator: " & ")
             + #" \end{pmatrix}"#
@@ -5827,7 +5827,7 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// Formulas with explicit spaces next to their operators (round 10, M1):
+    /// Formulas with explicit spaces next to their operators:
     /// `\,` `\;` `\quad` `\ ` `~` and a negative `\!` around `+` and `=`,
     /// spaces around `\left … \right`, a relation in a script.
     private static var spacedFormulas: [String] {
@@ -5843,7 +5843,7 @@ final class MathEngineTests: XCTestCase {
         ]
     }
 
-    /// Round 10, M1: a piece's trailing spaces belong to the next join. The
+    /// A piece's trailing spaces belong to the next join. The
     /// engine's box ends at its last ink-bearing atom, so a piece typeset
     /// alone does not count the `\,` or `\quad` before the next operator,
     /// and a line of pieces came out narrower in the model than drawn:
@@ -5906,24 +5906,24 @@ final class MathEngineTests: XCTestCase {
         }
     }
 
-    /// Round 10, M2: a width change that keeps a formula's lines typesets
-    /// nothing, and a document's broken formulas keep their pieces. B2 made
+    /// A width change that keeps a formula's lines typesets
+    /// nothing, and a document's broken formulas keep their pieces. The piece rule made
     /// formulas break that used to fall back to one line, and while one
     /// piece is wider than a line the lines do not depend on the column —
     /// yet every 32 pt bucket stacked them again (a live resize of 30 wide
     /// formulas: 991 typesets over 311 steps where 555 had been); and the
     /// pieces were kept for 256 formulas, so a document of 500 typeset every
     /// formula's pieces again at every width. Stacked layouts are now kept by
-    /// their lines, the pieces with the geometry (round 11, R3: past 512
+    /// their lines, the pieces with the geometry (past 512
     /// formulas every cache was emptied at each width — 1 000 formulas over
-    /// 10 widths took 144 s before and 151 s after M2). Work counters, no
+    /// 10 widths took 144 s before and 151 s after this change). Work counters, no
     /// clock. Controls: no stack size kept by its lines; the measurer's
     /// path through the pictures (no geometry).
     @MainActor
     func testAWidthChangeThatKeepsTheLinesTypesetsNothing() {
         MathFormula.resetCachesForTesting()
         let id = UUID().uuidString.prefix(8)
-        // One piece wider than a line from 250 to 479 pt (B2 widens the lines to it): the same lines throughout.
+        // One piece wider than a line from 250 to 479 pt (the piece rule widens the lines to it): the same lines throughout.
         let latex = "E = \\left(" + (1...14).map { "a_{\($0)}" }.joined(separator: " + ") + "\\right)^2 + "
             + (1...8).map { "b_{\($0)}" }.joined(separator: " + ") + " + \\text{\(id)}"
         func layout(_ column: CGFloat) -> MathFormula.Typeset? {
@@ -5963,7 +5963,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertLessThanOrEqual(MathFormula.geometryCostForTesting, MathFormula.geometryBudget)
     }
 
-    /// Round 11, R2: the same formula at the same width in two themes is two
+    /// The same formula at the same width in two themes is two
     /// pictures, each drawn in its own ink on its own ground — on one line
     /// and broken (the lines chosen are the same; the stacked picture is
     /// not). A key without the ink and the ground (`StackKey`, the one-line
@@ -6023,9 +6023,9 @@ final class MathEngineTests: XCTestCase {
                    abs(a.blueComponent - b.blueComponent))
     }
 
-    // MARK: - Round 11: the formula caches bounded by what they hold
+    // MARK: - The formula caches bounded by what they hold
 
-    /// The generated corpus of the cost probes and the window run: sums,
+    /// The generated corpus of the cost probes and a window check: sums,
     /// sums with a row vector, 3 × k matrices, a squared parenthesis and
     /// polynomials, 10 to 60 terms, all different.
     static func generatedCorpus(_ count: Int) -> [String] {
@@ -6069,14 +6069,14 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(cache.totalCost, 0)
     }
 
-    /// Round 11, R1: the formula caches are bounded by what they hold
+    /// The formula caches are bounded by what they hold
     /// (`pictureBudget`, `geometryBudget`), let the least recently used go
     /// first, never all at once, and let EVERYTHING go on memory pressure
     /// and when the last document window closes — while another document
     /// window is open they keep it. 120 formulas of the generated corpus,
     /// measured and drawn at 10 widths (far more than the budget holds):
     /// afterwards no display tree and no parsed list of them is alive (weak
-    /// references; nothing else holds them here). Before round 11 the
+    /// references; nothing else holds them here). Earlier the
     /// caches were bounded by count only and emptied at no close: 500
     /// formulas left 336 MB. Controls: the close not emptying them; the
     /// pressure handler doing nothing; a cache emptied wholesale at its
@@ -6160,7 +6160,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(MathFormula.estimatedBytes(of: nil), MathFormula.entryOverhead)
     }
 
-    /// Round 11, M2: a picture's cost counts the glyphs of its glyph runs —
+    /// A picture's cost counts the glyphs of its glyph runs —
     /// 400 letters in one run hold 108 KB and were estimated at 3.5 KB, so
     /// the 32 MiB budget could hold about 500 MB. The estimate of each kind
     /// is within half to twice what it holds (`measuredBytes`: measured once,
@@ -6201,15 +6201,15 @@ final class MathEngineTests: XCTestCase {
                 ("a plain fraction", #"\frac{a}{b}"#, 4_966)]
     }
 
-    // MARK: - A note's display formula (v1.17, T5c)
+    // MARK: - A note's display formula (v1.17)
 
     /// A themed export prints a note's and a quote's display formulas as the
     /// theme's window draws them (Nord): through the palette's one call
     /// (`PrintPalette.displayFormula`) on its page, or on an alert's tint —
     /// the same picture, run for run, as the window's `$$` layout on the
     /// same ground. A note's in the NOTE's ink (the secondary role its text
-    /// prints in, `FormulaTextInkAttribute`; the lead's decision of
-    /// 2026-11-27), an alert's in the theme's formula ink; the standard look
+    /// prints in, `FormulaTextInkAttribute`),
+    /// an alert's in the theme's formula ink; the standard look
     /// prints that black on white paper.
     @MainActor
     func testAThemedExportPrintsDisplayFormulasInItsInkOnItsGround() throws {
@@ -6275,7 +6275,7 @@ final class MathEngineTests: XCTestCase {
         }
         XCTAssertEqual(displays, 1)
         // Drawn lines: a hard break is the item's line break inside its
-        // paragraph (U+2028, as a `<br>`; T5p), a paragraph ends in "\n".
+        // paragraph (U+2028, as a `<br>`), a paragraph ends in "\n".
         let lines = shown.string.components(separatedBy: CharacterSet(charactersIn: "\n\u{2028}"))
         XCTAssertTrue(lines.contains { $0.hasSuffix("item one") }, "\(lines)")
         XCTAssertTrue(lines.contains { $0.hasSuffix("more text") }, "the hard break: \(lines)")
@@ -6338,7 +6338,7 @@ final class MathEngineTests: XCTestCase {
         let natural = try XCTUnwrap(MathFormula.cachedDisplay(wide, fontSize: size, textColor: ink, background: page)).size
         var shapes: [String] = []
         // Natural: the column holds the hang and twice the ↩'s width besides
-        // the formula (every formula of the list, the lead's ruling E2).
+        // the formula (every formula of the list).
         for width in [natural.width + 60, natural.width * 0.85, natural.width * 0.5] {
             let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
                                                        math: .swiftMath)
@@ -6449,10 +6449,10 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(BlockTextConverter.displayFormulaSize(textSize: 12, fontScale: 1), size, accuracy: 0.0001)
     }
 
-    /// A note that ends in a display formula keeps its ↩ (v1.17 T2d) right
-    /// after the formula, on the formula's line (T5c, answer 4): the formula
+    /// A note that ends in a display formula keeps its ↩ (v1.17) right
+    /// after the formula, on the formula's line: the formula
     /// is fitted to its line LESS twice the ↩'s width
-    /// (`DisplayMathAttachment.reserved`, the lead's ruling E2: the ↩ on its
+    /// (`DisplayMathAttachment.reserved`: the ↩ on its
     /// right, as much room left of it), so at every width — natural, scaled,
     /// broken; 100 and 200 % — the ↩ is laid out on the formula's line and
     /// inside it, still the note's
@@ -6566,7 +6566,7 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// Print takes a note's inline formulas at the NOTE's size, as the
-    /// window does (T5c, answer 5; pinned after the window run of 47bca62):
+    /// window does:
     /// what `PrintableMath.text` reads in the PRINTED list — the print parse
     /// at actual size, `PrintPreparation.printable`, `printedPieces`,
     /// `onPaper(printedLines)` — sizes a note's `$y^2$` and in-text `$$x^2$$`
@@ -6576,7 +6576,7 @@ final class MathEngineTests: XCTestCase {
     /// note font's cap height as a body formula's to the body's (14/12 apart
     /// from the body's ink). `MarkdownExport.swift` is not in this target:
     /// the scan pins that `PrintableMath.text` sizes each formula this way.
-    /// Measured in a real export of the window run's fixture: x² placed at
+    /// Measured in a real export of a window fixture: x² placed at
     /// 12 x 11 pt and y² at 11 x 13 pt, the window's attachments to the point.
     @MainActor
     func testAPrintedNotesInlineFormulasTakeTheNotesSize() throws {
@@ -6650,11 +6650,11 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// A note's display formula sits in the note's HANGING column (the
-    /// footnote hang, D46, `FootnoteHang`): its line keeps the hang the
+    /// footnote hang, `FootnoteHang`): its line keeps the hang the
     /// list gave it (the converter changes only the alignment and the air
     /// of the line's OWN style), so the formula is fitted to the column
     /// less the hang and less twice the ↩'s width (every formula of the
-    /// list, the lead's ruling E2) and centred between the hang and the
+    /// list) and centred between the hang and the
     /// right edge — before a ↩ with the ↩'s width as room left of it in its
     /// box (`DisplayMathAttachment.placement`) — its ↩ on its line and inside
     /// it (`testEveryDisplayFormulaOfANoteHasOneCentre`);
@@ -6751,12 +6751,12 @@ final class MathEngineTests: XCTestCase {
 
     /// Every display formula of one note has ONE centre: the centre of the
     /// note's hanging column (`FootnoteHang`), the note's LAST formula too,
-    /// whose ↩ follows it on its line without shifting it (rev-t7 on 47bca62:
+    /// whose ↩ follows it on its line without shifting it (else
     /// "[^1]: Two:⏎⏎    $$x^2$$⏎⏎    $$y^3+1$$" at 640 pt put the two
     /// centres at 320.0 and 312.3, the last centred together with its ↩):
     /// every formula of the list is fitted to its line less twice the ↩'s
     /// width and the last one carries the ↩'s width as room left of it
-    /// (`DisplayMathAttachment.placement`, the lead's ruling E2) — a wide one
+    /// (`DisplayMathAttachment.placement`) — a wide one
     /// its line scales or breaks too. The ↩ stays on the formula's line and
     /// inside it, right after the formula, in every case and in a
     /// formula-only note; the list is measured as laid out, and each box
@@ -6858,10 +6858,10 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// The same formula written twice in one note is laid out the same both
-    /// times (rev-t7 on a086f55: the binomial expansion twice at 300 pt,
+    /// times (else the binomial expansion twice at 300 pt,
     /// 100 %, was scaled once and broken once, the last one fitted narrower
     /// for its ↩): every display formula of the list is fitted to its line
-    /// less twice the ↩'s width, the ↩ there or not (the lead's ruling E2).
+    /// less twice the ↩'s width, the ↩ there or not.
     /// At 300, 424 and 560 pt, at 100 and 200 %: both copies of the binomial
     /// get the same box height (the same step, the same scale; the room left
     /// of the last one never changes a height), the last one's ↩ on its
@@ -6935,14 +6935,14 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// Every display formula of the footnote list leaves the list's room for
-    /// a note's ↩ on both sides (`FormulaRoomAttribute`, the lead's ruling E2): the same
+    /// a note's ↩ on both sides (`FormulaRoomAttribute`): the same
     /// formula written twice in a note is laid out the same both times at
     /// EVERY width — the same lines and the same scale (heights within 0.5
     /// pt) — and both copies sit as `noteFormulaCentres` checks them (one
-    /// centre, the ↩ on its line), for the six formulas of rev-t7's cost run,
+    /// centre, the ↩ on its line), for the six formulas of a cost run,
     /// at 100 and 200 %, from 280 to 900 pt in 2 pt steps; the list is
     /// measured as laid out. Control by hand: with the list's formulas
-    /// untagged (the ↩'s room on the last one only, as at a086f55), 1 134 of
+    /// untagged (the ↩'s room on the last one only, as before), 1 134 of
     /// the 3 732 widths differed.
     @MainActor
     func testTheSameFormulaTwiceIsLaidOutTheSameAtEveryWidth() throws {
@@ -6991,7 +6991,7 @@ final class MathEngineTests: XCTestCase {
         XCTAssertEqual(differing, [], "the copies differ")
     }
 
-    /// The reviewer's notes run (rev-t7 on 47bca62), at its 7 zooms x 7
+    /// A notes run, at 7 zooms x 7
     /// widths: a footnote list with two small formulas in a note, a wide one,
     /// a formula-only note, a formula after text, a formula in the last note,
     /// and the binomial expansion twice, is measured exactly as it is laid
@@ -7032,8 +7032,8 @@ final class MathEngineTests: XCTestCase {
     /// A note's last formula drawn OUTSIDE a layout (no text container: no
     /// line to read) is drawn as in its line: its bounds are taken as
     /// `attachmentBounds` gives them, the room left of it included, so the
-    /// formula is drawn right of the room at the width left (rev-t7 on
-    /// 2639466: the fallback drew it across the room, half a ↩ left). The
+    /// formula is drawn right of the room at the width left (else
+    /// the fallback drew it across the room, half a ↩ left). The
     /// picture without a container is the picture in the layout, natural and
     /// scaled, at 100 and 200 %; a formula with no room (a quote's) draws as
     /// before.
@@ -7150,7 +7150,7 @@ final class MathEngineTests: XCTestCase {
 
     /// A display formula under a list item INSIDE a quote or an alert is
     /// drawn in the item's column, as a `$$` under an item at the top level
-    /// is (T7): its line carries the item's text x
+    /// is: its line carries the item's text x
     /// (`MarkdownRenderer.displayMathLine(_:under:)`), the converter keeps
     /// it, so the formula is laid out from the item's text to the body's
     /// right edge and centred there — a wide one BREAKS at the item's width
@@ -7305,8 +7305,8 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// A formula inside a footnote is drawn in the NOTE's ink, the
-    /// secondary role its text is drawn in (the lead's decision of
-    /// 2026-11-27: a formula is part of its sentence, as a formula in link
+    /// secondary role its text is drawn in
+    /// (a formula is part of its sentence, as a formula in link
     /// text takes the link's colour), inline and display, in the window and
     /// in print, in every look (light, dark, Nord; the standard print look
     /// and a themed export). Read from the run's own colour where the size
@@ -7460,7 +7460,7 @@ final class ShownWindowStandIn: NSWindow {
     override var isVisible: Bool { true }
 }
 
-/// A view that paints itself white (a row's background, a board's ground).
+/// A view that paints itself white (a row's background, a test picture's ground).
 private final class PaintedGround: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.white.setFill()

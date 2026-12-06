@@ -255,9 +255,6 @@ final class BodyLeading: @unchecked Sendable {
         /// A line of the footnote list: a note's text, number and back
         /// link, a line of space in it, the list's rule (12 pt's line).
         case footnote
-        /// A blank line between paragraphs (a quote's, between definition
-        /// groups): the paragraph break, not a line of text.
-        case paragraphBreak
         /// A heading: its own size and air (the rhythm's optical gaps); an
         /// item's heading row and a heading in a quote too.
         case heading
@@ -265,20 +262,19 @@ final class BodyLeading: @unchecked Sendable {
         case code
         /// A display formula's line (a quote's, an alert's, a note's).
         case displayFormula
-        /// A table cell: its own padding (6 / 8 pt) keeps the rows apart.
-        case tableCell
     }
 
     /// THE one decision which lines take the spacing: BODY text does;
-    /// headings, code, display formulas, table cells and paragraph breaks
-    /// do not. A new kind of line (a quote's code, rule or heading) takes
+    /// headings, code and display formulas do not. Table cells (their own
+    /// 6 / 8 pt padding) and paragraph breaks (their own height) never ask.
+    /// A new kind of line (a quote's code, rule or heading) takes
     /// the kind it is (`code`, `rule`, `heading`) — one line here decides.
     static func follows(_ kind: Kind) -> Bool {
         switch kind {
         case .paragraph, .listItem, .itemParagraph, .rule, .quoteText, .linesOfSpace,
              .definitionTerm, .definitionBody, .summary, .footnote:
             return true
-        case .paragraphBreak, .heading, .code, .displayFormula, .tableCell:
+        case .heading, .code, .displayFormula:
             return false
         }
     }

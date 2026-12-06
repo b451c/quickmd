@@ -37,8 +37,8 @@ final class WindowTabbingTests: XCTestCase {
 
     private var savedArguments: [String: Any] = [:]
     private var savedSize: (Any?, Any?)
-    /// The sidebars' settings: `apply` floors the remembered size with them
-    /// (T5i), so they are taken out of the runner's defaults.
+    /// The sidebars' settings: `apply` floors the remembered size with them,
+    /// so they are taken out of the runner's defaults.
     private var savedDocumentList: (Any?, Any?)
     private var savedContents: Any?
     private var savedAllowsAutomaticTabbing: Bool = true
@@ -195,7 +195,7 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertTrue(host.addedTabs.isEmpty)
     }
 
-    // MARK: - First size, then the column's floor (T5i)
+    // MARK: - First size, then the column's floor
 
     /// Runs the main queue until what is already queued on it has run.
     private func drainMainQueue() {
@@ -245,7 +245,7 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertEqual(window.frame.size, NSSize(width: 450, height: 400), "without the sidebar: the size remembered")
     }
 
-    /// Contents left on counts in the remembered size too (F2, N5), before
+    /// Contents left on counts in the remembered size too, before
     /// the document is read.
     func testTheRememberedSizeIsNoNarrowerThanTheFloorOfContents() {
         defaults.set(450.0, forKey: "lastWindowFrameWidth")

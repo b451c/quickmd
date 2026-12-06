@@ -57,7 +57,7 @@ final class ContainerPresentationTests: XCTestCase {
 
     private static let oneSection = "intro\n\n<details>\n<summary>A</summary>\n\na body\n</details>\n\nmiddle\n\nend"
 
-    // MARK: - V1: built once per change
+    // MARK: - Built once per change
 
     func testThePresentationIsBuiltOncePerChangeNeverPerRead() {
         let blocks = parse(Self.oneSection)
@@ -86,7 +86,7 @@ final class ContainerPresentationTests: XCTestCase {
         var state = DocumentContainers()
         installed(parse("# Title\n\ntext\n\n- item"), into: &state)
         XCTAssertNil(state.presentation)
-        XCTAssertFalse(state.hasContainers)
+        XCTAssertTrue(state.containers.isEmpty)
         XCTAssertEqual(state.presentationBuilds, 0)
         state.toggle(0)
         XCTAssertFalse(state.reveal(blockId: "text-1"))
@@ -119,7 +119,7 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertEqual(DocumentContainers.hiddenRows(of: blocks, isOpen: { _ in true }), IndexSet())
     }
 
-    // MARK: - V2: how a toggle reaches the list
+    // MARK: - How a toggle reaches the list
 
     /// Two sections, one open: toggling both in one update keeps the count.
     func testATogglePairWithTheSameCountReinstalls() {
@@ -239,7 +239,7 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertEqual(carried?.isSameBlock, false)
     }
 
-    // MARK: - V3: the reader's choices survive edits elsewhere
+    // MARK: - The reader's choices survive edits elsewhere
 
     func testTheReadersChoiceFollowsItsCaptionAcrossAContainerAddedAbove() {
         let two = "<details>\n<summary>A</summary>\n\na\n</details>\n\n<details>\n<summary>B</summary>\n\nb\n</details>"
@@ -371,7 +371,7 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertNotEqual(HTMLContainer.key(caption: "1:a", ordinal: 0), HTMLContainer.key(caption: "a", ordinal: 1))
     }
 
-    // MARK: - V4: a toggle keeps the selection
+    // MARK: - A toggle keeps the selection
 
     func testASelectionIsCarriedAcrossAToggleAbove() {
         let blocks = parse(Self.oneSection)
@@ -443,7 +443,7 @@ final class ContainerPresentationTests: XCTestCase {
         }
     }
 
-    // MARK: - V5: nesting costs one number per block
+    // MARK: - Nesting costs one number per block
 
     func testABlockStoresItsInnermostContainerAndContainersTheirParent() {
         let blocks = parse("<details>\n<summary>O</summary>\n\n<details>\n<summary>I</summary>\n\ndeep\n</details>\n\nouter\n</details>")
@@ -492,7 +492,7 @@ final class ContainerPresentationTests: XCTestCase {
         XCTAssertLessThan(cost.ratio, 24, cost.description)
     }
 
-    // MARK: - V6: the summary row's metrics
+    // MARK: - The summary row's metrics
 
     func testTheCaptionWrapsAtTheColumnLessAWholePointControl() throws {
         typealias Summary = BlockLayout.ContainerSummary
@@ -516,7 +516,7 @@ final class ContainerPresentationTests: XCTestCase {
     /// A body font whose line box is much taller than its capitals — the
     /// box's middle at least 1.5 pt (at 14 pt) below the capitals' middle,
     /// where the triangle centred on the box sat visibly below the caption
-    /// (round 6) — that resolves as the body family and has the captions'
+    /// — that resolves as the body family and has the captions'
     /// letters. Found by METRICS among the installed families, never by
     /// name (constraint 28); nil when the machine has none.
     private func themeWithTallLineBox() -> MarkdownTheme? {
@@ -558,7 +558,7 @@ final class ContainerPresentationTests: XCTestCase {
         return (baseline - capHeight / 2, capHeight)
     }
 
-    /// The ROLE (round 6): the triangle's centre is the middle of the
+    /// The ROLE: the triangle's centre is the middle of the
     /// capitals of the caption's first line, as the caption's text view lays
     /// them out — before the row is measured and after, plain or bold, at
     /// 50 to 175 % — and a first line whose text sits lower moves it as
@@ -598,7 +598,7 @@ final class ContainerPresentationTests: XCTestCase {
 
     func testTheControlSitsOnTheFirstLinesCapitalsInTheSystemFont() throws {
         // How far that is from the line box's middle (where it sat before
-        // round 6) depends on the system font's metrics, so on the OS: not
+        // this rule) depends on the system font's metrics, so on the OS: not
         // pinned (constraint 28).
         try assertTheControlSitsOnTheCapitals(theme, "system font")
     }

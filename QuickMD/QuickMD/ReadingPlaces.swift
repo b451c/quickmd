@@ -481,9 +481,6 @@ final class ReadingPlacesStore {
         set { loaded = newValue }
     }
 
-    /// The remembered entries, most recently read first (tests).
-    var entries: [ReadingPlaces.Entry] { places.entries }
-
     /// The place the file `url`, keyed `key` (`ReadingPlaces.key`), was
     /// left at (one dictionary read; nil for a file never read before, or
     /// never remembered).
@@ -523,9 +520,6 @@ final class ReadingPlacesStore {
         guard windows[window] != nil else { return }
         windows[window] = .some(key)
     }
-
-    /// Whether `window` would store its place now (tests).
-    func isRefused(_ window: UUID) -> Bool { refused.contains(window) }
 
     /// The reader leaves `window`'s document `url` at `point`, at `place`
     /// (nil: the list could not answer). Stored only for a known window
@@ -614,3 +608,13 @@ final class ReadingPlacesStore {
         #endif
     }
 }
+
+#if DEBUG
+extension ReadingPlacesStore {
+    /// The remembered entries, most recently read first (tests).
+    var entries: [ReadingPlaces.Entry] { places.entries }
+
+    /// Whether `window` would store its place now (tests).
+    func isRefused(_ window: UUID) -> Bool { refused.contains(window) }
+}
+#endif

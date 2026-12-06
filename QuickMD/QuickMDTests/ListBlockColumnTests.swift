@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 
-/// Blocks under a list item start at the item's text (1.17, T4), as code
+/// Blocks under a list item start at the item's text (1.17), as code
 /// did since 1.15 (`ListContentTests`). The block list stays flat
 /// (`ListNesting` decides ownership, `MarkdownRenderer.listItemColumn` the
 /// x); a block an item owns carries the x as `listIndent`
@@ -405,8 +405,8 @@ final class ListBlockColumnTests: XCTestCase {
 
     /// Print moves every owned block in by the item's text x as the window
     /// does (`MarkdownRenderer.printedListIndent`: the window's inset,
-    /// gutter included — print draws the item's text there since 1.17,
-    /// T3a; until then it left the gutter out, rewritten on purpose) — the
+    /// gutter included — print draws the item's text there since 1.17;
+    /// until then it left the gutter out, rewritten on purpose) — the
     /// same number for each kind.
     func testEveryPrintedBlockUnderAnItemLinesUpWithThePrintedText() throws {
         let blocks = MarkdownBlockParser(colorScheme: .light).parse("1. Step\n\n   > quote\n\n   | a |\n   |---|\n   | 1 |")
@@ -449,7 +449,7 @@ final class ListBlockColumnTests: XCTestCase {
             }
         }
         // Print's parse: the term lines up with the item's text, where
-        // print draws it as the window does (T3a).
+        // print draws it as the window does.
         let printed = MarkdownBlockParser(colorScheme: .light).parse("1. Step\n\n   Term\n   : def")
         let printedItemX = try XCTUnwrap(paragraphs(printed[0]).last?.style?.headIndent)
         XCTAssertEqual(MarkdownRenderer.printedListIndent(printed[1].listIndent), printedItemX, accuracy: 0.01)

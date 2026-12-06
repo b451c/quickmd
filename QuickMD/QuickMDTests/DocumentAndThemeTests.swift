@@ -278,7 +278,7 @@ final class ReadableRolesTests: XCTestCase {
         XCTAssertGreaterThan(moved, 1000, "the grid exercises the moves")
     }
 
-    /// The four cases of the review (custom light theme, white page, a DARK
+    /// The four cases (custom light theme, white page, a DARK
     /// code box): GitHub's body text and muted grey read on the page and
     /// cannot read on the black box without failing the page, so they stay
     /// as written; the keyword colour reads on the code box, its only
@@ -370,7 +370,7 @@ final class ReadableRolesTests: XCTestCase {
 
     /// Every text role of every built-in palette reads on each ground it is
     /// drawn on, as written (the checked box at 3 : 1) — one rule for all
-    /// eight, Solarized's token colours included, no exception (D51).
+    /// eight, Solarized's token colours included, no exception.
     func testEveryRoleOfABuiltInThemeReadsOnEachOfItsGrounds() {
         let themes = builtInThemes()
         XCTAssertEqual(themes.count, ThemeName.allBuiltIn.count + 1, "Auto counts twice: light and dark")

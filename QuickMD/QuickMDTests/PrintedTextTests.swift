@@ -4,7 +4,7 @@ import AppKit
 import PDFKit
 import Accelerate
 
-/// K1 (review of the wrapped-cells fix): no printed view clips a shape over
+/// K1: no printed view clips a shape over
 /// its text. Under a rounded `clipShape` ImageRenderer's PDF pass draws a
 /// wrapped `Text` line by line, each line clipped to its own frame snapped to
 /// whole points; at a fractional x the lines after the first came out in the
@@ -222,7 +222,7 @@ final class PrintedTextTests: XCTestCase {
     /// (c) A code line longer than the column: its wrapped part in the code
     /// colour — it printed in the label grey (one long line at the margin)
     /// or in the block's ground (a 60-word fence under `1. a` / `1. b`).
-    /// Since T3e a fence with a language prints its tokens in their roles'
+    /// Since 1.17 a fence with a language prints its tokens in their roles'
     /// colours: the javascript line's tagged words are all type tokens (one
     /// ink, no `;` glued to the last one), and the plain fences are held to
     /// a plain fence at the margin, not to the type colour.
@@ -280,9 +280,9 @@ final class PrintedTextTests: XCTestCase {
         assertOneInk(front, tag: "F0", count: n)
     }
 
-    // MARK: - The lead's clip check (v1.16.0 lost these in its default PDF)
+    // MARK: - The clip check (v1.16.0 lost these in its default PDF)
 
-    /// The lead's clip check — v1.16.0 printed a table's wrapped cell BLANK
+    /// The clip check — v1.16.0 printed a table's wrapped cell BLANK
     /// in the default look (the clip layer around wrapped text, as for
     /// quotes) and the scan of every clipped print view found the grid table,
     /// the front-matter table, the quote box, the alerts and the code block
@@ -717,7 +717,7 @@ final class PrintedTextTests: XCTestCase {
 /// differs between macOS versions; CI builds with an older SDK).
 ///
 /// One sweep for every view. Its rows hold every view of the every-indent
-/// sweeps the clip fix (caccfd1, 9382080) and the clip check (90e96b0)
+/// sweeps the clip fix and the clip check
 /// added to `PrintedTextTests` — each listed kind at indents 0…77.5 by 2.5
 /// in the standard look; the clip check's table, front matter, quote, note
 /// and syntax-coloured code at 0…60 by 1 in the standard look and Auto
@@ -873,7 +873,7 @@ final class PrintedViewInkTests: XCTestCase {
     /// four y in turn (an earlier run drew the quote and table rows at all
     /// four y at every x):
     /// - the x decides, the y never: at every failing x all four y failed, at
-    ///   every other x none (as 61e0065 found: "only the text width decides,
+    ///   every other x none (as a probe found: "only the text width decides,
     ///   never the page position");
     /// - at x = 0 the quotes printed right: a pin at the margin alone misses
     ///   them;
@@ -890,7 +890,7 @@ final class PrintedViewInkTests: XCTestCase {
     ///   the image placeholder (latent), nor the views without a clip
     ///   (paragraph, footnotes, definitions, `<details>`, headings);
     /// - the header band's `.clipped()` moved from its ground onto the band
-    ///   (K2 of the cells review) failed no row here, nor the every-indent
+    ///   failed no row here, nor the every-indent
     ///   sweeps this one replaced: only the scan holds it.
     /// So x every point: the runs one point wide (plain code at 8, 42 and
     /// 76, coloured code also at 15 and 63) are hit wherever they lie. A
@@ -1227,7 +1227,7 @@ final class PrintedViewInkTests: XCTestCase {
     }
 }
 
-/// K4: the page generator's measure pass learns a block's size from its
+/// The page generator's measure pass learns a block's size from its
 /// layout alone — it rasterized every block to read a size (a bitmap of
 /// hundreds of MB for a long table) and LEFT THE BLOCK OUT of the PDF when
 /// that bitmap could not be made. No block is ever dropped silently: a size
@@ -1418,8 +1418,8 @@ final class PrintMeasureTests: XCTestCase {
         }
     }
 
-    /// (7) Every block is laid out ONCE per export (J of the 1.17 cost
-    /// review): the renderer that measured it draws it, every slice of it
+    /// (7) Every block is laid out ONCE per export:
+    /// the renderer that measured it draws it, every slice of it
     /// when it is taller than a page — a new renderer per drawing laid the
     /// view out again (a short block twice, a footnote list on n pages
     /// n + 1 times; the export of 80 notes cost 2.6 times 1.16's). Counted
@@ -1509,7 +1509,7 @@ final class PrintMeasureTests: XCTestCase {
     }
 
     /// (5) A table band the renderer gives no layout for (height 0) fails
-    /// the export too (R4 of the rev-t8 review: the check could be dropped
+    /// the export too (else the check could be dropped
     /// unseen): a table measured short by a band would print its rows over
     /// the block after it. Every band of a table, at the margin and under an
     /// item, and a front-matter table's rows.
@@ -1547,7 +1547,7 @@ final class PrintMeasureTests: XCTestCase {
 }
 
 /// A block taller than a page is cut between two lines of text, never
-/// through one (V3 of the rev-t8 review): no word is printed on two pages,
+/// through one: no word is printed on two pages,
 /// none is lost — a paragraph, a list item, a quote, an alert, a
 /// `<details>` summary, a footnote list, a code block, and one table row
 /// taller than a page (all its cells cut at one gap they share). "Printed"
@@ -1686,8 +1686,8 @@ final class PrintCutTests: XCTestCase {
     }
 
     /// Every body font a reader can choose in Settings, every code font, and
-    /// lines that hold an Arabic, Thai or Devanagari word (R1 of the rev-t8
-    /// review): cut between lines at every page break. In these PDFKit's
+    /// lines that hold an Arabic, Thai or Devanagari word:
+    /// cut between lines at every page break. In these PDFKit's
     /// line boxes touch or overlap while the glyphs are 2-5 pt apart, and
     /// cut where those boxes left a gap there was none: the page ended
     /// through a line, 22-29 words in the text of two pages per document.
@@ -1731,7 +1731,7 @@ final class PrintCutTests: XCTestCase {
 
     /// A picture in a line — an emoji (CoreText draws it as a picture, 18 pt
     /// tall in a 17 pt line), a formula in a footnote — is never lost at a
-    /// cut (R2 of the rev-t8 review: ink outside PDFKit's glyph boxes went
+    /// cut (else ink outside PDFKit's glyph boxes went
     /// unseen; an emoji crossed a clean cut or lost a point in its strip):
     /// no picture reaches into a cut's strip, none crosses a clean cut, and
     /// every word is printed on one page and in one page's text.
@@ -1821,7 +1821,7 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
-    /// A block taller than a page starts where the reader is (V4): a heading
+    /// A block taller than a page starts where the reader is: a heading
     /// and a line of intro, then a 200-line listing — page 1 was the heading
     /// and one line, the listing started on page 2. It starts on page 1 now,
     /// every line printed once, and the PDF's outline follows: a heading
@@ -1857,7 +1857,7 @@ final class PrintCutTests: XCTestCase {
         XCTAssertEqual(printed["lp0000"], [section], "the paragraph under a heading starts on the heading's page")
     }
 
-    /// A long footnotes block (the lead's export run, pl1.md note 11: release
+    /// A long footnotes block (the release
     /// cut a line of it through the middle at the page break, its top half on
     /// one page, its bottom half on the next): short notes, long ones, a note
     /// with a second paragraph and a list, hanging as in the window — the
@@ -1938,8 +1938,8 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
-    /// The text of the pages of a long paragraph (the lead's pin, V3
-    /// follow-up): each word once, in order. PDFKit reads a glyph into a
+    /// The text of the pages of a long paragraph:
+    /// each word once, in order. PDFKit reads a glyph into a
     /// page's text when the page's clip comes within about 1.2 pt of it,
     /// drawn or not, and body text's lines are 0.5 pt apart: the line at
     /// each cut was in the text of both pages (34 words over 4 pages).
@@ -2008,7 +2008,7 @@ final class PrintCutTests: XCTestCase {
     }
 
     /// Code in a quote or an alert prints in the code block's font and line
-    /// pitch, never larger (the lead's call, 1.17): read from the exported
+    /// pitch, never larger (1.17): read from the exported
     /// PDF, by role — the two fonts equal, two lines apart alike. No size
     /// or font named.
     func testQuotedCodePrintsAsACodeBlockDoes() async throws {
@@ -2148,7 +2148,7 @@ final class PrintCutTests: XCTestCase {
         XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }, [], "printed on two pages")
     }
 
-    /// E of the rev-t8 review: a row taller than a page prints its cells
+    /// A row taller than a page prints its cells
     /// from the top, so their lines share the gaps between them and the row
     /// is cut between lines of every cell — whatever their line counts
     /// (centred, two cells whose counts differ by an odd number sat half a
@@ -2175,7 +2175,7 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
-    /// K of the rev-t8 delta review: a formula's taller line in one cell
+    /// A formula's taller line in one cell
     /// puts the cells out of phase (their clean gaps far apart) and costs
     /// no page: the table takes as many pages as without the formula (a
     /// clean cut taken anywhere ended page 1 at 274 pt instead of 699, a
@@ -2200,7 +2200,7 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
-    /// L of the rev-t8 delta review: under a header band of more than half
+    /// Under a header band of more than half
     /// a page (not repeated) the first row still sits under that band, so a
     /// first row taller than the room left there is cut between its lines —
     /// measured against the whole page, its page ended through them (four
@@ -2219,8 +2219,8 @@ final class PrintCutTests: XCTestCase {
         XCTAssertEqual(row.filter { (printed[$0]?.count ?? 0) > 1 }, [], "printed on two pages")
     }
 
-    /// M of the rev-t8 delta review: under a header band taller than a page
-    /// (its own lines cut where the page ends: N2, recorded) a slice that
+    /// Under a header band taller than a page
+    /// (its own lines cut where the page ends: a recorded limit) a slice that
     /// starts in the band is drawn as the whole table — with its tall row's
     /// cells from the top, as the row's cuts were read: centred there, the
     /// short cell's first lines were on no page. Every word of the row
@@ -2237,7 +2237,7 @@ final class PrintCutTests: XCTestCase {
         XCTAssertEqual(all.filter { (printed[$0]?.count ?? 0) > 1 }.prefix(4), [], "printed on two pages")
     }
 
-    /// G of the rev-t8 review: a page that continues a row between its
+    /// A page that continues a row between its
     /// lines draws the rule under the repeated header band and keeps the
     /// row's air (`PrintedGrid.rowVerticalPadding`) between that rule and
     /// the first line's ink, as a page that continues a table at a row cut
@@ -2288,7 +2288,7 @@ final class PrintCutTests: XCTestCase {
     }
 
     /// A row taller than a page continues under its table's header on every
-    /// page it runs onto (R4 of the rev-t8 review: drawing that header could
+    /// page it runs onto (else drawing that header could
     /// be dropped unseen): each page of the row starts with the header band,
     /// printed and in the page's text once.
     func testATallRowContinuesUnderItsHeaderOnEveryPage() async throws {
@@ -2297,7 +2297,7 @@ final class PrintCutTests: XCTestCase {
         let pdf = try await exported(markdown)
         let rowPages = Set(try printedPages(in: pdf, words: words("rg", 900)).values.flatMap { $0 })
         XCTAssertGreaterThan(rowPages.count, 2, "the row runs over pages")
-        // V4 for rows: it starts on the page of the rows before it — that page
+        // As for blocks, so for rows: it starts on the page of the rows before it — that page
         // held the header and one short row before.
         XCTAssertEqual(rowPages.min(), 0, "the tall row starts below the row before it")
         let headers = try printedPages(in: pdf, words: ["Hcolq", "Hbodq"])
@@ -2320,7 +2320,7 @@ final class PrintCutTests: XCTestCase {
         }
     }
 
-    /// A `<br>` breaks a cell's line in print as on screen (T5n, B2), and
+    /// A `<br>` breaks a cell's line in print as on screen, and
     /// the rows it makes taller are measured as they print: in a table
     /// broken between rows, a cell with two breaks prints every word, once;
     /// a row made taller than a page by its breaks is cut between them.
@@ -2400,8 +2400,8 @@ final class PrintCutTests: XCTestCase {
     /// figures), written here, never computed by the code under test. Read
     /// from the INK, the block drawn
     /// whole at 4 px per point, never from PDFKit's text of clipped pages:
-    /// that pinned one OS's PDFKit while CI runs another (H of the rev-t8
-    /// review). (At 40 pt the system font's line boxes overlap; print draws
+    /// that pinned one OS's PDFKit while CI runs another.
+    /// (At 40 pt the system font's line boxes overlap; print draws
     /// nothing that large in a block that can be taller than a page.)
     @MainActor
     func testACutKeepsEachLineOutOfTheOtherPagesTextAtEverySize() throws {
@@ -2492,12 +2492,12 @@ final class PrintCutTests: XCTestCase {
         XCTAssertEqual(short.last?.end ?? 0, 62.8, accuracy: 0.001)
     }
 
-    /// E of the rev-t8 review: a table whose rows are cut between their
+    /// A table whose rows are cut between their
     /// lines (`prefersCleanLineCuts`) ends a page at the last CLEAN line cut
     /// that fits within `minimumStartHere` of the room's end — two cells in
     /// different fonts share a clean gap only now and then, and a narrow gap
     /// between them puts a line in the text of both pages. A clean cut
-    /// higher up is not taken (K of the delta review: page 1 of a table
+    /// higher up is not taken (else page 1 of a table
     /// ended at 274 pt instead of 699, a page more): the last gap, as a
     /// block of text keeps, clean or not.
     func testATablesRowEndsAPageAtACleanCutWhenOneFits() {
@@ -2557,8 +2557,8 @@ final class PrintCutTests: XCTestCase {
         }
         let tableSlices = PrintRhythm.paginate([table], pageHeight: 700)
         // The row after the last row cut that fits is taller than a page:
-        // it starts on this page, at its last line cut that fits (V4 for
-        // rows), not at the row cut with 500 pt empty under it.
+        // it starts on this page, at its last line cut that fits (as a block
+        // does), not at the row cut with 500 pt empty under it.
         XCTAssertEqual(tableSlices[0].height, 693, "into the tall row, at a gap between its lines")
         XCTAssertEqual(tableSlices[1].offset, 693, "resumes there, no overlap")
         let inRow = tableSlices[1].offset + tableSlices[1].height
@@ -3073,7 +3073,7 @@ final class PrintedLinePitchTests: XCTestCase {
     /// A quote's or an alert's run that holds a thematic break besides text
     /// (`qr1.md`, `qr2.md`, `rl1.md`): the rule's dashes do not vote for
     /// the run's line, so in the system face the run prints in its own box,
-    /// as 78f4d89 printed it; the lent dash beside the run's own letters
+    /// as it printed before; the lent dash beside the run's own letters
     /// gave every line of the run 0.39 pt more. The control: that line —
     /// a space of the face's own beside the lent dash — is the taller one.
     /// Text a face borrows for keeps the lending face's line (Hebrew in the

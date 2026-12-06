@@ -1942,7 +1942,7 @@ struct MarkdownRenderer: Sendable {
     /// paragraphs alike): one space — still a line of the text (copy,
     /// selection, search) — whose line box is the paragraph break's height
     /// at this zoom (`BlockLayout.Spacing.quoteParagraphBreak`), in both
-    /// spacings (`BodyLeading.Kind.paragraphBreak` takes no line). The
+    /// spacings (a paragraph break never asks `BodyLeading.follows`). The
     /// window, the measurer and print's model (`printedQuotedBody`) read
     /// this one line.
     private func quotedParagraphBreak() -> AttributedString {
