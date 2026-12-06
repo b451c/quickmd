@@ -610,7 +610,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     }
 
     /// `isPlain` of the text: found at the first background pass that asks
-    /// and kept until the text changes (`processEditing`, `storageEdited`)
+    /// and kept until the text changes (`processEditing`)
     /// or the storage does — a scan of the whole text on every pass cost a
     /// paragraph of 2000 chips about 1 % more per draw (measured 2026-12-05).
     /// The storage is held weakly, not by its `ObjectIdentifier`: a freed
@@ -627,28 +627,6 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// compared once a pass, not once a fill — once a fill cost 1.5–2 % per
     /// draw (rev-s10 2026-12-06).
     private var passPlain: Bool?
-
-    /// The storage whose edits `storageEdited` hears. An edit made while the
-    /// storage has no layout manager reaches no `processEditing`, yet the
-    /// storage still posts `didProcessEditingNotification` (measured
-    /// 2026-12-06), so the same storage detached, edited and attached again
-    /// is looked at again. Not an override of `textStorage`, which AppKit
-    /// reads all through a draw: a Swift override of it (even one that only
-    /// adds a `didSet`) cost every draw 6–8 % (measured 2026-12-06).
-    private weak var watchedStorage: NSTextStorage?
-
-    @objc private func storageEdited(_ notification: Notification) {
-        plainText = nil
-    }
-
-    private func watchEdits(of storage: NSTextStorage) {
-        guard watchedStorage !== storage else { return }
-        let center = NotificationCenter.default
-        center.removeObserver(self, name: NSTextStorage.didProcessEditingNotification, object: nil)
-        center.addObserver(self, selector: #selector(storageEdited(_:)),
-                           name: NSTextStorage.didProcessEditingNotification, object: storage)
-        watchedStorage = storage
-    }
 
     override func processEditing(for textStorage: NSTextStorage, edited editMask: NSTextStorageEditActions,
                                  range newCharRange: NSRange, changeInLength delta: Int,
@@ -675,7 +653,6 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         } else {
             found = Self.isPlain(storage)
             plainText = PlainFlag(storage: storage, plain: found)
-            watchEdits(of: storage)
         }
         passPlain = found
         return found
