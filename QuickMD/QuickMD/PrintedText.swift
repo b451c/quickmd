@@ -620,6 +620,29 @@ enum PrintedText {
         }
     }
 
+    /// Whether `scalar` is of a script written without spaces between its
+    /// words — Han, Hiragana, Katakana, Hangul, Thai, Lao, Khmer, Myanmar
+    /// (Unicode `Scripts.txt`, by their blocks). A text holding one prints
+    /// as before 1.17, one `Text` in SwiftUI's own box (`PrintableMath.text`):
+    /// with more room between its lines PDFKit ends a line at every wrap,
+    /// and a copy or a search breaks inside a word ("漢字⏎かな").
+    static func isWrittenWithoutSpaces(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0E00...0x0EFF,                                                       // Thai, Lao
+             0x1000...0x109F, 0xA9E0...0xA9FF, 0xAA60...0xAA7F,                     // Myanmar
+             0x1100...0x11FF, 0x3130...0x318F, 0xA960...0xA97F, 0xAC00...0xD7FF,
+             0xFFA0...0xFFDC,                                                       // Hangul
+             0x1780...0x17FF, 0x19E0...0x19FF,                                      // Khmer
+             0x3041...0x30FF, 0x31F0...0x31FF, 0x32D0...0x32FE, 0x3300...0x3357,
+             0xFF66...0xFF9D, 0x1AFF0...0x1B16F,                                    // Hiragana, Katakana
+             0x2E80...0x2FDF, 0x3005, 0x3007, 0x3021...0x3029, 0x3038...0x303B,
+             0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFF:  // Han
+            return true
+        default:
+            return false
+        }
+    }
+
     /// A strong right-to-left character (bidi class R or AL): the
     /// right-to-left mark, a LETTER of the right-to-left blocks, and the
     /// signs of those blocks whose bidi class is R or AL (`rightToLeftSigns`:
@@ -795,17 +818,21 @@ struct PrintedLineBox: Hashable {
             counts[font] = count
             if count > best?.count ?? 0 { best = (font, run.range, count) }
         }
+        // The run's first character carries its AppKit font; its text is
+        // copied whole (a String from the characters, not scalar by scalar).
         guard let best,
-              let appKit = (try? NSAttributedString(AttributedString(attributed[best.run]), including: \.appKit))?
+              let appKit = (try? NSAttributedString(AttributedString(attributed[best.run.lowerBound ..<
+                    attributed.characters.index(after: best.run.lowerBound)]), including: \.appKit))?
                 .attribute(.font, at: 0, effectiveRange: nil) as? NSFont else { return nil }
-        var text = String.UnicodeScalarView()
+        var text = ""
         var room = scanLimit
         for run in attributed.runs where room > 0 && run[FontKey.self] == best.font {
-            let scalars = attributed.unicodeScalars[run.range].prefix(room)
-            text.append(contentsOf: scalars)
-            room -= scalars.count
+            let part = String(attributed.characters[run.range])
+            let count = part.unicodeScalars.count
+            text += count > room ? String(part.unicodeScalars.prefix(room)) : part
+            room -= min(count, room)
         }
-        return Dominant(appKit: appKit, swiftUI: best.font, text: String(text))
+        return Dominant(appKit: appKit, swiftUI: best.font, text: text)
     }
 
     typealias FontKey = AttributeScopes.SwiftUIAttributes.FontAttribute
@@ -834,7 +861,9 @@ struct PrintedLineBox: Hashable {
     /// Once per font, size and window line.
     static func lines(appKit: NSFont, swiftUI: Font, text: String = "") -> Lines? {
         guard Thread.isMainThread else { return nil }
-        let line = windowLine(text, font: appKit)
+        // A text the font has every glyph for is on the font's own line
+        // (`windowLine` would say so too, at many times the cost).
+        let line = borrows(text, font: appKit) ? windowLine(text, font: appKit) : " "
         let key = Key(name: appKit.fontName, size: appKit.pointSize, swiftUI: swiftUI, line: line)
         cacheLock.lock()
         if let known = cache[key] {
@@ -877,6 +906,7 @@ struct PrintedLineBox: Hashable {
     private static let cacheLock = NSLock()
     private static var cache: [Key: Lines] = [:]
     private static var swiftUICache: [Font: (pitch: CGFloat, baseline: CGFloat)] = [:]
+    private static var asciiCache: [String: Bool] = [:]
 
     /// How many characters of a text `of` reads to find what the window
     /// borrows for it: a paragraph's worth decides, a long one costs no more.
@@ -887,21 +917,48 @@ struct PrintedLineBox: Hashable {
     /// the system's choice and makes its line as tall as that face's
     /// (`windowLine`), a line of `Text` stays the font's own.
     static func borrows(_ text: String, font: NSFont) -> Bool {
+        // ASCII in a face with every printable ASCII glyph (most text): no
+        // glyph looked up — the lookup is most of what the system face pays
+        // for a paragraph (34 ns a character, measured 2026-12-06).
+        if text.utf8.allSatisfy({ $0 < 0x80 }), hasPrintableASCII(font) { return false }
         let units = Array(text.utf16)
         guard !units.isEmpty else { return false }
         var glyphs = [CGGlyph](repeating: 0, count: units.count)
-        _ = CTFontGetGlyphsForCharacters(font as CTFont, units, &glyphs, units.count)
+        // Every character mapped: nothing borrowed, no character looked at.
+        guard !CTFontGetGlyphsForCharacters(font as CTFont, units, &glyphs, units.count) else { return false }
         var offset = 0
         for scalar in text.unicodeScalars {
             defer { offset += scalar.utf16.count }
+            guard glyphs[offset] == 0 else { continue }
             switch scalar.properties.generalCategory {
             case .spaceSeparator, .control, .format, .surrogate, .unassigned, .lineSeparator, .paragraphSeparator:
                 continue
             default:
-                if glyphs[offset] == 0 { return true }
+                return true
             }
         }
         return false
+    }
+
+    /// Whether `font` has a glyph for every printable ASCII character
+    /// (U+0021 to U+007E; a space and a control are never borrowed), once per
+    /// face.
+    private static func hasPrintableASCII(_ font: NSFont) -> Bool {
+        let name = font.fontName
+        cacheLock.lock()
+        if let known = asciiCache[name] {
+            cacheLock.unlock()
+            return known
+        }
+        cacheLock.unlock()
+        let units = (0x21...0x7E).map { UniChar($0) }
+        var glyphs = [CGGlyph](repeating: 0, count: units.count)
+        let made = CTFontGetGlyphsForCharacters(font as CTFont, units, &glyphs, units.count)
+        cacheLock.lock()
+        if asciiCache.count >= 256 { asciiCache.removeAll() }
+        asciiCache[name] = made
+        cacheLock.unlock()
+        return made
     }
 
     /// The line the window's lines of `text` set in `font` are like, for
@@ -909,12 +966,9 @@ struct PrintedLineBox: Hashable {
     /// script — when `font` has glyphs for most of `text`; else a character
     /// of the face the window borrows for most of it, after that space when
     /// the font draws anything of the text itself (a letter, a space between
-    /// borrowed words), alone when it draws nothing (a thematic break's
-    /// dashes in a face without box drawing: the window's line is the
-    /// lending face's alone, at 14 pt 16.4 pt for the system font against
-    /// its own 17). TextKit sets a character `font` has no glyph for in a
-    /// face of the system's choice and makes the line as tall as the tallest
-    /// face on it; SwiftUI keeps the line of the font it was given, whatever
+    /// borrowed words), alone when it draws nothing. TextKit sets a
+    /// character `font` has no glyph for in a face of the system's choice
+    /// and makes the line as tall as the tallest face on it; SwiftUI keeps the line of the font it was given, whatever
     /// it borrows (measured 2026-12-05: Latin text in Al Tarikh 17 pt in the
     /// window, 14 on paper; Chinese in Helvetica 20 and 14; Arabic in Geeza
     /// Pro, its own script, 19.9 and 18 — no borrowing, Geeza Pro's own box,
@@ -924,7 +978,14 @@ struct PrintedLineBox: Hashable {
     /// lines. Spaces, controls and format characters (a word joiner, a
     /// direction mark) count for neither. Of the borrowed faces, the one
     /// most characters are lent by, the first such character standing for
-    /// it; the first face on a tie.
+    /// it; the first face on a tie. A thematic break's dashes (box drawing)
+    /// count for neither either: a rule is its own line, so in a quote or an
+    /// alert run that holds letters of the font's own (one `Text`, one box
+    /// for all its lines) it must not give every line the lending face's
+    /// line (in the system face 0.39 pt more per line, which 78f4d89 never
+    /// printed); only a run with no letter of its own takes the lending
+    /// face alone (the window's line of a lone rule in a face without box
+    /// drawing: at 14 pt 16.4 pt for the system font against its own 17).
     static func windowLine(_ text: String, font: NSFont) -> String {
         let units = Array(text.utf16)
         guard !units.isEmpty else { return " " }
@@ -932,12 +993,15 @@ struct PrintedLineBox: Hashable {
         _ = CTFontGetGlyphsForCharacters(font as CTFont, units, &glyphs, units.count)
         var own = 0
         var ownSpace = false
+        var ownLetter = false
+        var rule: Unicode.Scalar?
         var borrowed: [Unicode.Scalar: Int] = [:]
         var order: [Unicode.Scalar] = []
         var offset = 0
         for scalar in text.unicodeScalars {
             defer { offset += scalar.utf16.count }
-            switch scalar.properties.generalCategory {
+            let category = scalar.properties.generalCategory
+            switch category {
             case .spaceSeparator:
                 ownSpace = ownSpace || glyphs[offset] != 0
                 continue
@@ -946,14 +1010,25 @@ struct PrintedLineBox: Hashable {
             default:
                 break
             }
-            if glyphs[offset] != 0 {
+            if (0x2500...0x257F).contains(scalar.value) {
+                if glyphs[offset] == 0 { rule = rule ?? scalar }
+            } else if glyphs[offset] != 0 {
                 own += 1
+                switch category {
+                case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter:
+                    ownLetter = true
+                default:
+                    break
+                }
             } else {
                 if borrowed[scalar] == nil { order.append(scalar) }
                 borrowed[scalar, default: 0] += 1
             }
         }
-        guard borrowed.values.reduce(0, +) > own else { return " " }
+        guard borrowed.values.reduce(0, +) > own else {
+            guard let rule, !ownLetter else { return " " }
+            return String(rule)
+        }
         var faces: [(name: String, count: Int, first: Unicode.Scalar)] = []
         for scalar in order.prefix(128) {
             let character = String(scalar) as CFString
@@ -1086,7 +1161,7 @@ struct PrintedLines: View {
     /// baseline (an overlay: SwiftUI's own box of the line, taller or not,
     /// never moves a row), aligned as the paragraph's `Text` would align it.
     /// The stack's baselines are its first and last line's, for a list
-    /// marker beside it (`PrintedTextBlock`) and a cell row.
+    /// marker beside it (`PrintedTextBlock`).
     private func linesBody(_ lines: [Line], width: CGFloat) -> some View {
         let horizontal: HorizontalAlignment
         switch alignment {
@@ -1253,10 +1328,11 @@ struct TextKitParagraph {
         manager.addTextContainer(container)
         storage.addLayoutManager(manager)
         manager.ensureLayout(for: container)
-        var fragments: [(rect: CGRect, baseline: CGFloat, characters: NSRange)] = []
+        var fragments: [(rect: CGRect, baseline: CGFloat, characters: NSRange, hyphenated: Bool)] = []
         manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { rect, _, _, glyphs, _ in
             fragments.append((rect, Self.baseline(of: glyphs, in: manager, storage: storage),
-                              manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)))
+                              manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil),
+                              Self.endsInAnInsertedHyphen(glyphs, in: manager, storage: storage)))
         }
         let extra = manager.extraLineFragmentRect
         let text = string.string as NSString
@@ -1273,12 +1349,10 @@ struct TextKitParagraph {
             while characters.length > 0, text.character(at: NSMaxRange(characters) - 1) == 0x20 {
                 characters.length -= 1
             }
-            // TextKit wraps at a soft hyphen it ends the line with (no space after it).
-            let wrapsAtSoftHyphen = !ended && NSMaxRange(fragment.characters) < text.length && characters.length > 0
+            let hyphenated = fragment.hyphenated && !ended
                 && NSMaxRange(characters) == NSMaxRange(fragment.characters)
-                && text.character(at: NSMaxRange(characters) - 1) == 0xAD
             lines.append(PrintedLines.Line(text: Self.text(of: characters, parts: parts, ranges: ranges,
-                                                           in: string, softHyphen: wrapsAtSoftHyphen),
+                                                           in: string, hyphenated: hyphenated),
                                            height: bottom - fragment.rect.minY, baseline: fragment.baseline))
         }
         if extra.height > 0 {
@@ -1327,6 +1401,26 @@ struct TextKitParagraph {
         return first.map { $0.y + $0.box.minY } ?? manager.location(forGlyphAt: glyphs.location).y
     }
 
+    /// Whether TextKit ends the line `glyphs` with a hyphen it inserted —
+    /// at a soft hyphen, or at a hyphenation point of its own inside a word
+    /// that holds soft hyphens ("long\u{AD}wor‐" / "d\u{AD}with"): a last
+    /// glyph on the same character as the glyph before it, which the
+    /// character's font draws for U+2010 or U+002D (not the second glyph of
+    /// a split vowel).
+    private static func endsInAnInsertedHyphen(_ glyphs: NSRange, in manager: NSLayoutManager,
+                                               storage: NSTextStorage) -> Bool {
+        guard glyphs.length > 1 else { return false }
+        let last = NSMaxRange(glyphs) - 1
+        let character = manager.characterIndexForGlyph(at: last)
+        guard character == manager.characterIndexForGlyph(at: last - 1), character < storage.length,
+              let font = storage.attribute(.font, at: character, effectiveRange: nil) as? NSFont else { return false }
+        var units: [UniChar] = [0x2010, 0x2D]
+        var hyphens: [CGGlyph] = [0, 0]
+        _ = CTFontGetGlyphsForCharacters(font as CTFont, &units, &hyphens, 2)
+        let glyph = manager.cgGlyph(at: last)
+        return glyph != 0 && hyphens.contains(glyph)
+    }
+
     /// A line's own break: a paragraph's end or a hard break (`Text` breaks
     /// there itself; a line `Text` holding one would draw a second line).
     private static func isLineEnd(_ unit: unichar) -> Bool {
@@ -1335,10 +1429,11 @@ struct TextKitParagraph {
 
     /// The `Text` of `characters` of `string` (laid out from `parts`, part
     /// `k` at `ranges[k]`): the slices of the text parts it holds and its
-    /// pictures, in order; its last character, a soft hyphen the line wraps
-    /// at (`softHyphen`), drawn as a hyphen. Nil when it holds nothing.
+    /// pictures, in order; when TextKit hyphenates the line (`hyphenated`),
+    /// a hyphen after them in the last character's attributes — a soft
+    /// hyphen there is not drawn itself. Nil when it holds nothing.
     private static func text(of characters: NSRange, parts: [PrintedLines.Part], ranges: [NSRange],
-                             in string: NSAttributedString, softHyphen: Bool) -> Text? {
+                             in string: NSAttributedString, hyphenated: Bool) -> Text? {
         guard characters.length > 0 else { return nil }
         var result: Text?
         func add(_ piece: Text) { result = result.map { $0 + piece } ?? piece }
@@ -1350,15 +1445,16 @@ struct TextKitParagraph {
                 add(Text(Image(nsImage: image)).baselineOffset(-descent))
             case .text(let partText):
                 var local = NSRange(location: shared.location - ranges[index].location, length: shared.length)
-                let hyphenated = softHyphen && NSMaxRange(shared) == NSMaxRange(characters)
-                if hyphenated { local.length -= 1 }
+                let last = hyphenated && NSMaxRange(shared) == NSMaxRange(characters)
+                    ? Range(NSRange(location: NSMaxRange(local) - 1, length: 1), in: partText) : nil
+                if let last, partText.unicodeScalars[last.lowerBound] == "\u{AD}" { local.length -= 1 }
                 if local.length > 0, let range = Range(local, in: partText) {
                     add(Text(AttributedString(partText[range])))
                 }
-                if hyphenated, let range = Range(NSRange(location: NSMaxRange(local), length: 1), in: partText) {
+                if let last {
                     var hyphen = AttributedString(Self.hyphen(for: string.attribute(.font, at: NSMaxRange(shared) - 1,
                                                                                     effectiveRange: nil) as? NSFont))
-                    if let run = partText[range].runs.first { hyphen.setAttributes(run.attributes) }
+                    if let run = partText[last].runs.first { hyphen.setAttributes(run.attributes) }
                     add(Text(hyphen))
                 }
             }
@@ -1366,8 +1462,8 @@ struct TextKitParagraph {
         return result
     }
 
-    /// The hyphen a line that wraps at a soft hyphen ends with: U+2010, the
-    /// one CoreText draws there, when the face has it; else U+002D.
+    /// The hyphen a line TextKit hyphenates ends with: U+2010, the one
+    /// CoreText draws there, when the face has it; else U+002D.
     private static func hyphen(for font: NSFont?) -> String {
         guard let font else { return "\u{2010}" }
         var unit: UniChar = 0x2010

@@ -2646,6 +2646,11 @@ final class PrintedLinePitchTests: XCTestCase {
 
     private static let kindTags = ["Hfm", "Hpa", "Hpb", "Hit", "Hha", "Hhb", "Hqu", "Hal", "Hce", "Hco", "Hfn"]
 
+    /// `kindTags` but the table cell's: in a chosen face a cell prints in
+    /// SwiftUI's own box, as before 1.17
+    /// (`testATableCellPrintsInSwiftUIsOwnBoxAndKeepsItsLinks`).
+    private static let kindTagsInAChosenFace = kindTags.filter { $0 != "Hce" }
+
     /// The letters of `everyKind`'s text.
     private static let latin = "HfmpabitqulcefmnoCwxT"
 
@@ -2678,12 +2683,13 @@ final class PrintedLinePitchTests: XCTestCase {
 
     private static var found: [String: Face] = [:]
 
-    /// The first installed family (in name order) that `test` accepts.
+    /// The first installed family (in name order) that `test` accepts; the
+    /// case is skipped where none is (a face is the Mac's, not the code's).
     private static func firstFace(_ role: String, where test: (String) -> Bool) throws -> Face {
         if let known = found[role] { return known }
-        let family = try XCTUnwrap(NSFontManager.shared.availableFontFamilies.sorted().first {
+        guard let family = NSFontManager.shared.availableFontFamilies.sorted().first(where: {
             DocumentFonts.isInstalled($0) && test($0)
-        }, "no installed face is \(role)")
+        }) else { throw XCTSkip("no installed face is \(role)") }
         let face = Face(label: "\(role) (\(family))", fonts: DocumentFonts(body: family))
         found[role] = face
         return face
@@ -2945,11 +2951,13 @@ final class PrintedLinePitchTests: XCTestCase {
     }
 
     func testAFaceTextKitGivesAFewPointsMorePrintsEveryKindAtTheWindowsPitch() async throws {
-        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTags, face: try Self.fewMore())
+        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTagsInAChosenFace,
+                                                 face: try Self.fewMore())
     }
 
     func testAFaceTextKitGivesMuchMorePrintsEveryKindAtTheWindowsPitch() async throws {
-        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTags, face: try Self.muchMore())
+        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTagsInAChosenFace,
+                                                 face: try Self.muchMore())
     }
 
     /// A chosen code face: its code at TextKit's pitch, every other kind in
@@ -2961,16 +2969,46 @@ final class PrintedLinePitchTests: XCTestCase {
     /// Latin text in a face that has no Latin letters: the window's lines
     /// are as tall as the borrowed face makes them, and so are the printed.
     func testLatinTextInAFaceWithoutLatinLettersPrintsEveryKindAtTheWindowsPitch() async throws {
-        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTags, face: try Self.withoutLatin())
+        try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTagsInAChosenFace,
+                                                 face: try Self.withoutLatin())
     }
 
-    /// A paragraph mostly in Chinese in a Latin face: every window line holds
-    /// the borrowed face, and every printed one is as tall; in the system
-    /// face (whose lines TextKit keeps for Chinese too) nothing moves.
-    func testTextMostlyInABorrowedFacePrintsAtTheWindowsPitch() async throws {
+    /// A paragraph mostly in Chinese (kinds2.md's line) prints as before
+    /// 1.17, one `Text` in SwiftUI's own box, even in a Latin face whose
+    /// window lines the borrowed face makes a point or more taller (the
+    /// control): with that room between its lines PDFKit ended a line at
+    /// every wrap, and a copy or a search broke "漢字⏎かな漢字" (the PDF's
+    /// text is compared in the corpus run, where the face is Hiragino
+    /// Sans). Printed, its lines stay closer than the window's (the
+    /// window's pitch is for 1.18); in the system face (whose lines TextKit
+    /// keeps for Chinese too) nothing moves.
+    func testTextInAScriptWrittenWithoutSpacesPrintsInSwiftUIsOwnBox() async throws {
         let chinese = (0..<40).map { _ in "Hcj 漢字かな漢字" }.joined(separator: " ")
-        try await assertPrintedAtTheWindowsPitch(chinese, tags: ["Hcj"], face: try Self.growsForChinese())
+        let face = try Self.growsForChinese()
+        XCTAssertGreaterThanOrEqual(Self.extra(face.fonts, borrowing: "漢") - Self.extra(face.fonts), 1,
+                                    "\(face.label): the control")
+        let document = await PDFExportManager.prepare(documentText: chinese, options: .standard(fonts: face.fonts))
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+        let window = Self.pitches(Self.window(chinese, fonts: face.fonts, tags: ["Hcj"]).lines["Hcj"] ?? [])
+        let printed = Self.paperLines(pdf, "Hcj").flatMap(Self.pitches)
+        let label = "\(face.label): window \(window), paper \(printed)"
+        XCTAssertGreaterThan(printed.count, 1, "\(label): the paragraph wraps")
+        XCTAssertLessThan(printed.max() ?? .infinity, (window.min() ?? 0) - 0.5, label)
         try await assertPrintedAtTheWindowsPitch(chinese, tags: ["Hcj"], face: Face(label: "the system face", fonts: .system))
+    }
+
+    /// ASCII text skips the glyph lookup only in a face with every
+    /// printable ASCII glyph (`PrintedLineBox.borrows`): spaces and control
+    /// characters are never borrowed, Chinese is, and Latin text in a face
+    /// without Latin letters is.
+    func testASCIITextIsBorrowedOnlyWhereTheFaceLacksItsGlyphs() throws {
+        let latin = try Self.growsForChinese(), without = try Self.withoutLatin()
+        for fonts in [latin.fonts, DocumentFonts.system] {
+            XCTAssertFalse(PrintedLineBox.borrows("Plain text,\tand a line\nbreak", font: fonts.appKit(size: Self.bodySize)))
+            XCTAssertTrue(PrintedLineBox.borrows("Plain text 漢", font: fonts.appKit(size: Self.bodySize)))
+        }
+        XCTAssertTrue(PrintedLineBox.borrows("Plain text", font: without.fonts.appKit(size: Self.bodySize)),
+                      without.label)
     }
 
     /// One borrowed glyph in a paragraph (an emoji) grows one window line,
@@ -3021,6 +3059,41 @@ final class PrintedLinePitchTests: XCTestCase {
         var system = AttributedString(rule)
         system.setDualFont(size: Self.bodySize, fonts: .system)
         XCTAssertEqual(PrintedLineBox.of(system), .none, "the system face's rule prints as before")
+    }
+
+    /// A quote's or an alert's run that holds a thematic break besides text
+    /// (`qr1.md`, `qr2.md`, `rl1.md`): the rule's dashes do not vote for
+    /// the run's line, so in the system face the run prints in its own box,
+    /// as 78f4d89 printed it; the lent dash beside the run's own letters
+    /// gave every line of the run 0.39 pt more. The control: that line —
+    /// a space of the face's own beside the lent dash — is the taller one.
+    /// Text a face borrows for keeps the lending face's line (Hebrew in the
+    /// system face: the accepted heading change).
+    func testARuleInAQuoteOrAnAlertRunLeavesTheSystemFacesRunInItsOwnBox() throws {
+        let options = ExportOptions.standard(fonts: .system)
+        let renderer = MarkdownRenderer(theme: options.theme)
+        let font = DocumentFonts.system.appKit(size: Self.bodySize)
+        let quotes = [("a line and a rule", "zeta\n   ***"), ("an item and a rule", "- eta\n  ***"),
+                      ("a rule between lines", "nu\n\n* * *\n\nxi"),
+                      ("a rule between items", "- an item in an alert\n  ___\n- another item")]
+        for (name, content) in quotes {
+            let runs = PrintedText.quoteRuns(renderer.printedQuotedBody(content)).compactMap { line -> AttributedString? in
+                if case .text(let text) = line { return text }
+                return nil
+            }
+            XCTAssertTrue(runs.contains { $0.characters.contains("─") }, "\(name): a run holds the rule")
+            for run in runs {
+                let text = String(run.characters)
+                XCTAssertEqual(PrintedLineBox.of(run), .none, "\(name): \(text)")
+                if text.contains(where: \.isLetter) {
+                    XCTAssertEqual(PrintedLineBox.windowLine(text, font: font), " ", "\(name): \(text)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(PrintedLineBox.textKitLine(font, line: " ─").pitch,
+                             PrintedLineBox.swiftUILine(DocumentFonts.system.swiftUI(size: Self.bodySize)).pitch + 0.1,
+                             "the control: a space beside the lent dash")
+        XCTAssertEqual(PrintedLineBox.windowLine("שלום עולם", font: font), " ש", "Hebrew in the system face")
     }
 
     /// The distance between two lines of `text` set in `font`, as TextKit
@@ -3201,7 +3274,10 @@ extension PrintedLinePitchTests {
     /// Every tag's printed lines are the window's lines (as many, each
     /// pitch within half a point, page by page: a page break takes one
     /// pitch away) and every word of it is printed exactly once — none lost,
-    /// none twice where a page is cut.
+    /// none twice where a page is cut. A cell and a paragraph with Chinese
+    /// keep one `Text` (`testATableCellPrintsInSwiftUIsOwnBoxAndKeepsItsLinks`,
+    /// `testAParagraphInAScriptWrittenWithoutSpacesKeepsOneText`): their
+    /// words only.
     private func assertPrintedOnTheWindowsLines(_ face: Face, file: StaticString = #filePath,
                                                 line: UInt = #line) async throws {
         XCTAssertEqual(BlockLayout.Alert.bodyWidth(contentWidth: PrintableMath.columnWidth),
@@ -3214,6 +3290,10 @@ extension PrintedLinePitchTests {
         XCTAssertGreaterThan(pdf.pageCount, 1, "\(face.label): the document crosses pages", file: file, line: line)
         let window = Self.windowLinesAtPrintColumns(markdown, fonts: face.fonts, tags: Self.mixedTags)
         for tag in Self.mixedTags {
+            let content = try XCTUnwrap(tag.last, file: file, line: line)
+            XCTAssertEqual(pdf.findString(tag, withOptions: [.literal]).count, Self.mixedWordCount(content),
+                           "\(face.label), \(tag): every word printed once", file: file, line: line)
+            guard !tag.hasPrefix("Hc"), content != "j" else { continue }
             let expected = window[tag] ?? []
             let pages = Self.paperLines(pdf, tag)
             let label = "\(face.label), \(tag): window \(Self.pitches(expected)), paper \(pages.map(Self.pitches))"
@@ -3229,9 +3309,6 @@ extension PrintedLinePitchTests {
                 }
                 first += page.count
             }
-            let content = try XCTUnwrap(tag.last, file: file, line: line)
-            XCTAssertEqual(pdf.findString(tag, withOptions: [.literal]).count, Self.mixedWordCount(content),
-                           "\(face.label), \(tag): every word printed once", file: file, line: line)
         }
     }
 
@@ -3287,6 +3364,29 @@ extension PrintedLinePitchTests {
                      "the system face: a formula, one Text as before")
         XCTAssertNil(try Self.printedParagraph(mixed, fonts: .system).printedLines,
                      "the system face: code, a link, bold, an emoji, Chinese, one Text as before")
+    }
+
+    /// A paragraph holding a script written without spaces between words
+    /// (Han, kana, Hangul, Thai, Lao, Khmer, Myanmar) keeps one `Text` in
+    /// SwiftUI's own box (`testTextInAScriptWrittenWithoutSpacesPrintsInSwiftUIsOwnBox`):
+    /// printed a `Text` per line, PDFKit ended a line at every wrap too. The
+    /// control: the same paragraph with none of it, line by line.
+    func testAParagraphInAScriptWrittenWithoutSpacesKeepsOneText() throws {
+        let kinds2 = (0..<40).map { _ in "Hcj 漢字かな漢字" }.joined(separator: " ")
+        let lineMaker = " $x^2$ `code` 😀 "
+        for face in [try Self.fewMore(), try Self.growsForChinese()] {
+            XCTAssertNotNil(try Self.printedParagraph(Self.words("Hcj", 40) + lineMaker + Self.words("Hcj", 40),
+                                                      fonts: face.fonts).printedLines,
+                            "\(face.label): the control, line by line")
+            XCTAssertNil(try Self.printedParagraph(kinds2, fonts: face.fonts).printedLines, "\(face.label): kinds2")
+            XCTAssertNil(try Self.printedParagraph(kinds2 + lineMaker, fonts: face.fonts).printedLines,
+                         "\(face.label): kinds2 with a formula")
+            for sample in ["漢字", "かな", "カナ", "한국어", "ภาษาไทย", "ພາສາລາວ", "ភាសាខ្មែរ", "မြန်မာ"] {
+                XCTAssertNil(try Self.printedParagraph(Self.words("Hcj", 40) + lineMaker + sample + " "
+                                                       + Self.words("Hcj", 40), fonts: face.fonts).printedLines,
+                             "\(face.label): \(sample)")
+            }
+        }
     }
 
     /// Negative control of the line-by-line pins: the same mixed paragraph
@@ -3386,6 +3486,40 @@ extension PrintedLinePitchTests {
         }
     }
 
+    /// TextKit also hyphenates a word that holds soft hyphens at a point of
+    /// its own ("long\u{AD}wor‐" / "d\u{AD}with…"), drawing a hyphen it
+    /// inserts: the line printed line by line ends in that hyphen too, as
+    /// the one `Text` printed it (until then only a line ending AT a soft
+    /// hyphen got one). The control: the line ends at no soft hyphen.
+    func testALineTextKitHyphenatesInsideASoftHyphenedWordPrintsTheHyphen() throws {
+        let face = try Self.fewMore()
+        let column = PrintableMath.columnWidth
+        let options = ExportOptions.standard(fonts: face.fonts)
+        let words = ["extra\u{AD}ordi\u{AD}narily", "long\u{AD}word\u{AD}with\u{AD}soft\u{AD}hyphens"]
+        var found: [(markdown: String, end: String)] = []
+        for count in 1..<160 {
+            let candidate = "Soft hyphens " + (0..<count).map { "Sa\($0)" }.joined(separator: " ") + " "
+                + words.joined(separator: " ") + " tail $x^2$ " + Self.words("Hsy", 20)
+            let block = try XCTUnwrap(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(candidate).first)
+            guard case .text(let attributed) = block.content,
+                  let first = try Self.textKitLineStrings(attributed, width: column).first,
+                  let last = first.split(separator: " ").last.map(String.init),
+                  last.unicodeScalars.last?.value != 0xAD else { continue }
+            // The line ends inside a word that holds soft hyphens, at none of them.
+            if words.contains(where: { $0 != last && $0.hasPrefix(last) }) {
+                found.append((candidate, last.replacingOccurrences(of: "\u{AD}", with: "")))
+            }
+        }
+        // The report's break, "wor|d", where the face gives it.
+        let (markdown, end) = try XCTUnwrap(found.first { $0.end.hasSuffix("wor") } ?? found.first,
+                                            "\(face.label): a first line TextKit hyphenates at no soft hyphen")
+        let lineByLine = try Self.printedParagraph(markdown, fonts: face.fonts)
+        XCTAssertNotNil(lineByLine.printedLines, "\(face.label): printed line by line")
+        let paper = try XCTUnwrap(try Self.renderedPDF(lineByLine).page(at: 0)?.string)
+        XCTAssertTrue(paper.contains(end + "\u{2010}") || paper.contains(end + "-"),
+                      "\(face.label): \"\(end)\" ends in a hyphen: \(paper)")
+    }
+
     /// A link whose words wrap is clickable on both lines, to the same
     /// address, and its rects hold exactly its words; a link on one line
     /// has one rect (control).
@@ -3412,6 +3546,58 @@ extension PrintedLinePitchTests {
         XCTAssertEqual(under.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " "), link,
                        face.label)
         XCTAssertEqual(rects("https://example.com/short").count, 1, "\(face.label): a link on one line")
+    }
+
+    /// A table cell prints as before 1.17 — one `Text` in SwiftUI's own
+    /// box, neither in the window's box nor line by line: the row's other
+    /// cells are centred beside it, and a taller or a line-by-line cell put
+    /// one of them between its lines in PDFKit's reading order, so the
+    /// cell's link found no text of its own in order and got no annotation
+    /// (micromatch's options table, rows noext, noextglob, posix: Helvetica
+    /// lost the extglobs link, Hiragino Sans the POSIX one). In a face
+    /// TextKit gives more a line, a wrapped cell's lines are SwiftUI's line
+    /// apart (the control: the window's line is a point or more taller); in
+    /// the report's faces, where installed, every link of the rows is
+    /// clickable.
+    func testATableCellPrintsInSwiftUIsOwnBoxAndKeepsItsLinks() async throws {
+        let words = Self.words("Hcl", 40)
+        for face in [try Self.fewMore(), try Self.muchMore()] {
+            let options = ExportOptions.standard(fonts: face.fonts)
+            let cell = TableTextBuilder.printableCell(words, isHeader: false,
+                                                      renderer: MarkdownRenderer(theme: options.theme))
+            let font = try XCTUnwrap(PrintedLineBox.dominant(cell), face.label)
+            let swiftUI = PrintedLineBox.swiftUILine(font.swiftUI).pitch
+            XCTAssertGreaterThanOrEqual(PrintedLineBox.textKitLine(font.appKit).pitch - swiftUI, 1,
+                                        "\(face.label): the control")
+            let table = "| Column | Two |\n|---|---|\n| \(words) | x |"
+            let document = await PDFExportManager.prepare(documentText: table, options: options)
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            let pitches = Self.pitches(Self.paperLines(pdf, "Hcl").first ?? [])
+            XCTAssertGreaterThan(pitches.count, 1, "\(face.label): the cell wraps")
+            for pitch in pitches {
+                XCTAssertEqual(pitch, swiftUI, accuracy: 0.5, "\(face.label): \(pitches)")
+            }
+        }
+        let markdown = """
+            | **Option** | **Type** | **Default value** | **Description** |
+            | --- | --- | --- | --- |
+            | `noext` | `boolean` | `false` | Alias for `noextglob` |
+            | `noextglob` | `boolean` | `false` | Disable support for matching with \
+            [extglobs](https://example.com/extglobs) (like `+(a\\|b)`) |
+            | `posix` | `boolean` | `false` | Support [POSIX character classes](https://example.com/posix) \
+            ("posix brackets"). |
+            """
+        for family in ["Helvetica", "Hiragino Sans"] where DocumentFonts.isInstalled(family) {
+            var options = ExportOptions.standard(fonts: DocumentFonts(body: family))
+            options.links = true
+            let document = await PDFExportManager.prepare(documentText: markdown, options: options)
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            let page = try XCTUnwrap(pdf.page(at: 0))
+            for address in ["https://example.com/extglobs", "https://example.com/posix"] {
+                XCTAssertFalse(page.annotations.filter { $0.type == "Link" && $0.url?.absoluteString == address }
+                    .isEmpty, "\(family): \(address) is clickable")
+            }
+        }
     }
 
     /// A paragraph printed line by line is measured exactly as tall as its
@@ -3508,7 +3694,7 @@ extension PrintCutTests {
         let markdown = stride(from: 0, to: all.count, by: 6)
             .map { all[$0..<min($0 + 6, all.count)].joined(separator: " ") + " `code`" }
             .joined(separator: " ")
-        let family = try XCTUnwrap(NSFontManager.shared.availableFontFamilies.sorted().first { family in
+        guard let family = NSFontManager.shared.availableFontFamilies.sorted().first(where: { family in
             guard DocumentFonts.isInstalled(family) else { return false }
             let options = ExportOptions.standard(fonts: DocumentFonts(body: family))
             guard let block = MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(markdown).first,
@@ -3516,7 +3702,7 @@ extension PrintCutTests {
             return PrintableMath.text(from: PrintedText.naturalLines(attributed), palette: options.palette,
                                       maxWidth: PrintableMath.columnWidth,
                                       column: PrintableMath.columnWidth).printedLines != nil
-        }, "no installed face prints the paragraph line by line")
+        }) else { throw XCTSkip("no installed face prints the paragraph line by line") }
         try await assertEveryWordPrintedOnce("a paragraph printed line by line in \(family)", markdown, ["mk"],
                                              count: 900, options: .standard(fonts: DocumentFonts(body: family)))
     }

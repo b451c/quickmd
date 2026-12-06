@@ -817,10 +817,13 @@ enum PrintedLinks {
     /// A picture splits its line into two runs of text, and PDFKit may read
     /// those as two columns: the part before a formula with the next line,
     /// the part after it at the end (`A formula: · is no link: . ·
-    /// squared, …`; probe 2026-11-29, macOS 27.2). A unit with pictures that
-    /// PDFKit's reading does not hold whole is looked for again in its lines
-    /// by their places (`Reading(linesOf:)`) — the whole text again, never
-    /// pieces of it.
+    /// squared, …`; probe 2026-11-29, macOS 27.2). It may read the lines of
+    /// a list out of order too: a paragraph printed a `Text` per line
+    /// (`PrintedLines.windowLines`, 1.17), even one `Text` (a note with code
+    /// and a link). A unit with a link or a note's place that PDFKit's
+    /// reading does not hold whole is looked for again in its lines by their
+    /// places (`Reading(linesOf:)`) — the whole text again, never pieces of
+    /// it (dotenv's README in Hiragino Sans: its list's `trim` link).
     /// `reading`: the page's, as PDFKit gives it (tests hand in another).
     static func locate(_ units: [Unit], on page: PDFPage, frames: [CGRect] = [], reading: Reading? = nil) -> Located {
         let read = reading ?? Reading(string: page.string ?? "")
@@ -867,8 +870,7 @@ enum PrintedLinks {
                            plausible: { oneText(read.pieces(of: $0, on: page), on: page) })
         for (unit, start) in placed { write(unit, at: start, in: read) }
         let missing = units.filter { unit in
-            !unit.pictures.isEmpty && (!unit.links.isEmpty || !unit.marks.isEmpty)
-                && !placed.contains { $0.0 == unit }
+            (!unit.links.isEmpty || !unit.marks.isEmpty) && !placed.contains { $0.0 == unit }
         }
         guard !missing.isEmpty else { return located }
         let lines = Reading(linesOf: page, reading: read)

@@ -406,11 +406,17 @@ struct PrintableTableView: View, TableAlignmentProvider {
         } else {
             source = index < headers.count ? headers[index] : ""
         }
-        // A cell's lines after a hard break read as the window's do.
+        // A cell's lines after a hard break read as the window's do. One
+        // `Text` in SwiftUI's own box, as before 1.17: the row's other cells
+        // are centred beside it, and a cell in the window's box (taller) or
+        // printed a `Text` per line put one of them between its lines in
+        // PDFKit's reading order — its link found no text of its own in order
+        // and lost its annotation, a copy read the row out of order
+        // (micromatch's options table, rows noextglob and posix).
         let cell = PrintedText.naturalLines(TableTextBuilder.printableCell(source, isHeader: row == nil,
                                                                            renderer: renderer))
         return PrintableMath.text(from: cell, palette: palette, maxWidth: printedCellWidth,
-                                  ground: row == nil ? palette.formulaTableHeader : nil, column: printedCellWidth)
+                                  ground: row == nil ? palette.formulaTableHeader : nil, inWindowsBox: false)
             .foregroundColor(palette.text)
             .multilineTextAlignment(textAlignmentFor(index))
     }
@@ -1906,21 +1912,31 @@ enum PrintableMath {
     /// too faint on it gets a readable shade); nil = the page
     /// (`PrintPalette.formulaPage`).
     /// The `Text` comes in the window's line box of its font
-    /// (`PrintedLines`, 1.17): every printed kind of text but code passes here.
+    /// (`PrintedLines`, 1.17): every printed kind of text but code passes here;
+    /// `inWindowsBox` false keeps SwiftUI's own box, as before (a table cell),
+    /// and so does text in a script written without spaces.
     /// `column`: the width the text is printed in, when it is known; a
     /// paragraph whose lines one box cannot give (inline code in Helvetica,
     /// a formula, a borrowed glyph) then prints line by line as TextKit
     /// breaks it there (`PrintedLines.windowLines`, 1.17); nil keeps one `Text`.
     static func text(from source: AttributedString, palette: PrintPalette, fontSize: CGFloat? = nil,
                      maxWidth: CGFloat = columnWidth, ground: NSColor? = nil,
-                     column: CGFloat? = nil) -> PrintedLines {
+                     column: CGFloat? = nil, inWindowsBox: Bool = true) -> PrintedLines {
         let ground = ground ?? palette.formulaPage
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
         // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
         let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
-        let dominant = PrintedLineBox.dominant(attributed)
-        let face = dominant.flatMap { PrintedLineBox.lines(appKit: $0.appKit, swiftUI: $0.swiftUI, text: $0.text) }
+        let dominant = inWindowsBox ? PrintedLineBox.dominant(attributed) : nil
+        var face = dominant.flatMap { PrintedLineBox.lines(appKit: $0.appKit, swiftUI: $0.swiftUI, text: $0.text) }
+        // A script written without spaces keeps SwiftUI's own box, as before
+        // 1.17: with more room between its lines (the window's box, or a
+        // `Text` per line) PDFKit ends a line at every wrap, and a copy or a
+        // search breaks inside its words ("漢字⏎かな漢字").
+        if face.map({ $0.box != .none }) == true,
+           attributed.unicodeScalars.contains(where: PrintedText.isWrittenWithoutSpaces) {
+            face = nil
+        }
         let box = face?.box ?? .none
         guard BlockTextConverter.containsInlineMath(attributed) else {
             return PrintedLines.windowLines(of: [.text(attributed)], in: attributed, dominant: dominant, face: face,
