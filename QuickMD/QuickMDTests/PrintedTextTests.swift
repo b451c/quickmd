@@ -3248,15 +3248,17 @@ extension PrintedLinePitchTests {
     /// (paragraphs, items, notes, definitions, alerts), print's where the
     /// standard look prints narrower by design — a quote in its box (8 pt
     /// less than the window's), a cell in its equal column (the cell's
-    /// paragraph alone, as print lays it out).
+    /// paragraph alone, as print lays it out). With each line, how far the
+    /// picture print draws for a formula on it rises above it
+    /// (`textKitLinesAndRises`; a cell's: none, it is not compared).
     private static func windowLinesAtPrintColumns(_ markdown: String, fonts: DocumentFonts,
-                                                  tags: [String]) -> [String: [CGFloat]] {
+                                                  tags: [String]) -> [String: WindowLines] {
         let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: fonts).withSpacing(.compact)
         let width = PrintableMath.columnWidth
         let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
         let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
                                                    math: .swiftMath)
-        var lines: [String: [CGFloat]] = [:]
+        var lines: [String: WindowLines] = [:]
         for block in blocks {
             var column = width - BlockLayout.ListInset.leading(listIndent: block.listIndent, contentWidth: width)
             switch block.content {
@@ -3270,7 +3272,7 @@ extension PrintedLinePitchTests {
                 text.mutableString.replaceOccurrences(of: FootnoteLinks.backLinkText, with: "", options: [],
                                                       range: NSRange(location: 0, length: text.length))
                 for tag in tags where lines[tag] == nil && text.string.contains(tag) {
-                    lines[tag] = textKitLines(text, width: column, tag: tag)
+                    lines[tag] = textKitLinesAndRises(text, width: column, tag: tag)
                 }
             }
             if let table = measured.tables[block.id] {
@@ -3279,19 +3281,95 @@ extension PrintedLinePitchTests {
                     let cell = NSMutableAttributedString(
                         attributedString: table.string.attributedSubstring(from: all.paragraphRange(for: all.range(of: tag))))
                     cell.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: cell.length))
-                    lines[tag] = textKitLines(cell, width: PrintedGrid<Text>.cellTextWidth(width: width, columns: 2),
-                                              tag: tag)
+                    let baselines = textKitLines(cell, width: PrintedGrid<Text>.cellTextWidth(width: width, columns: 2),
+                                                 tag: tag)
+                    lines[tag] = WindowLines(baselines: baselines, rises: baselines.map { _ in 0 })
                 }
             }
         }
         return lines
     }
 
+    /// A tag's lines in the window's text: top to bottom, each line's
+    /// baseline and how far the picture print draws for the formulas on it
+    /// rises above it (0 where the window's line holds it).
+    private struct WindowLines {
+        let baselines: [CGFloat]
+        let rises: [CGFloat]
+    }
+
+    /// `textKitLines`, with each line's rise: the top of the picture the page
+    /// draws for a formula on the line — on its own baseline, `descent` below
+    /// it (`PrintedFormula.inline`: the window's picture, typeset the same) —
+    /// above the line's own top (its baseline's offset in its fragment), as
+    /// far as it is higher. A printed line is the window's line grown by what
+    /// its drawn picture needs (`PrintableMath.text`); the picture never hangs
+    /// lower than the window's box for it here, so a line grows only upwards.
+    private static func textKitLinesAndRises(_ string: NSAttributedString, width: CGFloat,
+                                             tag: String) -> WindowLines {
+        let storage = NSTextStorage(attributedString: string)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        let ns = string.string as NSString
+        var found: [(baseline: CGFloat, rise: CGFloat)] = []
+        var range = ns.range(of: tag)
+        while range.location != NSNotFound {
+            let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
+            var glyphs = NSRange()
+            let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &glyphs)
+            let top = layoutManager.location(forGlyphAt: glyph).y
+            var rise: CGFloat = 0
+            let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            string.enumerateAttribute(.attachment, in: characters) { value, at, _ in
+                guard let attachment = value as? FittingMathAttachment,
+                      let latex = string.attribute(.qmdInlineMathSource, at: at.location, effectiveRange: nil)
+                        as? String else { return }
+                // Typeset at the size of the text it stands in (a note's is smaller).
+                let neighbour = at.location > 0 ? at.location - 1 : NSMaxRange(at)
+                let size = (string.attribute(.font, at: neighbour, effectiveRange: nil) as? NSFont)?.pointSize
+                    ?? BlockLayout.Spacing.bodySize
+                guard let drawn = MathFormula.render(latex, fontSize: size, textColor: .black, background: .white,
+                                                     labelMode: .text, textAlignment: .left) else {
+                    XCTFail("\(tag): \(latex) typesets"); return
+                }
+                XCTAssertEqual(drawn.image.size, attachment.image?.size,
+                               "\(tag): \(latex) is drawn at the window's size")
+                XCTAssertLessThanOrEqual(drawn.descent, -attachment.bounds.minY + 0.01,
+                                         "\(tag): \(latex) hangs no lower on paper than in the window")
+                rise = max(rise, drawn.image.size.height - drawn.descent - top)
+            }
+            found.append((fragment.minY + top, rise))
+            let next = NSMaxRange(range)
+            range = ns.range(of: tag, options: [], range: NSRange(location: next, length: ns.length - next))
+        }
+        // One line per baseline, as `merged` makes them.
+        var lines: [(baselines: [CGFloat], rise: CGFloat)] = []
+        for line in found.sorted(by: { $0.baseline < $1.baseline }) {
+            if let last = lines.last?.baselines.last, abs(last - line.baseline) < 1 {
+                lines[lines.count - 1].baselines.append(line.baseline)
+                lines[lines.count - 1].rise = max(lines[lines.count - 1].rise, line.rise)
+            } else {
+                lines.append(([line.baseline], line.rise))
+            }
+        }
+        return withExtendedLifetime(storage) {
+            WindowLines(baselines: lines.map { $0.baselines.reduce(0, +) / CGFloat($0.baselines.count) },
+                        rises: lines.map(\.rise))
+        }
+    }
+
     /// Every tag's printed lines are the window's lines (as many, each
     /// pitch within half a point, page by page: a page break takes one
     /// pitch away) and every word of it is printed exactly once — none lost,
-    /// none twice where a page is cut. A cell and a paragraph with Chinese
-    /// keep one `Text` (`testATableCellPrintsInSwiftUIsOwnBoxAndKeepsItsLinks`,
+    /// none twice where a page is cut. A line whose drawn formula rises above
+    /// the window's line is that much taller, no more (`WindowLines.rises`):
+    /// the page never draws a formula into the line above. A cell and a
+    /// paragraph with Chinese keep one `Text`
+    /// (`testATableCellPrintsInSwiftUIsOwnBoxAndKeepsItsLinks`,
     /// `testAParagraphInAScriptWrittenWithoutSpacesKeepsOneText`): their
     /// words only.
     private func assertPrintedOnTheWindowsLines(_ face: Face, file: StaticString = #filePath,
@@ -3310,17 +3388,20 @@ extension PrintedLinePitchTests {
             XCTAssertEqual(pdf.findString(tag, withOptions: [.literal]).count, Self.mixedWordCount(content),
                            "\(face.label), \(tag): every word printed once", file: file, line: line)
             guard !tag.hasPrefix("Hc"), content != "j" else { continue }
-            let expected = window[tag] ?? []
+            let lines = window[tag] ?? WindowLines(baselines: [], rises: [])
+            let expected = lines.baselines
             let pages = Self.paperLines(pdf, tag)
-            let label = "\(face.label), \(tag): window \(Self.pitches(expected)), paper \(pages.map(Self.pitches))"
+            let label = "\(face.label), \(tag): window \(Self.pitches(expected)), drawn formulas rise "
+                + "\(lines.rises), paper \(pages.map(Self.pitches))"
             XCTAssertGreaterThan(expected.count, 1, "\(label): the paragraph wraps", file: file, line: line)
             XCTAssertEqual(pages.map(\.count).reduce(0, +), expected.count, "\(label): its lines",
                            file: file, line: line)
-            let windowPitches = Self.pitches(expected)
+            // Line k + 1 is lower by its drawn formula's rise above it.
+            let printedPitches = zip(Self.pitches(expected), lines.rises.dropFirst()).map { $0 + max(0, $1) }
             var first = 0
             for page in pages where !page.isEmpty {
-                for (index, pitch) in Self.pitches(page).enumerated() where first + index < windowPitches.count {
-                    XCTAssertEqual(pitch, windowPitches[first + index], accuracy: 0.5,
+                for (index, pitch) in Self.pitches(page).enumerated() where first + index < printedPitches.count {
+                    XCTAssertEqual(pitch, printedPitches[first + index], accuracy: 0.5,
                                    "\(label): line \(first + index + 2)", file: file, line: line)
                 }
                 first += page.count
@@ -3414,7 +3495,8 @@ extension PrintedLinePitchTests {
         // Emoji in the first half only: the window's lines are not all alike.
         let markdown = (0..<4).map { _ in Self.words("Hne", 5) + " 😀" }.joined(separator: " ")
             + " " + Self.words("Hne", 60)
-        let window = Self.pitches(Self.windowLinesAtPrintColumns(markdown, fonts: face.fonts, tags: ["Hne"])["Hne"] ?? [])
+        let window = Self.pitches(Self.windowLinesAtPrintColumns(markdown, fonts: face.fonts, tags: ["Hne"])["Hne"]?
+            .baselines ?? [])
         XCTAssertGreaterThan((window.max() ?? 0) - (window.min() ?? 0), 1, "\(face.label): window \(window)")
         let lineByLine = try Self.renderedPitches(try Self.printedParagraph(markdown, fonts: face.fonts), tag: "Hne")
         let oneText = try Self.renderedPitches(try Self.printedParagraph(markdown, fonts: face.fonts, column: nil),
