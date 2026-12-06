@@ -65,4 +65,43 @@ public final class MTFontV2: MTFont {
     public override func copy(withSize size: CGFloat) -> MTFont {
         MTFontV2(font: font, size: size)
     }
+    /// QuickMD (v1.17): read once per font (`GlyphNames`).
+    override func get(nameForGlyph glyph: CGGlyph) -> String {
+        GlyphNames.name(of: glyph, in: font, cgFont: _cgFont)
+    }
+    override func get(glyphWithName name: String) -> CGGlyph {
+        GlyphNames.glyph(named: name, in: font, cgFont: _cgFont)
+    }
+}
+
+/// QuickMD (v1.17): a glyph's name and a name's glyph, read from CoreGraphics
+/// once per bundled font. The math table is keyed by glyph NAME, so every
+/// accent, delimiter, large operator and italic correction asks for names, and
+/// CoreGraphics builds the name string on every call: picking an accent's
+/// variant took 30 µs of an accent's 57 (7 with the names kept), and since
+/// v1.17 every accented letter of a styled word is an accent (`\textbf{źdźbło}`
+/// x 2000: 0.36 s). A font's names never change; the key is the bundled font
+/// itself, so no other font is ever answered from another's names.
+enum GlyphNames {
+    private static var names: [MathFont: [CGGlyph: String]] = [:]
+    private static var glyphs: [MathFont: [String: CGGlyph]] = [:]
+    private static let lock = NSLock()
+
+    static func name(of glyph: CGGlyph, in font: MathFont, cgFont: CGFont) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if let known = names[font]?[glyph] { return known }
+        let name = (cgFont.name(for: glyph) as? String) ?? ""
+        names[font, default: [:]][glyph] = name
+        return name
+    }
+
+    static func glyph(named name: String, in font: MathFont, cgFont: CGFont) -> CGGlyph {
+        lock.lock()
+        defer { lock.unlock() }
+        if let known = glyphs[font]?[name] { return known }
+        let glyph = cgFont.getGlyphWithGlyphName(name: name as CFString)
+        glyphs[font, default: [:]][name] = glyph
+        return glyph
+    }
 }

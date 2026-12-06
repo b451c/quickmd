@@ -746,11 +746,6 @@ public class MTMathAtomFactory {
         return rad
     }
 	
-	/// Latin Small Letter Dotless I (U+0131) - base character that can be styled
-	private static let dotlessI: Character = "\u{0131}"
-	/// Latin Small Letter Dotless J (U+0237) - base character that can be styled
-	private static let dotlessJ: Character = "\u{0237}"
-
 	public static func atom(fromAccentedCharacter ch: Character) -> MTMathAtom? {
 		if let symbol = supportedAccentedCharacters[ch] {
 			// first handle any special characters
@@ -762,18 +757,14 @@ public class MTMathAtomFactory {
 				// The command is an accent
 				let list = MTMathList()
 				let baseChar = Array(symbol.1)[0]
-				// Use dotless variants for 'i' and 'j' to avoid double dots with accents.
-				// We use the base Latin dotless characters (U+0131, U+0237) rather than
-				// the pre-styled mathematical italic versions (U+1D6A4, U+1D6A5) so that
-				// font style (roman, bold, etc.) is properly applied during rendering.
-				if baseChar == "i" {
-					list.add(MTMathAtom(type: .ordinary, value: String(dotlessI)))
-				} else if baseChar == "j" {
-					list.add(MTMathAtom(type: .ordinary, value: String(dotlessJ)))
-				} else {
-					list.add(atom(forCharacter: baseChar))
-				}
+				// QuickMD (v1.17): the letter as typed, i and j included — the same list as
+				// `\hat{i}`, marked as a character's (`isFromCharacter`). The typesetter draws a
+				// lone i or j under a character's mark dotless, in its style
+				// (`MTTypesetter.accenteeList`; a typed `\hat{i}` keeps the dot); an ordinary
+				// U+0131 here was never styled (only variables are) and came out upright.
+				list.add(atom(forCharacter: baseChar))
 				accent.innerList = list
+				accent.isFromCharacter = true
 				return accent
 			}
 		}
@@ -831,6 +822,102 @@ public class MTMathAtomFactory {
         }
     }
 
+    /// QuickMD (v1.17): the most marks a letter is taken apart into (its
+    /// accents, nested in mark order: `atom(forMarkedCharacter:inTextMode:)`).
+    /// No letter of a natural language carries more (Vietnamese two, IPA three
+    /// or four). A letter with more is one ordinary atom, the cluster whole,
+    /// drawn as text (as the release drew it when its letter is not ASCII;
+    /// with an ASCII letter the release dropped it). Why a limit HERE: in
+    /// `\textbf`, `\textit` and `\textsf` the parser keeps such a letter as
+    /// ONE atom (nesting 1) and the typesetter builds its accents
+    /// (`MTTypesetter.preparingStyledLetters`), after the parser's depth limit
+    /// (`MTMathListBuilder.maximumDepth`) and the app's
+    /// (`MathInk.nestsWithinLimit`) have passed it: one recursion per mark,
+    /// 1000 marks 0.28 s (growing with the square), 4000 a crash (rev-a4).
+    /// The one place covers the parse and the typeset.
+    static let maximumMarks = 8
+
+    /// QuickMD (v1.17): whether `ch` holds more scalars than a letter with
+    /// `maximumMarks` marks can — counted on the scalars as typed, before
+    /// anything normalises them. A canonical decomposition never takes a
+    /// scalar away, so such a cluster has more marks than the limit; and
+    /// Foundation's canonical reordering costs the square of a run of marks of
+    /// mixed classes (x + 16 000 marks alternating below / above: 0.18 s, 1000:
+    /// 0.7 ms), so it is never normalised (`canonicallyComposed`).
+    static func exceedsMarkLimit(_ ch: Character) -> Bool {
+        var count = 0
+        for _ in ch.unicodeScalars {
+            count += 1
+            if count > maximumMarks + 1 { return true }
+        }
+        return false
+    }
+
+    /// QuickMD (v1.17): `string` canonically composed (NFC), or as it is when
+    /// one of its characters holds more marks than a letter can
+    /// (`exceedsMarkLimit`): such a character is drawn whole, as typed, and its
+    /// reordering would cost the square of its length.
+    static func canonicallyComposed(_ string: String) -> String {
+        string.contains(where: exceedsMarkLimit) ? string : string.precomposedStringWithCanonicalMapping
+    }
+
+    /** QuickMD (v1.17): a letter with combining marks — typed so (x + U+0302, v + U+20D7: no
+     precomposed form) or precomposed (ẋ, ā) — which no mapping knew when its first scalar is ASCII:
+     it was dropped with its marks, in the window and on paper (`x̂+1` drew "+1"). Read through its
+     canonical decomposition; nil when that is not a base followed by marks only.
+     - An emoji with its emoji presentation or a keycap (1️⃣): one ordinary atom, as any emoji.
+     - In text (`\text{}`): one ordinary atom, the cluster whole — the text font draws its marks.
+     - In math, marks the engine has an accent for (`accents`: grave, acute, hat, tilde, bar,
+       breve, dot, ddot, check, mathring, vec, overleftarrow, overleftrightarrow): the base's own
+       atom under those accents, nested in mark order — the first mark innermost (x + U+0302 +
+       U+0307 is `\dot{\hat{x}}`), the same list as typed; an i or j is the letter as typed (the
+       typesetter draws it dotless under a character's mark: `MTTypesetter.accenteeList`).
+     - Any other mark among them (x + U+0330, x + U+0330 + U+0302): one ordinary atom, the cluster
+       whole — the fallback font draws the letter with every mark, as a script's vowel sign or a
+       CJK character. Never the base letter dropped, never a mark.
+     A precomposed character this does not typeset as an accent (≠ is = + U+0338, ∉, ệ) is left
+     to `atom(forUnicodeCharacter:inTextMode:)`, as before: ≠ stays `\neq`.
+     - More than `maximumMarks` marks: one ordinary atom, the cluster whole (see there).
+     */
+    public static func atom(forMarkedCharacter ch: Character, inTextMode: Bool) -> MTMathAtom? {
+        let isMark: (Unicode.Scalar) -> Bool = {
+            [.nonspacingMark, .spacingMark, .enclosingMark].contains($0.properties.generalCategory)
+        }
+        if exceedsMarkLimit(ch) {
+            // Decided on the scalars as typed: decomposition never takes one away, and its
+            // reordering is what costs (`exceedsMarkLimit`).
+            let typed = ch.unicodeScalars
+            guard let base = typed.first, !isMark(base), typed.dropFirst().allSatisfy(isMark) else { return nil }
+            return MTMathAtom(type: .ordinary, value: String(ch))
+        }
+        let scalars = Array(String(ch).decomposedStringWithCanonicalMapping.unicodeScalars)
+        guard scalars.count > 1, let base = scalars.first, !isMark(base),
+              scalars.dropFirst().allSatisfy(isMark) else { return nil }
+        let precomposed = ch.unicodeScalars.count == 1
+        let marks = scalars.dropFirst()
+        let whole = MTMathAtom(type: .ordinary, value: String(ch))
+        if inTextMode || (base.properties.isEmoji && marks.contains { $0.value == 0xFE0F || $0.value == 0x20E3 }) {
+            return whole
+        }
+        guard marks.count <= maximumMarks else { return precomposed ? nil : whole }
+        let names = marks.compactMap { accentValueToName[String($0)] }
+        guard names.count == marks.count else { return precomposed ? nil : whole }
+        let baseCharacter = Character(base)
+        guard var result = atom(forCharacter: baseCharacter)
+                ?? atom(forUnicodeCharacter: baseCharacter, inTextMode: false) else {
+            return precomposed ? nil : whole
+        }
+        for name in names {
+            guard let accent = accent(withName: name) else { return precomposed ? nil : whole }
+            let list = MTMathList()
+            list.add(result)
+            accent.innerList = list
+            accent.isFromCharacter = true
+            result = accent
+        }
+        return result
+    }
+
     /** Gets an atom for a non-ASCII character that `atom(forCharacter:)` does not map, so that
      such characters are rendered instead of being silently dropped.
      In math mode a character that is the output of a supported command becomes that command's
@@ -850,6 +937,9 @@ public class MTMathAtomFactory {
             // Zero-width spaces, byte order marks, soft hyphens and the like draw nothing.
             return nil
         }
+        // QuickMD (v1.17): a cluster with more marks than a letter carries is no symbol and is
+        // never compared with one: the comparison reorders its marks (`exceedsMarkLimit`).
+        if exceedsMarkLimit(ch) { return MTMathAtom(type: .ordinary, value: String(ch)) }
         let chStr = String(ch)
         if !inTextMode {
             if chStr == "\u{2212}" {
