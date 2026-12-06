@@ -531,14 +531,31 @@ final class LineBreakTagTests: XCTestCase {
     /// empty line 3 pt short of one). A `<br>` line inside a paragraph stays
     /// its line break.
     func testInAQuoteABreakLineStandingAloneIsALineOfSpace() {
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>\n\ntwo"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>\n\ntwo", definitions: .none),
                        [.text("one"), .blank, .emptyLines(1), .blank, .text("two")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br><br>\n<br/>\n\ntwo"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br><br>\n<br/>\n\ntwo", definitions: .none),
                        [.text("one"), .blank, .emptyLines(3), .blank, .text("two")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n\ntwo"), [.emptyLines(1), .blank, .text("two")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n<br>\ntwo"), [.text("one <br> two")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>text\n\ntwo"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n\ntwo", definitions: .none), [.emptyLines(1), .blank, .text("two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n<br>\ntwo", definitions: .none), [.text("one <br> two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>text\n\ntwo", definitions: .none),
                        [.text("one"), .blank, .text("<br>text"), .blank, .text("two")])
+        // ONE decision, the page's, on the raw lines
+        // (`MarkdownBlockParser.standingLineBreaks`; rev-h5: the quote
+        // decided on its drawn lines, where an empty formula, which draws
+        // nothing, left the `<br>` line alone): beside `$$$$` or `$$ $$` the
+        // line is nothing, as on the page; and a blank line stays only
+        // between two lines that are drawn.
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n$$$$", definitions: .none), [])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$\n<br>", definitions: .none), [])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n$$ $$\n\nend", definitions: .none), [.text("end")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("a\n\n$$$$\n\nb", definitions: .none), [.text("a"), .blank, .text("b")])
+        for (body, twin) in [("> <br>\n> $$$$", "> $$$$"), ("> $$$$\n> <br>", "> $$$$"),
+                             ("> <br>\n> $$ $$\n>\n> end", "> end"), ("> a\n>\n> $$$$\n>\n> b", "> a\n>\n> b")] {
+            XCTAssertEqual(BlockHeightMeasurer.measure(blocks: parse(body), theme: theme, fontScale: 1, contentWidth: 600,
+                                                       math: nil).table.heights,
+                           BlockHeightMeasurer.measure(blocks: parse(twin), theme: theme, fontScale: 1, contentWidth: 600,
+                                                       math: nil).table.heights, body.debugDescription)
+        }
         for (spaced, twin) in [("> one\n>\n> <br>\n>\n> two", "> one\n>\n> x\n>\n> two"),
                                ("> [!NOTE]\n> one\n>\n> <br><br>\n>\n> two", "> [!NOTE]\n> one\n>\n> x<br>y\n>\n> two")] {
             for width in [CGFloat(200), 600] {
@@ -553,13 +570,14 @@ final class LineBreakTagTests: XCTestCase {
 
     /// A hard break is a LINE ENDING inside its paragraph
     /// (`MarkdownRenderer.hardBreakJoin`), read as CommonMark reads one
-    /// (GitHub, `gh api markdown`): a code span over it is one span with a
-    /// space (`<code>code   span</code>`), a formula never spans it
-    /// (`$x<br>y$` is text), emphasis and a link run over it
-    /// (`<em>em<br>phasis</em>`, `<a>link<br>text</a>`). Before T5p the
-    /// break cut the paragraph's line, so all four were drawn as their
-    /// characters; the `<br>` tag in its place would be drawn as written
-    /// inside the code span.
+    /// (GitHub, `gh api markdown`): a formula never spans it (`$x<br>y$` is
+    /// text), emphasis and a link run over it (`<em>em<br>phasis</em>`,
+    /// `<a>link<br>text</a>`). Before T5p the break cut the paragraph's line,
+    /// so all three were drawn as their characters. A line end inside a code
+    /// span is no break at all: the span is one span whose backslash or
+    /// spaces are code (`<code>code   span</code>`, `<code>code\ span</code>`;
+    /// 1.17, `CodeSpanLineEndTests` — until then the characters were lost,
+    /// "code span").
     func testAHardBreakIsALineEndingToInlineSyntax() throws {
         func view(_ markdown: String) -> NSAttributedString { DrawnLines.viewString(renderer.render(markdown)) }
         func attributes(of needle: String, in string: NSAttributedString) throws -> [NSAttributedString.Key: Any] {
@@ -572,7 +590,8 @@ final class LineBreakTagTests: XCTestCase {
         for form in ["  \n", "\\\n"] {
             let label = form.replacingOccurrences(of: "\n", with: "⏎")
             let code = view("One `code\(form)span` two")
-            XCTAssertEqual(DrawnLines.of(code).map(\.text), ["One code span two"], label)
+            XCTAssertEqual(DrawnLines.of(code).map(\.text),
+                           [form == "  \n" ? "One code   span two" : "One code\\ span two"], label)
             for word in ["code", "span"] {
                 let look = try attributes(of: word, in: code)
                 XCTAssertEqual(look[.font] as? NSFont, codeLook[.font] as? NSFont, "\(word) \(label)")
@@ -1210,5 +1229,408 @@ final class HardBreakMeasureTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(checked, Self.fixtures.count * 9)
+    }
+}
+
+/// A line end INSIDE a code span is the code's (CommonMark 6.1: a line
+/// ending in a code span is a space, and a backslash there is a character):
+/// a backslash or two spaces ending the line are kept as code and draw no
+/// break, `` `a\⏎b` `` is the code "a\ b", `` `a␣␣⏎b` `` "a␣␣␣b"
+/// (markdown-it-py `<code>a\ b</code>`, `<code>a   b</code>`). Until 1.17 the
+/// line was read as a hard break before inline reading, so the `\` or the
+/// spaces were lost ("a b"), a `<br>` line in the span was folded into a
+/// break the span then drew as a space, and a lazy `===` after such a line
+/// in a quote kept its escape (`\===`). The join decides it once per
+/// paragraph with the paragraph's code spans known
+/// (`MarkdownRenderer.joinSoftBreaksIndexed`); outside a code span every
+/// break is what it was (D50: one drawn break per `<br>` tag).
+final class CodeSpanLineEndTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+    private var renderer: MarkdownRenderer { MarkdownRenderer(theme: theme) }
+    private let br = "\u{2028}"
+
+    private func parse(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: theme).parse(markdown)
+    }
+
+    /// Each text block's characters, without final newlines; a quote's or
+    /// an alert's body as its view draws it.
+    private func texts(_ markdown: String) -> [String] {
+        parse(markdown).compactMap { block -> String? in
+            var text: String
+            switch block.content {
+            case .text(let attributed): text = String(attributed.characters)
+            case .blockquote(let content, _), .alert(_, let content):
+                text = String(renderer.renderQuotedBody(content).characters)
+            default: return nil
+            }
+            while text.hasSuffix("\n") { text.removeLast() }
+            return text
+        }
+    }
+
+    private func check(_ cases: [(markdown: String, expected: [String])], file: StaticString = #filePath,
+                       line: UInt = #line) {
+        for (markdown, expected) in cases {
+            XCTAssertEqual(texts(markdown), expected, markdown.debugDescription, file: file, line: line)
+        }
+    }
+
+    /// A paragraph: the backslash or the spaces are code, a second span,
+    /// a longer run, link text, a line after the end that would be an
+    /// item's (no escape shows in the code), and three lines in one span.
+    func testALineEndInsideACodeSpanIsTheCodes() {
+        check([
+            ("`a\\\nb`", ["a\\ b"]),
+            ("`a  \nb`", ["a   b"]),
+            ("`a\\\nb` `c\\\nd`", ["a\\ b c\\ d"]),
+            ("``a\\\nb`` c", ["a\\ b c"]),
+            ("[t `a\\\nb`](https://example.com)", ["t a\\ b"]),
+            ("`a\\\n2. b`", ["a\\ 2. b"]),
+            ("`a  \nb\\\nc`", ["a   b\\ c"]),
+            // A span, then a break of the paragraph's own.
+            ("`a\\\nb`\\\nc", ["a\\ b\(br)c"]),
+        ])
+        // The kept characters are drawn as the code they are.
+        guard case .text(let text)? = parse("x `a\\\nb` y").first?.content else { return XCTFail("a paragraph") }
+        let string = DrawnLines.viewString(text)
+        let code = (string.string as NSString).range(of: "a\\ b")
+        XCTAssertNotEqual(code.location, NSNotFound, string.string)
+        guard code.location != NSNotFound,
+              case .text(let plain)? = parse("x `a b` y").first?.content else { return }
+        let look = DrawnLines.viewString(plain)
+        let codeFont = look.attribute(.font, at: (look.string as NSString).range(of: "a b").location, effectiveRange: nil)
+        for offset in 0..<code.length {
+            XCTAssertEqual(string.attribute(.font, at: code.location + offset, effectiveRange: nil) as? NSFont,
+                           codeFont as? NSFont, "offset \(offset)")
+        }
+    }
+
+    /// Outside a code span a hard break is one, as before: after a closed
+    /// span, in a run that closes nowhere, after an escaped backtick, in an
+    /// autolink that holds the backtick.
+    func testABreakOutsideACodeSpanStaysABreak() {
+        check([
+            ("`a`\\\nb", ["a\(br)b"]),
+            ("`a`  \nb", ["a\(br)b"]),
+            ("x `unclosed\\\nb", ["x `unclosed\(br)b"]),
+            ("x ``a\\\nb` c", ["x ``a\(br)b` c"]),
+            ("\\`a\\\nb`", ["`a\(br)b`"]),
+            ("<http://x.example/`a>\\\nb`", ["http://x.example/`a\(br)b`"]),
+        ])
+    }
+
+    /// Quotes, alerts, notes, items and definitions read it alike.
+    func testEveryTextKindReadsItAlike() {
+        check([
+            ("> `a\\\n> b`", ["a\\ b"]),
+            ("> `a  \n> b`", ["a   b"]),
+            ("> [!NOTE]\n> `a\\\n> b`", ["a\\ b"]),
+            ("> [!NOTE]\n> `a  \n> b`", ["a   b"]),
+            ("- `a\\\n  b`", ["• a\\ b"]),
+            ("1. `a  \n   b`", ["1. a   b"]),
+            // An alert's first line shaped like a fence goes on with the
+            // marker's paragraph (`alertFirstLine`): past a line end inside
+            // the span it opens too; when the span never closes, the break
+            // stands and the line is drawn as written, as before.
+            ("> [!NOTE]\n>     ```a\\\n>     b```", ["a\\ b"]),
+            ("> [!NOTE]\n>     ```a  \n>     b```", ["a   b"]),
+            ("> [!NOTE]\n>     ```a\\\n>     b\n>     c```", ["a\\ b c"]),
+            ("> [!NOTE]\n>     ```a\\\n>     b ` c", ["```a\(br)b ` c"]),
+        ])
+        XCTAssertTrue(texts("x[^1]\n\n[^1]: `a\\\n    b`").last?.contains("a\\ b") == true,
+                      texts("x[^1]\n\n[^1]: `a\\\n    b`").description)
+        XCTAssertTrue(texts("x[^1]\n\n[^1]: `a  \n    b`").last?.contains("a   b") == true,
+                      texts("x[^1]\n\n[^1]: `a  \n    b`").description)
+        XCTAssertTrue(texts("Term\n: `a\\\n  b`").first?.contains("a\\ b") == true, texts("Term\n: `a\\\n  b`").description)
+        // A quote whose reference link is inlined keeps it too.
+        XCTAssertEqual(texts("> [r][d] `a\\\n> b`\n\n[d]: https://example.com"), ["r a\\ b"])
+    }
+
+    /// A quote's body whose reference link is inlined (`ReferenceLinks
+    /// .inlined`) is written back as the lines it was joined from, each
+    /// with its own source line (`bodySourceLines`): a line end inside a
+    /// code span is a line end again, which the renderer's join reads as
+    /// the span's, so the drawn text is the same (before the headings
+    /// round's write-back it joined its line, and the line after the
+    /// span's break was given the line before it).
+    func testAnInlinedQuoteKeepsEachLinesSourceLine() throws {
+        let block = try XCTUnwrap(parse("> [r][d] `a\\\n> b`\\\n> c\n\n[d]: https://example.com").first)
+        guard case .blockquote(let content, _) = block.content else { return XCTFail("a quote: \(block.id)") }
+        XCTAssertEqual(content.components(separatedBy: "\n").count, 3, content)
+        XCTAssertEqual(block.bodySourceLines, [0, 1, 2], content)
+        XCTAssertEqual(texts("> [r][d] `a\\\n> b`\\\n> c\n\n[d]: https://example.com"), ["r a\\ b\(br)c"])
+    }
+
+    /// A `<br>` line inside a code span is the code's text, a space before
+    /// and after it (markdown-it-py `<code>a\ &lt;br&gt; b</code>`): never
+    /// folded into a break the span drew as a space (the tag was lost, or
+    /// drawn with the backslash gone). Outside a code span the fold is as
+    /// before (D50): `a\⏎<br>⏎b` two breaks.
+    func testABreakLineInsideACodeSpanIsCode() {
+        check([
+            ("`a\\\n<br>\nb`", ["a\\ <br> b"]),
+            ("`a\n<br>\nb`", ["a <br> b"]),
+            ("`a  \n<br>  \nb`", ["a   <br>   b"]),
+            ("`a\\\n<br>\n<br>\nb`", ["a\\ <br> <br> b"]),
+            ("`a\\\n<br><br>\nb`", ["a\\ <br><br> b"]),
+            ("- `a\\\n  <br>\n  b`", ["• a\\ <br> b"]),
+            ("> `a\\\n> <br>\n> b`", ["a\\ <br> b"]),
+            ("`a`\\\n<br>\nb", ["a\(br)\(br)b"]),
+            ("`a`\n<br>\nb", ["a\(br)b"]),
+            ("a\\\n<br>\n`b\\\nc`", ["a\(br)\(br)b\\ c"]),
+        ])
+        XCTAssertTrue(texts("Term\n: `a\\\n  <br>\n  b`").first?.contains("a\\ <br> b") == true,
+                      texts("Term\n: `a\\\n  <br>\n  b`").description)
+        XCTAssertTrue(texts("Term\n: a\\\n  <br>\n  b").first?.contains("a\(br)\(br)b") == true,
+                      texts("Term\n: a\\\n  <br>\n  b").description)
+    }
+
+    /// A lazy underline-shaped line after a quote line whose end is inside
+    /// a code span is more of the span, as written (markdown-it-py
+    /// `<code>a\ === b</code>`): no escape shows. After a break outside a
+    /// span it is text after the break, as before.
+    func testALazyUnderlineAfterACodeSpansLineEndIsCode() {
+        check([
+            ("> `a\\\n===\n> b`", ["a\\ === b"]),
+            ("> `a  \n===\n> b`", ["a   === b"]),
+            ("> `a\\\n--\n> b`", ["a\\ -- b"]),
+            ("> `a`\\\n===\n> b", ["a\(br)=== b"]),
+            ("> a  \n===\n> b", ["a\(br)=== b"]),
+        ])
+    }
+
+    /// A table cell is one line: a `<br>` in a code span there is code, one
+    /// outside it a break (`testATableCell`).
+    func testATableCellKeepsATagInItsCodeSpan() {
+        let blocks = parse("| h | i |\n|---|---|\n| `a<br>b` | c<br>d |")
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                   contentWidth: 700, math: nil)
+        guard let table = measured.tables[blocks[0].id] else { return XCTFail("no table") }
+        XCTAssertEqual(table.string.string, "h\ni\na<br>b\nc\(br)d\n")
+    }
+
+    /// The definitions pre-pass and the block loop read the same lines: a
+    /// definition-shaped line after a line end inside a code span is the
+    /// paragraph's text in both (`[y]` stays unresolved), and both nestings
+    /// own every line alike.
+    func testBothPassesAgree() {
+        for markdown in ["a `x\\\n[y]: /u` b\n\n[y]", "- a `x\\\n  [y]: /u` b\n\n[y]", "> a `x\\\n> [y]: /u` b\n\n[y]",
+                         "> a `x\\\n===\n> [y]: /u` b\n\n[y]", "a `x\\\n<br>\n[y]: /u` b\n\n[y]"] {
+            let shown = texts(markdown)
+            XCTAssertEqual(shown.last, "[y]", markdown.debugDescription)
+            let text = markdown.contains("===") ? "x\\ === [y]: /u b" : markdown.contains("<br>") ? "x\\ <br> [y]: /u b"
+                : "x\\ [y]: /u b"
+            XCTAssertTrue(shown.first?.contains(text) == true, "\(markdown.debugDescription): \(shown)")
+            let trace = MarkdownBlockParser.tracingNesting { _ = parse(markdown) }
+            XCTAssertEqual(trace.loop.count, trace.prePass.count, markdown.debugDescription)
+            XCTAssertNil(trace.loop.keys.sorted().first { line in
+                trace.prePass[line].map { $0 != trace.loop[line] } ?? true
+            }, markdown.debugDescription)
+        }
+    }
+
+    /// The parser cuts a long paragraph into rows only at the breaks it
+    /// draws: a line end inside a span is no cut, so no row ends inside a
+    /// span and every drawn line is one span and its break.
+    func testRowsAreCutOnlyAtDrawnBreaks() {
+        let count = MarkdownBlockParser.textChunkLineLimit * 2 + 7
+        let lines = (0..<count).flatMap { ["`x\($0)\\", "y`\\"] } + ["end"]
+        let blocks = parse(lines.joined(separator: "\n"))
+        XCTAssertGreaterThan(blocks.count, 2, "cut into rows")
+        let drawn = blocks.flatMap { block -> [String] in
+            guard case .text(let text) = block.content else { return [] }
+            return String(text.characters).components(separatedBy: CharacterSet(charactersIn: "\n\u{2028}"))
+                .filter { !$0.isEmpty }
+        }
+        XCTAssertEqual(drawn, (0..<count).map { "x\($0)\\ y" } + ["end"])
+    }
+
+    /// Linear: the join reads a paragraph's code spans once, however many
+    /// line ends one span holds or however many spans the paragraph has;
+    /// CPU cost at n and 8n (`CostScaling`: linear ~8x, quadratic ~64x),
+    /// never the clock.
+    func testTheJoinReadsCodeSpansOnce() {
+        let oneSpan = CostScaling.compare(small: 2_000, limit: 24) { count in
+            let lines = ["`a\\"] + Array(repeating: "b  ", count: count) + ["c`"]
+            return { _ = MarkdownRenderer.joinSoftBreaks(lines, definitions: .none) }
+        }
+        XCTAssertLessThan(oneSpan.ratio, 24, "one span: \(oneSpan)")
+        let manySpans = CostScaling.compare(small: 1_000, limit: 24) { count in
+            let lines = (0..<count).flatMap { _ in ["`a\\", "b`  "] } + ["c"]
+            return { _ = MarkdownRenderer.joinSoftBreaks(lines, definitions: .none) }
+        }
+        XCTAssertLessThan(manySpans.ratio, 24, "many spans: \(manySpans)")
+        let parser = MarkdownBlockParser(theme: theme)
+        let parsed = CostScaling.compare(small: 200, limit: 24) { count in
+            let markdown = (0..<count).map { _ in "`a\\\n<br>\nb` c\\\nd" }.joined(separator: "\n")
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThan(parsed.ratio, 24, "parse: \(parsed)")
+        // With the definitions read (1.17 round 2): every line a bare URL,
+        // a full reference and a note holding a backtick, and a hard break.
+        let definitions = InlineDrawnWalk.Definitions(references: ["a`b": "/u"], footnotes: ["a`b"])
+        let units = CostScaling.compare(small: 1_000, limit: 24) { count in
+            let lines = (0..<count).map { _ in "http://a.com/`b [t][a`b] x[^a`b] y\\" } + ["z `c`"]
+            return { _ = MarkdownRenderer.joinSoftBreaks(lines, definitions: definitions) }
+        }
+        XCTAssertLessThan(units.ratio, 24, "units: \(units)")
+        let parsedUnits = CostScaling.compare(small: 200, limit: 24) { count in
+            let markdown = (0..<count).map { _ in "http://a.com/`b [t][a`b] x[^a`b] y\\" }.joined(separator: "\n")
+                + "\nz `c`\n\n[a`b]: /u\n[^a`b]: n"
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThan(parsedUnits.ratio, 24, "parse with units: \(parsedUnits)")
+    }
+
+    // MARK: - What the renderer reads as one unit (1.17 round 2, rev-c1)
+
+    /// The join pairs backticks as the renderer drawing the text does: a
+    /// backtick inside a bare URL, a defined full reference's label or a
+    /// cited note's label is that unit's, so it opens no span with a later
+    /// backtick and a hard break between them stays one (the first round
+    /// paired them across the break and drew its `\` or spaces). Undefined,
+    /// the label is text and its backtick opens the span, as the renderer
+    /// draws it.
+    func testABacktickInsideALinkOrANoteOpensNoSpan() {
+        check([
+            ("http://a.com/`b x\\\ny `c`", ["http://a.com/`b x\(br)y c"]),
+            ("www.a.com/`b x\\\ny `c`", ["www.a.com/`b x\(br)y c"]),
+            ("https://a.com/x`b x  \ny `c`", ["https://a.com/x`b x\(br)y c"]),
+            ("[t][a`b] x\\\ny `c`\n\n[a`b]: /u", ["t x\(br)y c"]),
+            ("[t][a`b] x  \ny `c`\n\n[a`b]: /u", ["t x\(br)y c"]),
+            ("> [t][a`b] x\\\n> y `c`\n\n[a`b]: /u", ["t x\(br)y c"]),
+            ("> http://a.com/`b x\\\n> y `c`", ["http://a.com/`b x\(br)y c"]),
+            ("- [t][a`b] x\\\n  y `c`\n\n[a`b]: /u", ["• t x\(br)y c"]),
+            ("> [!NOTE]\n> www.a.com/`b x\\\n> y `c`", ["www.a.com/`b x\(br)y c"]),
+            // Undefined: `[a` is text, its backtick opens the span.
+            ("[t][a`b] x\\\ny `c`", ["[t][ab] x\\ y c`"]),
+        ])
+        let note = texts("x[^a`b] y\\\nz `c`\n\n[^a`b]: note")
+        XCTAssertEqual(note.first, "x¹ y\(br)z c", note.description)
+        let quoted = texts("> x[^a`b] y\\\n> z `c`\n\n[^a`b]: note")
+        XCTAssertEqual(quoted.first, "x¹ y\(br)z c", quoted.description)
+        XCTAssertTrue(texts("Term\n: [t][a`b] x\\\n  y `c`\n\n[a`b]: /u").first?.contains("t x\(br)y c") == true,
+                      texts("Term\n: [t][a`b] x\\\n  y `c`\n\n[a`b]: /u").description)
+        XCTAssertTrue(texts("x[^1]\n\n[^1]: http://a.com/`b x\\\n    y `c`").last?.contains("x\(br)y c") == true,
+                      texts("x[^1]\n\n[^1]: http://a.com/`b x\\\n    y `c`").description)
+    }
+
+    /// The footnotes are numbered past the same units (`FootnoteNumbering`
+    /// reads with the document's definitions and bare URLs): a reference
+    /// after a backtick inside a full reference's label or a bare URL is a
+    /// reference — drawn as its number, and the note is listed (until 1.17
+    /// round 2 a literal `[^1]` and no list).
+    func testANoteAfterABacktickInsideALinkIsCited() {
+        for (markdown, shown) in [("[t][a`b] x[^1] `c\n\n[a`b]: /u\n[^1]: n", "t x¹ `c"),
+                                  ("http://a.com/`b x[^1] `c\n\n[^1]: n", "http://a.com/`b x¹ `c")] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(texts(markdown).first, shown, markdown.debugDescription)
+            XCTAssertEqual(blocks.last?.isFootnoteList, true, markdown.debugDescription)
+        }
+    }
+
+    /// A link formed inside a link's text turns the outer bracket off in the
+    /// walk as in the renderer, also after a `!` (`\![x](u)` is no picture):
+    /// a defined label or a destination holding a backtick after it is text,
+    /// its backtick opens the span, and the line end inside the span keeps
+    /// its `\` or spaces (CommonMark). Until 1.17 round 3 the walk kept the
+    /// outer bracket and read `[a`b]` or `(v`w)` as its tail: the break and
+    /// its characters went, and a reference inside the span was listed.
+    func testABracketAfterABangOpensAsALink() {
+        check([
+            ("[t \\![x](u)][a`b] x\\\ny `c`\n\n[a`b]: /u", ["[t !x][ab] x\\ y c`"]),
+            ("[t \\![x](u)][a`b] x  \ny `c`\n\n[a`b]: /u", ["[t !x][ab] x   y c`"]),
+            ("[t \\![x](u)](v`w) x\\\ny `c`", ["[t !x](vw) x\\ y c`"]),
+        ])
+        let note = "[t \\![x](u)][a`b] x[^1] `c\n\n[a`b]: /u\n[^1]: n"
+        XCTAssertEqual(texts(note), ["[t !x][ab] x[^1] c"], note.debugDescription)
+        XCTAssertFalse(parse(note).contains(where: \.isFootnoteList), "a reference inside code cites nothing")
+    }
+
+    /// A quote's body is read with the parser's definitions and notes,
+    /// built once per parse (`ReferenceLinks.inlined(walkDefinitions:)`),
+    /// never per quote: n cited notes and 4n quotes holding a link build the
+    /// same few walk definitions at n = 50 and 200
+    /// (`InlineDrawnWalk.Definitions.builtForTesting`; until 1.17 round 3
+    /// each quote built a set of every note: notes x quotes). A work
+    /// counter, not the clock (constraint 28): the CPU ratio this pin used
+    /// had too little room under its limit on a loaded machine.
+    func testAQuoteReadsTheNotesOnce() {
+        #if DEBUG
+        let saved = InlineDrawnWalk.Definitions.builtForTesting
+        defer { InlineDrawnWalk.Definitions.builtForTesting = saved }
+        let parser = MarkdownBlockParser(theme: theme)
+        let built = [50, 200].map { count -> Int in
+            let notes = (0..<count).map { "[^f\($0)]" }.joined()
+                + "\n\n" + (0..<count).map { "[^f\($0)]: n\n" }.joined()
+            let markdown = notes + String(repeating: "\n> see [l](u) here\n", count: 4 * count)
+            InlineDrawnWalk.Definitions.builtForTesting = 0
+            let quotes = parser.parse(markdown).filter { block in
+                if case .blockquote = block.content { return true }
+                return false
+            }
+            let builtHere = InlineDrawnWalk.Definitions.builtForTesting
+            XCTAssertEqual(quotes.count, 4 * count, "the quotes are read")
+            return builtHere
+        }
+        XCTAssertLessThanOrEqual(built.max() ?? .max, 4, "walk definitions per parse at n = 50, 200: \(built)")
+        #endif
+    }
+
+    /// Each heading's drawn title (`renderHeading`, as every view draws it).
+    private func titles(_ markdown: String) -> [String] {
+        parse(markdown).compactMap { block -> String? in
+            guard case .heading(let level, let title, _) = block.content else { return nil }
+            return String(renderer.renderHeading(title, level: level, row: block.itemHeading).characters)
+        }
+    }
+
+    /// A Setext heading's line end inside a code span is the code's, as a
+    /// paragraph's (CommonMark: `` `a\⏎b`⏎=== `` is `<h1><code>a\ b</code>`):
+    /// the backslash, the trailing spaces and a `<br>` line stay code, in a
+    /// paragraph, a quote, an item and an alert. Until 1.17 round 2 the
+    /// title dropped each line's backslash and folded the `<br>` line ("a
+    /// b").
+    func testASetextTitlesLineEndInsideACodeSpanIsTheCodes() {
+        XCTAssertEqual(titles("`a\\\nb`\n==="), ["a\\ b"])
+        XCTAssertEqual(titles("`a  \nb`\n==="), ["a   b"])
+        XCTAssertEqual(titles("`a\n<br>\nb`\n==="), ["a <br> b"])
+        XCTAssertEqual(titles("x\n`a\\\nb`\n---"), ["x a\\ b"])
+        // Outside a span the break's backslash is still no text.
+        XCTAssertEqual(titles("`a`\\\nb\n==="), ["a b"])
+        XCTAssertEqual(texts("> `a\\\n> b`\n> ==="), ["a\\ b"])
+        XCTAssertEqual(texts("> `a  \n> b`\n> ==="), ["a   b"])
+        XCTAssertEqual(texts("> [!NOTE]\n> `a\\\n> b`\n> ==="), ["a\\ b"])
+        let item = titles("- `a\\\n  b`\n  ===")
+        XCTAssertTrue(item.first?.hasSuffix("a\\ b") == true, item.description)
+        let itemBreak = titles("- `a\n  <br>\n  b`\n  ===")
+        XCTAssertTrue(itemBreak.first?.hasSuffix("a <br> b") == true, itemBreak.description)
+    }
+
+    /// TRAILING white space at a line end inside a span is the code's
+    /// (CommonMark 6.1: the line end becomes one space, nothing else is
+    /// removed): one space or a tab is kept, after a soft line end too, on
+    /// a `<br>` line and on a lazy underline line. The LEADING white space
+    /// of the next line is the paragraph's indentation, stripped before
+    /// inline reading (the reference parsers and GitHub; the lead's
+    /// decision, 2026-12-05) — these four stay as they were.
+    func testTrailingWhiteSpaceInsideACodeSpanIsKeptLeadingIsNot() {
+        check([
+            ("`a \nb`", ["a  b"]),
+            ("`a\t\nb`", ["a\t b"]),
+            ("> `a \n> b`", ["a  b"]),
+            ("- `a\t\n  b`", ["• a\t b"]),
+            ("`a\n<br> \nb`", ["a <br>  b"]),
+            ("> `a\\\n=== \n> b`", ["a\\ ===  b"]),
+            // Outside a span trailing white space is still dropped.
+            ("`a` \nb", ["a b"]),
+            // Controls: the next line's leading white space goes.
+            ("`a\n   b`", ["a b"]),
+            ("`a\\\n     b`", ["a\\ b"]),
+            ("- `a\n     b`", ["• a b"]),
+            ("> `a\n>    b`", ["a b"]),
+        ])
     }
 }

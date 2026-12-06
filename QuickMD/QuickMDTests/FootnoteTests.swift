@@ -982,8 +982,9 @@ final class FootnoteTests: XCTestCase {
     /// follows, shares its paragraph with text, so it is an inline formula
     /// on a drawn line of that paragraph, never a display formula of its
     /// own — the same rule however many lines the paragraph draws. Only a
-    /// paragraph of formulas alone is display (`quotedBodyLines`). The same
-    /// in a quote.
+    /// paragraph of formulas alone is display (`quotedBodyLines`). In a
+    /// quote the line is what the page draws since the 1.17 review: the
+    /// text, then a display formula (`testADisplayFormulaInAQuoteIsThePages`).
     func testAHardBreakBesideANotesFormulaKeepsItInline() throws {
         let br = "\u{2028}"
         let cases: [(String, [String])] = [
@@ -996,11 +997,10 @@ final class FootnoteTests: XCTestCase {
             XCTAssertEqual(try shownNotes(markdown), expected, markdown)
         }
         guard case .blockquote(let quote, _)? = parse("> a  \n> $$x^2$$").first?.content else { return XCTFail("a quote") }
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(quote), [.text("a\n$$x^2$$")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(quote, definitions: .none), [.text("a"), .displayMath(latex: "x^2")])
         let shown = MarkdownRenderer(theme: theme).renderQuotedBody(quote)
-        XCTAssertTrue(shown.runs.contains { $0[InlineFormulaAttribute.self] != nil })
-        XCTAssertFalse(shown.runs.contains { $0[DisplayMathAttribute.self] != nil })
-        XCTAssertEqual(String(shown.characters).trimmingCharacters(in: .newlines), "a\(br)$$x^2$$")
+        XCTAssertFalse(shown.runs.contains { $0[InlineFormulaAttribute.self] != nil })
+        XCTAssertTrue(shown.runs.contains { $0[DisplayMathAttribute.self] != nil })
     }
 
     /// A note's formulas carry the note's size, 12 x zoom
@@ -1074,7 +1074,11 @@ final class FootnoteTests: XCTestCase {
             ("after text and a quote blank line", "T[^a]\n\n> Text[^c]\n>\n> $$\n> x[^b]\n> $$\n", ["1. a", "2. c"]),
             ("an alert", "T[^a]\n\n> [!NOTE]\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
             ("text, not a formula", "T[^a]\n\n> Text x[^b]\n", ["1. a", "2. b"]),
-            ("`$$` beside text is text", "T[^a]\n\n> Text\n> $$\n> x[^b]\n> $$\n", ["1. a", "2. b"]),
+            // After text, `$$` lines are a formula, as on the page (1.17
+            // review; GitHub: text, as here until then).
+            ("`$$` after text", "T[^a]\n\n> Text\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
+            ("`$$` after text with a reference", "T[^a]\n\n> Text[^c]\n> $$\n> x[^b]\n> $$\n> d[^c]\n",
+             ["1. a", "2. c"]),
             ("a level change: the deeper line is text", "T[^a]\n\n> $$\n> > x[^b]\n> $$\n", ["1. a", "2. b"]),
             ("a nested group a link definition opens",
              "T[^a]\n\n> Text[^c]\n> > [x]: https://example.com\n> > $$\n> > x[^b]\n> > $$\n", ["1. a", "2. c"]),
@@ -1154,7 +1158,7 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: $$x[^b]$$\n[^b]: b\n"), ["1. ", "display: x[^b]"])
         XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: See x[^b]\n[^b]: b\n"), ["1. See x\u{00B2}", "2. b"])
         // `displayLines` (what the numbering reads) holds the text lines only.
-        XCTAssertEqual(FootnoteDefinitionBody.displayLines(of: "See\n\n$$\nx[^b]\n$$\n\nAfter[^c]"),
+        XCTAssertEqual(FootnoteDefinitionBody.displayLines(of: "See\n\n$$\nx[^b]\n$$\n\nAfter[^c]", definitions: .none),
                        ["See", "After[^c]"])
     }
 }

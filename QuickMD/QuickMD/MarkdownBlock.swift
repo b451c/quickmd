@@ -276,11 +276,22 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// it draws every heading. Contents and the heading's id read the title
     /// alone. nil for every other block.
     let itemHeading: MarkdownRenderer.ItemHeadingRow?
+    /// A quote's or an alert's body: the source line (0-based, in the
+    /// ORIGINAL text, as `sourceLine`) of each line of its content string,
+    /// as the parser built it — the body drops blank `>` lines before its
+    /// text, a comment's lines and a definition's, makes a run of blank
+    /// lines one and may join a paragraph's lines when it inlines a
+    /// reference, so a body line's index is no offset from `sourceLine`.
+    /// What a quoted heading's `sourceLine` is read from
+    /// (`QuotedHeadings.of`; constraint 15: parser-assigned, never
+    /// re-derived; rev-h1). Set for every quote and alert the parser
+    /// builds; nil for every other block.
+    let bodySourceLines: [Int]?
 
     init(id: String, content: BlockContent, sourceLine: Int, joinsPrevious: Bool = false,
          isFrontMatter: Bool = false, substitutesFormula: Bool = false, listIndent: CGFloat = 0,
          container: Int? = nil, opensContainer: HTMLContainer? = nil, isFootnoteList: Bool = false,
-         itemHeading: MarkdownRenderer.ItemHeadingRow? = nil) {
+         itemHeading: MarkdownRenderer.ItemHeadingRow? = nil, bodySourceLines: [Int]? = nil) {
         self.id = id
         self.content = content
         self.sourceLine = sourceLine
@@ -292,6 +303,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         self.opensContainer = opensContainer
         self.isFootnoteList = isFootnoteList
         self.itemHeading = itemHeading
+        self.bodySourceLines = bodySourceLines
     }
 
     /// This block drawn under a list item whose text starts `indent` points in.
@@ -299,7 +311,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: indent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
     }
 
     /// This block as a list item's heading row, its marker laid out as
@@ -308,7 +320,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: row)
+                      itemHeading: row, bodySourceLines: bodySourceLines)
     }
 
     /// This row as the header of `container` (the same container, now
@@ -317,7 +329,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: self.container, opensContainer: container, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
     }
 
     /// This block inside the container `id` (its innermost one).
@@ -325,7 +337,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: self.id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: id, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
     }
 
     /// This block with another content, everything else kept — a formula
@@ -336,7 +348,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
     }
 
     /// The level of the document section this block opens — what a folded
@@ -467,12 +479,14 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: "imagerow-\(index)", content: .imageRow(images: images), sourceLine: sourceLine)
     }
     static func blockquote(index: Int, content: String, level: Int, sourceLine: Int,
-                           joinsPrevious: Bool = false) -> MarkdownBlock {
+                           joinsPrevious: Bool = false, bodySourceLines: [Int]? = nil) -> MarkdownBlock {
         MarkdownBlock(id: "blockquote-\(index)", content: .blockquote(content: content, level: level),
-                      sourceLine: sourceLine, joinsPrevious: joinsPrevious)
+                      sourceLine: sourceLine, joinsPrevious: joinsPrevious, bodySourceLines: bodySourceLines)
     }
-    static func alert(index: Int, kind: AlertKind, content: String, sourceLine: Int) -> MarkdownBlock {
-        MarkdownBlock(id: "alert-\(index)", content: .alert(kind: kind, content: content), sourceLine: sourceLine)
+    static func alert(index: Int, kind: AlertKind, content: String, sourceLine: Int,
+                      bodySourceLines: [Int]? = nil) -> MarkdownBlock {
+        MarkdownBlock(id: "alert-\(index)", content: .alert(kind: kind, content: content), sourceLine: sourceLine,
+                      bodySourceLines: bodySourceLines)
     }
     /// One `sourceLine` feeds both the stored property and the associated value —
     /// they are the same line by definition, so they can never drift apart.

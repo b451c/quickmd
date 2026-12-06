@@ -6211,7 +6211,7 @@ final class MathEngineTests: XCTestCase {
         let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
         guard let quote = blocks.first(where: { if case .blockquote = $0.content { return true }; return false }),
               case .blockquote(let content, _) = quote.content else { return XCTFail("no quote") }
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(content).last, .displayMath(latex: "\\frac{a}{b} = c[^b]"))
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(content, definitions: .none).last, .displayMath(latex: "\\frac{a}{b} = c[^b]"))
         let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 400,
                                                    math: .swiftMath)
         let shown = try XCTUnwrap(measured.converted[quote.id])
@@ -7206,7 +7206,7 @@ final class MathEngineTests: XCTestCase {
                     var paragraphLead: CGFloat?
                     for line in printed {
                         switch line {
-                        case .formula(_, _, let value): indent = value
+                        case .formula(_, _, _, let value): indent = value
                         case .text(let text) where String(text.characters).hasSuffix("under"):
                             // What prints before the paragraph's text: the item's indent characters.
                             let plain = String(text.characters)

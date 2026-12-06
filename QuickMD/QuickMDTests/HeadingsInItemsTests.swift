@@ -399,6 +399,28 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(try converted(parse("- [ ] # x"), 0).string, "☐ # x")
     }
 
+    /// The same rows in a quote (1.17 headings round 6): a quoted task item
+    /// whose paragraph is underlined draws its box once, then the title,
+    /// and a box with no title after it is the h1 "[ ]" under a bullet —
+    /// as the page twin draws each (the control). Until then the quote's
+    /// title kept the box's text: "☐ [ ] x", Contents "[ ] x".
+    func testAQuotedTaskItemsHeadingRowDrawsAsThePagesTwin() throws {
+        for (page, drawn, title) in [("- [ ] x\n  ===", "☐ x", "x"), ("- [x] done\n  ---", "☑ done", "done"),
+                                     ("- [ ] a\n  b\n  ===", "☐ a b", "a b"), ("- [ ] \n  b\n  ===", "☐ b", "b"),
+                                     ("- [ ] \n  ===", "• [ ]", "[ ]"), ("- [x]\t\n  ---", "• [x]", "[x]"),
+                                     ("1. [ ] \n   ===", "1. [ ]", "[ ]"), ("- [ ]\n  ===", "• [ ]", "[ ]")] {
+            XCTAssertEqual(try converted(parse(page), 0).string, drawn, page)
+            let quote = "> " + page.replacingOccurrences(of: "\n", with: "\n> ")
+            let blocks = parse(quote)
+            guard case .blockquote(let content, _)? = blocks.first?.content else {
+                XCTFail(quote.debugDescription)
+                continue
+            }
+            XCTAssertEqual(DrawnLines.of(renderer.renderQuotedBody(content)).map(\.text), [drawn], quote.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: blocks).map(\.title), [title], quote.debugDescription)
+        }
+    }
+
     /// rev-p6 3 (the lead's decision): a task's heading row draws the
     /// task's box — tagged for the line rule (`TaskBoxAttribute`), in the
     /// checkbox colour when checked, as a task item line's (`renderItemLine`)
@@ -1740,6 +1762,13 @@ private enum NestingMix {
         "- i\n  > ```\n  > x\n[r]: http://lz\n  > y\n- j",
         "- o\n  - i\n    > ```\n    > x\n  [r]: http://lz\n    > y\n  - j",
         "- i\n  > ```\n  > x\n[^n]: N\n  > y\n- j\n\nc[^n]",
+        // Headings in quotes (1.17): no lazy line after one, `===` left of
+        // a quoted item's text is its text, a definition after a heading.
+        "> # h\nb\n> - ## h\nc\n> - a\n> ===\nlazy\n\n> a\n> ---\n[r]: u\n> x\n> ===\n> [s]: v\n> y",
+        "> [!NOTE]\n> - a\n>   ---\nz\n> 1. a\n>     ## h\n> 2. b\n\n> > a\n> > ===\n> lazy",
+        // Indented code in a quote (1.17): no lazy line after it, a
+        // definition in it is code, one after it is taken.
+        ">     code\nlazy\n> x\n>\n>     y\n>     [r]: u\nz\n\n> \n>     c\n> [s]: v\n>     d\n- i\n\n  > - a\n  >\n  >       k\n  m",
         // A footnote definition four or more columns past its container is
         // no block start: lazy text of the paragraph before it.
         "> a\n    [^n]: N\n> b\n- x\n\nc[^n]",

@@ -134,14 +134,14 @@ final class ParagraphLeadingSpaceTests: XCTestCase {
     /// `<blockquote><p>a</p><p>quote paragraph two</p></blockquote>`,
     /// `<blockquote><p>a<br>after a break in a quote</p></blockquote>`: a
     /// quote's later paragraph and its line after a hard break drop their
-    /// leading white space too, in an alert as well. Four or more columns on
-    /// a paragraph's first line stay as they were: GitHub's code block
-    /// (`<pre><code>quote four</code></pre>`), which a quote does not draw.
+    /// leading white space too, in an alert as well. Four or more columns
+    /// after a blank line are GitHub's code block (`<pre><code>code</code></pre>`),
+    /// which a quote draws since 1.17: its box, the four columns off.
     func testAQuotesParagraphsDropTheirLeadingWhiteSpace() throws {
         for (markdown, expected) in [("> a\n>\n>   b", ["a", " ", "b"]), ("> a  \n>    b", ["a", "b"]),
                                      ("> [!NOTE]\n> a\n>\n>  b", ["a", " ", "b"]),
                                      ("> > a\n> >\n> >   b", ["a", " ", "b"]),
-                                     ("> a\n>\n>     code", ["a", " ", "    code"])] {
+                                     ("> a\n>\n>     code", ["a", " ", "code"])] {
             XCTAssertEqual(try allLines(markdown), expected, markdown.debugDescription)
         }
     }

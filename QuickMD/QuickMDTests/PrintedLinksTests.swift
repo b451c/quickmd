@@ -1407,6 +1407,66 @@ final class PrintedLinksTests: XCTestCase {
         }
     }
 
+    /// A heading inside a quote or an alert (1.17, `QuotedHeadings`): an
+    /// in-document link to it jumps to its line — a destination the quote
+    /// writes where its heading prints (`Unit.Mark`, found on the block's
+    /// scratch page as a note's line is) — and its bookmark is a leaf of the
+    /// outline under the section that holds it, opening at the same place;
+    /// in a quote, an alert and a quoted item, the line deep in its quote
+    /// and the quote far down the document. The tree is the Contents
+    /// sidebar's (`ToCEntry.entries`).
+    func testAnInDocumentLinkToAQuotedHeadingJumpsToItsLine() async throws {
+        let filler = (1...40).map { "Filler line \($0) to push the quotes down." }.joined(separator: "\n\n")
+        let lines = (1...12).map { "> line \($0) of the quote" }.joined(separator: "\n")
+        let markdown = """
+            # Start
+
+            Go to [the quoted](#quoted-title), [the alert's](#alert-title) and [the deep one](#deep-title).
+
+            \(filler)
+
+            \(lines)
+            >
+            > ## Quoted title
+            > text
+
+            > [!NOTE]
+            > first
+            >
+            > ### Alert title
+
+            > - item
+            >   #### Deep title
+
+            ## Next
+
+            Text.
+            """
+        let pdf = try await export(markdown)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.words), ["the quoted", "the alert's", "the deep one"])
+        let marks = outline(pdf)
+        for (link, title) in zip(found, ["Quoted title", "Alert title", "Deep title"]) {
+            let jump = try XCTUnwrap(link.jump, link.words)
+            let line = try XCTUnwrap(places(of: title, in: pdf).first, title)
+            XCTAssertEqual(jump.page, line.page, "\(link.words): the heading's page")
+            XCTAssertGreaterThanOrEqual(jump.y, line.rect.maxY - 0.5, "\(link.words): at or above its line")
+            XCTAssertLessThanOrEqual(jump.y, line.rect.maxY + PDFOutlineWriter.headroom + 0.5,
+                                     "\(link.words): the line at the top")
+            XCTAssertTrue(marks.contains("\(title) p\(jump.page) y\(Int(jump.y))"), "\(title): \(marks)")
+        }
+        var tree: [String] = []
+        func walk(_ item: PDFOutline, depth: Int) {
+            for index in 0..<item.numberOfChildren {
+                guard let child = item.child(at: index) else { continue }
+                tree.append(String(repeating: "  ", count: depth) + (child.label ?? ""))
+                walk(child, depth: depth + 1)
+            }
+        }
+        if let root = pdf.outlineRoot { walk(root, depth: 0) }
+        XCTAssertEqual(tree, ["Start", "  Quoted title", "  Alert title", "  Deep title", "  Next"])
+    }
+
     /// What the PDF outline does with headings in list items, against the
     /// window's Contents sidebar (`ToCEntry.entries`, the list the outline
     /// is made from: `PDFOutlinePlan.headings`). Both list every one of

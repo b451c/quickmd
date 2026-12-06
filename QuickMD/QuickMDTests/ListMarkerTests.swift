@@ -523,7 +523,7 @@ final class ListMarkerTests: XCTestCase {
         }
         let content = try XCTUnwrap(quotes.first, "no quote in \(markdown)")
         XCTAssertEqual(quotes.count, 1, markdown)
-        return MarkdownRenderer.quotedBodyLines(content).map { line in
+        return MarkdownRenderer.quotedBodyLines(content, definitions: .none).map { line in
             if case .text(let text) = line { return text }
             return ""
         }
@@ -759,6 +759,15 @@ final class ListMarkerTests: XCTestCase {
             ("- [x]: http://u  \n  <br><br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
             ("- [x]: http://u\\\n  <br>\n  <br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
             ("- [x]: http://u  \n  <br> more\n\n[x]", ["• \u{2028}more", "x"]),
+            // …and two spaces after a literal backslash (an odd run of them):
+            // the space the fold keeps between that backslash and its `<br>`
+            // goes with the definition too (rev-p8: "• ⏎⏎more").
+            ("- [x]: http://u\\  \n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\\  \n  <br><br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
+            ("- [x]: http://u\\  \n  <br>\n  <br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
+            ("1. [x]: http://u\\  \n   <br>\n   more\n\n[x]", ["1. \u{2028}more", "x"]),
+            ("- [x]: http://u\\\\\\  \n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
+            ("- [x]: http://u\\  \n  more\n\n[x]", ["• more", "x"]),
             // Inside an HTML block that runs on (`<div>` to the blank line)
             // the definition is the block's text in both passes, as its plain
             // twin's: drawn, x undefined (rev-p6; markdown-it-py and GitHub
@@ -946,7 +955,8 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quoted("> c\n>    ***"), "c\n" + String(repeating: "─", count: 32), "three columns: a line of its own, as before")
         XCTAssertEqual(try quoted("> - a\n>     ***"), "• a\n    " + String(repeating: "─", count: 32),
                        "two columns past the item's content: as before")
-        XCTAssertEqual(try quoted("> c\n>\n>     ***"), "c\n \n    ***", "no paragraph above: as before")
+        XCTAssertEqual(try quoted("> c\n>\n>     ***"), "c\n \n***",
+                       "no paragraph above: indented code, as at the margin (1.17; the quote's text until then)")
         // …and a rule line the body's item reaches stays that item's line,
         // drawn at its text (`ListNesting.read`), as two columns closer.
         func indents(_ markdown: String) throws -> [CGFloat] {
