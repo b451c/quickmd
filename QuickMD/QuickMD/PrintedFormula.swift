@@ -1182,7 +1182,26 @@ enum PrintedFormula {
                     }
                 }
             }
-            guard inkMet(chosen) > inkMet([release]) + unit * unit / 2 else { return (look, chosen, ownRow) }
+            // Nor, where the formula reaches into the next line, on that
+            // line's characters (their boxes) unless the release's line lies
+            // on more of them: a chosen body face prints line by line at the
+            // window's pitch (d1898c8) while a formula is drawn on its own
+            // baseline, so a tall one reaches into the next line, and a line
+            // under its ink struck that line's words. Below a formula clear
+            // of it the next line only cuts pieces (`clear`, rule C).
+            let nextLines = glyphs.filter { $0.maxY < baseline && $0.maxX > minX && $0.minX < maxX }
+            let intoNextLine = nextLines.contains { $0.intersects(rect) }
+            func textMet(_ rects: [CGRect]) -> CGFloat {
+                rects.reduce(0) { total, piece in
+                    nextLines.reduce(total) { sum, glyph in
+                        let shared = piece.intersection(glyph)
+                        return shared.isNull ? sum : sum + shared.width * shared.height
+                    }
+                }
+            }
+            guard inkMet(chosen) > inkMet([release]) + unit * unit / 2
+                    || (intoNextLine && textMet(chosen) > unit * unit / 2 && textMet(chosen) >= textMet([release]))
+            else { return (look, chosen, ownRow) }
             #if DEBUG
             Self.guardedRecordedForTesting?.append((formula, linkForTesting))
             #endif
