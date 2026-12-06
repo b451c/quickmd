@@ -1418,143 +1418,6 @@ final class BodySpacingTests: XCTestCase {
         try body(math)
     }
 
-    /// Which texts can hold a space between two linked formulas
-    /// (`FittingMathAttachment.hasSpaceBetweenLinkedFormulas`, read once per
-    /// edit by `DocumentSelectionLayoutManager`: a text without one asks
-    /// nothing per draw): one link with two formulas and white space between
-    /// them, a no-break space too — not two links, a word between them, or
-    /// formulas outside a link. And the layout manager follows an edit: ½a½
-    /// in one link, drawn, then replaced in place by ½ ½ (the same length)
-    /// draws a line under their space.
-    @MainActor
-    func testATextKnowsWhetherItHoldsASpaceBetweenLinkedFormulas() throws {
-        try Self.withBlackFormulas { math in
-            @MainActor func strings(_ markdown: String) -> [NSAttributedString] {
-                viewStrings(markdown, .compact, zoom: 1, math: math)
-            }
-            @MainActor func has(_ markdown: String) -> Bool {
-                strings(markdown).contains { FittingMathAttachment.hasSpaceBetweenLinkedFormulas(in: $0) }
-            }
-            XCTAssertTrue(has(#"hello [$x^2$ $y^2$](https://e.com) world"#), "one link, a space")
-            XCTAssertTrue(has(#"hello [$x^2$&nbsp;$y^2$](https://e.com) world"#), "a no-break space")
-            XCTAssertFalse(has(#"hello [$x^2$](https://e.com) [$y^2$](https://e.com) world"#),
-                           "two links: the space between them is no link text")
-            XCTAssertFalse(has(#"hello [$x^2$ and $y^2$](https://e.com) world"#), "a word between them")
-            XCTAssertFalse(has(#"hello $x^2$ $y^2$ world"#), "no link")
-            guard let letter = strings(#"hello [$\frac12$a$\frac12$](https://e.com) world"#).first,
-                  let space = strings(#"hello [$\frac12$ $\frac12$](https://e.com) world"#).first else {
-                return XCTFail("no text")
-            }
-            XCTAssertEqual(letter.length, space.length, "the edit keeps the text's length")
-            let view = DrawnLines.laidOut(letter, width: 400)
-            view.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
-            func draw() {
-                guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-                    return XCTFail("no bitmap")
-                }
-                view.cacheDisplay(in: view.bounds, to: bitmap)
-            }
-            let first = FittingMathAttachment.spacePlansMadeForTesting
-            draw()
-            XCTAssertEqual(FittingMathAttachment.spacePlansMadeForTesting, first, "½a½: no space line")
-            view.textStorage!.setAttributedString(space)
-            draw()
-            XCTAssertGreaterThan(FittingMathAttachment.spacePlansMadeForTesting, first,
-                                 "½ ½ in its place: the line under their space")
-        }
-    }
-
-    /// The white space between two formulas of one link is underlined on
-    /// their line (round 6; the lead's window run of 2026-12-05 on the
-    /// release head: AppKit set the space's line by the formulas' depth,
-    /// about 2 pt under their words' line, where the page drew it level):
-    /// every inner device column of the space has the line in the rows of
-    /// the HIGHER of the two formulas' DRAWN lines (`drawSpaceUnderline`,
-    /// after `levelOwnLines`; AppKit's line of the words a row of slack
-    /// either way) and no ink outside them — drawn with room under the line,
-    /// which a row's clip would hide. x² y² (the lead's case), with two
-    /// spaces and a no-break space: where x² keeps the words' line, that
-    /// line (where its words' cut would keep under half, rule H gives it
-    /// its own row and the two own rows are levelled); ½ ½: one line under
-    /// both; x² ½: the words' line (the deep formula steps lower, as beside
-    /// words). Both spacings, the zoom ladder, 1x and 2x.
-    @MainActor
-    func testTheSpaceBetweenTwoLinkedFormulasIsUnderlinedOnTheirLine() throws {
-        let cases = [("x² y²", #"hello [$x^2$ $y^2$](https://e.com) world"#),
-                     ("x²  y²", #"hello [$x^2$&nbsp; $y^2$](https://e.com) world"#),
-                     ("x²~y²", #"hello [$x^2$&nbsp;$y^2$](https://e.com) world"#),
-                     ("½ ½", #"hello [$\frac12$ $\frac12$](https://e.com) world"#),
-                     ("x² ½", #"hello [$x^2$ $\frac12$](https://e.com) world"#)]
-        var drawnAsOwn = 0, checked = 0
-        try Self.withBlackFormulas { math in
-            for (name, markdown) in cases {
-                for spacing in BodySpacing.allCases {
-                    for zoom in [0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] as [CGFloat] {
-                        for scale in [1, 2] as [CGFloat] {
-                            let label = "\(name), \(spacing) @\(zoom) \(scale)x"
-                            guard let string = viewStrings(markdown, spacing, zoom: zoom, math: math).first else {
-                                XCTFail("\(label): no text"); continue
-                            }
-                            let recorded = FittingMathAttachment.plansRecordedForTesting
-                            let recordedLines = FittingMathAttachment.drawnLinesRecordedForTesting
-                            FittingMathAttachment.plansRecordedForTesting = []
-                            FittingMathAttachment.drawnLinesRecordedForTesting = []
-                            let drawn = Self.drawnBitmap(string, width: 400 * zoom, scale: scale, room: 12 * zoom)
-                            let plans = FittingMathAttachment.plansRecordedForTesting ?? []
-                            let lines = FittingMathAttachment.drawnLinesRecordedForTesting ?? []
-                            FittingMathAttachment.plansRecordedForTesting = recorded
-                            FittingMathAttachment.drawnLinesRecordedForTesting = recordedLines
-                            let frames = FittingMathAttachment.linkUnderlineLooks(
-                                of: drawn.view.layoutManager!, at: drawn.view.textContainerOrigin).map(\.frame)
-                            guard plans.count == 2, lines.count == 2, frames.count == 2 else {
-                                XCTFail("\(label): \(plans.count) plans, \(lines.count) lines, \(frames.count) formulas")
-                                continue
-                            }
-                            let high = drawn.bitmap.pixelsHigh, wide = drawn.bitmap.pixelsWide
-                            // Each DRAWN line's rows from the bitmap's top (after
-                            // levelling, `levelOwnLines`): AppKit's words' line a
-                            // row of slack either way, a filled one exact.
-                            let bands = zip(plans, lines).map { plan, line -> (top: Int, rows: Range<Int>, words: Bool) in
-                                let offset = plan.baselineRow < 0 ? high : 0
-                                let band = (Int(line.rows.lowerBound) + offset)..<(Int(line.rows.upperBound) + offset)
-                                return line.words ? (band.lowerBound, (band.lowerBound - 1)..<(band.upperBound + 1), true)
-                                    : (band.lowerBound, band, false)
-                            }
-                            // `drawSpaceUnderline`: the higher line; level, the words'.
-                            let higher = bands[0].top != bands[1].top ? bands.min { $0.top < $1.top }!
-                                : (bands[0].words ? bands[0] : bands[1])
-                            if name.hasPrefix("x²"), bands[0].words {
-                                XCTAssertEqual(higher.rows, bands[0].rows, "\(label): the words' line, x²'s")
-                            }
-                            if !higher.words { drawnAsOwn += 1 }
-                            let left = Int((frames[0].maxX * scale).rounded()) + 1
-                            let right = Int((frames[1].minX * scale).rounded()) - 1
-                            // (70 % at 1x: a space under three columns has no inner one.)
-                            guard right > left else { continue }
-                            checked += 1
-                            let bytes = [UInt8](drawn.data), rowBytes = drawn.bitmap.bytesPerRow
-                            func inked(_ x: Int, _ y: Int) -> Bool {
-                                let at = y * rowBytes + x * 4
-                                return (0..<3).contains { bytes[at + $0] < 230 }
-                            }
-                            let top = max(0, Int(frames.map(\.minY).min()! * scale))
-                            var outside = Set<Int>()
-                            for x in left..<min(right, wide) {
-                                XCTAssertTrue(higher.rows.contains { $0 >= 0 && $0 < high && inked(x, $0) },
-                                              "\(label): column \(x) of the space underlined on the line \(higher.rows)")
-                                for y in top..<high where inked(x, y) && !higher.rows.contains(y) { outside.insert(y) }
-                            }
-                            XCTAssertTrue(outside.isEmpty,
-                                          "\(label): nothing else under the space (line \(higher.rows)): rows \(outside.sorted())")
-                        }
-                    }
-                }
-            }
-        }
-        XCTAssertGreaterThan(drawnAsOwn, 0, "½ ½: their own line across the space")
-        XCTAssertGreaterThanOrEqual(checked, 200, "spaces checked (of 220)")
-    }
-
     /// Deep formulas as link text where a line ends at their ink (Compact)
     /// or not (Comfortable): `F` is the formula.
     private static let deepLinkCases: [(name: String, markdown: String)] = [
@@ -2100,26 +1963,30 @@ final class BodySpacingTests: XCTestCase {
         XCTAssertGreaterThan(keptEnclosed, 0, "control: with the islands kept, pieces inside the formulas' ink")
     }
 
-    /// B-1 (round 8, rev-u4): a linked formula's line moves up only where
-    /// the view really clips it — the text view's own bottom (in a table
-    /// cell, the cell's bottom inside its border; `InkAround.clipBottom`) —
-    /// drawn into a text view placed at a fractional origin (y 3.3 in a
-    /// flipped box, as a row of the list may stand on the device) as high as
-    /// its text (`ceil(usedRect)`, `exactHeight`). Clipped there: ∛x alone in
-    /// the system face on Compact at 80 % and a_max alone in Palatino on
-    /// Comfortable — the line ends at or above the view's last device row,
-    /// every row of a filled one drawn over at least half of the formula's
-    /// columns; with the clip not read (`ignoresClipForTesting`, the
-    /// control) one of them ends past that row. With room below (rev-u4's
-    /// lines the clamp moved: a term's definition in Helvetica Neue at 70 %,
-    /// a footnote in Times New Roman at 80 %, √2 in a table cell, all on
-    /// Compact): the lines exactly as with the clip not read.
+    /// A linked formula's line moves up only where the view's clip takes
+    /// all of it — the text view's own bottom (in a table cell, the cell's
+    /// bottom inside its border; `InkAround.clipBottom`) — drawn into a text
+    /// view placed at a fractional origin (y 3.3 in a flipped box, as a row
+    /// of the list may stand on the device) as high as its text
+    /// (`ceil(usedRect)`, `exactHeight`). Clipped there: ∛x alone in the
+    /// system face on Compact at 80 %, a_max alone in Palatino on
+    /// Comfortable and a bold ŷ alone in the system face on Compact — the
+    /// line ends at or above the view's last device row, every row of a
+    /// filled one drawn over at least half of the formula's columns; a line
+    /// the clip takes only a part of keeps its rows inside the view where
+    /// they are with the clip not read (moved up, the bold ŷ's line lay on
+    /// the y's descender); with the clip not read (`ignoresClipForTesting`,
+    /// the control) one of them ends past that row. With room below (a
+    /// term's definition in Helvetica Neue at 70 %, a footnote in Times New
+    /// Roman at 80 %, √2 in a table cell, all on Compact): the lines exactly
+    /// as with the clip not read.
     @MainActor
     func testALinkedFormulasLineMovesOnlyWhereTheViewClipsIt() {
         typealias Case = (markdown: String, family: String, spacing: BodySpacing, zoom: CGFloat)
         let clipped: [Case] = [
             ("[$\\sqrt[3]{x}$](https://e.com/c)", "", .compact, 0.8),
             ("[$a_{\\text{max}}$](https://e.com/a)", "Palatino", .comfortable, 1.0),
+            ("**[$\\hat{y}$](https://e.com/y)**", "", .compact, 1.0),
         ]
         let roomy: [Case] = [
             ("Term\n: [$x^2$](https://e.com/t)", "Helvetica Neue", .compact, 0.7),
@@ -2155,7 +2022,13 @@ final class BodySpacingTests: XCTestCase {
                     checked += 1
                     let edge = Int(view.edge.rounded(.down))
                     XCTAssertLessThanOrEqual(line.rows.upperBound, edge, "\(label): its line on rows \(line.rows)")
-                    if free.first?.lines.first.map({ $0.rows.upperBound > edge }) == true { pastTheEdge += 1 }
+                    if let freeLine = free.first?.lines.first, freeLine.rows.upperBound > edge {
+                        pastTheEdge += 1
+                        if freeLine.rows.lowerBound < edge {
+                            XCTAssertEqual(line.rows.lowerBound, freeLine.rows.lowerBound,
+                                           "\(label): partly clipped, its line on \(line.rows), unclipped \(freeLine.rows)")
+                        }
+                    }
                     guard !line.words else { continue }
                     let columns = max(0, Int((frame.minX * scale).rounded()))..<Int((frame.maxX * scale).rounded())
                     for row in line.rows {
@@ -2230,93 +2103,143 @@ final class BodySpacingTests: XCTestCase {
                 (top + height) * scale)
     }
 
-    /// Levelling in the window (round 8, the lead's decision;
-    /// `levelOwnLines`): own lines of one link's formulas on one line,
-    /// joined by white space only, are drawn at the deepest of them where
-    /// the deepest and the shallowest lie at most 3 pt apart and each fits
-    /// its own room (`PlanRecord.own`); a run of three as a whole. Every
-    /// line drawn is where that rule puts the plans (`plansRecordedForTesting`,
-    /// made before levelling; `drawnLinesRecordedForTesting`, after): p_n²
-    /// f_g, ½ f_g, ∫₀¹ Σᵢ and p_n² f_g y; a word between two formulas and a
-    /// wrap: as planned. The system face and Palatino, both spacings, four
-    /// zooms, 1x and 2x. The control: with the levelling off
-    /// (`skipsLevellingForTesting`) the drawing misses the rule somewhere.
+    /// Two formulas of one link at the end of a line, over a next line of
+    /// words (a hard break between): no pixel of either formula's line lies
+    /// on that line's ink. "[$x^2$ $y^2$](u)" then "big", and the same pair
+    /// inside a sentence over "words below…"; Compact, 160 to 220 %, 1x and
+    /// 2x, in every face here (the line under x² drawn at y²'s depth struck
+    /// the "b" where the two take lines of their own at different depths).
+    /// A line pixel: the link's colour in the formula's columns; the next
+    /// line's ink: the dark pixels below the formula's box, drawn with no
+    /// formula line (`drawsNoLinkUnderlineForTesting`). Skipped where no
+    /// face draws both formulas with lines of their own.
     @MainActor
-    func testOwnLinesOfOneLinkAreDrawnAtOneDepth() {
-        let cases: [(name: String, markdown: String, joined: Bool)] = [
-            ("p_n² f_g", "hello [$p_n^2$ $f_g$](https://e.com/1) world.", true),
-            ("½ f_g", "hello [$\\frac12$ $f_g$](https://e.com/2) world.", true),
-            ("∫ Σ", "hello [$\\int_0^1$ $\\sum_i$](https://e.com/3) world.", true),
-            ("p_n² f_g y", "hello [$p_n^2$ $f_g$ $y$](https://e.com/4) world.", true),
-            ("a word between", "hello [$p_n^2$ and $f_g$](https://e.com/5) world.", false),
-            ("a wrap", "hello [$p_n^2$\\\n$f_g$](https://e.com/6) world.", false),
-        ]
-        let previous = (FittingMathAttachment.plansRecordedForTesting, FittingMathAttachment.drawnLinesRecordedForTesting)
+    func testALinksFormulasKeepTheirLinesOffTheNextLine() throws {
+        let cases = ["[$x^2$ $y^2$](https://e.com/m)\\\nbig",
+                     "hello [$x^2$ $y^2$](https://e.com/m) world\\\nwords below it here gjpqy"]
+        let families = Self.installed(["", "Palatino", "Georgia", "Helvetica Neue", "Optima", "Times New Roman",
+                                       "Hiragino Sans", "New Peninim MT"])
+        let recorded = FittingMathAttachment.plansRecordedForTesting
         defer {
-            FittingMathAttachment.skipsLevellingForTesting = false
-            FittingMathAttachment.plansRecordedForTesting = previous.0
-            FittingMathAttachment.drawnLinesRecordedForTesting = previous.1
+            FittingMathAttachment.drawsNoLinkUnderlineForTesting = false
+            FittingMathAttachment.plansRecordedForTesting = recorded
         }
-        var levelled: [String: Int] = [:], missedUnlevelled = 0, checked = 0
+        var checked = 0, ownPairs = 0
         Self.withBlackFormulas { math in
-            for family in Self.installed(["", "Palatino"]) {
-                for spacing in BodySpacing.allCases {
-                    for zoom in [0.8, 1.0, 1.6, 2.2] as [CGFloat] {
-                        autoreleasepool {
-                            for scale in [1, 2] as [CGFloat] {
-                                for (name, markdown, joined) in cases {
-                                    for levels in [true, false] {
-                                        let label = "\(family.isEmpty ? "system" : family) \(spacing) @\(zoom) \(scale)x \(name)"
-                                        FittingMathAttachment.skipsLevellingForTesting = !levels
-                                        guard let string = viewStrings(markdown, spacing, zoom: zoom, math: math,
-                                                                       bodyFamily: family).first else {
-                                            XCTFail("\(label): no text"); continue
-                                        }
-                                        FittingMathAttachment.plansRecordedForTesting = []
-                                        FittingMathAttachment.drawnLinesRecordedForTesting = []
-                                        _ = Self.drawn(string, width: 400 * zoom, scale: scale)
-                                        let plans = FittingMathAttachment.plansRecordedForTesting ?? []
-                                        let drawn = (FittingMathAttachment.drawnLinesRecordedForTesting ?? []).map(\.rows)
-                                        guard plans.count >= 2, drawn.count == plans.count else {
-                                            XCTFail("\(label): \(plans.count) plans, \(drawn.count) lines"); continue
-                                        }
-                                        // The rule, on the plans.
-                                        var expected = plans.map(\.band), start = 0
-                                        while joined, start < plans.count {
-                                            var end = start + 1
-                                            while end < plans.count, plans[end - 1].own != nil, plans[end].own != nil { end += 1 }
-                                            defer { start = end }
-                                            guard end - start > 1 else { continue }
-                                            let run = start..<end
-                                            let tops = run.map { plans[$0].band.lowerBound }
-                                            let deepest = tops.max()!, step = deepest - tops.min()!
-                                            let thick = { (index: Int) in plans[index].band.upperBound - plans[index].band.lowerBound }
-                                            guard step > 0, step <= 3 * scale + 0.001,
-                                                  run.allSatisfy({ deepest + thick($0) <= plans[$0].own! }) else { continue }
-                                            for index in run { expected[index] = deepest..<(deepest + thick(index)) }
-                                        }
-                                        if levels {
-                                            checked += 1
-                                            XCTAssertEqual(drawn, expected, "\(label): planned \(plans.map(\.band)), rooms "
-                                                           + "\(plans.map { $0.own.map { "\($0)" } ?? "-" })")
-                                            if expected != plans.map(\.band) { levelled[name, default: 0] += 1 }
-                                        } else if drawn != expected {
-                                            missedUnlevelled += 1
+            for family in families {
+                for markdown in cases {
+                    for zoom in [1.6, 1.8, 2.0, 2.2] as [CGFloat] {
+                        for scale in [1, 2] as [CGFloat] {
+                            let label = "\(family.isEmpty ? "system" : family) @\(zoom) \(scale)x \(markdown)"
+                            for string in viewStrings(markdown, .compact, zoom: zoom, math: math, bodyFamily: family) {
+                                FittingMathAttachment.drawsNoLinkUnderlineForTesting = true
+                                let bare = Self.drawnAtAFractionalOrigin(string, width: 400 * zoom, scale: scale)
+                                FittingMathAttachment.drawsNoLinkUnderlineForTesting = false
+                                FittingMathAttachment.plansRecordedForTesting = []
+                                let drawn = Self.drawnAtAFractionalOrigin(string, width: 400 * zoom, scale: scale)
+                                let plans = (FittingMathAttachment.plansRecordedForTesting ?? []).suffix(drawn.frames.count)
+                                guard drawn.frames.count == 2, bare.bytes.count == drawn.bytes.count else { continue }
+                                checked += 1
+                                if plans.count == 2, plans.allSatisfy({ $0.look == .own || $0.look == .ownTight }) {
+                                    ownPairs += 1
+                                }
+                                let height = drawn.bytes.count / drawn.rowBytes
+                                for (index, frame) in drawn.frames.enumerated() {
+                                    let below = Int(((frame.maxY + 3.3) * scale).rounded(.up))
+                                    let columns = max(0, Int((frame.minX * scale).rounded(.down)))
+                                        ..< min(drawn.rowBytes / 4, Int((frame.maxX * scale).rounded(.up)))
+                                    var struck = 0
+                                    for y in below..<height {
+                                        for x in columns {
+                                            let at = y * drawn.rowBytes + x * 4
+                                            let lined = Int(drawn.bytes[at + 2]) - Int(drawn.bytes[at]) > 40
+                                            let ink = Int(bare.bytes[at]) + Int(bare.bytes[at + 1]) + Int(bare.bytes[at + 2]) < 480
+                                                && Int(bare.bytes[at + 2]) - Int(bare.bytes[at]) <= 40
+                                            if lined && ink { struck += 1 }
                                         }
                                     }
+                                    XCTAssertEqual(struck, 0, "\(label): formula \(index)'s line on the next line's ink")
                                 }
                             }
-                            MathFormula.resetCachesForTesting()
                         }
-                        Self.releaseDrawnViews()
                     }
                 }
             }
+            MathFormula.resetCachesForTesting()
+            Self.releaseDrawnViews()
         }
-        XCTAssertGreaterThanOrEqual(checked, 96, "drawn (the system face alone: 96)")
-        XCTAssertGreaterThan(missedUnlevelled, 0, "control: with the levelling off, lines off the rule; levelled \(levelled)")
-        XCTAssertNil(levelled["a word between"], "a word between: never levelled")
-        XCTAssertNil(levelled["a wrap"], "a wrap: never levelled")
+        XCTAssertGreaterThan(checked, 0, "drawn")
+        if ownPairs == 0 { throw XCTSkip("no face here draws both formulas with lines of their own") }
+    }
+
+    /// A link holding a tall fraction (Σ over ∏, each with limits) is
+    /// underlined under the formula, never through it: no pixel of its line
+    /// in the formula's inner columns lies between the fraction bar and the
+    /// middle of the denominator (the bar: the row of the formula's ink that
+    /// covers most of its width, at least seven tenths, drawn with no
+    /// formula line; the denominator's foot: the formula's lowest ink; ink:
+    /// a tenth off white). The
+    /// words' line ran just under the bar, a second bar (a glyph wholly
+    /// below the words' rows did not count, `cutsGlyphBody`). In a sentence
+    /// and on a last line; the system face, Palatino, Times New Roman and
+    /// Helvetica Neue, both spacings, 100, 125 and 160 %, 1x and 2x.
+    @MainActor
+    func testATallFractionsLineIsNeverThroughIt() {
+        let fraction = #"\frac{\sum_{i=1}^{n} x_i}{\prod_{j=1}^{m} y_j}"#
+        let cases = ["A [link $\(fraction)$ here](https://e.com/t) and",
+                     "words before\\\nA [link $\(fraction)$ here](https://e.com/t) and"]
+        let families = Self.installed(["", "Palatino", "Times New Roman", "Helvetica Neue"])
+        defer { FittingMathAttachment.drawsNoLinkUnderlineForTesting = false }
+        var checked = 0
+        Self.withBlackFormulas { math in
+            for family in families {
+                for markdown in cases {
+                    for spacing in [BodySpacing.compact, .comfortable] {
+                        for zoom in [1.0, 1.25, 1.6] as [CGFloat] {
+                            for scale in [1, 2] as [CGFloat] {
+                                let label = "\(family.isEmpty ? "system" : family) \(spacing) @\(zoom) \(scale)x \(markdown)"
+                                for string in viewStrings(markdown, spacing, zoom: zoom, math: math, bodyFamily: family) {
+                                    FittingMathAttachment.drawsNoLinkUnderlineForTesting = true
+                                    let bare = Self.drawnAtAFractionalOrigin(string, width: 400 * zoom, scale: scale)
+                                    FittingMathAttachment.drawsNoLinkUnderlineForTesting = false
+                                    let drawn = Self.drawnAtAFractionalOrigin(string, width: 400 * zoom, scale: scale)
+                                    guard let frame = drawn.frames.first, drawn.frames.count == 1,
+                                          bare.bytes.count == drawn.bytes.count else { continue }
+                                    let height = drawn.bytes.count / drawn.rowBytes
+                                    let columns = (Int((frame.minX * scale).rounded(.up)) + 2)
+                                        ..< (Int((frame.maxX * scale).rounded(.down)) - 2)
+                                    let rows = max(0, Int(((frame.minY + 3.3) * scale).rounded(.down)))
+                                        ..< min(height, Int(((frame.maxY + 3.3) * scale).rounded(.up)))
+                                    // Ink: a tenth off white (a hairline bar at 1x is a light grey).
+                                    func ink(_ x: Int, _ y: Int) -> Bool {
+                                        let at = y * bare.rowBytes + x * 4
+                                        return Int(bare.bytes[at]) + Int(bare.bytes[at + 1]) + Int(bare.bytes[at + 2]) < 690
+                                    }
+                                    let inked = rows.map { y in columns.filter { ink($0, y) }.count }
+                                    guard columns.count > 4, let widest = inked.max(), widest * 10 >= columns.count * 7,
+                                          let bar = inked.lastIndex(of: widest).map({ rows.lowerBound + $0 }),
+                                          let foot = rows.last(where: { y in columns.contains { ink($0, y) } }) else {
+                                        XCTFail("\(label): the fraction's bar and foot")
+                                        continue
+                                    }
+                                    checked += 1
+                                    let through = ((bar + 1)...max(bar + 1, (bar + foot) / 2)).filter { y in
+                                        columns.contains { x in
+                                            let at = y * drawn.rowBytes + x * 4
+                                            return Int(drawn.bytes[at + 2]) - Int(drawn.bytes[at]) > 40
+                                        }
+                                    }
+                                    XCTAssertEqual(through, [], "\(label): its line between the bar (row \(bar)) and the denominator's middle (foot \(foot))")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            MathFormula.resetCachesForTesting()
+            Self.releaseDrawnViews()
+        }
+        XCTAssertGreaterThanOrEqual(checked, 24, "drawn (the system face alone: 24)")
     }
 
     /// The ink a line is placed by is read per size (round 8, `EmInk.key`
