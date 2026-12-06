@@ -2448,6 +2448,10 @@ final class SelectionAcrossCutTests: XCTestCase {
                               ("abc xyz`\u{11A8}code` end\u{2060}", "xyz"), ("abc xyz`\u{11F9}code` end\u{2060}", "xyz"),
                               ("שלום `קוד\u{1161}`עולם סוף", "עולם"),
                               ("abc e\u{200D}`\u{3164}code` xyz", "e"), ("abc e\u{200D}`\u{1161}code` xyz", "e")]
+        // Find matches lam-alef's alef (a null glyph in the lam's rect, a sequence of its own): two such matches
+        // meet, and so does the chip beside the lam (rev-s11 2026-12-06, as in the release). At four zooms too:
+        // in the right-to-left paragraph the chip's meeting parted off zoom 1 only (0.7, 1x).
+        let lamAlef = [("كلوا حلالا طيبا", "\u{0627}"), ("قل لا`code` الآن", "\u{0627}")]
         let cases: [(markdown: String, term: String?, wrapAfter: String?)] = [
             ("`chip`match then words", "match", nil),
             ("AVAVAV then words", "AV", nil),
@@ -2475,12 +2479,12 @@ final class SelectionAcrossCutTests: XCTestCase {
             ("abc `code`\u{1780}\u{17D2}\u{1780} xyz", "\u{1780}", nil), ("abc \u{1780}\u{17D2}\u{1780}`code` xyz", "\u{1780}", nil),
             ("\u{1780}\u{17D2}\u{1780}\u{1780}\u{17D2}\u{1780} words", "\u{1780}", nil),
         ] + allRightToLeft.map { ($0.0, "מילה", nil) } + tabDrawnWithNoWidth.map { ($0.0, $0.1, nil) }
-            + drawnIgnorable.map { ($0.0, $0.1, nil) }
+            + drawnIgnorable.map { ($0.0, $0.1, nil) } + lamAlef.map { ($0.0, $0.1, nil) }
         for (markdown, term, wrapAfter) in cases {
             var met = 0
-            let ignorable = drawnIgnorable.contains { $0.0 == markdown }
+            let atFourZooms = (drawnIgnorable + lamAlef).contains { $0.0 == markdown }
             for (prefix, zoom) in ["", "i ", "W ", "mm ", "iii "].flatMap({ prefix in
-                (ignorable ? [1, 0.7, 0.9, 1.25] : [1] as [CGFloat]).map { (prefix, $0) }
+                (atFourZooms ? [1, 0.7, 0.9, 1.25] : [1] as [CGFloat]).map { (prefix, $0) }
             }) {
                 let renderer = zoom == 1 ? renderer : MarkdownRenderer(theme: .cached(for: .light), fontScale: zoom)
                 let text = NSMutableAttributedString(attributedString: try NSAttributedString(

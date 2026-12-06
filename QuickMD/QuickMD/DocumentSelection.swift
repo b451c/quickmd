@@ -901,14 +901,20 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             }
         }
         /// Whether a glyph drawn in `glyph`'s rect after it (holding no
-        /// place, of its composed sequence) is held by another fill.
+        /// place, of its composed sequence — or a null glyph, a ligature's
+        /// component, whatever its sequence) is held by another fill.
+        /// Lam-alef is one glyph on the lam, its alef a null glyph and a
+        /// sequence of its own: a match on that alef holds the lam's rect
+        /// (rev-s11 2026-12-06: "كلوا حلالا طيبا", Find "ا", 52 gaps and 18
+        /// overlaps of 264 checks, none in the release).
         func filledInItsRect(_ glyph: Int, character: Int) -> Bool {
             var next = glyph + 1
             guard isValidGlyphIndex(next), !holds(next) else { return false }   // the common case: a glyph of its own
             let own = composedSequence(at: character)
             while isValidGlyphIndex(next) {
                 let nextCharacter = characterIndexForGlyph(at: next)
-                guard NSLocationInRange(nextCharacter, own), !holds(next) else { return false }
+                guard NSLocationInRange(nextCharacter, own) || propertyForGlyph(at: next).contains(.null),
+                      !holds(next) else { return false }
                 if filled(nextCharacter) { return true }
                 next += 1
             }
@@ -1013,6 +1019,11 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         if property.contains(.null) { return false }
         guard character < string.length else { return false }
         if property.contains(.nonBaseCharacter) {
+            // Only a conjoining jamo may be drawn on its own; every other
+            // non-base glyph (each Arabic haraka) holds none at once — the
+            // rect check for all of them cost an Arabic paragraph's drawing
+            // 1.4 % (rev-s11 2026-12-06).
+            guard (0x1100...0x11FF).contains(string.character(at: character)) else { return false }
             return drawnOnItsOwn(glyph, property: property, character: character, in: string, sequence: &sequence)
         }
         let unit = string.character(at: character)
