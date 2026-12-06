@@ -1194,6 +1194,58 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
+    /// A chosen body face prints line by line at the window's pitch
+    /// (d1898c8) while a formula is drawn on its own baseline, so a tall one
+    /// reaches into the next line. Its link's line is never drawn on that
+    /// line's words where the release's line is not (the page's guard reads
+    /// the next lines' character boxes): under 1/√2 and x_{i_{j_k}} the own
+    /// line struck "below" on the line under them; the release's line leaves
+    /// it bare. A line pixel: off the page's ground where the same page
+    /// printed without the link is ground (`printedLines`' measure), in the
+    /// rows of the word's letters.
+    func testAPrintedLinkedFormulasLineStaysOffTheNextLinesWords() async throws {
+        let family = "Times New Roman"
+        guard NSFontManager.shared.availableFontFamilies.contains(family) else { throw XCTSkip("no \(family)") }
+        var options = ExportOptions.standard(fonts: DocumentFonts(body: family, code: ""))
+        options.outline = true
+        options.links = true
+        options.pageNumbers = false
+        options.title = "Formulas"
+        let ground = options.palette.formulaPage.usingColorSpace(.sRGB) ?? options.palette.formulaPage
+        func off(_ p: (r: CGFloat, g: CGFloat, b: CGFloat)) -> CGFloat {
+            max(abs(p.r - ground.redComponent), abs(p.g - ground.greenComponent), abs(p.b - ground.blueComponent))
+        }
+        for formula in [#"\frac{1}{\sqrt{2}}"#, #"x_{i_{j_k}}"#] {
+            let linkedData = try await export("A [link $\(formula)$ here](https://e.com/n) and\\\nwords below gjpqy here",
+                                              options)
+            let unlinkedData = try await export("A link $\(formula)$ here and\\\nwords below gjpqy here", options)
+            let pdf = try XCTUnwrap(PDFDocument(data: linkedData))
+            let word = try XCTUnwrap(pdf.findString("below", withOptions: [.literal]).first)
+                .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+            let linked = try XCTUnwrap(try pages(linkedData).first)
+            let unlinked = try XCTUnwrap(try pages(unlinkedData).first)
+            XCTAssertEqual(placeholders(linked), placeholders(unlinked), "\(formula): the formula prints at one place")
+            let printed = try XCTUnwrap(placeholders(linked).first, "\(formula): printed")
+            let a = try raster(linked, word, background: ground)
+            let b = try raster(unlinked, word, background: ground)
+            // The word's letters: the rows of its ink in the columns the
+            // formula does not cover (its box reaches far above them).
+            let free = (0..<b.width).filter { x in
+                let point = word.minX + (CGFloat(x) + 0.5) / 4
+                return point < printed.minX - 1 || point > printed.maxX + 1
+            }
+            let letters = (0..<b.height).filter { y in free.contains { off(b.pixel($0, y)) > 0.1 } }
+            guard let top = letters.min(), let bottom = letters.max() else {
+                XCTFail("\(formula): the word's letters")
+                continue
+            }
+            let struck = (top...bottom).reduce(0) { sum, y in
+                sum + (0..<a.width).filter { off(a.pixel($0, y)) > 0.25 && off(b.pixel($0, y)) <= 0.1 }.count
+            }
+            XCTAssertEqual(struck, 0, "\(formula): no pixel of its line on \"below\" under it")
+        }
+    }
+
     /// Rule H on paper (round 8, rev-u4's B-2), as in the window: no piece
     /// of a linked formula's line is left enclosed by its own ink
     /// (`printedLines`' `enclosed`) under Σ and ∏ with limits and ⋃ with a
@@ -1429,61 +1481,88 @@ final class PrintedFormulaTests: XCTestCase {
     /// to the second — every column of a row of the words' line, the
     /// formulas' own columns too; the first formula's line stopped a point
     /// short of the space's (it joined only a formula within reach).
+    /// In a chosen body face too, where the paragraph prints line by line
+    /// (`PrintedLines.windowLines`): the space held until the second
+    /// formula is set goes into those lines as well, or the two formulas
+    /// touched with no space (and no line) between them.
     func testThePrintedSpaceBetweenTwoLinkedFormulasIsUnderlinedOnTheirLine() async throws {
-        for (latex, own) in [("x^2$ $y^2", false), ("\\frac12$ $\\frac12", true), ("x^2$   $x^2", false)] {
-            let markdown = "Gap: [$\(latex)$](https://e.com/7) and [words](https://e.com/8) more."
-            let options = options(nil)
-            let data = try await export(markdown, options)
-            let pdf = try XCTUnwrap(PDFDocument(data: data))
-            let page = try XCTUnwrap(try pages(data).first)
-            let word = try XCTUnwrap(pdf.findString("words", withOptions: [.literal]).first)
-                .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
-            let formulas = placeholders(page).sorted { $0.minX < $1.minX }
-            XCTAssertEqual(formulas.count, 2, "\(latex): two formulas")
-            guard formulas.count == 2, formulas[1].minX - formulas[0].maxX > 1.5 else { continue }
-            let ground = options.palette.formulaPage
-            let ink = try XCTUnwrap(inkColour(try raster(page, word, background: ground), background: ground))
-            // Under the baseline only: a fraction's bar is not a line.
-            let y0 = (min(formulas[0].minY, word.minY) - 3).rounded(.down)
-            let y1 = (word.minY + word.height * 0.15).rounded(.up)
-            // Rows (from the region's top) with the link's colour across a
-            // third of the columns at least: `Text`'s line over a space
-            // stops a point short of its end, so a stub there is under 90 %.
-            func lineRows(_ minX: CGFloat, _ maxX: CGFloat) throws -> Set<Int> {
-                let region = try raster(page, CGRect(x: minX, y: y0, width: maxX - minX, height: y1 - y0),
-                                        background: ground)
-                return Set((0..<region.height).filter { y in
-                    let hits = (0..<region.width).filter { x in
-                        let p = region.pixel(x, y)
-                        return max(abs(p.r - ink.r), abs(p.g - ink.g), abs(p.b - ink.b)) < 0.15
-                    }.count
-                    return hits * 3 >= region.width
-                })
-            }
-            let words = try lineRows(word.minX + 1, word.maxX - 1)
-            let space = try lineRows(formulas[0].maxX + 0.5, formulas[1].minX - 0.5)
-            XCTAssertFalse(words.isEmpty, "\(latex): the words are underlined")
-            XCTAssertFalse(space.isEmpty, "\(latex): the space between the formulas is underlined")
-            if own {
-                let fraction = try lineRows(formulas[0].minX + 0.5, formulas[0].maxX - 0.5)
-                XCTAssertFalse(fraction.isEmpty, "\(latex): a line under the first fraction")
-                XCTAssertTrue(space.isDisjoint(with: words), "\(latex): no stub at the words' height \(words.sorted()), \(space.sorted())")
-                XCTAssertTrue(space.isSubset(of: fraction), "\(latex): on the fractions' line \(fraction.sorted()), not \(space.sorted())")
-            } else {
-                XCTAssertTrue(space.isSubset(of: words), "\(latex): level with the words' rows \(words.sorted()), not \(space.sorted())")
-            }
-            if latex.contains("   ") {
-                let across = try raster(page, CGRect(x: formulas[0].minX + 0.5, y: y0,
-                                                     width: formulas[1].maxX - formulas[0].minX - 2, height: y1 - y0),
-                                        background: ground)
-                let unbroken = Set((0..<across.height).filter { y in
-                    (0..<across.width).allSatisfy { x in
-                        let p = across.pixel(x, y)
-                        return max(abs(p.r - ink.r), abs(p.g - ink.g), abs(p.b - ink.b)) < 0.15
-                    }
-                })
-                XCTAssertFalse(unbroken.isDisjoint(with: words),
-                               "\(latex): one unbroken line across both formulas and the space, in the words' rows \(words.sorted()), unbroken rows \(unbroken.sorted())")
+        let families = [""] + (NSFontManager.shared.availableFontFamilies.contains("Times New Roman") ? ["Times New Roman"] : [])
+        for family in families {
+            for (plain, own) in [("x^2$ $y^2", false), ("\\frac12$ $\\frac12", true), ("x^2$   $x^2", false)] {
+                let latex = "\(family.isEmpty ? "system" : family) \(plain)"
+                let markdown = "Gap: [$\(plain)$](https://e.com/7) and [words](https://e.com/8) more."
+                var options = options(nil)
+                if !family.isEmpty {
+                    options = ExportOptions.standard(fonts: DocumentFonts(body: family, code: ""))
+                    options.outline = true
+                    options.links = true
+                    options.pageNumbers = false
+                    options.title = "Formulas"
+                }
+                let data = try await export(markdown, options)
+                let pdf = try XCTUnwrap(PDFDocument(data: data))
+                let page = try XCTUnwrap(try pages(data).first)
+                let word = try XCTUnwrap(pdf.findString("words", withOptions: [.literal]).first)
+                    .bounds(for: try XCTUnwrap(pdf.page(at: 0)))
+                let formulas = placeholders(page).sorted { $0.minX < $1.minX }
+                XCTAssertEqual(formulas.count, 2, "\(latex): two formulas")
+                guard formulas.count == 2 else { continue }
+                XCTAssertGreaterThan(formulas[1].minX - formulas[0].maxX, 1.5, "\(latex): the space between them is printed")
+                guard formulas[1].minX - formulas[0].maxX > 1.5 else { continue }
+                let ground = options.palette.formulaPage
+                let ink = try XCTUnwrap(inkColour(try raster(page, word, background: ground), background: ground))
+                // Under the baseline only: a fraction's bar is not a line.
+                let y0 = (min(formulas[0].minY, word.minY) - 3).rounded(.down)
+                let y1 = (word.minY + word.height * 0.15).rounded(.up)
+                // Rows (from the region's top) with the link's colour across a
+                // third of the columns at least: `Text`'s line over a space
+                // stops a point short of its end, so a stub there is under 90 %.
+                func lineRows(_ minX: CGFloat, _ maxX: CGFloat) throws -> Set<Int> {
+                    let region = try raster(page, CGRect(x: minX, y: y0, width: maxX - minX, height: y1 - y0),
+                                            background: ground)
+                    return Set((0..<region.height).filter { y in
+                        let hits = (0..<region.width).filter { x in
+                            let p = region.pixel(x, y)
+                            return max(abs(p.r - ink.r), abs(p.g - ink.g), abs(p.b - ink.b)) < 0.15
+                        }.count
+                        return hits * 3 >= region.width
+                    })
+                }
+                let words = try lineRows(word.minX + 1, word.maxX - 1)
+                let space = try lineRows(formulas[0].maxX + 0.5, formulas[1].minX - 0.5)
+                XCTAssertFalse(words.isEmpty, "\(latex): the words are underlined")
+                XCTAssertFalse(space.isEmpty, "\(latex): the space between the formulas is underlined")
+                if own {
+                    let fraction = try lineRows(formulas[0].minX + 0.5, formulas[0].maxX - 0.5)
+                    XCTAssertFalse(fraction.isEmpty, "\(latex): a line under the first fraction")
+                    XCTAssertTrue(space.isDisjoint(with: words), "\(latex): no stub at the words' height \(words.sorted()), \(space.sorted())")
+                    XCTAssertTrue(space.isSubset(of: fraction), "\(latex): on the fractions' line \(fraction.sorted()), not \(space.sorted())")
+                } else if family.isEmpty {
+                    XCTAssertTrue(space.isSubset(of: words), "\(latex): level with the words' rows \(words.sorted()), not \(space.sorted())")
+                } else {
+                    // Printed line by line, a line's words are underlined
+                    // where its own origin puts them, up to half a point off
+                    // the page's whole points the formulas' lines are
+                    // placed on (release/1.17's own formula lines too): the
+                    // space is on the first formula's line, overlapping the
+                    // words' rows — never a stub of its own.
+                    let first = try lineRows(formulas[0].minX + 0.5, formulas[0].maxX - 0.5)
+                    XCTAssertTrue(space.isSubset(of: first), "\(latex): on the first formula's line \(first.sorted()), not \(space.sorted())")
+                    XCTAssertFalse(space.isDisjoint(with: words), "\(latex): overlapping the words' rows \(words.sorted()), not \(space.sorted())")
+                }
+                if latex.contains("   ") {
+                    let across = try raster(page, CGRect(x: formulas[0].minX + 0.5, y: y0,
+                                                         width: formulas[1].maxX - formulas[0].minX - 2, height: y1 - y0),
+                                            background: ground)
+                    let unbroken = Set((0..<across.height).filter { y in
+                        (0..<across.width).allSatisfy { x in
+                            let p = across.pixel(x, y)
+                            return max(abs(p.r - ink.r), abs(p.g - ink.g), abs(p.b - ink.b)) < 0.15
+                        }
+                    })
+                    XCTAssertFalse(unbroken.isDisjoint(with: words),
+                                   "\(latex): one unbroken line across both formulas and the space, in the words' rows \(words.sorted()), unbroken rows \(unbroken.sorted())")
+                }
             }
         }
     }
