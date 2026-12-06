@@ -747,8 +747,9 @@ final class ExportOptionsTests: XCTestCase {
         XCTAssertEqual(count(#"ground: row == nil \? palette\.formulaTableHeader : nil, inWindowsBox: false\)"#), 1,
                        "header cells (in SwiftUI's own box, as before 1.17)")
         XCTAssertEqual(count(#"private var ground: NSColor \{ options\.palette\.formulaAlert\(kind\) \}"#), 1)
-        XCTAssertEqual(count(#"(?<!back)ground: ground(, column: \$1)?\)"#), 3,
-                       "an alert's lines and display formulas, and the quoted formula's test (`drawsDisplayFormula`)")
+        XCTAssertEqual(count(#"(?<!back)ground: ground(, column: \$1)?\)"#), 4,
+                       "an alert's lines, headings (1.17) and display formulas, and the quoted formula's test "
+                       + "(`drawsDisplayFormula`)")
         XCTAssertEqual(count(#"let ground = ground \?\? palette\.formulaPage"#), 1, "text: the page by default")
         // Every display formula — a `$$` block, a quote's, an alert's, a
         // note's (v1.17, T5c) — through the palette's one call

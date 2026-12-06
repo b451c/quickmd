@@ -1608,6 +1608,12 @@ final class PrintedListTests: XCTestCase {
                     EmptyView()
                 case .code(let code, let indent, _):
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: .standard())
+                case .heading(let text, _):
+                    PrintedTextBlock(attributed: text, column: quoteWidth) { text, _ in
+                        Text(MarkdownRenderer.printedLines(text))
+                    }
+                    .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
+                    .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
                 }
             }
         }
@@ -1868,14 +1874,15 @@ final class PrintedListTests: XCTestCase {
     /// as the one right before it does: the window draws the body as one
     /// string, so that line stands one line height under the list's last
     /// line, not print's 4 pt stack gap further down. Such a line is one
-    /// that ends the list without a blank line and does not hang: a `#` or
-    /// a `***` line (the quote's text today).
+    /// that ends the list without a blank line and does not hang: a `***`
+    /// line. A `#` line there is a heading since 1.17, a run of its own
+    /// (`HeadingsInQuotesTests.testPrintDrawsAQuotedHeadingAsARunOfItsOwn`).
     @MainActor
     func testTheLineRightAfterAQuotesListJoinsItsRun() throws {
         let renderer = MarkdownRenderer(colorScheme: .light)
         let paragraph = try Self.printedQuoteHeight("> nnn \(Self.words) \(Self.words)", renderer: renderer)
         let pitch = paragraph.height / CGFloat(paragraph.lines)
-        for markdown in ["> - nnn a\n> # nnn after", "> 1. nnn a\n> ***"] {
+        for markdown in ["> 1. nnn a\n> ***"] {
             let lines = renderer.printedQuotedBody(try XCTUnwrap(Self.quoteContents(markdown).first))
             guard lines.count == 2, case .text(let item) = lines[0], case .text(let after) = lines[1] else {
                 return XCTFail("\(markdown.debugDescription): an item line and a line of quote text, \(lines.count)")
@@ -1924,7 +1931,7 @@ final class PrintedListTests: XCTestCase {
                     return nil
                 }
             } else {
-                lines = try MarkdownRenderer.quotedBodyLines(content).map {
+                lines = try MarkdownRenderer.quotedBodyLines(content, definitions: .none).map {
                     if case .text(let text) = $0 { return try flush(renderer.renderInline(text)) }
                     return nil
                 }
@@ -1984,8 +1991,10 @@ final class PrintedListTests: XCTestCase {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
         }
-        XCTAssertEqual(count(#"PrintedTextBlock\("#), 4,
-                       "a text block, a quote's body, an alert's body, an item's heading row")
+        XCTAssertEqual(count(#"PrintedTextBlock\("#), 6,
+                       "a text block, a quote's body and its headings, an alert's body and its headings, an item's heading row")
+        XCTAssertEqual(count(#"case \.heading\(let text, let level\):\s*(//.*\s*)*PrintedTextBlock\(attributed: text,\s*column: (maxWidth|PrintableQuotedFormula\.bodyWidth\(level: 0, listIndent: listIndent\))\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, fontSize: renderer\.headerFontSize\(level: level\),\s*maxWidth: \$1(, ground: ground)?\)\s*\}"#),
+                       2, "a quote's and an alert's heading (1.17): in the body's width, at the heading's size")
         XCTAssertEqual(count(#"if block\.itemHeading != nil \{\s*(//.*\s*)*PrintedTextBlock\(attributed: renderer\.renderHeading\(title, level: level, row: block\.itemHeading\),\s*column: PrintableMath\.columnWidth - listIndent\) \{\s*PrintableMath\.text\(from: \$0, palette: palette, fontSize: renderer\.headerFontSize\(level: level\),\s*maxWidth: \$1, column: \$1\)\s*\}"#),
                        1, "an item's heading row: hanging in the column its item leaves, at the heading's size, broken there")
         XCTAssertEqual(count(#"PrintedTextBlock\(attributed: attributedString, column: PrintableMath\.columnWidth - listIndent\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1, column: \$1\)\s*\}"#),

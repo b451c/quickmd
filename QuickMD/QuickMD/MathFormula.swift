@@ -1846,6 +1846,7 @@ enum MathFormula {
         var glyphs = 0
         switch display {
         case let run as MTCTLineDisplay: glyphs = run.line.map { CTLineGetGlyphCount($0) } ?? 0
+        case is MTMadeGlyphDisplay: glyphs = 1  // one letter, its outline held made to the style
         case let list as MTMathListDisplay: parts = list.subDisplays
         case let fraction as MTFractionDisplay: parts = [fraction.numerator, fraction.denominator]
         case let radical as MTRadicalDisplay: parts = [radical.radicand, radical.degree]
@@ -2459,63 +2460,11 @@ enum MathFormula {
     /// Where `display` draws, in the coordinates its parent draws in, moved
     /// by `offset` — each class as its `draw` places itself and its parts.
     /// Glyphs by their outlines; rules, frames and backgrounds by the box
-    /// they are drawn in. `CGRect.null` when it draws nothing.
+    /// they are drawn in. `CGRect.null` when it draws nothing. The walk lives
+    /// in the engine (`MTDisplayInk`, v1.17): a stretchy arrow covers its
+    /// content's ink by the same measure.
     private static func inkBounds(of display: MTDisplay, in offset: CGPoint) -> CGRect {
-        let at = CGPoint(x: offset.x + display.position.x, y: offset.y + display.position.y)
-        let box = CGRect(x: at.x, y: at.y - display.descent, width: display.width, height: display.ascent + display.descent)
-        var ink = display.localBackgroundColor != nil ? box : CGRect.null
-        switch display {
-        case let line as MTCTLineDisplay:
-            let glyphs = CTLineGetBoundsWithOptions(line.line, .useGlyphPathBounds)
-            if !glyphs.isEmpty { ink = ink.union(glyphs.offsetBy(dx: at.x, dy: at.y)) }
-        case let list as MTMathListDisplay:
-            // Its parts are placed relative to the list.
-            for part in list.subDisplays { ink = ink.union(inkBounds(of: part, in: at)) }
-        case let glyph as MTGlyphDisplay:
-            if let font = glyph.font, var code = glyph.glyph {
-                var outline = CGRect.zero
-                CTFontGetBoundingRectsForGlyphs(font.ctFont, .horizontal, &code, &outline, 1)
-                if !outline.isEmpty {
-                    let scaled = CGRect(x: outline.minX * glyph.scaleX, y: outline.minY,
-                                        width: outline.width * glyph.scaleX, height: outline.height)
-                    ink = ink.union(scaled.offsetBy(dx: at.x, dy: at.y - glyph.shiftDown))
-                }
-            }
-        case let construction as MTGlyphConstructionDisplay:
-            if let font = construction.font {
-                for (index, var code) in construction.glyphs.prefix(construction.numGlyphs).enumerated() {
-                    var outline = CGRect.zero
-                    CTFontGetBoundingRectsForGlyphs(font.ctFont, .horizontal, &code, &outline, 1)
-                    let place = construction.positions[index]
-                    if !outline.isEmpty {
-                        ink = ink.union(outline.offsetBy(dx: at.x + place.x, dy: at.y - construction.shiftDown + place.y))
-                    }
-                }
-            }
-        case let accent as MTAccentDisplay:
-            // The accent glyph is placed relative to the accent display.
-            ink = ink.union(box)
-            if let accentee = accent.accentee { ink = ink.union(inkBounds(of: accentee, in: offset)) }
-            if let mark = accent.accent { ink = ink.union(inkBounds(of: mark, in: at)) }
-        case let stretched as MTStretchedGlyphDisplay:
-            // Drawn across its width at `glyphShiftUp`, as tall as the glyph.
-            var code = stretched.glyph
-            var outline = CGRect.zero
-            CTFontGetBoundingRectsForGlyphs(stretched.font.ctFont, .horizontal, &code, &outline, 1)
-            ink = ink.union(box)
-            if !outline.isEmpty {
-                ink = ink.union(CGRect(x: at.x, y: at.y + stretched.glyphShiftUp + outline.minY,
-                                       width: stretched.width, height: outline.height))
-            }
-            if let inner = stretched.inner { ink = ink.union(inkBounds(of: inner, in: offset)) }
-        default:
-            // Fractions, radicals, limits, over/underlines, frames: their
-            // rules and signs lie in their box; their parts are placed in
-            // the parent's coordinates.
-            ink = ink.union(box)
-            for part in children(of: display) { ink = ink.union(inkBounds(of: part, in: offset)) }
-        }
-        return ink
+        MTDisplayInk.bounds(of: display, in: offset)
     }
 
     // MARK: The colour rule on the display tree
@@ -2566,23 +2515,10 @@ enum MathFormula {
     /// engine (dc079d8). The engine has no enum of display kinds, so
     /// `MathEngineTests.testEveryDisplayClassIsKnownToTheColourRule` lists
     /// the engine's display classes at run time and fails on one that is not
-    /// in `displayClasses`.
+    /// in `displayClasses`. Decided in the engine (`MTDisplayInk.children`),
+    /// with the ink walk.
     static func children(of display: MTDisplay) -> [MTDisplay] {
-        func present(_ parts: MTDisplay?...) -> [MTDisplay] { parts.compactMap { $0 } }
-        switch display {
-        case let list as MTMathListDisplay: return list.subDisplays
-        case let fraction as MTFractionDisplay: return present(fraction.numerator, fraction.denominator)
-        case let radical as MTRadicalDisplay: return present(radical.radicand, radical.degree)
-        case let limits as MTLargeOpLimitsDisplay: return present(limits.nucleus, limits.upperLimit, limits.lowerLimit)
-        case let line as MTLineDisplay: return present(line.inner)
-        case let accent as MTAccentDisplay: return present(accent.accentee, accent.accent)
-        case let box as MTBoxDisplay: return present(box.inner)
-        case let stretched as MTStretchedGlyphDisplay: return present(stretched.inner)
-        default:
-            // Leaves: a run of glyphs (MTCTLineDisplay), one glyph or a glyph
-            // construction (delimiters, big operators, the radical sign).
-            return []
-        }
+        MTDisplayInk.children(of: display)
     }
 
     /// Every display class `children(of:)` decides, leaves included.
@@ -2590,7 +2526,7 @@ enum MathFormula {
         MTDisplay.self, MTDisplayDS.self,
         MTMathListDisplay.self, MTFractionDisplay.self, MTRadicalDisplay.self, MTLargeOpLimitsDisplay.self,
         MTLineDisplay.self, MTAccentDisplay.self, MTBoxDisplay.self, MTStretchedGlyphDisplay.self,
-        MTCTLineDisplay.self, MTGlyphDisplay.self, MTGlyphConstructionDisplay.self,
+        MTCTLineDisplay.self, MTGlyphDisplay.self, MTGlyphConstructionDisplay.self, MTMadeGlyphDisplay.self,
     ]
 }
 

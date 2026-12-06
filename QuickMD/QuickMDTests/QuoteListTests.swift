@@ -78,7 +78,9 @@ final class QuoteListTests: XCTestCase {
                              (attributes[.kern] as? CGFloat).map { String(format: "k%.3f", $0) } ?? "",
                              attributes[.strikethroughStyle] == nil ? "" : "strike"].joined(separator: "|"))
             }
-            result.append("\(line ?? "") @ \(style.map { String(format: "%.3f/%.3f", $0.firstLineHeadIndent, $0.headIndent) } ?? "-") \(runs.joined(separator: " "))")
+            // A fixed line box (a quote's paragraph break, D57) is part of what is drawn.
+            let box = style.map { $0.maximumLineHeight > 0 ? String(format: " box %.2f", $0.maximumLineHeight) : "" } ?? ""
+            result.append("\(line ?? "") @ \(style.map { String(format: "%.3f/%.3f", $0.firstLineHeadIndent, $0.headIndent) } ?? "-")\(box) \(runs.joined(separator: " "))")
         }
         return result
     }
@@ -314,10 +316,12 @@ final class QuoteListTests: XCTestCase {
 
     /// A quote without a list line is the string it always was: every line
     /// inline Markdown (the pre-1.17 rule, written out here as the oracle)
-    /// — but a fenced block and a rule line, which 1.17 draws as code and
-    /// as a rule (`testARuleInAQuoteIsDrawnAsARule`).
+    /// — but a fenced block, a rule line and a heading, which 1.17 draws as
+    /// code, as a rule (`testARuleInAQuoteIsDrawnAsARule`) and as a heading
+    /// (`HeadingsInQuotesTests`), and a blank line, whose space has the
+    /// paragraph break's line box since D57 (one unit: 14 pt at 100 %).
     func testAQuoteWithoutAListLineIsUnchanged() throws {
-        for markdown in ["> plain text\n> on two lines\n>\n> # not a heading\n>\n> --- x",
+        for markdown in ["> plain text\n> on two lines\n>\n> #not a heading\n>\n> --- x",
                          "> **bold** and `code`  \n> after a hard break", "> [!WARNING]\n> careful\n>\n> really",
                          "> ```\n> code\n> ```", "> 1984\\. A year", "> $$x^2$$"] {
             XCTAssertEqual(signature(try quoteBody(markdown)), signature(literal(markdown)), markdown.debugDescription)
@@ -337,10 +341,18 @@ final class QuoteListTests: XCTestCase {
         }
         let renderer = MarkdownRenderer(theme: theme)
         var result = AttributedString()
-        let shownLines = MarkdownRenderer.quotedBodyLines(content)
+        let shownLines = MarkdownRenderer.quotedBodyLines(content, definitions: .none)
         for (index, line) in shownLines.enumerated() {
             switch line {
-            case .blank: result.append(AttributedString(" "))
+            case .blank:
+                // Since D57 the paragraph break's own line box, one unit
+                // (14 pt here): still a space.
+                var blank = AttributedString(" ")
+                let style = NSMutableParagraphStyle()
+                style.minimumLineHeight = 14
+                style.maximumLineHeight = 14
+                blank.mergeAttributes(try! AttributeContainer([.paragraphStyle: style], including: \.appKit))
+                result.append(blank)
             case .text(let text): result.append(renderer.renderInline(text))
             case .emptyLines(let count): result.append(renderer.emptyLines(count))
             case .displayMath(let latex):
@@ -352,7 +364,7 @@ final class QuoteListTests: XCTestCase {
             case .code(let lines, let language):
                 // A fenced block (1.17): its lines, as the renderer draws them.
                 result.append(renderer.quotedCode(lines, language: language))
-            case .rule(let source):
+            case .rule(let source), .heading(_, _, let source):
                 // As 1.16 drew it: its characters.
                 result.append(renderer.renderInline(source))
             }
@@ -368,8 +380,10 @@ final class QuoteListTests: XCTestCase {
     /// outside the test target, so the printed lines are decided and pinned
     /// here) — a quote's and an alert's list lines print their bullets, boxes
     /// and counted numbers, as the screen draws them, blanks and display
-    /// formulas keep their places. Search finds what is shown: the bullet
-    /// and the counted number, never the typed markers.
+    /// formulas keep their places — a blank line beside a formula prints as
+    /// nothing, its air the formula's (D59: the quote's paragraph break,
+    /// none under another formula or at the body's end). Search finds what
+    /// is shown: the bullet and the counted number, never the typed markers.
     func testPrintAndSearchReadTheDrawnLines() throws {
         let content = "- a\n1. one\n1. two"
         let renderer = MarkdownRenderer(theme: theme)
@@ -378,16 +392,18 @@ final class QuoteListTests: XCTestCase {
                 switch line {
                 case .blank: return "<blank>"
                 case .text(let text): return String(text.characters)
-                case .formula(let latex, let followsDisplay, let indent):
-                    return "<$$\(latex)$$ \(followsDisplay)\(indent > 0 ? " under an item" : "")>"
+                case .formula(let latex, let top, let bottom, let indent):
+                    let air = "\(top > 0 ? "air" : "-")/\(bottom > 0 ? "air" : "-")"
+                    return "<$$\(latex)$$ \(air)\(indent > 0 ? " under an item" : "")>"
                 case .code(let code, _, _): return "<code \(code)>"
+                case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
                 }
             }
         }
         XCTAssertEqual(printed(content), ["• a", "1. one", "2. two"])
         XCTAssertEqual(printed(content).joined(separator: "\n"), String(renderer.renderQuotedBody(content).characters))
         XCTAssertEqual(printed("Steps:\n\n1. one\n1. two\n- [ ] open\n\n$$x$$\n$$y$$"),
-                       ["Steps:", "<blank>", "1. one", "2. two", "☐ open", "<blank>", "<$$x$$ false>", "<$$y$$ true>"])
+                       ["Steps:", "<blank>", "1. one", "2. two", "☐ open", "<$$x$$ air/air>", "<$$y$$ -/->"])
         for (markdown, body) in [("> - [x] done\n> 1. one", ["☑ done", "1. one"]),
                                  ("> [!TIP]\n> - [x] done\n> 1. one", ["☑ done", "1. one"])] {
             guard let block = parse(markdown).first else { return XCTFail(markdown) }
@@ -754,7 +770,7 @@ final class QuoteListTests: XCTestCase {
     private func bodies(_ markdown: String) -> [[MarkdownRenderer.QuotedBodyLine]] {
         parse(markdown).compactMap { block in
             switch block.content {
-            case .blockquote(let content, _), .alert(_, let content): return MarkdownRenderer.quotedBodyLines(content)
+            case .blockquote(let content, _), .alert(_, let content): return MarkdownRenderer.quotedBodyLines(content, definitions: .none)
             default: return nil
             }
         }
@@ -1023,8 +1039,10 @@ final class QuoteListTests: XCTestCase {
                 ("> - a\n>\n>   $$x$$\n>\n>   b\n> 2. y", ["• a", "", "$$x$$", "", "b", "2. y"], nil),
                 ("> - a\n>   ```\n>   x\n>   ```\n>   b\n> 2. y\n>\n> $$z$$", ["• a", "x", "b", "2. y", "", "$$z$$"],
                  "> - a\n>   ```\n>   x\n>   ```\n>   b\n> 2. y"),
-                // A formula that shares its paragraph with text stays text.
-                ("> - a\n>\n>   b\n>   $$x$$\n> 2. y", ["• a", "", "b $$x$$", "2. y"], nil),
+                // A formula line after the item's text is a formula, as the
+                // page draws it (1.17 review; until then the paragraph's
+                // inline formula, GitHub's reading).
+                ("> - a\n>\n>   b\n>   $$x$$\n> 2. y", ["• a", "", "b", "$$x$$", "2. y"], nil),
             ] as [(String, [String], String?)] {
                 XCTAssertEqual(try shownLines(head + markdown), expected, (head + markdown).debugDescription)
                 if let withoutFormula {
@@ -1184,16 +1202,17 @@ final class QuoteListTests: XCTestCase {
     /// trimmed and its lines kept the indent (" code"). Four columns in a
     /// first line shaped like a fence opens none (a fence is indented three
     /// columns at most, `readingQuoteBody`): it keeps its indent all the
-    /// same, so the body's reading still sees four columns, and is a
-    /// paragraph's first line, which a quote keeps as written
-    /// (`paragraphLine`) — "    " and the code span "a", no box.
+    /// same, so the body's reading still sees four columns — indented code
+    /// since 1.17, its three lines in one box (CommonMark `<pre><code>```⏎a⏎```</code></pre>`;
+    /// until then a paragraph line kept as written, "    " and the code
+    /// span "a", no box).
     func testAQuotesFirstLineFenceTakesItsIndentOffItsLines() throws {
         XCTAssertEqual(lines(try quoteBody(">  ```\n>  code\n>  ```")), ["code"])
         XCTAssertEqual(lines(try quoteBody(">  ```\n>    code\n>  ```")), ["  code"])
         XCTAssertEqual(lines(try quoteBody("> [!NOTE]\n>   ```\n>   x\n>   ```")), ["x"])
         let fourIn = try quoteBody(">     ```\n>     a\n>     ```")
-        XCTAssertEqual(lines(fourIn), ["    a"])
-        XCTAssertEqual(codeRanges(fourIn), [], "no box")
+        XCTAssertEqual(lines(fourIn), ["```", "a", "```"])
+        XCTAssertEqual(codeRanges(fourIn).count, 1, "one box")
         XCTAssertEqual(lines(try quoteBody("> t\n>  ```\n>  code\n>  ```")), ["t", "code"])
         // The body the footnote numbering reads too keeps the opening's indent.
         XCTAssertEqual(MarkdownBlockParser.quoteBodyDrawn([" ```", " code", " ```"], level: 1), " ```\n code\n ```")
@@ -1264,21 +1283,21 @@ final class QuoteListTests: XCTestCase {
     /// item of the body: the item's block); `$$` and Mermaid fences show
     /// their source as code — a `$$` paragraph inside a fence is no formula.
     func testAQuotesFenceKeepsItsBlankLinesAndRunsToTheBodysEnd() throws {
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\nb"), [.code(lines: ["a", "", "b"], language: "")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n~~~ sh\na\n\n\n  b\n~~~"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\nb", definitions: .none), [.code(lines: ["a", "", "b"], language: "")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n~~~ sh\na\n\n\n  b\n~~~", definitions: .none),
                        [.text("text"), .code(lines: ["a", "", "", "  b"], language: "sh")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("  ```\n    a\n  b\n  ```"), [.code(lines: ["  a", "b"], language: "")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\n$$x^2$$\n\nb\n```"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("  ```\n    a\n  b\n  ```", definitions: .none), [.code(lines: ["  a", "b"], language: "")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\n$$x^2$$\n\nb\n```", definitions: .none),
                        [.code(lines: ["a", "", "$$x^2$$", "", "b"], language: "")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```mermaid\ngraph TD\nA-->B\n```"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```mermaid\ngraph TD\nA-->B\n```", definitions: .none),
                        [.code(lines: ["graph TD", "A-->B"], language: "mermaid")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\n```\nafter"), [.code(lines: [], language: ""), .text("after")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\n```\nafter", definitions: .none), [.code(lines: [], language: ""), .text("after")])
         // As drawn: every line of the unclosed block in its box.
         let body = try quoteBody("> ```\n> a\n>\n> b")
         XCTAssertEqual(lines(body), ["a", "", "b"])
         XCTAssertEqual(codeRanges(body).map(\.length), [(body.string as NSString).length])
         // A footnote's text keeps its own reading (no code lines).
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n```", codeBlocks: false), [.text("``` a ```")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n```", codeBlocks: false, definitions: .none), [.text("``` a ```")])
     }
 
     /// The code block's token colours, as a code block outside a quote gets
@@ -1338,7 +1357,8 @@ final class QuoteListTests: XCTestCase {
     /// tildes in a row is cleared by a byte scan, its lines never read one
     /// by one for fences (`quoteBodyFences`, which the join, the list
     /// lines and the definitions ask, several times per body); a body with
-    /// a fence is read and answered as before.
+    /// a fence is read and answered as before. So is a body without
+    /// indented code (1.17), headings and indented prose lines included.
     func testABodyWithoutAFenceIsNotReadLineByLineForFences() {
         let saved = MarkdownBlockParser.quoteBodyFenceLinesReadForTesting
         defer { MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = saved }
@@ -1347,12 +1367,160 @@ final class QuoteListTests: XCTestCase {
         MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = 0
         _ = parse(plain)
         XCTAssertEqual(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        // Indented code (1.17) needs a line four columns in that no
+        // paragraph line comes right before: prose whose continuation lines
+        // are indented is cleared by byte looks too, parsed and drawn.
+        let deep = (1...200).map { "> line \($0) of prose\n>     goes on, indented\n>\n> # Heading \($0)" }
+            .joined(separator: "\n>\n")
+        let deepBlocks = parse(deep)
+        let renderer = MarkdownRenderer(theme: theme)
+        for block in deepBlocks {
+            if case .blockquote(let body, _) = block.content { _ = renderer.renderQuotedBody(body) }
+        }
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        _ = parse("> text\n>\n>     code")
+        XCTAssertGreaterThan(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = 0
         _ = parse("> text\n> ~~~\n> code\n> ~~~")
         XCTAssertGreaterThan(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 0)
+        // A body opened by indented code, then prose with indented lines:
+        // the code question is answered from the line before each candidate
+        // (`QuoteBodyItems.indentedCodeColumns`), and the reading stops past
+        // the last one (`readingQuoteBody`), so the body's items are read for
+        // a handful of lines, not for every line, parsed and drawn (rev-h1:
+        // such a quote's parse cost a fifth more, its lines read twice).
+        let savedItems = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
+        defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedItems }
+        for count in [500, 4_000] {
+            let indented = ">     code\n" + (1...count).map { "> prose \($0)\n>     goes on \($0)" }.joined(separator: "\n")
+            MarkdownBlockParser.quoteBodyItemLinesReadForTesting = 0
+            MarkdownBlockParser.quoteBodyFenceLinesReadForTesting = 0
+            for block in parse(indented) {
+                if case .blockquote(let body, _) = block.content { _ = renderer.renderQuotedBody(body) }
+            }
+            XCTAssertLessThanOrEqual(MarkdownBlockParser.quoteBodyItemLinesReadForTesting, 20, "\(count)")
+            XCTAssertLessThanOrEqual(MarkdownBlockParser.quoteBodyFenceLinesReadForTesting, 40, "\(count)")
+        }
+        // A body with an item still reads its items from it on.
+        MarkdownBlockParser.quoteBodyItemLinesReadForTesting = 0
+        _ = parse(">     code\n> - a\n>\n>       more code")
+        XCTAssertGreaterThan(MarkdownBlockParser.quoteBodyItemLinesReadForTesting, 0)
         let fences = MarkdownBlockParser.quoteBodyFences(["a", "  ````", "``", "````"])
         XCTAssertEqual(fences.opens, [false, true, false, false])
         XCTAssertEqual(fences.inside, [false, false, true, true])
         XCTAssertEqual(MarkdownBlockParser.quoteBodyFences(["`` ` ``", "~~x~~"]).opens, [false, false])
+    }
+
+    /// Deterministic pseudo-random numbers (SplitMix64): the generated
+    /// bodies are the same every run.
+    private struct SeededGenerator {
+        var state: UInt64
+        mutating func next(below count: Int) -> Int {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return Int((z ^ (z >> 31)) % UInt64(count))
+        }
+    }
+
+    /// The bounds of a body's reading (1.17: `readingQuoteBody` stops past
+    /// the last line that may open indented code or be a rule shape, that
+    /// line is judged by the one before it, `mayEndParagraph`, and
+    /// `QuoteBodyItems` reads the items only from the first line that may be
+    /// one) promise the answers of reading every body whole. They broke it
+    /// (rev-h3: `$$`, a nested `>` and `[^` were missing from
+    /// `mayEndParagraph`, so `>     a⏎> $$x$$⏎>     b` drew "b" after the
+    /// formula as text, not as code). A counter cannot see that: every body
+    /// of a generated set is parsed, converted and measured both ways, and
+    /// its blocks, strings and heights must be equal. Nor can it see a
+    /// reading that is the same both ways and wrong (rev-h4: `> $$⏎>     x^2⏎>
+    /// $$` drew text, a code box and text, bounded and whole alike, where
+    /// the page draws a formula): every generated body holding `$$` is
+    /// compared with a second reference too, the page's parse of the same
+    /// lines (`QuoteBodyTwin`), for its formulas and code.
+    func testABoundedQuoteBodyReadsAsTheWholeBody() {
+        let saved = MarkdownBlockParser.quoteBodyReadWholeForTesting
+        defer { MarkdownBlockParser.quoteBodyReadWholeForTesting = saved }
+        func drawn(_ markdown: String, whole: Bool) -> [String] {
+            MarkdownBlockParser.quoteBodyReadWholeForTesting = whole
+            let blocks = parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: Self.stubMath)
+            return blocks.enumerated().map { index, block in
+                let content: String
+                if case .text(let text) = block.content { content = String(text.characters) } else {
+                    content = "\(block.content)"
+                }
+                let string = measured.converted[block.id].map { signature($0).joined(separator: " ¶ ") } ?? "-"
+                return "\(block.sourceLine) \(block.bodySourceLines ?? []) \(content) "
+                    + String(format: "%.2f ", measured.table.heights[index]) + string
+            }
+        }
+        // rev-h3's four inputs, then bodies of the shapes that close a
+        // paragraph or open code, in random order.
+        var cases = [">     a\n> $$x$$\n>     b", ">     a\n> $$\n> x\n> $$\n>     b",
+                     ">     a\n>   - sub\n>  > n\n>     ---", ">       icode\n>  > n\n>     ***",
+                     ">     a\n> [^1]: fn\n>     b\n\n[^1]: n", ">     a\n> > n\n>     b"]
+        let shapes = [">     code", ">", ">", "> text", "> - item", ">   - sub", ">       icode", "> ```", "> ~~~",
+                      ">     ***", ">     ---", "> ***", "> 1. one", ">    cont", "lazy", ">\tcode", "> $$x$$", "> $$",
+                      "> x", "> <div>", "> | a |", "> |---|", ">         deep", ">     ```", ">   ```", "> - ```",
+                      ">  > n", "> > n", "> > ~~~", ">     ~~~", "> 2) two", ">      x", "> [^1]: fn", "> [r]: /u",
+                      "> ## h", "> ===", "===", "> <br>", "> \\[x\\]", "> $y$ text",
+                      "> y$$", "> $$z", ">     $$", "> $$a$$ b", ">   $$w$$"]
+        var random = SeededGenerator(state: 0x5157_4F54_4553)
+        for _ in 0..<1_200 {
+            var lines = (0..<(2 + random.next(below: 8))).map { _ in shapes[random.next(below: shapes.count)] }
+            if !lines[0].hasPrefix(">") { lines[0] = "> " + lines[0] }
+            cases.append("x\n\n" + lines.joined(separator: "\n") + "\n\n[r]: /u\n[^1]: n")
+        }
+        let differing = cases.filter { drawn($0, whole: false) != drawn($0, whole: true) }
+        XCTAssertEqual(differing, [], "\(differing.count) of \(cases.count) bodies read otherwise when bounded")
+        // The page's twin: bodies holding `$$` of the shapes whose quote and
+        // page readings agree without a formula (`QuoteBodyTwin.unlike`
+        // lists the ones that do not, each a known difference of its own).
+        MarkdownBlockParser.quoteBodyReadWholeForTesting = false
+        let twinShapes = shapes.filter { !QuoteBodyTwin.unlike.contains($0) }
+        var twins: [String] = []
+        while twins.count < 600 {
+            var lines = (0..<(2 + random.next(below: 8))).map { _ in twinShapes[random.next(below: twinShapes.count)] }
+            guard lines.contains(where: { $0.contains("$$") }) else { continue }
+            if !lines[0].hasPrefix(">") { lines[0] = "> " + lines[0] }
+            twins.append("x\n\n" + lines.joined(separator: "\n") + "\n\n[r]: /u\n[^1]: n")
+        }
+        let unlikePage = twins.filter { !QuoteBodyTwin.drawsAsThePage($0, theme: theme) }
+        XCTAssertEqual(unlikePage, [], "\(unlikePage.count) of \(twins.count) bodies with `$$` unlike the page")
+        // Headings and lines of space too, beside the page (rev-h5: `> <br>⏎>
+        // ===` drew an empty heading, `> <br>⏎> $$$$` an empty line and
+        // `> - a⏎> $$x$$⏎> b⏎> ---` a rule, where the page draws the text
+        // "===", nothing and a heading "b"): rev-h5's inputs, then bodies of
+        // the shapes that make, end or fold a heading or stand as space,
+        // `> <br>`, `> ===` and `===` among them — no indented line after
+        // them (`unlike`: the page's paragraph goes on there, the quote's
+        // code) and no wrapper tag inside a Setext paragraph (queued).
+        var spaced = ["> $$x$$\n> <br>\n> ===", "> text\n> <br>\n> ===", "> <br>\n> ===", "> <div>\n> ===",
+                      "> </div>\n> ---", "> text\n> <br>\n> more\n> ===", "> <br>\n> $$$$", "> $$$$\n> <br>",
+                      "> <br>\n> $$ $$\n>\n> end", "> - a\n> $$x$$\n> b\n> ---", "> 1. a\n> $$x$$\n> b\n> ===",
+                      "> - a\n> $$$$\n> b\n> ---", "> - a\n> $$\n> x\n> $$\n> b\n> ---"]
+        let spaceShapes = ["> text", "> x", ">", ">", "> <br>", "> <br><br>", "> ===", "===", "> ---", "> $$x$$",
+                           "> $$", "> $$$$", "> $$ $$", "> - item", "> 1. one", "> ## h", "> $$a$$ b", "> $$p$$ $$q$$"]
+        for _ in 0..<600 {
+            var lines = (0..<(2 + random.next(below: 7))).map { _ in spaceShapes[random.next(below: spaceShapes.count)] }
+            if !lines[0].hasPrefix(">") { lines[0] = "> " + lines[0] }
+            spaced.append(lines.joined(separator: "\n"))
+        }
+        let unlikeSpaced = spaced.map { "x\n\n" + $0 + "\n\n[r]: /u\n[^1]: n" }
+            .filter { !QuoteBodyTwin.drawsAsThePage($0, theme: theme, headings: true) }
+        XCTAssertEqual(unlikeSpaced, [],
+                       "\(unlikeSpaced.count) of \(spaced.count) bodies whose headings or space are unlike the page")
+        // The first input as a whole reading draws it: code, the formula, code.
+        MarkdownBlockParser.quoteBodyReadWholeForTesting = false
+        let fences = MarkdownBlockParser.quoteBodyFences(["    a", "$$x$$", "    b"])
+        XCTAssertEqual(fences.opens, [true, false, true])
+        XCTAssertEqual(fences.indented, [4, 0, 4])
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyFences(["    a", "$$", "x", "$$", "    b"]).opens,
+                       [true, false, false, false, true])
+        XCTAssertEqual(MarkdownBlockParser.quoteBodyFences(["      icode", " > n", "    ***"]).opens, [true, false, true])
     }
 
     /// The quote path's checks for ```` ``` ````, `~~~` and `$$` read bytes
@@ -1879,9 +2047,9 @@ final class QuoteListTests: XCTestCase {
     }
 
     /// `> a⏎> ---` is a Setext heading on GitHub (`<blockquote><h2>a</h2></blockquote>`;
-    /// under an item, `> - a⏎>   ---`, `<li><h2>a</h2></li>`), which a
-    /// quote does not draw: the dashes stay the text they were in 1.16 ("a",
-    /// then "---"), never a rule (`isQuotedRule`). Under an item line the
+    /// under an item, `> - a⏎>   ---`, `<li><h2>a</h2></li>`), drawn since
+    /// 1.17 (`HeadingsInQuotesTests`; until then the dashes stayed the text
+    /// they were in 1.16, "a", then "---"), never a rule. Under an item line the
     /// underline counts from the item's text: left of it the item ends and
     /// the line is a rule at the body's margin — GitHub `> - a⏎> ---` →
     /// `<blockquote><ul><li>a</li></ul><hr></blockquote>`, and so after an
@@ -1889,18 +2057,18 @@ final class QuoteListTests: XCTestCase {
     /// underline is never an item's lazy line; review of c6e109c). Not
     /// right under a line of text (after a blank line, a heading, at the
     /// body's start) the dashes are a rule.
-    func testASetextUnderlineInAQuoteStaysItsText() throws {
+    func testASetextUnderlineInAQuoteMakesAHeading() throws {
         for markdown in ["> a\n> ---", "> a\n> ------   ", "> [!NOTE]\n> a\n> ---", "> a  \n> ---"] {
             let body = try quoteBody(markdown)
             XCTAssertFalse(body.string.contains("─"), markdown.debugDescription)
-            XCTAssertEqual(signature(body), signature(literal(markdown)), markdown.debugDescription)
+            XCTAssertEqual(lines(body), ["a"], markdown.debugDescription)
         }
         // Inside the item (at its text or up to three columns past it): the
-        // item's paragraph line it was.
-        XCTAssertEqual(lines(try quoteBody("> - a\n>   ---")), ["• a", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> - a\n>     ---")), ["• a", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> 1. a\n>    ---")), ["1. a", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> [!TIP]\n> - a\n>   ---")), ["• a", "    ---"])
+        // item's heading row.
+        XCTAssertEqual(lines(try quoteBody("> - a\n>   ---")), ["• a"])
+        XCTAssertEqual(lines(try quoteBody("> - a\n>     ---")), ["• a"])
+        XCTAssertEqual(lines(try quoteBody("> 1. a\n>    ---")), ["1. a"])
+        XCTAssertEqual(lines(try quoteBody("> [!TIP]\n> - a\n>   ---")), ["• a"])
         // Left of the item's text: the list ends, a rule at the body's margin.
         let margin = Self.dashRule
         for (markdown, shown) in [("> - a\n> ---", ["• a", margin]),
@@ -1922,10 +2090,10 @@ final class QuoteListTests: XCTestCase {
             XCTAssertEqual(ruleStyle(body)?.headIndent ?? -1, 0, "at the body's margin: \(markdown.debugDescription)")
         }
         // …and at that item's text (or up to three columns past it) the
-        // dashes underline it: the paragraph's text they were.
-        XCTAssertEqual(lines(try quoteBody("> - a\n>\n>   b\n>   ---")), ["• a", " ", "    b", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> 1. a\n>\n>    b\n>      ---")), ["1. a", " ", "    b", "    ---"])
-        XCTAssertEqual(lines(try quoteBody("> - x\n>\n> a\n> ---")), ["• x", " ", "a", "---"], "a paragraph after the list")
+        // dashes underline it: the paragraph is the item's heading.
+        XCTAssertEqual(lines(try quoteBody("> - a\n>\n>   b\n>   ---")), ["• a", " ", "    b"])
+        XCTAssertEqual(lines(try quoteBody("> 1. a\n>\n>    b\n>      ---")), ["1. a", " ", "    b"])
+        XCTAssertEqual(lines(try quoteBody("> - x\n>\n> a\n> ---")), ["• x", " ", "a"], "a paragraph after the list")
         // Under a nested item's later paragraph, at the outer item's text:
         // the outer item's rule.
         let nested = try quoteBody("> - a\n>   - b\n>\n>     c\n>   ---")
@@ -1936,11 +2104,12 @@ final class QuoteListTests: XCTestCase {
     }
 
     /// What deciding a later paragraph's underline costs (work, not the
-    /// clock): the item a paragraph is in is read (`ParagraphColumns`) only
-    /// for a dashed line right under a paragraph line that is no item line,
-    /// in a body with an item line, and then once per body — never for a
-    /// quote with lists, rules and text but no such line, nor for `> a⏎>
-    /// ---` in a body without an item.
+    /// clock): since 1.17 a quote's or an alert's body decides its
+    /// underlines in its join, with the items the join reads anyway
+    /// (`joinSoftBreaksIndexed(headingLine:)`), so the item a paragraph is
+    /// in is never read a second time for it (`ParagraphColumns`: once per
+    /// body for a dashed line under a later paragraph until then) — a
+    /// footnote's text, which draws no heading, still reads it there.
     func testAQuoteReadsItsParagraphsItemOnlyForADashedLineUnderText() {
         let saved = MarkdownRenderer.paragraphColumnBodiesReadForTesting
         defer { MarkdownRenderer.paragraphColumnBodiesReadForTesting = saved }
@@ -1952,7 +2121,9 @@ final class QuoteListTests: XCTestCase {
         }
         XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 0)
         _ = renderer.renderQuotedBody("- a\n\n  b\n---\n\n- c\n\n  d\n---")
-        XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 1, "once for the body")
+        XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 0, "a quote's body: in its join")
+        _ = MarkdownRenderer.quotedBodyLines("- a\n\n  b\n---\n\n- c\n\n  d\n---", codeBlocks: false, definitions: .none)
+        XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 1, "a footnote's text: once")
     }
 
     /// Which lines are rules is the body's reading's (release 86be69d,
@@ -2051,7 +2222,7 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: Self.dashRule, theme: theme).matchBlockIds.count, 1,
                        "as a rule at the margin is found")
         let contents = ToCEntry.entries(of: blocks)
-        XCTAssertEqual(contents.map(\.title), ["Part", "Next"])
+        XCTAssertEqual(contents.map(\.title), ["Part", "a", "Next"], "`> a⏎> ---` is a heading since 1.17")
         XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: contents[0], blocks: blocks),
                        "## Part\n\n> iota\n>\n> ___\n>\n> kappa\n\n> a\n> ---")
     }
@@ -2059,7 +2230,8 @@ final class QuoteListTests: XCTestCase {
     /// An exported PDF (the one-pass page generator) prints every quoted
     /// rule as the dash rule — at the body's margin, under an item, in an
     /// alert — and none of the source's characters, in the standard look
-    /// and a dark theme; `> a⏎> ---` prints the text it shows.
+    /// and a dark theme; `> a⏎> ---` prints the heading it shows (1.17;
+    /// until then its text, "a" and "---").
     @MainActor
     func testAnExportedPDFPrintsTheQuotedRules() async throws {
         let markdown = """
@@ -2104,7 +2276,7 @@ final class QuoteListTests: XCTestCase {
             for source in ["___", "***", "* * *"] {
                 XCTAssertFalse(text.contains(source), source)
             }
-            XCTAssertTrue(lines.contains("---"), "the Setext line's text")
+            XCTAssertFalse(lines.contains("---"), "the Setext underline is its heading's")
         }
     }
 
@@ -2112,7 +2284,7 @@ final class QuoteListTests: XCTestCase {
     /// quote's and an alert's body draws rules (`FootnoteDefinitionBody
     /// .shownLines` reads the same body lines).
     func testAFootnotesRuleLineStaysItsText() {
-        XCTAssertEqual(FootnoteDefinitionBody.shownLines(of: "a\n\n___\n\nb"), [.text("a"), .text("___"), .text("b")])
+        XCTAssertEqual(FootnoteDefinitionBody.shownLines(of: "a\n\n___\n\nb", definitions: .none), [.text("a"), .text("___"), .text("b")])
     }
 
     /// Print draws the window's rule (`printedQuotedBody`): the margin
@@ -2154,6 +2326,73 @@ final class QuoteListTests: XCTestCase {
                     }
                     XCTAssertFalse(hanging.wraps, tag)
                 }
+            }
+        }
+    }
+}
+
+/// A quote's or an alert's body beside its page twin: the page's parse of
+/// the same lines without their `> ` — what the quote draws, by the rule
+/// that a quote draws what the page draws (1.17). Compared for the display
+/// formulas and blocks of code, the kinds a body reads on its own
+/// (`readingQuoteBody`, `formulaParagraphs`); text is drawn otherwise in a
+/// quote (one line per joined paragraph, list markers as written).
+enum QuoteBodyTwin {
+    /// Shapes whose quote and page readings differ with no formula in the
+    /// body, each a known difference outside the formula reading (1.17
+    /// review): a fence on a quoted item's marker line (`> - ```` `: the
+    /// quote's text, the page's item and code), a quoted line one column in
+    /// before a nested quote's marker (`>  > n`, queued), a Setext underline
+    /// and a footnote definition each followed by an indented line, a table
+    /// (the quote draws none), and an HTML line or a `<br>` line followed by
+    /// an indented one (the page's paragraph goes on, the quote's code).
+    static let unlike: Set<String> = ["> - ```", ">  > n", "> ===", "===", "> |---|", "> [^1]: fn", "> <div>",
+                                      "> <br>"]
+
+    /// The formulas and code of `content` as the quote draws them;
+    /// `headings`: its headings (level and title) and lines of space (`<br>`
+    /// lines standing alone: how many) too.
+    static func quoteTokens(_ content: String, headings: Bool = false) -> [String] {
+        MarkdownRenderer.quotedBodyLines(content, definitions: .none).compactMap { line in
+            switch line {
+            case .displayMath(let latex): return "math:" + latex
+            case .code(let lines, _): return "code:" + lines.joined(separator: "/")
+            case .heading(let level, let title, _) where headings: return "h\(level):" + title
+            case .emptyLines(let count) where headings: return "empty:\(count)"
+            default: return nil
+            }
+        }
+    }
+
+    /// The formulas and code of `content` as the page draws its lines (a
+    /// line first: a body starting with `---` is no front matter there);
+    /// `headings`: its headings and lines of space too (`EmptyLineAttribute`
+    /// runs: one space per line).
+    static func pageTokens(_ content: String, theme: MarkdownTheme, headings: Bool = false) -> [String] {
+        MarkdownBlockParser(theme: theme).parse("\n" + content).flatMap { block -> [String] in
+            switch block.content {
+            case .mathBlock(let latex): return ["math:" + latex]
+            case .codeBlock(let code, _): return ["code:" + code.components(separatedBy: "\n").joined(separator: "/")]
+            case .heading(let level, let title, _) where headings: return ["h\(level):" + title]
+            case .text(let text) where headings:
+                return text.runs.filter { $0[EmptyLineAttribute.self] == true }.map { run in
+                    "empty:\(text[run.range].characters.filter { $0 == " " }.count)"
+                }
+            default: return []
+            }
+        }
+    }
+
+    /// Whether every quote and alert of `markdown` draws its body's formulas
+    /// and code (`headings`: and its headings and lines of space) as the
+    /// page draws the body's lines.
+    static func drawsAsThePage(_ markdown: String, theme: MarkdownTheme, headings: Bool = false) -> Bool {
+        MarkdownBlockParser(theme: theme).parse(markdown).allSatisfy { block in
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content):
+                return quoteTokens(content, headings: headings) == pageTokens(content, theme: theme, headings: headings)
+            default:
+                return true
             }
         }
     }

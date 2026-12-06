@@ -840,6 +840,15 @@ final class PrintedViewInkTests: XCTestCase {
         Row(name: "text after a quoted rule", markdown: { "> ***\n> \($0)" }, ink: text),
         Row(name: "text after an alert's rule", markdown: { "> [!NOTE]\n> ***\n> \($0)" }, ink: text),
         Row(name: "text after a quoted item's rule", markdown: { "> - item\n>   ***\n>   \($0)" }, ink: text),
+        Row(name: "heading in a quote", markdown: { "> intro\n> ## \($0)\n> after" }, ink: text, count: 16),
+        Row(name: "heading in an alert", markdown: { "> [!NOTE]\n> ### \($0)\n> after" }, ink: text, count: 16),
+        Row(name: "heading in a quoted item", markdown: { "> - item\n>   ## \($0)" }, ink: text, count: 16),
+        Row(name: "quoted heading row", markdown: { "> - ## \($0)\n> - next" }, ink: text, count: 16),
+        Row(name: "Setext heading in a quote", markdown: { "> \($0)\n> ---\n> after" }, ink: text, count: 16),
+        Row(name: "quote's indented code", markdown: { "> x\n>\n>     \($0)" }, ink: { $0.palette.codeText },
+            count: 40),
+        Row(name: "alert's indented code", markdown: { "> [!TIP]\n>     \($0)" }, ink: { $0.palette.codeText },
+            count: 40),
     ]
 
     /// The looks: the standard print look, Auto light and a dark theme —

@@ -409,6 +409,162 @@ enum BlockLayout {
         static let air: CGFloat = 6
     }
 
+    /// A heading of a quote's or an alert's body on paper (1.17,
+    /// `PrintableBlockquoteView`, `PrintableAlertView`): the window's air
+    /// around it (its line's paragraph spacing, the pair's,
+    /// `MarkdownRenderer.spacingQuotedHeadings`, at print's 1.0 zoom) at
+    /// print's text size — 12 pt for the window's 14 — less the gap
+    /// print's stack keeps between the body's runs.
+    enum QuotedHeading {
+        /// Print's body text size over the window's.
+        static let printedScale: CGFloat = 12.0 / 14.0
+        /// The stack spacing between a printed body's runs: the ONE value
+        /// `PrintableBlockquoteView.quoteBody`'s and `PrintableAlertView`'s
+        /// stacks use and every printed air here takes off (until the 1.17
+        /// review the stacks wrote their own literal 4).
+        static let printedRunGap: CGFloat = 4
+
+        /// A quote's or an alert's paragraph break on paper (a blank `>`
+        /// line, `PrintedQuoteLine.blank`): the window's at print's 1.0 zoom
+        /// (`Spacing.quoteParagraphBreak`, one unit) at print's text size,
+        /// 12 pt between the two paragraphs' lines — less the stack's gap on
+        /// either side of it: 4 pt of its own (D57). Until then a line of
+        /// print's 12 pt text in the theme's font (15 pt) and the gaps: 23 pt
+        /// between the lines, near two of print's units where the window
+        /// keeps one.
+        static var printedParagraphBreak: CGFloat {
+            max(0, Spacing.quoteParagraphBreak(fontScale: 1) * printedScale - 2 * printedRunGap)
+        }
+
+        /// A blank line next to a quoted heading takes this height (and
+        /// none on paper): the heading's air is the pair's, whatever blank
+        /// `>` lines the source has around it
+        /// (`MarkdownRenderer.spacingQuotedHeadings` counts it in the air,
+        /// so the heading's spacing is that much less). A whole point, so
+        /// every line after it still starts on one (variant W, D55 / D56;
+        /// rev-h1: 0.01 pt per collapsed line put a long quote's later
+        /// lines off by their sum, and a row a point taller). Not 0, which
+        /// TextKit reads as "no limit".
+        static let collapsedLine: CGFloat = 1
+
+        /// `blank` (a blank line's text) at `collapsedLine`: its line box
+        /// that high, its space still in the text.
+        static func collapse(_ blank: AttributedString) -> AttributedString {
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = collapsedLine
+            style.maximumLineHeight = collapsedLine
+            var result = blank
+            if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+                result.mergeAttributes(container, mergePolicy: .keepNew)
+            }
+            return result
+        }
+
+        /// Whether a blank line's text was collapsed (`collapse`).
+        static func isCollapsed(_ blank: AttributedString) -> Bool {
+            paragraphStyle(of: blank)?.maximumLineHeight == collapsedLine
+        }
+
+        /// The paragraph style `text` starts with, read through
+        /// `NSAttributedString` (its first character only): reading the
+        /// AppKit key off an `AttributedString` run warns that
+        /// `NSParagraphStyle` is not `Sendable`. A line of a quote's body
+        /// with a heading in it (rare; never on the plain path).
+        static func paragraphStyle(of text: AttributedString) -> NSParagraphStyle? {
+            guard let first = text.characters.indices.first else { return nil }
+            let head = AttributedString(text[first..<text.characters.index(after: first)])
+            return (try? NSAttributedString(head, including: \.appKit))?
+                .attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        }
+
+        /// `heading` with the lines beside it that print leaves out given
+        /// back to its spacing (`above`: the window height they took over
+        /// it, `below`: under it): on paper a collapsed blank line is no
+        /// line, nor is a line of `<br>`s the heading's air counted, so the
+        /// height the window's air counted for them (`collapsedLine` each,
+        /// the `<br>` line's own; `spacingQuotedHeadings`) is the heading's
+        /// again — print's air is the pair's, as before.
+        static func restoringCollapsedLines(_ heading: AttributedString, above: CGFloat, below: CGFloat)
+            -> AttributedString {
+            guard above > 0 || below > 0 else { return heading }
+            let style = (paragraphStyle(of: heading)?.mutableCopy() as? NSMutableParagraphStyle)
+                ?? NSMutableParagraphStyle()
+            style.paragraphSpacingBefore += above
+            style.paragraphSpacing += below
+            var result = heading
+            if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+                result.mergeAttributes(container, mergePolicy: .keepNew)
+            }
+            return result
+        }
+
+        /// The sides of a quoted heading's printed line where the window
+        /// keeps it beside lines of `<br>`s drawn as space of their own —
+        /// the run of blank and `<br>` lines between the heading and the
+        /// body's first or last line (`> <br>⏎>⏎> # B`, `> # A⏎>⏎> <br>`):
+        /// the heading has no air on that side there, the collapsed blank
+        /// lines between are all the window keeps (1 pt each), less than the
+        /// gap print's stack keeps between two runs
+        /// (`MarkdownRenderer.printedQuotedBody` tags it; `printedPadding`).
+        /// Not part of the AppKit scope.
+        enum BesideDrawnBreaks: AttributedStringKey {
+            struct Value: Hashable {
+                let above: Bool
+                let below: Bool
+            }
+            static let name = "qmdQuotedHeadingBesideDrawnBreaks"
+        }
+
+        /// The padding above and below a printed heading whose window line
+        /// is `heading` (its paragraph style's spacing). On a side beside
+        /// `<br>` lines drawn as space (`BesideDrawnBreaks`) the window's
+        /// air there at print's size less the stack's gap, BELOW zero: the
+        /// heading stands as close to the printed `<br>` line as in the
+        /// window (1 pt per collapsed blank line between); clamped at 0 it
+        /// stood the whole gap off — 3 pt more on paper than in the window
+        /// for `> <br>⏎>⏎> # B` (rev-h5's chains: +21 for the window's +18).
+        static func printedPadding(of heading: AttributedString) -> (top: CGFloat, bottom: CGFloat) {
+            let style = paragraphStyle(of: heading)
+            let beside = heading.runs.first?[BesideDrawnBreaks.self]
+            let top = style?.paragraphSpacingBefore ?? 0, bottom = style?.paragraphSpacing ?? 0
+            return (beside?.above == true ? printedAirBesideDrawnBreaks(top) : printedAir(top),
+                    beside?.below == true ? printedAirBesideDrawnBreaks(bottom) : printedAir(bottom))
+        }
+
+        /// `air` (the collapsed blank lines between a heading and a drawn
+        /// `<br>` line, `BesideDrawnBreaks`) on paper: at print's size, less
+        /// the stack's gap — negative, so the gap plus it is the window's.
+        static func printedAirBesideDrawnBreaks(_ air: CGFloat) -> CGFloat {
+            (air * printedScale).rounded() - printedRunGap
+        }
+
+        /// The window's `air` around a line of a quote's body (a heading's,
+        /// a display formula's: `QuotedFormulaAirAttribute`) as padding on
+        /// paper: at print's text size, less the gap print's stack already
+        /// keeps between the body's runs; none stays none. A display
+        /// formula's paragraph break (14 pt) prints 12 pt from its text, as
+        /// a blank line's does (`printedParagraphBreak` and two run gaps).
+        static func printedAir(_ air: CGFloat) -> CGFloat {
+            air > 0 ? max(0, (air * printedScale - printedRunGap).rounded()) : 0
+        }
+
+        /// A display formula's `air` towards a heading on paper, whose own
+        /// air on that side is `headingAir` (its line's paragraph spacing,
+        /// with the collapsed blank lines between the two that print gives
+        /// back to it): the PAIR's window distance at print's size, less the
+        /// stack's gap and the heading's printed air (`printedAir`) — so the
+        /// pair prints at the window's distance, as every other pair does,
+        /// also where the heading's air is less than the gap and its printed
+        /// padding stops at 0. Until the 1.17 review the formula printed its
+        /// own air at print's size beside it: `> # H⏎> $$x$$` 0 + 4 + 12 = 16
+        /// pt for the window's 3 + 14 = 17 (14.6 at print's size), `> ## H⏎>⏎>
+        /// $$x$$` 16 for 20 (17.1). None stays none.
+        static func printedFormulaAir(_ air: CGFloat, besideHeadingAir headingAir: CGFloat) -> CGFloat {
+            guard air > 0 else { return 0 }
+            return max(0, ((air + headingAir) * printedScale).rounded() - printedRunGap - printedAir(headingAir))
+        }
+    }
+
     // MARK: Code on paper
 
     /// A code block on paper (`PrintableCodeBlockView`) — and a quote's or
@@ -1921,6 +2077,7 @@ enum BlockTextConverter {
                 var textSize: CGFloat?
                 var ink: NSColor?
                 var line: LineLead?
+                var heading: HeadingLine?
                 var direction: [Int]?
                 if let end = attributed.characters.index(attrIndex, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
@@ -1931,6 +2088,13 @@ enum BlockTextConverter {
                         textSize = run[FormulaTextSizeAttribute.self]
                         ink = textInk(of: run)
                         direction = run[TextDirectionAttribute.self]
+                    }
+                    // A heading's formula: a page heading's (its size given)
+                    // or a quoted heading's (its mark) — never told by a size,
+                    // an h6 is as large as the body's text (rev-h3: `> a⏎>⏎>
+                    // ###### $x$` lost its mark, its air and its line).
+                    if givenSize != nil || source.runs.first?[QuotedHeadingAttribute.self] != nil {
+                        heading = HeadingLine(of: source)
                     }
                     attrIndex = end
                 }
@@ -2009,6 +2173,7 @@ enum BlockTextConverter {
                     // (`drawLinkUnderline`, from the view's layout manager).
                     link?.apply(to: embedded, colors: false)
                     line?.apply(to: embedded)
+                    heading?.apply(to: embedded)
                     inDirection(embedded)
                     result.append(embedded)
                 } else {
@@ -2016,6 +2181,9 @@ enum BlockTextConverter {
                     let fallback = NSMutableAttributedString(attributedString: inlineFallback(
                         latex, theme: theme, fontSize: mathFontSize, link: link, ink: ink))
                     line?.apply(to: fallback)
+                    // A heading's line and mark, the literal keeping its own
+                    // italic face (rev-h3: `> a⏎>⏎> ## $\badcmd$` lost both).
+                    heading?.apply(to: fallback, keepingFont: true)
                     asSource(fallback)
                     if holdsRightToLeft == true, direction == nil {
                         sources.append(NSRange(location: result.length, length: fallback.length))
@@ -2115,7 +2283,10 @@ enum BlockTextConverter {
     static func raiseLines(_ string: NSMutableAttributedString, leading: BodyLeading) {
         var raised: [(range: NSRange, offset: Double)] = []
         string.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+            // A quoted heading's line is no body line, whatever minimum it
+            // holds (`HeadingLine`).
             guard let style = value as? NSParagraphStyle,
+                  string.attribute(.quotedHeading, at: range.location, effectiveRange: nil) == nil,
                   let offset = leading.baselineOffset(forLineHeight: style.minimumLineHeight) else { return }
             if let last = raised.last, NSMaxRange(last.range) == range.location, last.offset == offset {
                 raised[raised.count - 1].range.length += range.length
@@ -2124,6 +2295,43 @@ enum BlockTextConverter {
             }
         }
         for line in raised { string.addAttribute(.baselineOffset, value: line.offset, range: line.range) }
+    }
+
+    /// The heading a formula stands in: its font, paragraph style and
+    /// quoted-heading mark, laid on the formula's attachment character.
+    /// TextKit sizes a line of attachments by their images alone, so the
+    /// style gets the heading font's line height as its minimum: the line's
+    /// box is the heading's whatever it holds (`## $x$` as tall as `## a`;
+    /// rev-h1: 26 pt where `## a` is 30). The style also keeps the heading's
+    /// air, and the mark its place, when the formula opens the line (TextKit
+    /// reads a paragraph's style at its first character: `> text⏎>⏎> ## $x$`
+    /// lost the pair's gap above it, and a jump found no heading).
+    struct HeadingLine {
+        let attributes: [NSAttributedString.Key: Any]
+
+        init?(of source: AttributedSubstring) {
+            guard let run = source.runs.first,
+                  let appKit = try? NSAttributedString(AttributedString(source[run.range]), including: \.documentText),
+                  appKit.length > 0, let font = appKit.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            else { return nil }
+            var found = appKit.attributes(at: 0, effectiveRange: nil)
+                .filter { $0.key == .font || $0.key == .quotedHeading }
+            let style = ((appKit.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?
+                .mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            style.minimumLineHeight = max(style.minimumLineHeight, NSLayoutManager().defaultLineHeight(for: font))
+            found[.font] = font
+            found[.paragraphStyle] = style
+            attributes = found
+        }
+
+        /// With `keepingFont`, all but the heading's font: a formula's
+        /// source drawn as an italic literal (it could not be typeset) keeps
+        /// its face and takes the heading's line and mark.
+        func apply(to string: NSMutableAttributedString, keepingFont: Bool = false) {
+            var laid = attributes
+            if keepingFont { laid[.font] = nil }
+            string.addAttributes(laid, range: NSRange(location: 0, length: string.length))
+        }
     }
 
     /// The line a formula's text stands on (Settings ▸ Spacing,
@@ -2313,6 +2521,7 @@ enum BlockTextConverter {
                         let textSize = displayRun?[FormulaTextSizeAttribute.self]
                         let ink = displayRun.flatMap(textInk(of:))
                         let room = displayRun?[FormulaRoomAttribute.self]
+                        let air = displayRun?[QuotedFormulaAirAttribute.self]
                         // The line's own style: a note's hang (`FootnoteHang`), a
                         // list item's indent in a quote — kept; the converter
                         // sets only the alignment and the formula's air. Read
@@ -2334,7 +2543,7 @@ enum BlockTextConverter {
                                 from: after, hasInlineMath: false, theme: theme, fontScale: fontScale, math: math))
                         let shown = displayFormula(display, theme: theme, fontScale: fontScale,
                                                    textSize: textSize ?? 14 * fontScale,
-                                                   followsDisplay: previousWasDisplay, trailing: trailing,
+                                                   followsDisplay: previousWasDisplay, air: air, trailing: trailing,
                                                    room: room, ink: ink, lineStyle: lineStyle, ground: ground,
                                                    math: math)
                         result.append(shown)
@@ -2450,8 +2659,9 @@ enum BlockTextConverter {
     /// (`textSize`: its text's size; see `makeMathString`; `trailing`: what
     /// follows it on its line, appended by the caller; `lineStyle`: the
     /// line's own paragraph style — its indents, a note's hang — which the
-    /// formula's line starts from, centred, with the `$$` block's air; a
-    /// fallback keeps it as it is).
+    /// formula's line starts from, centred, with its air — a quote's or an
+    /// alert's (`air`, `QuotedFormulaAirAttribute`), else the `$$` block's;
+    /// a fallback keeps it as it is).
     ///
     /// The FORMULA is what is centred, never the formula with what follows
     /// it (a note's ↩): with `trailing`'s width as room left of it in its
@@ -2467,6 +2677,7 @@ enum BlockTextConverter {
     /// its image fitted to the line (`FittingMathAttachment`).
     private static func displayFormula(_ latex: String, theme: MarkdownTheme, fontScale: CGFloat,
                                        textSize: CGFloat, followsDisplay: Bool,
+                                       air: QuotedFormulaAirAttribute.Value? = nil,
                                        trailing: NSAttributedString? = nil, room: CGFloat? = nil,
                                        ink: NSColor? = nil, lineStyle: NSParagraphStyle? = nil, ground: NSColor?,
                                        math: MathRendering) -> NSAttributedString {
@@ -2487,19 +2698,50 @@ enum BlockTextConverter {
             // (`PrintableQuotedFormula`).
             // Right after another display formula the gap is ONE padding, not
             // two (its spacing after already gives it).
-            paragraph.paragraphSpacingBefore = followsDisplay ? 0 : BlockLayout.Math.verticalPadding
-            paragraph.paragraphSpacing = BlockLayout.Math.verticalPadding
+            // In a quote or an alert the air is the quote's paragraph break
+            // (D59, `QuotedFormulaAirAttribute`: decided by the renderer,
+            // which sees the formula's neighbours and the blank lines beside
+            // it); the `$$` block's 8 pt stays the footnote list's.
+            if let air {
+                paragraph.paragraphSpacingBefore = air.above
+                paragraph.paragraphSpacing = air.below
+            } else {
+                paragraph.paragraphSpacingBefore = followsDisplay ? 0 : BlockLayout.Math.verticalPadding
+                paragraph.paragraphSpacing = BlockLayout.Math.verticalPadding
+            }
             let embedded = NSMutableAttributedString(attachment: attachment)
             let range = NSRange(location: 0, length: embedded.length)
             embedded.addAttributes([.qmdDisplayMathSource: latex, .paragraphStyle: paragraph,
                                     .font: textFont], range: range)
             return embedded
         }
-        /// A fallback (the LaTeX in the code font) on the line's own style.
+        /// A fallback (the LaTeX in the code font) on the line's own style —
+        /// in a quote or an alert with the formula's air (D59): the blank
+        /// lines beside it take no height, so without it the source would
+        /// touch the text around it.
         func styled(_ fallback: NSAttributedString) -> NSAttributedString {
-            guard let lineStyle else { return fallback }
+            guard lineStyle != nil || air != nil else { return fallback }
             let kept = NSMutableAttributedString(attributedString: fallback)
-            kept.addAttribute(.paragraphStyle, value: lineStyle, range: NSRange(location: 0, length: kept.length))
+            let whole = NSRange(location: 0, length: kept.length)
+            kept.addAttribute(.paragraphStyle, value: lineStyle ?? NSParagraphStyle.default, range: whole)
+            guard let air, kept.length > 0 else { return kept }
+            // The air above its first line and below its last (the source
+            // keeps its own line breaks), none between them.
+            let text = kept.string as NSString
+            let first = text.paragraphRange(for: NSRange(location: 0, length: 0))
+            let last = text.paragraphRange(for: NSRange(location: kept.length - 1, length: 0))
+            func spaced(above: CGFloat, below: CGFloat) -> NSParagraphStyle {
+                let style = (lineStyle?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                style.paragraphSpacingBefore = above
+                style.paragraphSpacing = below
+                return style
+            }
+            if first == last {
+                kept.addAttribute(.paragraphStyle, value: spaced(above: air.above, below: air.below), range: first)
+            } else {
+                kept.addAttribute(.paragraphStyle, value: spaced(above: air.above, below: 0), range: first)
+                kept.addAttribute(.paragraphStyle, value: spaced(above: 0, below: air.below), range: last)
+            }
             return kept
         }
         if let inText = math.displayInText {

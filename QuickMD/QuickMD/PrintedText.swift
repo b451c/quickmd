@@ -1130,13 +1130,6 @@ struct PrintedLines: View {
         content = .lines(lines, width: width)
     }
 
-    /// A blank line of `fonts`' body face at `size`: a quote's or an
-    /// alert's paragraph break on paper.
-    static func blank(size: CGFloat, fonts: DocumentFonts) -> PrintedLines {
-        let font = fonts.swiftUI(size: size)
-        return PrintedLines(Text(" ").font(font), box: .of(appKit: fonts.appKit(size: size), swiftUI: font))
-    }
-
     /// The lines, when the paragraph prints line by line (tests).
     var printedLines: [Line]? {
         if case .lines(let lines, _) = content { return lines }

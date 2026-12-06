@@ -117,6 +117,7 @@ enum PrintedLinks {
                 switch aim {
                 case .note(let number): return anchors.notes.contains(number) ? .note(number) : nil
                 case .reference(let number): return anchors.notes.contains(number) ? .reference(number) : nil
+                case .heading: return nil   // never a fragment's
                 }
             }
             switch HeadingAnchors.target(forFragment: fragment, in: anchors.headings) {
@@ -163,10 +164,17 @@ enum PrintedLinks {
             var pictures: Range<Int> = 0..<0
         }
         /// Where note `note` starts in `text` (the footnote list's "N."):
-        /// its destination's place.
+        /// its destination's place. `heading`: a quote's heading starts
+        /// there instead (1.17, its id, `QuotedHeadings`; `note` 0) — the
+        /// place of its destination, which a link to it and its bookmark go
+        /// to.
         struct Mark: Equatable {
             let offset: Int
             let note: Int
+            var heading: String? = nil
+
+            /// The named destination written where it is found.
+            var destination: String { heading.map(PrintedLinks.destinationName) ?? PrintedLinks.noteDestination(note) }
         }
         /// A table's band: its header, or row `n`.
         enum Band: Equatable {
@@ -364,10 +372,20 @@ enum PrintedLinks {
         }
     }
 
+    /// Whether `block` is a quote or an alert whose body may hold a heading
+    /// (`QuotedHeadings.mayHoldHeading`, a byte scan): its headings are
+    /// destinations (1.17) — of a link and of their bookmarks.
+    static func mayHoldQuotedHeading(_ block: MarkdownBlock) -> Bool {
+        switch block.content {
+        case .blockquote(let content, _), .alert(_, let content): return QuotedHeadings.mayHoldHeading(content)
+        default: return false
+        }
+    }
+
     /// `block`'s text units and pictures; nil when it draws no link and no
     /// note.
     static func links(of block: MarkdownBlock, renderer: MarkdownRenderer, anchors: Anchors) -> BlockLinks? {
-        guard mayHaveLinks(block, documentPath: anchors.documentPath) else { return nil }
+        guard mayHaveLinks(block, documentPath: anchors.documentPath) || mayHoldQuotedHeading(block) else { return nil }
         var links = BlockLinks(units: units(of: block, renderer: renderer, anchors: anchors))
         switch block.content {
         case .image(let url, let alt, _, let link):
@@ -431,7 +449,7 @@ enum PrintedLinks {
             if case .alert(let kind, _) = block.content { title = [(AttributedString(kind.title), nil)] }
             strings = title + PrintedText.quoteRuns(renderer.printedQuotedBody(content)).compactMap { line in
                 switch line {
-                case .text(let text): return (text, nil)
+                case .text(let text), .heading(let text, _): return (text, nil)
                 case .code(let code, _, _): return (AttributedString(code), nil)
                 case .blank, .formula: return nil
                 }
@@ -450,7 +468,8 @@ enum PrintedLinks {
             strings = []
         }
         let units = strings.enumerated().map { index, string in
-            var unit = unit(of: string.0, anchors: anchors, marksNotes: block.isFootnoteList)
+            var unit = unit(of: string.0, anchors: anchors, marksNotes: block.isFootnoteList,
+                            headingsOf: mayHoldQuotedHeading(block) ? block.id : nil)
             unit.band = string.1
             unit.order = index
             // A unit holding right-to-left script keeps no link (L1 of the
@@ -470,8 +489,11 @@ enum PrintedLinks {
     /// `attributed` as a unit: its drawn characters, comparable, its
     /// pictures (formulas, emoji) and the ranges of its links (a link is a
     /// run of one URL). `marksNotes` (the footnote list): where each note's
-    /// "N." starts (`FootnoteNoteAttribute`).
-    static func unit(of attributed: AttributedString, anchors: Anchors, marksNotes: Bool = false) -> Unit {
+    /// "N." starts (`FootnoteNoteAttribute`). `headingsOf`: the id of the
+    /// quote or alert the text is of — where each of its headings starts
+    /// (`QuotedHeadingAttribute`, 1.17).
+    static func unit(of attributed: AttributedString, anchors: Anchors, marksNotes: Bool = false,
+                     headingsOf quote: String? = nil) -> Unit {
         var unit = Unit()
         var open: (url: URL, start: Int, firstPicture: Int)?
         func close() {
@@ -501,6 +523,12 @@ enum PrintedLinks {
                 if marksNotes, let note = run[FootnoteNoteAttribute.self], anchors.notes.contains(note),
                    !unit.marks.contains(where: { $0.note == note }) {
                     unit.marks.append(Unit.Mark(offset: unit.text.count, note: note))
+                }
+                if let quote, let index = run[QuotedHeadingAttribute.self] {
+                    let id = QuotedHeadings.id(block: quote, index: index)
+                    if !unit.marks.contains(where: { $0.heading == id }) {
+                        unit.marks.append(Unit.Mark(offset: unit.text.count, note: 0, heading: id))
+                    }
                 }
                 enter(run.link)
                 for character in attributed[run.range].characters {
@@ -862,7 +890,7 @@ enum PrintedLinks {
             for mark in unit.marks where start + mark.offset < read.ranges.count {
                 if let line = page.selection(for: read.ranges[start + mark.offset])?.selectionsByLine().first?
                     .bounds(for: page), !line.isEmpty {
-                    located.spots.append(Spot(name: noteDestination(mark.note), rect: line))
+                    located.spots.append(Spot(name: mark.destination, rect: line))
                 }
             }
         }
@@ -1440,11 +1468,15 @@ enum PrintedLinks {
     /// as for a link — each name once (`written`): the page opens with the
     /// line `PDFOutlineWriter.headroom` below its top, as a heading's
     /// bookmark does.
+    /// `placed`: told each destination written, with the top of its line
+    /// on the page (PDF space) — where a quoted heading's bookmark opens.
     static func writeSpots(_ spots: [Spot], in context: CGContext, offset: CGPoint, clip: CGRect,
-                           pageHeight: CGFloat, written: inout Set<String>) {
+                           pageHeight: CGFloat, written: inout Set<String>,
+                           placed: ((String, CGFloat) -> Void)? = nil) {
         for spot in spots where !written.contains(spot.name) {
             guard let shown = visible(spot.rect, offset: offset, clip: clip) else { continue }
             written.insert(spot.name)
+            placed?(spot.name, shown.maxY)
             context.addDestination(spot.name as CFString,
                                    at: CGPoint(x: 0, y: min(pageHeight, shown.maxY + PDFOutlineWriter.headroom)))
         }
@@ -1487,7 +1519,9 @@ struct PrintedLinkPlan {
         // A document no block of which can draw a link (`mayHaveLinks`)
         // builds nothing — not even its headings' ids (`Anchors`).
         let documentPath = documentURL?.standardizedFileURL.path
-        guard blocks.contains(where: { PrintedLinks.mayHaveLinks($0, documentPath: documentPath) }) else { return }
+        guard blocks.contains(where: {
+            PrintedLinks.mayHaveLinks($0, documentPath: documentPath) || PrintedLinks.mayHoldQuotedHeading($0)
+        }) else { return }
         let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer, documentURL: documentURL)
         var found: [Int: PrintedLinks.BlockLinks] = [:]
         var referenced: Set<Int> = []          // notes a reference jumps to
@@ -1515,8 +1549,13 @@ struct PrintedLinkPlan {
                     if case .reference(let note) = $0.target { return unreached.contains(note) }
                     return false
                 }
-                // A note's place only where a reference jumps to it.
-                links.units[unit].marks.removeAll { !referenced.contains($0.note) }
+                // A note's place only where a reference jumps to it; a
+                // quote's heading always has one (its bookmark opens there),
+                // or the quote's top if it is not found.
+                links.units[unit].marks.removeAll { $0.heading == nil && !referenced.contains($0.note) }
+                for mark in links.units[unit].marks where mark.heading != nil {
+                    links.destinations.insert(mark.destination)
+                }
             }
             links.pictures = links.pictures.map { target in
                 if case .reference(let note)? = target, unreached.contains(note) { return nil }

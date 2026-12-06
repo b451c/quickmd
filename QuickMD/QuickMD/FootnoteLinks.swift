@@ -47,6 +47,16 @@ enum FootnoteAim: Equatable, Sendable {
     /// order: brought to the middle as search brings a match — the
     /// sentence the reader left comes back with what stands before it.
     case reference(Int)
+    /// Heading `n` of a quote's or an alert's body (1.17, `QuotedHeadings`):
+    /// its line at the top of the content area, as a heading lands. No
+    /// landing mark (`marksLanding`): a heading is found without one.
+    case heading(Int)
+
+    /// Whether a jump to this aim shows the landing mark.
+    var marksLanding: Bool {
+        if case .heading = self { return false }
+        return true
+    }
 
     /// Where the content top goes for this aim in the row at `rowRect`
     /// (its block below `spacingAbove`), the content area `visibleHeight`
@@ -58,7 +68,7 @@ enum FootnoteAim: Equatable, Sendable {
     func contentTop(rowRect: NSRect, spacingAbove: CGFloat, visibleHeight: CGFloat,
                     line: NSRect?, noteShare: CGFloat? = nil) -> (target: CGFloat, needsAim: Bool) {
         switch self {
-        case .note:
+        case .note, .heading:
             if let line { return (line.minY, false) }
             let block = RowGeometry.contentRect(rowRect: rowRect, spacingAbove: spacingAbove)
             return (block.minY + min(max(noteShare ?? 0, 0), 1) * block.height, true)
@@ -357,6 +367,8 @@ enum FootnoteLinks {
             return (row, aim)
         case .reference(let number):
             return firstReferenceRow(to: number, in: blocks, renderer: renderer).map { ($0, aim) }
+        case .heading:
+            return nil   // never a footnote fragment's (`aim(forFragment:)`)
         }
     }
 }
@@ -402,6 +414,8 @@ enum FootnoteLandingMark {
             guard reach == .word else { return reference }
             let start = wordStart(before: reference.location, in: text.string as NSString)
             return NSRange(location: start, length: NSMaxRange(reference) - start)
+        case .heading:
+            return nil   // a heading is landed on without a mark (`marksLanding`)
         }
     }
 

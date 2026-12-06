@@ -78,9 +78,12 @@ enum MathInk {
     static func lists(inside atom: MTMathAtom) -> [MTMathList] {
         var found = [atom.subScript, atom.superScript]
         switch atom.type {
-        case .ordinary, .number, .variable, .largeOperator, .binaryOperator, .unaryOperator,
+        case .ordinary, .number, .variable, .binaryOperator, .unaryOperator,
              .relation, .open, .close, .punctuation, .placeholder, .boundary, .space, .style:
             break
+        case .largeOperator:
+            // An `\operatorname` with commands inside keeps them (v1.17).
+            found.append((atom as? MTLargeOperator)?.nameList)
         case .fraction:
             if let fraction = atom as? MTFraction { found += [fraction.numerator, fraction.denominator] }
         case .radical:
@@ -129,10 +132,13 @@ enum MathInk {
     static func draws(_ atom: MTMathAtom) -> Bool {
         if draws(atom.subScript) || draws(atom.superScript) { return true }
         switch atom.type {
-        case .ordinary, .number, .variable, .largeOperator, .binaryOperator, .unaryOperator,
+        case .ordinary, .number, .variable, .binaryOperator, .unaryOperator,
              .relation, .open, .close, .punctuation, .placeholder, .boundary:
             // A glyph (a boundary is a delimiter; `\left.` is an empty one).
             return hasGlyph(atom)
+        case .largeOperator:
+            // Its name as text, or the list it is drawn from (v1.17).
+            return hasGlyph(atom) || draws((atom as? MTLargeOperator)?.nameList)
         case .fraction:
             guard let fraction = atom as? MTFraction else { return hasGlyph(atom) }
             return draws(fraction.numerator) || draws(fraction.denominator)

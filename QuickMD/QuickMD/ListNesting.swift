@@ -150,6 +150,43 @@ struct ListNesting {
     /// would make it more of that text (review I4).
     private(set) var htmlBlockEndedParagraph = false
 
+    /// The open paragraph is an HTML block's text from one of its lines on
+    /// (`MarkdownBlockParser.makesHTMLBlockText`: its first line opens any
+    /// HTML block, a later one one that may interrupt a paragraph — CommonMark
+    /// kinds 1 and 6). A Setext underline under it is that block's next
+    /// line, never a heading's (`setextParagraph`, `itemSetextParagraph`,
+    /// the quote join), so no tag is ever a heading's text: `<hr>⏎===` is the
+    /// text "<hr> ===", `text⏎<hr>⏎===` "text" and that text, while
+    /// `text⏎<span>⏎===` stays the heading "text <span>" (kind 7 cannot
+    /// interrupt a paragraph). Set by `text` where a paragraph starts or goes
+    /// on, cleared where one starts otherwise.
+    private(set) var paragraphIsHTML = false
+
+    /// The line `text` read last is an HTML block that ends on its own line
+    /// (`MarkdownBlockParser.endsHTMLBlockOnItsLine`: `<pre>x</pre>`): a
+    /// block of its own, so no paragraph is open after it. The block loop
+    /// ends its text row with that line and the definitions pre-pass ends
+    /// its run there, so the next line starts afresh in both.
+    private(set) var endedHTMLBlockOnItsLine = false
+
+    /// A line short of the open item paragraph's text column goes on with
+    /// that paragraph as a lazy line (CommonMark), so an HTML line there is
+    /// read as one under paragraph text — `</pre>` and a lone `<span>`
+    /// (kind 7) go on with it. Set by the quote join
+    /// (`MarkdownRenderer.joinSoftBreaksIndexed`), which joins such a line
+    /// into the item's paragraph, as `QuoteTip` reads it. Off, such a line
+    /// is read as a paragraph's first line, as the block loop starts one
+    /// there (`- a⏎<span>⏎  ===` is "a", then the text "<span> ===").
+    /// rev-h6 round 5: `> - a⏎> </pre>⏎>   ===` lost the item's heading
+    /// "a </pre>" (markdown-it's too). Every nesting of a quote's body sets
+    /// it — the join's, `QuoteBodyItems` (its indented code) and the body's
+    /// lists — and `read` then reads such a line as that paragraph's too:
+    /// until 1.17 headings round 6 the code reader took `</pre>` in `> 1.
+    /// one⏎>\t</pre>⏎>     ===` for a block, so the underline was code where
+    /// the join drew the heading "one </pre>", and `> text⏎> <span>⏎>     x`
+    /// drew "x" as code (the page's twin: the text "text <span> x").
+    var lazyLinesGoOn = false
+
     /// The item the item line `text` read last is drawn nested under — the
     /// nearest open item whose marker starts two or more columns to its left
     /// (`items`; `1. a⏎  - b`, `1. a⏎   - b`: `a`) — nil when that line was
@@ -206,12 +243,24 @@ struct ListNesting {
         emptyItem = nil
         itemParent = nil
         itemDepth = nil
+        endedHTMLBlockOnItsLine = false
         if isRule {
             close(deeperThan: indent)
             paragraphOpen = false
             return nil
         }
         let markers = readMarkers()
+        // An HTML block that ends on its line (`<pre>x</pre>`): it ends the
+        // open paragraph (kind 1 interrupts one, also where no block loop
+        // ended it first: the quote join), is no paragraph's text, and no
+        // paragraph is open after it. In the item its indent reaches — an
+        // empty item's first content too (`-⏎  <pre>x</pre>`).
+        if markers.isEmpty,
+           MarkdownBlockParser.endsHTMLBlockOnItsLine(line, contentColumn: contentColumn(owning: line)) {
+            let owner = block(startingAt: line)
+            endedHTMLBlockOnItsLine = true
+            return owner
+        }
         if markers.isEmpty, let awaiting, indent >= awaiting.contentColumn {
             // The empty item's first text: its own paragraph.
             paragraphOpen = true
@@ -220,6 +269,8 @@ struct ListNesting {
             paragraphItemColumn = awaiting.contentColumn
             paragraphItemLine = nil
             paragraphStart = awaiting.sourceLine
+            paragraphIsHTML = MarkdownBlockParser.makesHTMLBlockText(line, contentColumn: awaiting.contentColumn,
+                                                                     paragraphOpen: false)
             return paragraphOwner
         }
         let isItem: Bool
@@ -265,10 +316,18 @@ struct ListNesting {
                 paragraphItemAwaitsDestination = MarkdownBlockParser.itemTextIsLabelAlone(
                     line, textStart: innermost.textStart)
                 paragraphStart = sourceLine
+                paragraphIsHTML = MarkdownBlockParser.itemTextMakesHTMLBlock(line, innermost)
             }
             return nil
         }
         if paragraphOpen {
+            // A line opening an HTML block that may interrupt the paragraph
+            // (where no block loop ended it first: the quote join).
+            if !paragraphIsHTML,
+               MarkdownBlockParser.makesHTMLBlockText(line, contentColumn: contentColumn(owning: line),
+                                                      paragraphOpen: lazyLinesGoOn || indent >= paragraphItemColumn) {
+                paragraphIsHTML = true
+            }
             if paragraphItemAwaitsDestination, let itemLine = paragraphItemLine {
                 paragraphItemAwaitsDestination = false
                 paragraphItemEndsBlock = MarkdownBlockParser.itemTextEndsBlock(itemLine, next: line)
@@ -282,6 +341,8 @@ struct ListNesting {
         paragraphItemColumn = items.last?.contentColumn ?? 0
         paragraphItemLine = nil
         paragraphStart = sourceLine
+        paragraphIsHTML = MarkdownBlockParser.makesHTMLBlockText(line, contentColumn: contentColumn(owning: line),
+                                                                 paragraphOpen: false)
         return paragraphOwner
     }
 
@@ -290,12 +351,13 @@ struct ListNesting {
     /// column of the item it is in (0: none). Nil when that is no paragraph
     /// a Setext underline may make a heading: an item's own text (its item
     /// line, lazy lines, an empty item's first text — headings inside items
-    /// are not drawn), an empty item (`-⏎b⏎-`: `b` starts afresh), a rule.
+    /// are not drawn), an empty item (`-⏎b⏎-`: `b` starts afresh), a rule,
+    /// an HTML block's text (`paragraphIsHTML`: `text⏎<hr>⏎===`).
     /// Asks only: reads `line` on a copy.
     func setextParagraph(endingWith line: String, sourceLine: Int) -> (start: Int, ownerColumn: Int)? {
         var reading = self
         _ = reading.text(line, sourceLine: sourceLine)
-        guard reading.paragraphOpen, reading.plainParagraph else { return nil }
+        guard reading.paragraphOpen, reading.plainParagraph, !reading.paragraphIsHTML else { return nil }
         return (reading.paragraphStart, reading.paragraphItemColumn)
     }
 
@@ -305,11 +367,12 @@ struct ListNesting {
     /// go on with it, or an empty item's first text: the item's line and its
     /// content column. An underline there makes the paragraph the item's
     /// heading row (`1. a⏎   ---`, T5b). Nil for every other paragraph
-    /// (`setextParagraph` answers for those). Asks only.
+    /// (`setextParagraph` answers for those) and for an HTML block's text
+    /// (`paragraphIsHTML`: `-⏎  <hr>⏎  ===`). Asks only.
     func itemSetextParagraph(endingWith line: String, sourceLine: Int) -> (itemLine: Int, contentColumn: Int)? {
         var reading = self
         _ = reading.text(line, sourceLine: sourceLine)
-        guard reading.paragraphOpen, !reading.plainParagraph, let owner = reading.paragraphOwner,
+        guard reading.paragraphOpen, !reading.plainParagraph, !reading.paragraphIsHTML, let owner = reading.paragraphOwner,
               reading.paragraphStart == owner.line else { return nil }
         return (owner.line, reading.paragraphItemColumn)
     }
@@ -335,6 +398,13 @@ struct ListNesting {
     /// it must reach (`MarkdownBlockParser.SetextUnderline`; the definitions
     /// pre-pass asks before it reads the line).
     var openParagraphColumn: Int { paragraphOpen ? paragraphItemColumn : 0 }
+
+    /// A paragraph is open and it is an HTML block's text
+    /// (`paragraphIsHTML`): an underline under it is no heading's. The
+    /// definitions readers ask it before they read a line
+    /// (`DefinitionPlacement.kept`), so they end a paragraph where the block
+    /// loop does.
+    var openParagraphIsHTML: Bool { paragraphOpen && paragraphIsHTML }
 
     /// Whether an item that may not interrupt a paragraph (`2. b`), at the
     /// open paragraph's item text or right of it, is that paragraph's text
@@ -403,8 +473,12 @@ struct ListNesting {
             // takes for text.
             return block(startingAt: line)
         } else if MarkdownRenderer.isListItem(line)
-                    || (MarkdownBlockParser.startsNoBlock(line, contentColumn: contentColumn(owning: line))
+                    || (MarkdownBlockParser.startsNoBlock(line, contentColumn: contentColumn(owning: line),
+                                                          underParagraph: lazyLinesGoOn && paragraphOpen)
                         && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
+            // A quote's body (`lazyLinesGoOn`): a line opening an HTML block
+            // that may not interrupt the open paragraph (kind 7: `</pre>`,
+            // `<span>`) is more of it, as the join reads it, lazy or not.
             return text(line, sourceLine: sourceLine)
         } else {
             return block(startingAt: line)
@@ -439,6 +513,7 @@ struct ListNesting {
         paragraphItemColumn = items.last?.contentColumn ?? 0
         paragraphItemLine = nil
         paragraphStart = sourceLine
+        paragraphIsHTML = false
     }
 
     /// A non-text block (fenced code, `$$`, heading, picture, table, quote,
@@ -500,6 +575,15 @@ struct ListNesting {
             block(startingAt: line)
         }
         return nil
+    }
+
+    /// `readIndentedCode`'s decision alone — no HTML block is read: the
+    /// columns every line of the indented code block `line` would open
+    /// takes off, nil when it opens none. A quote's or an alert's body asks
+    /// it (1.17, `MarkdownBlockParser.QuoteBodyItems`; it draws no HTML
+    /// block). Asks only.
+    func indentedCodeColumns(_ line: String) -> Int? {
+        indentedCode(line)?.columns
     }
 
     /// The decision of `readIndentedCode`, which alone asks it.

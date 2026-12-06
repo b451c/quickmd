@@ -497,7 +497,7 @@ enum PrintedCode {
             guard MarkdownRenderer.containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
                     || MarkdownRenderer.containsRun(of: UInt8(ascii: "~"), count: 3, in: content) else { return nil }
             var boxes: [AttributedString?] = []
-            for case .code(let lines, let language) in MarkdownRenderer.quotedBodyLines(content) {
+            for case .code(let lines, let language) in MarkdownRenderer.quotedBodyLines(content, definitions: .none) {
                 let code = MarkdownRenderer.quotedCodeLines(lines).joined(separator: "\n")
                 boxes.append(text(code, language: language, theme: options.theme))
             }
