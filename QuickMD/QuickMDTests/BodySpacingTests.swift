@@ -503,6 +503,57 @@ final class BodySpacingTests: XCTestCase {
 
     // MARK: - Measured == drawn
 
+    /// A letter pasted with two accents (x + U+0302 + U+0307) is the nested
+    /// `\dot{\hat{x}}` since v1.17, a formula taller than the one character
+    /// it was: its paragraph is measured as its view lays it out, in both
+    /// spacings at 100 % and 125 %; the pasted and the typed formula take
+    /// the same box in the line (`FittingMathAttachment`), taller than one
+    /// accent's, and the same row height — both draw one image (constraint
+    /// 29). The real engine, fonts from the source tree.
+    @MainActor
+    func testANestedAccentIsMeasuredAsItsViewShowsIt() {
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        for spacing in BodySpacing.allCases {
+            let theme = theme(spacing)
+            for zoom in [1.0, 1.25] as [CGFloat] {
+                var heights: [CGFloat] = []
+                var boxes: [CGFloat] = []
+                for formula in ["x\u{0302}\u{0307}", #"\dot{\hat{x}}"#, #"\hat{x}"#] {
+                    let markdown = "A line with $\(formula)$ in it, then words."
+                    let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+                    let width = 500 * zoom
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                               contentWidth: width, math: .swiftMath)
+                    guard let block = blocks.first, let string = measured.converted[block.id] else {
+                        XCTFail("\(formula) \(spacing) @\(zoom)"); continue
+                    }
+                    let textWidth = BlockLayout.ContainerSummary.textWidth(
+                        of: block, textWidth: BlockLayout.clampedWidth(width), contentWidth: width, fontScale: zoom)
+                    XCTAssertEqual(measured.table.heights[0], Self.drawnHeight(string, width: textWidth),
+                                   "\(formula) \(spacing) @\(zoom): measured as drawn")
+                    heights.append(measured.table.heights[0])
+                    string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+                        guard let formula = value as? FittingMathAttachment else { return }
+                        boxes.append(formula.attachmentBounds(for: nil, proposedLineFragment: CGRect(x: 0, y: 0, width: textWidth, height: 100),
+                                                              glyphPosition: .zero, characterIndex: range.location).height)
+                    }
+                }
+                XCTAssertEqual(boxes.count, 3, "\(spacing) @\(zoom): one formula each")
+                if boxes.count == 3 {
+                    XCTAssertEqual(boxes[0], boxes[1], "\(spacing) @\(zoom): the pasted formula's box is the typed one's")
+                    XCTAssertGreaterThan(boxes[1], boxes[2], "\(spacing) @\(zoom): two accents stand taller than one")
+                }
+                XCTAssertEqual(heights.count, 3)
+                guard heights.count == 3 else { continue }
+                XCTAssertEqual(heights[0], heights[1], "\(spacing) @\(zoom): pasted as typed")
+                XCTAssertGreaterThanOrEqual(heights[1], heights[2], "\(spacing) @\(zoom): two accents are no lower than one")
+            }
+        }
+    }
+
     /// The measurer and the view agree to the point for both values at
     /// three zoom steps and two widths: every text and quote row's height —
     /// a quote inside a list item too — is what its string takes in a text
