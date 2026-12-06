@@ -143,8 +143,8 @@ enum ReferenceLinks {
     /// Nil: nothing to carry. `walkDefinitions`: `definitions` and
     /// `footnoteIds` as the walk reads them (`MarkdownRenderer
     /// .inlineDefinitions`), used by a quote's body: the parser passes its
-    /// renderer's, built once per parse (1.17 round 3: built here for each
-    /// body, a quote cost every note's id, notes x quotes).
+    /// renderer's, built once per parse (built here for each
+    /// body, a quote would cost every note's id, notes x quotes).
     static func inlined(_ text: String, definitions: [String: String], footnoteIds: [String] = [],
                         quoteBody: Bool = false, walkDefinitions: InlineDrawnWalk.Definitions,
                         lineSources: inout [Int]?) -> String {
@@ -165,7 +165,7 @@ enum ReferenceLinks {
         // before its references are written in, so a span is closed where
         // the renderer drawing the inlined body closes it with these
         // definitions and notes (a label or note holding a backtick is one
-        // unit to it, 1.17 round 2).
+        // unit to it).
         var joints: [Int: [(offset: Int, line: Int)]] = [:]
         let groups = MarkdownRenderer.joinSoftBreaksIndexed(
             lines, quoteBody: true, fencesAreBlocks: true,

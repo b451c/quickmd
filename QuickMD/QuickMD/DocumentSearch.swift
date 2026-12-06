@@ -135,7 +135,7 @@ enum SearchHighlight {
 /// direction mark before a formula's source in right-to-left text) left
 /// out, each match mapped back onto `text`, a mark inside it covered. A
 /// mark is no character the reader can type: "שלום \foo" read across one
-/// and found nothing (rev-r2 on 7f26df7, `- שלום<br>$\foo{a}$ עולם`). The
+/// and found nothing (`- שלום<br>$\foo{a}$ עולם`). The
 /// mark must stay (TextKit opens only the first of two embeddings that
 /// start on one character, and a writing-direction value alone left the
 /// source "foo{a}\\": `makeNSAttributedString`'s `asSource`), so Find reads

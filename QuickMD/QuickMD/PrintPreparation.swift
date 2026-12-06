@@ -474,7 +474,6 @@ enum DiagramPictures {
 
     /// What the window says after a Print or an Export in which `count`
     /// diagrams printed as their source only for lack of time; nil for none.
-    /// Accepted for 1.17 (2026-11-27; the owner may still change the words).
     static func outOfTimeMessage(count: Int, exported: Bool) -> String? {
         guard count > 0 else { return nil }
         let diagrams = count == 1 ? "1 diagram" : "\(count) diagrams"

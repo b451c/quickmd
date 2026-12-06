@@ -833,7 +833,7 @@ public class MTMathAtomFactory {
     /// (`MTTypesetter.preparingStyledLetters`), after the parser's depth limit
     /// (`MTMathListBuilder.maximumDepth`) and the app's
     /// (`MathInk.nestsWithinLimit`) have passed it: one recursion per mark,
-    /// 1000 marks 0.28 s (growing with the square), 4000 a crash (rev-a4).
+    /// 1000 marks 0.28 s (growing with the square), 4000 a crash.
     /// The one place covers the parse and the typeset.
     static let maximumMarks = 8
 

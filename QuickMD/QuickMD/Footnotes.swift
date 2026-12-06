@@ -30,8 +30,8 @@ import Foundation
 /// GitHub numbers it and its ↩ goes nowhere). A `![` that is no picture
 /// opens like a link. Link tails are judged with the definitions too, as
 /// the renderer judges them: a full reference's label is read whole, so a
-/// backtick in it opens no code span (`[t][a`b] x[^1] `c` cites 1; until
-/// 1.17's second round it was hidden in a span, rev-c1), and so is a bare
+/// backtick in it opens no code span (`[t][a`b] x[^1] `c` cites 1, never
+/// hidden in a span), and so is a bare
 /// URL (`http://a.com/`b x[^1] `c`). A formula is skipped
 /// whole, as the renderer draws it before anything else
 /// (`InlineMathSegmenter.Cursor`): `$x^{[^a]}$` cites nothing. So is an
@@ -79,7 +79,7 @@ enum FootnoteReferenceScan {
 /// that draws the text does — until 1.17's second round it read a full
 /// reference's label, a defined footnote's label and a bare URL as text,
 /// so a backtick in one paired with a later one across a hard break and
-/// the break was drawn as `\` (rev-c1).
+/// the break was drawn as `\`.
 enum InlineDrawnWalk {
     /// What the document defines that the renderer's inline pass reads as
     /// ONE unit: its link definitions (`references`, ids as stored: a full
@@ -102,8 +102,8 @@ enum InlineDrawnWalk {
 
         #if DEBUG
         /// Tests: how many were built (`init`, each with its set of note
-        /// ids) — a few per parse, never one per quote's body (until 1.17
-        /// round 3 each body built its own: notes x quotes).
+        /// ids) — a few per parse, never one per quote's body (one per
+        /// body cost notes x quotes).
         static var builtForTesting = 0
         #endif
 
@@ -209,7 +209,7 @@ enum InlineDrawnWalk {
                 // Opened as the renderer opens it, never as a picture's:
                 // every picture it draws was taken whole above, so this `[`
                 // (after a `!` too) is a link's, and a link formed inside
-                // it turns it off (1.17 round 3: `[t \![x](u)][a`b]` kept
+                // it turns it off (without that, `[t \![x](u)][a`b]` kept
                 // the outer bracket and read `[a`b]` as its label, where the
                 // renderer opens a code span at that backtick).
                 brackets.open(labelStart: next, isImage: false, ())
@@ -568,7 +568,7 @@ struct FootnoteDefinitionBody {
     /// of only `<br>` lines is a line of space there, `.emptyLines`). A code
     /// line is never one: its `$` are escaped (`codeLine`). `definitions`:
     /// what the renderer drawing the note reads as one unit (the
-    /// document's, 1.17 round 2), so a code span the join reads is closed
+    /// document's), so a code span the join reads is closed
     /// where that renderer closes it; `.none` while the definitions are
     /// still being read (the pre-pass's `FootnoteNumbering`, which reads
     /// the lines' references, never their separators).

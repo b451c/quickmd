@@ -140,7 +140,7 @@ struct ListNesting {
     /// the definitions pre-pass too: a link definition that is an item's
     /// first content inside such a block is the block's raw text, never
     /// defined (`<div>⏎- [x]: u⏎</div>`, as its plain twin; GitHub,
-    /// markdown-it-py keep both raw; rev-p6).
+    /// markdown-it-py keep both raw).
     private(set) var htmlBlockOpen = false
 
     /// The last line `readIndentedCode` read starts an HTML block right
@@ -177,11 +177,11 @@ struct ListNesting {
     /// into the item's paragraph, as `QuoteTip` reads it. Off, such a line
     /// is read as a paragraph's first line, as the block loop starts one
     /// there (`- a⏎<span>⏎  ===` is "a", then the text "<span> ===").
-    /// rev-h6 round 5: `> - a⏎> </pre>⏎>   ===` lost the item's heading
+    /// Without it, `> - a⏎> </pre>⏎>   ===` lost the item's heading
     /// "a </pre>" (markdown-it's too). Every nesting of a quote's body sets
     /// it — the join's, `QuoteBodyItems` (its indented code) and the body's
     /// lists — and `read` then reads such a line as that paragraph's too:
-    /// until 1.17 headings round 6 the code reader took `</pre>` in `> 1.
+    /// without that the code reader took `</pre>` in `> 1.
     /// one⏎>\t</pre>⏎>     ===` for a block, so the underline was code where
     /// the join drew the heading "one </pre>", and `> text⏎> <span>⏎>     x`
     /// drew "x" as code (the page's twin: the text "text <span> x").
@@ -413,7 +413,7 @@ struct ListNesting {
     /// .itemTextEndsBlock`, the one test the soft-break join and a quote's
     /// reading ask too). After `1. > q`, `1. ***`, `1.     code`,
     /// `1. [x]: u`, `1. [^n]: n` or `1. <!-- c -->` no paragraph is open:
-    /// `   2. b` is a nested list from 2 (GitHub, markdown-it-py; rev-p4),
+    /// `   2. b` is a nested list from 2 (GitHub, markdown-it-py),
     /// though QuickMD draws that block as the item's text. Asked only of
     /// such an item line; true when no paragraph is open (nothing for the
     /// item to be the text of).

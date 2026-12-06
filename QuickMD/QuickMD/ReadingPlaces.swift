@@ -5,16 +5,16 @@ import CoreGraphics
 //
 // When a document is opened, it is shown at the place the reader left it.
 // What is kept for that is exactly what the privacy policy says, and
-// nothing else (owner's sentence, PRIVACY.md "File Access"): for each of the
+// nothing else (PRIVACY.md "File Access"): for each of the
 // 200 documents read most recently — kept by ORDER, most recent first, with
 // no date of reading — the file's path and the position in it: a line
 // number, how far into that paragraph (the share of the block, `fraction`)
 // and a short fingerprint of the text at that line (FNV-1a 64 of the
 // block's `anchorSignature`, never the text itself). Exactly those four
 // fields, one defaults key, JSON. The sentence is the contract: a field
-// more needs the owner's new sentence first. Not the block's row (review
-// C5: it follows from the line), not the file's size or modification date
-// (review C1: the fingerprint is checked at every opening, so they would
+// more needs a new sentence in the policy first. Not the block's row
+// (it follows from the line), not the file's size or modification date
+// (the fingerprint is checked at every opening, so they would
 // decide nothing).
 //
 // The place is the one Go ▸ Back uses (`NavigationPlace`), read from the list
@@ -250,7 +250,7 @@ struct ReadingPlaces: Equatable {
     /// above, not by the blocks, so no window of rows around it is safe:
     /// a 120-line code block added at the top moves the block 1 row and the
     /// line's row 60); found nowhere → nil, the document opens at the TOP
-    /// (review round 4 G2: never the old line — a file regenerated at the
+    /// (never the old line — a file regenerated at the
     /// same path is not the document the reader left; the entry goes at
     /// the next save as usual). The fingerprint is the block's first 80
     /// characters: an edit further into the reader's paragraph keeps the
@@ -330,7 +330,7 @@ struct ReadingPlaces: Equatable {
     }
 }
 
-/// One window's reopen, as the events that reach it (review round 3 E2) —
+/// One window's reopen, as the events that reach it —
 /// pure, so their order is tested without a window:
 /// - `opened`: the place is looked up AT ONCE under the file's own
 ///   spelling, touching no file (for a path without a symlink in it, in its
@@ -567,7 +567,7 @@ final class ReadingPlacesStore {
 
     /// Clear Menu / Clear list: every place, and every window open now
     /// stores nothing more until its document is opened again. ALWAYS
-    /// written and flushed (review round 4 G1), even when this process holds
+    /// written and flushed, even when this process holds
     /// nothing: the key may hold what another copy of the app wrote.
     func forgetAll() {
         refused.formUnion(windows(matching: nil))
@@ -595,7 +595,7 @@ final class ReadingPlacesStore {
     /// preferences daemon before this returns (`synchronize`), not whenever
     /// the process gets round to it — the in-process cache answers at once
     /// either way, but the file kept a cleared place until the next quit
-    /// (review round 4 G1), which a crash, a force quit or a second copy of
+    /// without it, which a crash, a force quit or a second copy of
     /// the app would have found. A save is not flushed: losing one to a
     /// crash only reopens the document a little further up.
     private func write(_ places: ReadingPlaces, flushing: Bool = false) {

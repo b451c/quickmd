@@ -132,7 +132,7 @@ enum PrintedText {
     /// a task box keeps its tag, so the measurer's `TaskBoxLine` keeps the
     /// box's fallback font out of its line, as print's `Text` does — an
     /// AppKit-only copy drops the tag, and a line with "☐" measured 3 pt
-    /// taller than it printed (rev-t2 on 32e5edd).
+    /// taller than it printed.
     static func measured(_ attributed: AttributedString) -> NSAttributedString {
         let appKit = (try? NSAttributedString(attributed, including: \.documentText))
             ?? NSAttributedString(string: String(attributed.characters))
@@ -151,7 +151,7 @@ enum PrintedText {
     /// predicate of the drawing (`pieces`) and the measurer (`measured`).
     /// The styles are read from ONE AppKit copy of the string (`appKit`, or
     /// made here), at each paragraph's first character: a conversion per
-    /// paragraph (f5f794e) cost a 500-note list about a third more
+    /// paragraph cost a 500-note list about a third more
     /// instructions in print, and made the count swing from run to run.
     private static func layouts(of attributed: AttributedString, appKit: NSAttributedString? = nil)
         -> [(range: Range<AttributedString.Index>, layout: Layout)] {
@@ -288,9 +288,9 @@ enum PrintedText {
     /// with an indent style that runs RIGHT TO LEFT (`runsRightToLeft`) is
     /// never split: the [prefix column][text] split lays it out from the left
     /// edge, while the window takes its indents off the line's right side
-    /// (rev-t2 on f5f794e: an Arabic note's "1." at the line's right end,
-    /// before notes and items ran left to right in 1.17); it prints line by
-    /// line as the window lays it out (`windowLines`). Since then only a
+    /// (an Arabic note's "1." at the line's right end,
+    /// where the window draws it); it prints line by
+    /// line as the window lays it out (`windowLines`). Only a
     /// paragraph that keeps the natural direction takes it (a code line of a
     /// quote's box that starts in Arabic).
     /// Either shape keeps the style's line break mode: a clipped paragraph
@@ -445,7 +445,7 @@ enum PrintedText {
     /// break is checked where it is found, never past the text's end: a
     /// `plain` that is not the text's characters gives the text as one
     /// paragraph of one part (read as it is) instead of trapping, as
-    /// `TextDirection.hardBreakParts` does (rev-r3 on a4e1ea0).
+    /// `TextDirection.hardBreakParts` does.
     static func lineParts(of text: AttributedString, plain: String) -> [[Range<AttributedString.Index>]] {
         let scalars = text.unicodeScalars
         let lineBreak = MarkdownRenderer.lineBreak.unicodeScalars.first!
@@ -478,7 +478,7 @@ enum PrintedText {
     /// Whether each of `parts` of `text` (in order, none overlapping the
     /// next) holds the window's right-to-left embedding
     /// (`TextDirectionAttribute`): one walk over the runs for all of them
-    /// (a slice's runs per part cost the text's again and again, rev-r2).
+    /// (a slice's runs per part cost the text's again and again).
     private static func embeddedParts(_ text: AttributedString,
                                       _ parts: [Range<AttributedString.Index>]) -> [Bool] {
         let runs = text.runs
@@ -982,8 +982,8 @@ struct PrintedLineBox: Hashable {
     /// count for neither either: a rule is its own line, so in a quote or an
     /// alert run that holds letters of the font's own (one `Text`, one box
     /// for all its lines) it must not give every line the lending face's
-    /// line (in the system face 0.39 pt more per line, which 78f4d89 never
-    /// printed); only a run with no letter of its own takes the lending
+    /// line (in the system face 0.39 pt more per line than its own
+    /// line); only a run with no letter of its own takes the lending
     /// face alone (the window's line of a lone rule in a face without box
     /// drawing: at 14 pt 16.4 pt for the system font against its own 17).
     static func windowLine(_ text: String, font: NSFont) -> String {
@@ -1194,7 +1194,7 @@ struct PrintedLines: View {
     static let linePlacementScale: CGFloat = 4
 }
 
-// MARK: - A paragraph printed line by line (1.17, round 2)
+// MARK: - A paragraph printed line by line (1.17)
 //
 // One `Text` in the window's line box (`PrintedLineBox`) gives every line one
 // pitch: the face's. A paragraph whose lines are not all alike cannot print

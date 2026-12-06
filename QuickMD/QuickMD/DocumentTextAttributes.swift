@@ -127,7 +127,7 @@ enum TextDirection {
     /// times the whole string's. ONE walk over the runs for all the parts:
     /// the scan starts afresh at each part and the runs before it are passed
     /// once (asked part by part from the text's start, every part walked the
-    /// runs before it again: quadratic in the parts, rev-r2 2026-12-04).
+    /// runs before it again: quadratic in the parts).
     static func firstStrong(_ text: AttributedString, inEachOf parts: [Range<AttributedString.Index>],
                             neutral: (AttributedString.Runs.Run) -> Bool = isNeutral) -> [Bool?] {
         let scalars = text.unicodeScalars
@@ -163,8 +163,8 @@ enum TextDirection {
     /// forward from the last one, in scalars (a hard break is a grapheme of
     /// its own, so every part is whole characters). A search per part on the
     /// attributed string copied the rest of it each time: one item of 2 000
-    /// `<br>` parts took 6.6 s to parse instead of 0.49 s (rev-r2
-    /// 2026-12-04). The window's (`embedRightToLeft`) and print's
+    /// `<br>` parts took 6.6 s to parse instead of 0.49 s.
+    /// The window's (`embedRightToLeft`) and print's
     /// (`PrintedText.leftToRight`).
     ///
     /// Every break is checked where it is found, never past the range: a
@@ -173,7 +173,7 @@ enum TextDirection {
     /// characters of such a range round down to the whole character: more
     /// scalars than the range holds) — gives the range as ONE part, as
     /// a text without a hard break does, instead of trapping on an index past
-    /// its end (rev-r3 on a4e1ea0; no caller passes one, a later one cannot
+    /// its end (no caller passes one, a later one cannot
     /// crash the app).
     static func hardBreakParts(of text: AttributedString, in range: Range<AttributedString.Index>,
                                plain: String) -> [Range<AttributedString.Index>] {

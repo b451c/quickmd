@@ -1,6 +1,6 @@
 import Foundation
 
-/// A cache bounded by what it holds (v1.17, round 11).
+/// A cache bounded by what it holds (v1.17).
 ///
 /// Every entry carries a COST — an estimate of the bytes it keeps alive —
 /// and once the entries cost more than `costLimit`, the least recently used

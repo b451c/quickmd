@@ -9,7 +9,7 @@ private let recentsLog = Logger(subsystem: "pl.falami.studio.QuickMD", category:
 /// so the list survives relaunches (the system manages sandbox access for those
 /// entries via the powerbox extension that ships with each recent document).
 ///
-/// The rule (owner, D17): after a clear both lists STAY cleared. A document is
+/// The rule: after a clear both lists STAY cleared. A document is
 /// listed because it was OPENED after the clear, never because it was merely
 /// still open and then closed.
 ///

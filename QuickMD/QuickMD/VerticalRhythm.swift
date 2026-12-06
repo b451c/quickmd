@@ -214,7 +214,7 @@ extension BlockLayout {
         /// document's (`headingBelow`, the same distance, optically). At
         /// that scale the air under a heading is one such break and the air
         /// over it the document's share more, by level. A rhythm number:
-        /// the owner's (board of 12-03; D57).
+        /// the owner's.
         static let quoteScale: CGFloat = 0.75
 
         /// A quote's or an alert's paragraph break — its blank `>` line,
@@ -229,7 +229,7 @@ extension BlockLayout {
         static let quoteParagraphBreak: CGFloat = 1.0
 
         /// `quoteParagraphBreak` at `fontScale`, on whole points as the
-        /// item gap is (`BodyLeading`; owner 2026-12-03, variant W: every
+        /// item gap is (`BodyLeading`: every
         /// line starts on a whole point, or AppKit puts a link's underline
         /// a pixel off on a 1× screen): 10, 11, 13, 14, 15, 18, 21, 25, 28,
         /// 35, 42 pt at the zoom steps 70 … 300 %.
@@ -693,14 +693,14 @@ enum PrintRhythm {
         /// Added to `repeatedHead` above a slice that starts inside a row
         /// (between two of its lines, not at a `cuts` point): the rule under
         /// the repeated header and the air a row keeps above its first line
-        /// (G of the rev-t8 review: the line sat 1.6 pt under the band, with
+        /// (G: the line sat 1.6 pt under the band, with
         /// no rule). Set for a table only.
         var rowContinuationHead: CGFloat = 0
         /// A table whose rows are cut between their lines: a page ends at
         /// the last CLEAN line cut that fits within `minimumStartHere` of the
         /// room's end, when one does, not at the last gap — two cells in
-        /// different fonts share a clean gap only now and then (E of the
-        /// rev-t8 review: the narrow gaps they share put a line in the text
+        /// different fonts share a clean gap only now and then (E:
+        /// the narrow gaps they share put a line in the text
         /// of both pages). Farther up, the last gap, as for text (K).
         var prefersCleanLineCuts = false
     }
@@ -771,13 +771,13 @@ enum PrintRhythm {
     }
 
     /// The rows of a table broken between rows that are taller than a page
-    /// (F of the rev-t8 review): taller than a page that continues the
+    /// (F): taller than a page that continues the
     /// table holds under its repeated `head` — with the rule above the row
     /// (the overlap) and the one under it. Only these are cut between their
     /// lines and print their cells from the top (E); every other row fits
     /// a page and is never cut. The first row always sits under the whole
     /// header band, repeated or not: its room is the page less that band
-    /// (L of the rev-t8 delta review: under a header of half a page, which
+    /// (L: under a header of half a page, which
     /// is not repeated, it was measured against the whole page and its page
     /// ended through its lines).
     static func rowsTallerThanAPage(rows: [CGFloat], head: CGFloat, rule: CGFloat,
@@ -790,7 +790,7 @@ enum PrintRhythm {
     /// A printed table's height from its bands (`PrintedBands.bandHeights`:
     /// the header, nil without one, then each row; `rule`: the line between
     /// two bands) — the grid's own stack, so the page generator measures a
-    /// table without laying the whole grid out (V2 of the rev-t8 review: a
+    /// table without laying the whole grid out (V2: a
     /// 5 000-row grid laid out at once peaked at 678 MB).
     static func tableHeight(header: CGFloat?, rows: [CGFloat], rule: CGFloat) -> CGFloat {
         (header.map { $0 + rule } ?? 0) + rows.reduce(0, +) + rule * CGFloat(max(0, rows.count - 1))
@@ -817,7 +817,7 @@ enum PrintRhythm {
         let roundsTop: Bool
         let roundsBottom: Bool
         /// Rows taller than a page (`rowsTallerThanAPage`): their cells start
-        /// at the row's top, not centred (E of the rev-t8 review: centred
+        /// at the row's top, not centred (E: centred
         /// cells whose line counts differ by an odd number sit half a line
         /// apart, share no gap between lines, and the page ended through the
         /// lines of both).
@@ -881,8 +881,8 @@ enum PrintRhythm {
 
     /// A slice of a printed table that starts or ends inside a row — a row
     /// taller than a page, cut between its lines, where `tableSlice` is nil
-    /// — drawn as a table of only the rows it touches (R3 of the rev-t8
-    /// review: drawn as the whole table, clipped, a 3 000-row table with one
+    /// — drawn as a table of only the rows it touches (R3:
+    /// drawn as the whole table, clipped, a 3 000-row table with one
     /// tall row was laid out four times per page of that row).
     struct RowSlice: Equatable {
         /// The rows the slice touches; the table's header band only when the
@@ -993,7 +993,7 @@ enum PrintRhythm {
     ///   a printed heading lost them (P2 of the T3f review; in 1.16 too).
     ///   The frame, its height and every block's place stay as they were:
     ///   only the clip is taller, and the gap to the next block holds the
-    ///   ink. Not the page's height (P3 of the rev-t9 review): stacked marks
+    ///   ink. Not the page's height (P3): stacked marks
     ///   printed to the page's edge.
     /// - anything else: its frame, as before; a slice of a block taller than
     ///   a page: the slice — that cut is the page break.
@@ -1205,7 +1205,7 @@ enum PrintRhythm {
         /// (`prefersCleanLineCuts`) take the last CLEAN one that fits when it
         /// lies within `minimumStartHere` of the room's end (the 72 pt V4
         /// asks of a start): a page ends at most that much higher. A clean
-        /// cut higher up is not taken (K of the rev-t8 delta review: a
+        /// cut higher up is not taken (K: a
         /// formula's taller line put two cells out of phase, page 1 ended at
         /// 274 pt instead of 699 and the table took a page more, the later
         /// pages ending at narrow gaps anyway).
