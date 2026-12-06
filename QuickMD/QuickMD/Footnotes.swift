@@ -196,8 +196,13 @@ enum InlineDrawnWalk {
                 }
             }
             if byte == UInt8(ascii: "[") {
-                let isImage = index > text.startIndex && utf8[utf8.index(before: index)] == UInt8(ascii: "!")
-                brackets.open(labelStart: next, isImage: isImage, ())
+                // Opened as the renderer opens it, never as a picture's:
+                // every picture it draws was taken whole above, so this `[`
+                // (after a `!` too) is a link's, and a link formed inside
+                // it turns it off (1.17 round 3: `[t \![x](u)][a`b]` kept
+                // the outer bracket and read `[a`b]` as its label, where the
+                // renderer opens a code span at that backtick).
+                brackets.open(labelStart: next, isImage: false, ())
             } else if byte == UInt8(ascii: "]"),
                       let (_, tail) = brackets.close(at: index, in: text, references: references, pairs: pairs) {
                 switch tail {
@@ -347,7 +352,7 @@ struct FootnoteNumbering {
     private mutating func flush() {
         flushQuote()
         if runHasReference {
-            for joined in MarkdownRenderer.joinSoftBreaks(run) { add(joined) }
+            for joined in MarkdownRenderer.joinSoftBreaks(run, definitions: .none) { add(joined) }
         }
         run.removeAll()
         runHasReference = false
@@ -359,7 +364,7 @@ struct FootnoteNumbering {
         defer { quoteHasReference = false }
         guard quoteHasReference else { return }
         let body = MarkdownBlockParser.quoteBodyDrawn(open.lines, level: open.level)
-        for line in MarkdownRenderer.quotedBodyLines(body) {
+        for line in MarkdownRenderer.quotedBodyLines(body, definitions: .none) {
             switch line {
             case .text(let text), .heading(_, let text, _): add(text)
             default: break
@@ -558,7 +563,7 @@ struct FootnoteDefinitionBody {
     /// still being read (the pre-pass's `FootnoteNumbering`, which reads
     /// the lines' references, never their separators).
     static func shownLines(of content: String,
-                           definitions: InlineDrawnWalk.Definitions = .none) -> [MarkdownRenderer.QuotedBodyLine] {
+                           definitions: InlineDrawnWalk.Definitions) -> [MarkdownRenderer.QuotedBodyLine] {
         MarkdownRenderer.quotedBodyLines(content, codeBlocks: false, definitions: definitions).compactMap { shown in
             // A note's rule line keeps the text it was: only a quote's and
             // an alert's body draws rules (1.17).
@@ -574,7 +579,7 @@ struct FootnoteDefinitionBody {
     /// formulas and lines of space): what may cite another footnote. A
     /// formula cites nothing, as a `$$` block or an inline formula does not
     /// (`FootnoteNumbering` reads these; the list draws `shownLines`).
-    static func displayLines(of content: String, definitions: InlineDrawnWalk.Definitions = .none) -> [String] {
+    static func displayLines(of content: String, definitions: InlineDrawnWalk.Definitions) -> [String] {
         shownLines(of: content, definitions: definitions).compactMap { line in
             guard case .text(let text) = line else { return nil }
             return text

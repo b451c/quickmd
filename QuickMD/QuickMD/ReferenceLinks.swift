@@ -130,17 +130,24 @@ enum ReferenceLinks {
     static func inlined(_ text: String, definitions: [String: String], footnoteIds: [String] = [],
                         quoteBody: Bool = false) -> String {
         var noLines: [Int]?
+        let walkDefinitions = quoteBody
+            ? InlineDrawnWalk.Definitions(references: definitions, footnotes: footnoteIds) : .none
         return inlined(text, definitions: definitions, footnoteIds: footnoteIds, quoteBody: quoteBody,
-                       lineSources: &noLines)
+                       walkDefinitions: walkDefinitions, lineSources: &noLines)
     }
 
     /// `inlined`, carrying one entry per line of `text` (`lineSources`, its
     /// source lines: `MarkdownBlock.bodySourceLines`) to the lines it
     /// returns: each line written back takes the entry of the line it stands
     /// for (lines a joint inside a rewritten run made one: the first's).
-    /// Nil: nothing to carry.
+    /// Nil: nothing to carry. `walkDefinitions`: `definitions` and
+    /// `footnoteIds` as the walk reads them (`MarkdownRenderer
+    /// .inlineDefinitions`), used by a quote's body: the parser passes its
+    /// renderer's, built once per parse (1.17 round 3: built here for each
+    /// body, a quote cost every note's id, notes x quotes).
     static func inlined(_ text: String, definitions: [String: String], footnoteIds: [String] = [],
-                        quoteBody: Bool = false, lineSources: inout [Int]?) -> String {
+                        quoteBody: Bool = false, walkDefinitions: InlineDrawnWalk.Definitions,
+                        lineSources: inout [Int]?) -> String {
         guard !definitions.isEmpty || !footnoteIds.isEmpty, text.contains("[") else { return text }
         let sources = Sources(definitions: definitions, footnoteIds: footnoteIds)
         let lines = text.components(separatedBy: "\n")
@@ -163,7 +170,7 @@ enum ReferenceLinks {
         let groups = MarkdownRenderer.joinSoftBreaksIndexed(
             lines, quoteBody: true, fencesAreBlocks: true,
             standIns: formulaLines.isEmpty ? nil : lines.indices.map { formulaLines.contains($0) },
-            definitions: InlineDrawnWalk.Definitions(references: definitions, footnotes: footnoteIds),
+            definitions: walkDefinitions,
             lineJoined: { joints[$0, default: []].append(($1, $2)) }, tookHardBreak: nil)
         // A fenced block's lines are code (`QuotedBodyLine.code`, 1.17): no
         // reference in them is resolved, as in a code block. The join reads

@@ -870,11 +870,11 @@ final class HTMLBlockParsingTests: XCTestCase {
             return XCTFail()
         }
         XCTAssertEqual(empty, "$$\n\n$$")
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(empty), [])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(empty, definitions: .none), [])
         guard case .blockquote(let math, _) = try XCTUnwrap(parse("> $$\n> x\n> $$").first).content else {
             return XCTFail()
         }
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(math), [.displayMath(latex: "x")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(math, definitions: .none), [.displayMath(latex: "x")])
         let formula = parse("> <!-- a --> $x <!-- y$\n> b")
         XCTAssertEqual(formula.count, 1)
         guard case .blockquote(let shown, _) = try XCTUnwrap(formula.first).content else { return XCTFail() }

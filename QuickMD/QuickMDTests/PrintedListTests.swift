@@ -1931,7 +1931,7 @@ final class PrintedListTests: XCTestCase {
                     return nil
                 }
             } else {
-                lines = try MarkdownRenderer.quotedBodyLines(content).map {
+                lines = try MarkdownRenderer.quotedBodyLines(content, definitions: .none).map {
                     if case .text(let text) = $0 { return try flush(renderer.renderInline(text)) }
                     return nil
                 }

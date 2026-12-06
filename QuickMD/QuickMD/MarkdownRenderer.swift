@@ -477,7 +477,7 @@ struct MarkdownRenderer: Sendable {
     /// `definitions`: what the renderer that draws the lines reads as one
     /// unit (`InlineDrawnWalk.Definitions`): where a line ends inside a
     /// code span depends on it (`joinReadingCodeSpans`).
-    static func joinSoftBreaks(_ lines: [String], definitions: InlineDrawnWalk.Definitions = .none) -> [String] {
+    static func joinSoftBreaks(_ lines: [String], definitions: InlineDrawnWalk.Definitions) -> [String] {
         joinSoftBreaksIndexed(lines, definitions: definitions).map(\.line)
     }
 
@@ -517,7 +517,7 @@ struct MarkdownRenderer: Sendable {
     static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool = false,
                                       bodyFences: (opens: [Bool], closes: [Bool])? = nil,
                                       fencesAreBlocks: Bool = false,
-                                      definitions: InlineDrawnWalk.Definitions = .none)
+                                      definitions: InlineDrawnWalk.Definitions)
         -> [(line: String, first: Int)] {
         joinSoftBreaksIndexed(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
                               definitions: definitions, tookHardBreak: nil)
@@ -2553,7 +2553,7 @@ struct MarkdownRenderer: Sendable {
     /// inlined its references; the document's for a footnote's text, which
     /// the parser's renderer draws with them.
     static func quotedBodyLines(_ content: String, codeBlocks: Bool = true,
-                                definitions: InlineDrawnWalk.Definitions = .none) -> [QuotedBodyLine] {
+                                definitions: InlineDrawnWalk.Definitions) -> [QuotedBodyLine] {
         quotedBodyLinesIndexed(content, codeBlocks: codeBlocks, definitions: definitions).lines.map(\.line)
     }
 
@@ -2562,7 +2562,7 @@ struct MarkdownRenderer: Sendable {
     /// formulas all name its first line, a fenced block its opening line):
     /// how the list lines of a body are read (`renderedQuotedBodyLines`).
     static func quotedBodyLinesIndexed(_ content: String, codeBlocks: Bool = true,
-                                       definitions: InlineDrawnWalk.Definitions = .none)
+                                       definitions: InlineDrawnWalk.Definitions)
         -> (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]) {
         let raw = content.components(separatedBy: "\n")
         // Read only if a line asks (`isQuotedRule`).

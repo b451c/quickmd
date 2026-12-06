@@ -531,13 +531,13 @@ final class LineBreakTagTests: XCTestCase {
     /// empty line 3 pt short of one). A `<br>` line inside a paragraph stays
     /// its line break.
     func testInAQuoteABreakLineStandingAloneIsALineOfSpace() {
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>\n\ntwo"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>\n\ntwo", definitions: .none),
                        [.text("one"), .blank, .emptyLines(1), .blank, .text("two")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br><br>\n<br/>\n\ntwo"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br><br>\n<br/>\n\ntwo", definitions: .none),
                        [.text("one"), .blank, .emptyLines(3), .blank, .text("two")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n\ntwo"), [.emptyLines(1), .blank, .text("two")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n<br>\ntwo"), [.text("one <br> two")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>text\n\ntwo"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n\ntwo", definitions: .none), [.emptyLines(1), .blank, .text("two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n<br>\ntwo", definitions: .none), [.text("one <br> two")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("one\n\n<br>text\n\ntwo", definitions: .none),
                        [.text("one"), .blank, .text("<br>text"), .blank, .text("two")])
         // ONE decision, the page's, on the raw lines
         // (`MarkdownBlockParser.standingLineBreaks`; rev-h5: the quote
@@ -545,10 +545,10 @@ final class LineBreakTagTests: XCTestCase {
         // nothing, left the `<br>` line alone): beside `$$$$` or `$$ $$` the
         // line is nothing, as on the page; and a blank line stays only
         // between two lines that are drawn.
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n$$$$"), [])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$\n<br>"), [])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n$$ $$\n\nend"), [.text("end")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("a\n\n$$$$\n\nb"), [.text("a"), .blank, .text("b")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n$$$$", definitions: .none), [])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$\n<br>", definitions: .none), [])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("<br>\n$$ $$\n\nend", definitions: .none), [.text("end")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("a\n\n$$$$\n\nb", definitions: .none), [.text("a"), .blank, .text("b")])
         for (body, twin) in [("> <br>\n> $$$$", "> $$$$"), ("> $$$$\n> <br>", "> $$$$"),
                              ("> <br>\n> $$ $$\n>\n> end", "> end"), ("> a\n>\n> $$$$\n>\n> b", "> a\n>\n> b")] {
             XCTAssertEqual(BlockHeightMeasurer.measure(blocks: parse(body), theme: theme, fontScale: 1, contentWidth: 600,
@@ -1454,12 +1454,12 @@ final class CodeSpanLineEndTests: XCTestCase {
     func testTheJoinReadsCodeSpansOnce() {
         let oneSpan = CostScaling.compare(small: 2_000, limit: 24) { count in
             let lines = ["`a\\"] + Array(repeating: "b  ", count: count) + ["c`"]
-            return { _ = MarkdownRenderer.joinSoftBreaks(lines) }
+            return { _ = MarkdownRenderer.joinSoftBreaks(lines, definitions: .none) }
         }
         XCTAssertLessThan(oneSpan.ratio, 24, "one span: \(oneSpan)")
         let manySpans = CostScaling.compare(small: 1_000, limit: 24) { count in
             let lines = (0..<count).flatMap { _ in ["`a\\", "b`  "] } + ["c"]
-            return { _ = MarkdownRenderer.joinSoftBreaks(lines) }
+            return { _ = MarkdownRenderer.joinSoftBreaks(lines, definitions: .none) }
         }
         XCTAssertLessThan(manySpans.ratio, 24, "many spans: \(manySpans)")
         let parser = MarkdownBlockParser(theme: theme)
@@ -1529,6 +1529,40 @@ final class CodeSpanLineEndTests: XCTestCase {
             XCTAssertEqual(texts(markdown).first, shown, markdown.debugDescription)
             XCTAssertEqual(blocks.last?.isFootnoteList, true, markdown.debugDescription)
         }
+    }
+
+    /// A link formed inside a link's text turns the outer bracket off in the
+    /// walk as in the renderer, also after a `!` (`\![x](u)` is no picture):
+    /// a defined label or a destination holding a backtick after it is text,
+    /// its backtick opens the span, and the line end inside the span keeps
+    /// its `\` or spaces (CommonMark). Until 1.17 round 3 the walk kept the
+    /// outer bracket and read `[a`b]` or `(v`w)` as its tail: the break and
+    /// its characters went, and a reference inside the span was listed.
+    func testABracketAfterABangOpensAsALink() {
+        check([
+            ("[t \\![x](u)][a`b] x\\\ny `c`\n\n[a`b]: /u", ["[t !x][ab] x\\ y c`"]),
+            ("[t \\![x](u)][a`b] x  \ny `c`\n\n[a`b]: /u", ["[t !x][ab] x   y c`"]),
+            ("[t \\![x](u)](v`w) x\\\ny `c`", ["[t !x](vw) x\\ y c`"]),
+        ])
+        let note = "[t \\![x](u)][a`b] x[^1] `c\n\n[a`b]: /u\n[^1]: n"
+        XCTAssertEqual(texts(note), ["[t !x][ab] x[^1] c"], note.debugDescription)
+        XCTAssertFalse(parse(note).contains(where: \.isFootnoteList), "a reference inside code cites nothing")
+    }
+
+    /// Linear in the document: a quote's body is read with the parser's
+    /// definitions and notes, built once (`ReferenceLinks.inlined
+    /// (walkDefinitions:)`), never per quote — n cited notes and 4n quotes
+    /// holding a link, CPU cost at n and 8n (until 1.17 round 3 each quote
+    /// built a set of every note: notes x quotes).
+    func testAQuoteReadsTheNotesOnce() {
+        let parser = MarkdownBlockParser(theme: theme)
+        let parsed = CostScaling.compare(small: 100, limit: 16) { count in
+            let notes = (0..<count).map { "[^f\($0)]" }.joined()
+                + "\n\n" + (0..<count).map { "[^f\($0)]: n\n" }.joined()
+            let markdown = notes + String(repeating: "\n> see [l](u) here\n", count: 4 * count)
+            return { _ = parser.parse(markdown) }
+        }
+        XCTAssertLessThan(parsed.ratio, 16, "notes x quotes: \(parsed)")
     }
 
     /// Each heading's drawn title (`renderHeading`, as every view draws it).

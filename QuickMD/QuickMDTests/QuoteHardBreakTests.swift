@@ -260,7 +260,7 @@ final class QuoteHardBreakTests: XCTestCase {
         for markdown in ["> Title  \n> ===", "> Title\n> ===", "> Title  \n> --", "> Title  \n> =", "> Title  \n> ---",
                          "> Title   \n>   ==  "] {
             XCTAssertEqual(bodies(markdown), ["Title"], markdown.debugDescription)
-            guard case .heading(_, "Title", _)? = MarkdownRenderer.quotedBodyLines(try content(markdown)).first else {
+            guard case .heading(_, "Title", _)? = MarkdownRenderer.quotedBodyLines(try content(markdown), definitions: .none).first else {
                 return XCTFail("\(markdown.debugDescription): a heading")
             }
         }
@@ -573,7 +573,7 @@ final class QuoteHardBreakTests: XCTestCase {
             for hard in Self.breaksAndTag {
                 for dashes in ["***", "* * *", "- - -", "_ _ _", "___", " ***  "] {
                     let markdown = head + "> a\(hard)\n> \(dashes)"
-                    let lines = MarkdownRenderer.quotedBodyLines(try content(markdown))
+                    let lines = MarkdownRenderer.quotedBodyLines(try content(markdown), definitions: .none)
                     XCTAssertEqual(lines.count, 2, markdown.debugDescription)
                     guard case .rule? = lines.last else { return XCTFail("\(markdown.debugDescription): a rule") }
                     // A backslash before the rule is the paragraph's last
@@ -615,11 +615,11 @@ final class QuoteHardBreakTests: XCTestCase {
     func testALineEndingInABackslashOverDashesInAQuote() throws {
         for head in ["", "> [!NOTE]\n"] {
             let markdown = head + "> a\\\n> ---"
-            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(markdown)),
+            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(markdown), definitions: .none),
                            [.heading(level: 2, title: "a\\", source: "a\\")], markdown.debugDescription)
             XCTAssertEqual(try drawn(markdown).map(\.text), ["a\\"], markdown.debugDescription)
             XCTAssertEqual(try drawn(head + "> a  \n> ---").map(\.text), ["a"])
-            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(head + "> a\\\n> ===")),
+            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(head + "> a\\\n> ==="), definitions: .none),
                            [.heading(level: 1, title: "a\\", source: "a\\")])
             XCTAssertEqual(try drawn(head + "> a  \n> ===").map(\.text), ["a"])
             let two = try drawn(head + "> a\\\n> b\n> ---")
@@ -627,7 +627,7 @@ final class QuoteHardBreakTests: XCTestCase {
             guard case .heading(let level, let title, _)? = parse("a\\\nb\n---").first?.content else {
                 return XCTFail("the document's Setext heading")
             }
-            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(head + "> a\\\n> b\n> ---")),
+            XCTAssertEqual(MarkdownRenderer.quotedBodyLines(try content(head + "> a\\\n> b\n> ---"), definitions: .none),
                            [.heading(level: level, title: title, source: "a" + MarkdownRenderer.hardBreakJoin + "b")],
                            "as the document's")
 
@@ -728,7 +728,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// "text:…", "rule", "code:…", "blank".
     private func kinds(_ markdown: String) -> [[String]] {
         contents(markdown).map { content in
-            MarkdownRenderer.quotedBodyLines(content).map { line in
+            MarkdownRenderer.quotedBodyLines(content, definitions: .none).map { line in
                 switch line {
                 case .blank: return "blank"
                 case .text(let text): return "text:" + text

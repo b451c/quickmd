@@ -997,7 +997,7 @@ final class FootnoteTests: XCTestCase {
             XCTAssertEqual(try shownNotes(markdown), expected, markdown)
         }
         guard case .blockquote(let quote, _)? = parse("> a  \n> $$x^2$$").first?.content else { return XCTFail("a quote") }
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(quote), [.text("a"), .displayMath(latex: "x^2")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(quote, definitions: .none), [.text("a"), .displayMath(latex: "x^2")])
         let shown = MarkdownRenderer(theme: theme).renderQuotedBody(quote)
         XCTAssertFalse(shown.runs.contains { $0[InlineFormulaAttribute.self] != nil })
         XCTAssertTrue(shown.runs.contains { $0[DisplayMathAttribute.self] != nil })
@@ -1158,7 +1158,7 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: $$x[^b]$$\n[^b]: b\n"), ["1. ", "display: x[^b]"])
         XCTAssertEqual(try shownNotes("T[^a]\n\n[^a]: See x[^b]\n[^b]: b\n"), ["1. See x\u{00B2}", "2. b"])
         // `displayLines` (what the numbering reads) holds the text lines only.
-        XCTAssertEqual(FootnoteDefinitionBody.displayLines(of: "See\n\n$$\nx[^b]\n$$\n\nAfter[^c]"),
+        XCTAssertEqual(FootnoteDefinitionBody.displayLines(of: "See\n\n$$\nx[^b]\n$$\n\nAfter[^c]", definitions: .none),
                        ["See", "After[^c]"])
     }
 }

@@ -689,7 +689,7 @@ final class MathInTextKindsTests: XCTestCase {
         guard blocks.count > 1, case .blockquote(let content, _) = blocks[1].content else {
             return XCTFail("no quote: \(blocks.map(\.content))")
         }
-        let lines = MarkdownRenderer.quotedBodyLines(content)
+        let lines = MarkdownRenderer.quotedBodyLines(content, definitions: .none)
         XCTAssertEqual(lines.last, .displayMath(latex: "x[^b] + [a][r]"))
         guard case .text(let text)? = lines.first else { return XCTFail("\(lines)") }
         XCTAssertTrue(text.contains("[a](<https://example.com>)"), text)
@@ -697,7 +697,7 @@ final class MathInTextKindsTests: XCTestCase {
         // The same in one line, and in an alert.
         let one = parse("T[^b]\n\n> [!NOTE]\n> $$x[^b]$$\n\n[^b]: note\n")
         guard one.count > 1, case .alert(_, let alert) = one[1].content else { return XCTFail("no alert") }
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(alert), [.displayMath(latex: "x[^b]")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(alert, definitions: .none), [.displayMath(latex: "x[^b]")])
     }
 
     // MARK: - A note's display formula (v1.17, T5c)
@@ -1772,23 +1772,23 @@ final class MathInTextKindsTests: XCTestCase {
     /// exactly the soft-break join.
     func testQuotedBodyLines() {
         typealias Line = MarkdownRenderer.QuotedBodyLine
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\frac{a}{b}\n$$"), [.displayMath(latex: "\\frac{a}{b}")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$ a + b $$"), [.displayMath(latex: "a + b")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$a$$\n$$b$$"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\frac{a}{b}\n$$", definitions: .none), [.displayMath(latex: "\\frac{a}{b}")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$ a + b $$", definitions: .none), [.displayMath(latex: "a + b")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$a$$\n$$b$$", definitions: .none),
                        [.displayMath(latex: "a"), .displayMath(latex: "b")], "GitHub: two display formulas")
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\begin{matrix} a \\\\\nb \\end{matrix}\n$$"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\begin{matrix} a \\\\\nb \\end{matrix}\n$$", definitions: .none),
                        [.displayMath(latex: "\\begin{matrix} a \\\\\nb \\end{matrix}")], "a LaTeX \\\\ is no hard break")
         // As the page draws the lines (1.17 review; GitHub: one paragraph
         // with an inline formula, as here until then; an empty `$$$$`
         // draws nothing).
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("Before\n$$E=mc^2$$\nafter"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("Before\n$$E=mc^2$$\nafter", definitions: .none),
                        [.text("Before"), .displayMath(latex: "E=mc^2"), .text("after")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$"), [])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n\n$$\nz\n$$\n\nmore"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$", definitions: .none), [])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n\n$$\nz\n$$\n\nmore", definitions: .none),
                        [.text("text"), .blank, .displayMath(latex: "z"), .blank, .text("more")])
         let plain = "one\ntwo  \nthree\n\n- item\nlazy"
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(plain),
-                       MarkdownRenderer.joinSoftBreaks(plain.components(separatedBy: "\n"))
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(plain, definitions: .none),
+                       MarkdownRenderer.joinSoftBreaks(plain.components(separatedBy: "\n"), definitions: .none)
                            .map { MarkdownRenderer.isBlankLine($0) ? Line.blank : Line.text($0) })
     }
 }

@@ -341,7 +341,7 @@ final class QuoteListTests: XCTestCase {
         }
         let renderer = MarkdownRenderer(theme: theme)
         var result = AttributedString()
-        let shownLines = MarkdownRenderer.quotedBodyLines(content)
+        let shownLines = MarkdownRenderer.quotedBodyLines(content, definitions: .none)
         for (index, line) in shownLines.enumerated() {
             switch line {
             case .blank:
@@ -770,7 +770,7 @@ final class QuoteListTests: XCTestCase {
     private func bodies(_ markdown: String) -> [[MarkdownRenderer.QuotedBodyLine]] {
         parse(markdown).compactMap { block in
             switch block.content {
-            case .blockquote(let content, _), .alert(_, let content): return MarkdownRenderer.quotedBodyLines(content)
+            case .blockquote(let content, _), .alert(_, let content): return MarkdownRenderer.quotedBodyLines(content, definitions: .none)
             default: return nil
             }
         }
@@ -1283,21 +1283,21 @@ final class QuoteListTests: XCTestCase {
     /// item of the body: the item's block); `$$` and Mermaid fences show
     /// their source as code — a `$$` paragraph inside a fence is no formula.
     func testAQuotesFenceKeepsItsBlankLinesAndRunsToTheBodysEnd() throws {
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\nb"), [.code(lines: ["a", "", "b"], language: "")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n~~~ sh\na\n\n\n  b\n~~~"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\nb", definitions: .none), [.code(lines: ["a", "", "b"], language: "")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n~~~ sh\na\n\n\n  b\n~~~", definitions: .none),
                        [.text("text"), .code(lines: ["a", "", "", "  b"], language: "sh")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("  ```\n    a\n  b\n  ```"), [.code(lines: ["  a", "b"], language: "")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\n$$x^2$$\n\nb\n```"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("  ```\n    a\n  b\n  ```", definitions: .none), [.code(lines: ["  a", "b"], language: "")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n\n$$x^2$$\n\nb\n```", definitions: .none),
                        [.code(lines: ["a", "", "$$x^2$$", "", "b"], language: "")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```mermaid\ngraph TD\nA-->B\n```"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```mermaid\ngraph TD\nA-->B\n```", definitions: .none),
                        [.code(lines: ["graph TD", "A-->B"], language: "mermaid")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\n```\nafter"), [.code(lines: [], language: ""), .text("after")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\n```\nafter", definitions: .none), [.code(lines: [], language: ""), .text("after")])
         // As drawn: every line of the unclosed block in its box.
         let body = try quoteBody("> ```\n> a\n>\n> b")
         XCTAssertEqual(lines(body), ["a", "", "b"])
         XCTAssertEqual(codeRanges(body).map(\.length), [(body.string as NSString).length])
         // A footnote's text keeps its own reading (no code lines).
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n```", codeBlocks: false), [.text("``` a ```")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("```\na\n```", codeBlocks: false, definitions: .none), [.text("``` a ```")])
     }
 
     /// The code block's token colours, as a code block outside a quote gets
@@ -2122,7 +2122,7 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 0)
         _ = renderer.renderQuotedBody("- a\n\n  b\n---\n\n- c\n\n  d\n---")
         XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 0, "a quote's body: in its join")
-        _ = MarkdownRenderer.quotedBodyLines("- a\n\n  b\n---\n\n- c\n\n  d\n---", codeBlocks: false)
+        _ = MarkdownRenderer.quotedBodyLines("- a\n\n  b\n---\n\n- c\n\n  d\n---", codeBlocks: false, definitions: .none)
         XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 1, "a footnote's text: once")
     }
 
@@ -2284,7 +2284,7 @@ final class QuoteListTests: XCTestCase {
     /// quote's and an alert's body draws rules (`FootnoteDefinitionBody
     /// .shownLines` reads the same body lines).
     func testAFootnotesRuleLineStaysItsText() {
-        XCTAssertEqual(FootnoteDefinitionBody.shownLines(of: "a\n\n___\n\nb"), [.text("a"), .text("___"), .text("b")])
+        XCTAssertEqual(FootnoteDefinitionBody.shownLines(of: "a\n\n___\n\nb", definitions: .none), [.text("a"), .text("___"), .text("b")])
     }
 
     /// Print draws the window's rule (`printedQuotedBody`): the margin
@@ -2353,7 +2353,7 @@ enum QuoteBodyTwin {
     /// `headings`: its headings (level and title) and lines of space (`<br>`
     /// lines standing alone: how many) too.
     static func quoteTokens(_ content: String, headings: Bool = false) -> [String] {
-        MarkdownRenderer.quotedBodyLines(content).compactMap { line in
+        MarkdownRenderer.quotedBodyLines(content, definitions: .none).compactMap { line in
             switch line {
             case .displayMath(let latex): return "math:" + latex
             case .code(let lines, _): return "code:" + lines.joined(separator: "/")

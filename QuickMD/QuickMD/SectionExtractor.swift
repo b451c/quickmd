@@ -128,7 +128,7 @@ enum QuotedHeadings {
         default: return []
         }
         guard mayHoldHeading(content) else { return [] }
-        let body = MarkdownRenderer.quotedBodyLinesIndexed(content)
+        let body = MarkdownRenderer.quotedBodyLinesIndexed(content, definitions: .none)
         var headings: [Heading] = []
         for entry in body.lines {
             guard case .heading(let level, let title, _) = entry.line else { continue }

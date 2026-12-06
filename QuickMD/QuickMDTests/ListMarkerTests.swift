@@ -523,7 +523,7 @@ final class ListMarkerTests: XCTestCase {
         }
         let content = try XCTUnwrap(quotes.first, "no quote in \(markdown)")
         XCTAssertEqual(quotes.count, 1, markdown)
-        return MarkdownRenderer.quotedBodyLines(content).map { line in
+        return MarkdownRenderer.quotedBodyLines(content, definitions: .none).map { line in
             if case .text(let text) = line { return text }
             return ""
         }

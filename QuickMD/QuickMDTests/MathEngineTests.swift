@@ -4327,7 +4327,7 @@ final class MathEngineTests: XCTestCase {
         let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
         guard let quote = blocks.first(where: { if case .blockquote = $0.content { return true }; return false }),
               case .blockquote(let content, _) = quote.content else { return XCTFail("no quote") }
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(content).last, .displayMath(latex: "\\frac{a}{b} = c[^b]"))
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(content, definitions: .none).last, .displayMath(latex: "\\frac{a}{b} = c[^b]"))
         let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 400,
                                                    math: .swiftMath)
         let shown = try XCTUnwrap(measured.converted[quote.id])

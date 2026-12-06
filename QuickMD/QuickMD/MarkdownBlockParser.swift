@@ -253,7 +253,7 @@ struct MarkdownBlockParser: Sendable {
             if let id = open.id {
                 footnoteDefinitions.append((id: id, content: open.body.content))
             }
-            for drawn in FootnoteDefinitionBody.displayLines(of: open.body.content) {
+            for drawn in FootnoteDefinitionBody.displayLines(of: open.body.content, definitions: .none) {
                 footnoteNumbering.noteDefinition(drawn, id: open.id)
             }
             openFootnote = nil
@@ -883,6 +883,10 @@ struct MarkdownBlockParser: Sendable {
         // draws ends inside a code span depends on it (`MarkdownRenderer
         // .joinReadingCodeSpans`) — every join of raw text below reads with it.
         let inlineDefinitions = activeRenderer.inlineDefinitions
+        // The listed notes' ids in number order, which `ReferenceLinks`
+        // reads a reference's number from: built once per parse (until 1.17
+        // round 3 once per quote and heading, notes x blocks).
+        let listedFootnoteIds = footnoteDefinitions.map(\.id)
 
         // The `$$` lines' look-ahead (`mathOpening`), once per parse.
         let nextMath = Self.nextMathLines(lines)
@@ -1449,7 +1453,7 @@ struct MarkdownBlockParser: Sendable {
                 // Headings are rendered later without the definitions (`ReferenceLinks`).
                 blocks.append(.heading(index: blockIndex, level: level,
                                        title: ReferenceLinks.inlinedHeading(title, definitions: referenceDefinitions,
-                                                                            footnoteIds: footnoteDefinitions.map(\.id)),
+                                                                            footnoteIds: listedFootnoteIds),
                                        sourceLine: sourceLine))
                 blockIndex += 1
                 i += 1
@@ -1647,7 +1651,7 @@ struct MarkdownBlockParser: Sendable {
                                        title: ReferenceLinks.inlinedHeading(Self.setextTitle(parts,
                                                                                              definitions: inlineDefinitions),
                                                                             definitions: referenceDefinitions,
-                                                                            footnoteIds: footnoteDefinitions.map(\.id)),
+                                                                            footnoteIds: listedFootnoteIds),
                                        sourceLine: item.itemLine))
                 blockIndex += 1
                 i += 2
@@ -1678,7 +1682,7 @@ struct MarkdownBlockParser: Sendable {
                 nesting.headingEndsParagraph()
                 blocks.append(.heading(index: blockIndex, level: underline.level,
                                        title: ReferenceLinks.inlinedHeading(title, definitions: referenceDefinitions,
-                                                                            footnoteIds: footnoteDefinitions.map(\.id)),
+                                                                            footnoteIds: listedFootnoteIds),
                                        sourceLine: headingLine))
                 blockIndex += 1
                 i += 2
@@ -1733,9 +1737,12 @@ struct MarkdownBlockParser: Sendable {
                 rows = rows.map { normalizeArray($0, to: columnCount, default: "") }
                 // Cells are rendered later without the definitions (`ReferenceLinks`).
                 if !referenceDefinitions.isEmpty || !footnoteDefinitions.isEmpty {
-                    let ids = footnoteDefinitions.map(\.id)
-                    headers = headers.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: ids) }
-                    rows = rows.map { $0.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: ids) } }
+                    headers = headers.map {
+                        ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: listedFootnoteIds)
+                    }
+                    rows = rows.map {
+                        $0.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: listedFootnoteIds) }
+                    }
                 }
 
                 // Header row line — `i` has already walked past the body rows.
@@ -2022,7 +2029,6 @@ struct MarkdownBlockParser: Sendable {
                     // Quote and alert bodies are rendered later without the
                     // definitions, so references are resolved here, once per
                     // body (`ReferenceLinks`, soft-break groups as one line).
-                    let footnoteIds = footnoteDefinitions.map(\.id)
                     if groupLines.contains(where: Self.isQuoteTextLine), let groupSourceLine {
                         // GFM alert: level-1 quote whose first line is exactly
                         // `[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` /
@@ -2054,7 +2060,8 @@ struct MarkdownBlockParser: Sendable {
                         func inlinedBody(_ raw: QuoteBodyKept) -> (body: String, sources: [Int]?) {
                             var sources = raw.sources(groupSources)
                             let body = ReferenceLinks.inlined(raw.body, definitions: referenceDefinitions,
-                                                              footnoteIds: footnoteIds, quoteBody: true,
+                                                              footnoteIds: listedFootnoteIds, quoteBody: true,
+                                                              walkDefinitions: inlineDefinitions,
                                                               lineSources: &sources)
                             return (body, sources)
                         }
@@ -2173,7 +2180,7 @@ struct MarkdownBlockParser: Sendable {
                     blocks.append(.heading(index: blockIndex, level: heading.level,
                                            title: ReferenceLinks.inlinedHeading(
                                             heading.title, definitions: referenceDefinitions,
-                                            footnoteIds: footnoteDefinitions.map(\.id)),
+                                            footnoteIds: listedFootnoteIds),
                                            sourceLine: sourceLine))
                     blockIndex += 1
                     i += 1
@@ -3163,8 +3170,8 @@ struct MarkdownBlockParser: Sendable {
     /// where the quote shows them.
     static func quoteBodyDrawn(_ groupLines: [String], level: Int) -> String {
         let lines = collapsingBlankRuns(groupLines)
-        guard let marker = alertMarker(in: lines, level: level) else { return quoteBody(lines[...]) }
-        return alertBody(lines, marker: marker.at)
+        guard let marker = alertMarker(in: lines, level: level) else { return quoteBody(lines[...], definitions: .none) }
+        return alertBody(lines, marker: marker.at, definitions: .none)
     }
 
     /// An alert's body (`quoteBody`) from its group's lines, its marker at
@@ -3178,13 +3185,13 @@ struct MarkdownBlockParser: Sendable {
     /// break it ends with stays one, and a block start on it stays text);
     /// the lines after it go on with it. A fence's shape on it opens none:
     /// the lines that go on with it are joined onto it (`alertFirstLine`).
-    static func alertBody(_ lines: [String], marker: Int, definitions: InlineDrawnWalk.Definitions = .none) -> String {
+    static func alertBody(_ lines: [String], marker: Int, definitions: InlineDrawnWalk.Definitions) -> String {
         alertBodyKept(lines, marker: marker, definitions: definitions).body
     }
 
     /// `alertBody` and the lines of `lines` it is made of (`QuoteBodyKept`).
     static func alertBodyKept(_ lines: [String], marker: Int,
-                              definitions: InlineDrawnWalk.Definitions = .none) -> QuoteBodyKept {
+                              definitions: InlineDrawnWalk.Definitions) -> QuoteBodyKept {
         let first = marker + 1
         guard first < lines.count, !isBlank(lines[first]), indentColumns(lines[first]) >= 4 else {
             return quoteBodyKept(lines[first...], definitions: definitions)
@@ -3303,7 +3310,7 @@ struct MarkdownBlockParser: Sendable {
     /// and white-space lines are code, as in the same fence closed and as
     /// in an unclosed fence outside a quote (`> ```⏎> x␣␣` is the code
     /// "x␣␣"; until then "x").
-    static func quoteBody(_ lines: ArraySlice<String>, definitions: InlineDrawnWalk.Definitions = .none) -> String {
+    static func quoteBody(_ lines: ArraySlice<String>, definitions: InlineDrawnWalk.Definitions) -> String {
         quoteBodyKept(lines, definitions: definitions).body
     }
 
@@ -3311,7 +3318,7 @@ struct MarkdownBlockParser: Sendable {
     /// text line to the last line its trim keeps (the line breaks after the
     /// body's last kept character are the lines it leaves out).
     static func quoteBodyKept(_ lines: ArraySlice<String>,
-                              definitions: InlineDrawnWalk.Definitions = .none) -> QuoteBodyKept {
+                              definitions: InlineDrawnWalk.Definitions) -> QuoteBodyKept {
         #if DEBUG
         quoteBodiesBuiltForTesting += 1
         #endif
