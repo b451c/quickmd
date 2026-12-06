@@ -1549,23 +1549,34 @@ final class CodeSpanLineEndTests: XCTestCase {
         XCTAssertFalse(parse(note).contains(where: \.isFootnoteList), "a reference inside code cites nothing")
     }
 
-    /// Linear in the document: a quote's body is read with the parser's
-    /// definitions and notes, built once (`ReferenceLinks.inlined
-    /// (walkDefinitions:)`), never per quote — n cited notes and 4n quotes
-    /// holding a link, CPU cost at n and 16n (until 1.17 round 3 each quote
-    /// built a set of every note: notes x quotes). Factor 16, not 8: the
-    /// notes and quotes themselves cost so much more than that set at a
-    /// size a test can parse that at 8n the quadratic part only lifted the
-    /// ratio from 8 to 13 (Debug); at 16n linear is ~17, the set ~37.
+    /// A quote's body is read with the parser's definitions and notes,
+    /// built once per parse (`ReferenceLinks.inlined(walkDefinitions:)`),
+    /// never per quote: n cited notes and 4n quotes holding a link build the
+    /// same few walk definitions at n = 50 and 200
+    /// (`InlineDrawnWalk.Definitions.builtForTesting`; until 1.17 round 3
+    /// each quote built a set of every note: notes x quotes). A work
+    /// counter, not the clock (constraint 28): the CPU ratio this pin used
+    /// had too little room under its limit on a loaded machine.
     func testAQuoteReadsTheNotesOnce() {
+        #if DEBUG
+        let saved = InlineDrawnWalk.Definitions.builtForTesting
+        defer { InlineDrawnWalk.Definitions.builtForTesting = saved }
         let parser = MarkdownBlockParser(theme: theme)
-        let parsed = CostScaling.compare(small: 100, factor: 16, limit: 24) { count in
+        let built = [50, 200].map { count -> Int in
             let notes = (0..<count).map { "[^f\($0)]" }.joined()
                 + "\n\n" + (0..<count).map { "[^f\($0)]: n\n" }.joined()
             let markdown = notes + String(repeating: "\n> see [l](u) here\n", count: 4 * count)
-            return { _ = parser.parse(markdown) }
+            InlineDrawnWalk.Definitions.builtForTesting = 0
+            let quotes = parser.parse(markdown).filter { block in
+                if case .blockquote = block.content { return true }
+                return false
+            }
+            let builtHere = InlineDrawnWalk.Definitions.builtForTesting
+            XCTAssertEqual(quotes.count, 4 * count, "the quotes are read")
+            return builtHere
         }
-        XCTAssertLessThan(parsed.ratio, 24, "notes x quotes: \(parsed)")
+        XCTAssertLessThanOrEqual(built.max() ?? .max, 4, "walk definitions per parse at n = 50, 200: \(built)")
+        #endif
     }
 
     /// Each heading's drawn title (`renderHeading`, as every view draws it).

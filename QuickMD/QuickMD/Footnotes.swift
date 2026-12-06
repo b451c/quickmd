@@ -100,7 +100,17 @@ enum InlineDrawnWalk {
 
         static let none = Definitions(references: [:], footnotes: [])
 
+        #if DEBUG
+        /// Tests: how many were built (`init`, each with its set of note
+        /// ids) — a few per parse, never one per quote's body (until 1.17
+        /// round 3 each body built its own: notes x quotes).
+        static var builtForTesting = 0
+        #endif
+
         init<Ids: Sequence>(references: [String: String], footnotes: Ids) where Ids.Element == String {
+            #if DEBUG
+            Self.builtForTesting += 1
+            #endif
             self.references = references
             self.footnotes = Set(footnotes)
         }
