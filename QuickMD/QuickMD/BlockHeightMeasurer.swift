@@ -1442,9 +1442,9 @@ final class FittingMathAttachment: NSTextAttachment {
         /// .raiseToHeaderWeight`): only the line's THICKNESS comes from it,
         /// grown downward where the clip leaves room; the look and the
         /// line's top come from `font`, the regular link font, as in a body
-        /// cell (round 8, the lead's decision: round 7 took both from the
-        /// header weight, whose thicker line grew UP into the formula and
-        /// chose a tight line on a Σ's lower limit). nil: `font`'s.
+        /// cell (taken from the header weight, the thicker line would grow UP
+        /// into the formula and choose a tight line on a Σ's lower limit).
+        /// nil: `font`'s.
         var lineFont: NSFont?
 
         /// The same underline in `font` (no heavier face).
@@ -1625,7 +1625,7 @@ final class FittingMathAttachment: NSTextAttachment {
     ///   from the formula's ink (`EmInk`, read once per formula) and its
     ///   line's metrics: one look per formula, weight, context and spacing,
     ///   at every zoom and scale, and always a line over at least half the
-    ///   formula's width (the lead's rule of 2026-12-04, round 5).
+    ///   formula's width.
     /// - The device grid only places it (`makePlan`), once per placement:
     ///   the grid's rounding and the ink of the next line cut pieces out of
     ///   the chosen line, never choose another — and where they would leave
@@ -1647,43 +1647,18 @@ final class FittingMathAttachment: NSTextAttachment {
     ///   - layoutKey: what else makes a placement (the line, the next line).
     ///   - around: the ink around the formula (`inkAround(formulaAt:…)`),
     ///     read only for a new placement.
-    /// - Returns: the line it drew (`DrawnLinkLine`; nil: none), what the
-    ///   white space between it and the next linked formula continues.
-    @discardableResult
     func drawLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat, raise: CGFloat,
                            raiseInEms: CGFloat = 0, layoutKey: [CGFloat] = [],
-                           around: () -> InkAround = { InkAround() }) -> DrawnLinkLine? {
-        placeLinkUnderline(frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise,
-                           raiseInEms: raiseInEms, layoutKey: layoutKey, around: around).flatMap(drawPlaced)
-    }
-
-    /// A linked formula's plan on the device grid, ready to draw
-    /// (`drawPlaced`): what `drawLinkUnderlines` levels the own lines of
-    /// one link's formulas on (`levelOwnLines`) before it draws them.
-    private struct PlacedUnderline {
-        var plan: UnderlinePlan
-        let underline: LinkUnderline
-        let frame: CGRect
-        let baseline: CGFloat
-        /// The formula's grid corner (device column and row, down).
-        let grid: (x: CGFloat, down: CGFloat)
-        /// Device rows a point (`DeviceRows`).
-        let point: CGFloat
-    }
-
-    /// `drawLinkUnderline`'s plan, made once per placement (nil: none drawn).
-    private func placeLinkUnderline(frame: CGRect, baseline: CGFloat, lineBottom: CGFloat, raise: CGFloat,
-                                    raiseInEms: CGFloat, layoutKey: [CGFloat],
-                                    around: () -> InkAround) -> PlacedUnderline? {
-        guard let linkUnderline, frame.width > 0, !showsSource(laidOutAs: frame.size) else { return nil }
+                           around: () -> InkAround = { InkAround() }) {
+        guard let linkUnderline, frame.width > 0, !showsSource(laidOutAs: frame.size) else { return }
         #if DEBUG
-        guard !Self.drawsNoLinkUnderlineForTesting else { return nil }
+        guard !Self.drawsNoLinkUnderlineForTesting else { return }
         if Self.drawsAsReleaseForTesting {
             drawAsRelease(linkUnderline, frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise)
-            return nil
+            return
         }
         #endif
-        guard let context = NSGraphicsContext.current?.cgContext else { return nil }
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
         let rows = DeviceRows(context, x: frame.minX)
         // Where the formula falls on the device grid: the plan is made once
         // per placement (this layout, this grid), never per draw.
@@ -1713,6 +1688,7 @@ final class FittingMathAttachment: NSTextAttachment {
             Self.underlinePlansMadeForTesting += 1
             #endif
         }
+        let band = (plan.band.lowerBound + grid.down)..<(plan.band.upperBound + grid.down)
         #if DEBUG
         if Self.plansRecordedForTesting != nil {
             let left = context.convertToDeviceSpace(CGPoint(x: frame.minX, y: baseline)).x.rounded()
@@ -1722,248 +1698,47 @@ final class FittingMathAttachment: NSTextAttachment {
             Self.plansRecordedForTesting?.append(PlanRecord(
                 look: choice.look, deep: choice.deep,
                 step: madeNow ? Self.lastPlanStepForTesting : nil,
-                kept: kept, whole: right - left,
-                band: (plan.band.lowerBound + grid.down)..<(plan.band.upperBound + grid.down),
+                kept: kept, whole: right - left, band: band,
                 baselineRow: rows.down(baseline), bottomRow: rows.down(lineBottom),
-                guarded: madeNow && Self.lastPlanGuardedForTesting,
-                own: { if case .fill(_, _, let own?) = plan { return own + grid.down } else { return nil } }()))
+                guarded: madeNow && Self.lastPlanGuardedForTesting))
         }
         #endif
-        return PlacedUnderline(plan: plan, underline: linkUnderline, frame: frame, baseline: baseline, grid: grid,
-                               point: abs(rows.down(baseline + 1) - rows.down(baseline)))
-    }
-
-    /// Draws `placed` (`placeLinkUnderline`): the line it drew, what the
-    /// white space between it and the next linked formula continues.
-    private func drawPlaced(_ placed: PlacedUnderline) -> DrawnLinkLine? {
-        guard let context = NSGraphicsContext.current?.cgContext else { return nil }
-        let rows = DeviceRows(context, x: placed.frame.minX)
-        let grid = placed.grid, frame = placed.frame, baseline = placed.baseline
         // A header's words' line in the words' heavier face, where its rows
         // are the plan's (`makePlan`).
-        var underline = placed.underline
-        if case .words(_, _, true) = placed.plan, let heavy = underline.lineFont { underline = underline.with(font: heavy) }
+        var underline = linkUnderline
+        if case .words(_, _, true) = plan, let heavy = underline.lineFont { underline = underline.with(font: heavy) }
         func userRects(_ pieces: [Range<CGFloat>], rows band: (top: CGFloat, bottom: CGFloat)) -> [CGRect] {
             pieces.map { rows.userRect(x: ($0.lowerBound + grid.x)..<($0.upperBound + grid.x), rows: band) }
         }
-        switch placed.plan {
+        switch plan {
         case .words(nil, _, _):
             Self.drawTextUnderline(underline, x: frame.minX, width: frame.width, baseline: baseline)
-        case .words(let pieces?, let band, _):
+        case .words(let pieces?, _, _):
             // AppKit's line, only in the pieces (a row of slack above and
             // below: its own rows decide where it is). None: nothing (an
             // empty clip would clip nothing away).
             guard !pieces.isEmpty else { break }
             context.saveGState()
-            context.clip(to: userRects(pieces, rows: (band.lowerBound + grid.down - 1, band.upperBound + grid.down + 1)))
+            context.clip(to: userRects(pieces, rows: (band.lowerBound - 1, band.upperBound + 1)))
             Self.drawTextUnderline(underline, x: frame.minX, width: frame.width, baseline: baseline)
             context.restoreGState()
-        case .fill(let pieces, let band, _):
+        case .fill(let pieces, _):
             context.saveGState()
             context.setFillColor(underline.color.cgColor)
-            context.fill(userRects(pieces, rows: (band.lowerBound + grid.down, band.upperBound + grid.down)))
+            context.fill(userRects(pieces, rows: (band.lowerBound, band.upperBound)))
             context.restoreGState()
         }
-        let band = (placed.plan.band.lowerBound + grid.down)..<(placed.plan.band.upperBound + grid.down)
         #if DEBUG
-        if case .words = placed.plan {
+        if case .words = plan {
             Self.drawnLinesRecordedForTesting?.append((words: true, rows: band))
         } else {
             Self.drawnLinesRecordedForTesting?.append((words: false, rows: band))
         }
         #endif
-        switch placed.plan {
-        case .words:
-            return DrawnLinkLine(kind: .words(underline, baseline: baseline), rows: band)
-        case .fill:
-            return DrawnLinkLine(kind: .fill(underline.color.cgColor), rows: band)
-        }
-    }
-
-    /// The line a linked formula's underline took on the device
-    /// (`drawLinkUnderline`): what the white space between it and the next
-    /// linked formula of its link continues (`drawSpaceUnderline`).
-    struct DrawnLinkLine {
-        enum Kind {
-            /// AppKit's line of the words in this font on this baseline
-            /// (`drawTextUnderline`), whole or cut.
-            case words(LinkUnderline, baseline: CGFloat)
-            /// A line filled in this colour (its own line, the release's).
-            case fill(CGColor)
-        }
-        let kind: Kind
-        /// Its device rows, counted down (`DeviceRows`), the grid's added.
-        let rows: Range<CGFloat>
-
-        var isWords: Bool {
-            if case .words = kind { return true }
-            return false
-        }
-    }
-
-    /// The white space between this linked formula and the next one on its
-    /// line in their link (`linkedFormulas(aroundSpaceAt:in:)`), `left` and
-    /// `right` their boxes in either order (a line read right to left puts
-    /// the next one on the left). AppKit sets the underline of a run of
-    /// nothing but white space between two attachments by their depth, not
-    /// the words' (measured 2026-12-05, system 14 pt: `[$x^2$ $y^2$](u)`
-    /// 2-2.5 pt under the words' line, `$x^2$ $x^2$` 1 pt, `$y^2$
-    /// $\frac12$` past the line's row; with a letter in the run, at the
-    /// words'), a step inside one link's line where the page draws it level
-    /// — so `DocumentSelectionLayoutManager` leaves that run to this. It
-    /// takes the HIGHER of the two formulas' lines (round 6): the words'
-    /// line where either keeps it — one level line through two formulas on
-    /// the words' line, and beside a deep formula the words keep their line
-    /// as words do —, else the higher of their own lines (two own lines on
-    /// the same rows: one line under both). A filled line is cut where other
-    /// ink lies in its rows (the next line's glyphs), as theirs are; made
-    /// once per placement (`spacePlans`), the words' line drawn by AppKit
-    /// as theirs is (no reading).
-    func drawSpaceUnderline(left: CGRect, line leftLine: DrawnLinkLine, right: CGRect, line rightLine: DrawnLinkLine,
-                            layoutKey: [CGFloat], around: () -> [InkAround]) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let start = min(left.maxX, right.maxX), end = max(left.minX, right.minX)
-        guard end > start else { return }
-        let line = leftLine.rows.lowerBound != rightLine.rows.lowerBound
-            ? (leftLine.rows.lowerBound < rightLine.rows.lowerBound ? leftLine : rightLine)
-            : (leftLine.isWords ? leftLine : rightLine)
-        switch line.kind {
-        case .words(let underline, let baseline):
-            Self.drawTextUnderline(underline, x: start, width: end - start, baseline: baseline)
-        case .fill(let color):
-            let transform = context.userSpaceToDeviceSpaceTransform
-            let key = [start, end, line.rows.lowerBound, line.rows.upperBound, transform.a, transform.b, transform.c,
-                       transform.d, transform.tx, transform.ty] + layoutKey
-            let rects: [CGRect]
-            if let kept = spacePlans.first(where: { $0.key == key }) {
-                rects = kept.rects
-            } else {
-                rects = Self.spaceRects(start..<end, rows: line.rows, context: context, near: around())
-                spacePlans.insert((key, rects), at: 0)
-                if spacePlans.count > Self.plansKept { spacePlans.removeLast() }
-                #if DEBUG
-                Self.spacePlansMadeForTesting += 1
-                #endif
-            }
-            context.saveGState()
-            context.setFillColor(color)
-            context.fill(rects)
-            context.restoreGState()
-        }
-    }
-
-    /// The last space lines drawn after this formula (`drawSpaceUnderline`).
-    private var spacePlans: [(key: [CGFloat], rects: [CGRect])] = []
-
-    /// A filled line on device rows `band` across the user columns `span`
-    /// (a space between two formulas), on the device columns their lines
-    /// end on, cut where `near`'s ink meets its rows, a column of air each
-    /// way.
-    private static func spaceRects(_ span: Range<CGFloat>, rows band: Range<CGFloat>, context: CGContext,
-                                   near: [InkAround]) -> [CGRect] {
-        let rows = DeviceRows(context, x: span.lowerBound)
-        func column(_ x: CGFloat) -> CGFloat { context.convertToDeviceSpace(CGPoint(x: x, y: 0)).x }
-        let ends = [column(span.lowerBound).rounded(), column(span.upperBound).rounded()]
-        let whole = ends.min()!..<ends.max()!
-        guard !whole.isEmpty else { return [] }
-        let user = [rows.y(down: band.lowerBound - 1), rows.y(down: band.upperBound + 1)]
-        let gaps = near.flatMap { around -> [Range<CGFloat>] in
-            var around = around
-            around.readPendingInk()
-            return around.boxes(meeting: user.min()!..<user.max()!, across: span).map { box in
-                let ends = [column(box.minX), column(box.maxX)]
-                return (ends.min()!.rounded(.down) - 1)..<(ends.max()!.rounded(.up) + 1)
-            }
-        }
-        return pieces(of: whole, cutAt: gaps, shortest: 1, joinsLeft: true, joinsRight: true)
-            .map { rows.userRect(x: $0, rows: (band.lowerBound, band.upperBound)) }
-    }
-
-    /// The two linked formulas around a run of white space a layout
-    /// manager underlines (`glyphRange` inside it): the glyphs right before
-    /// and after the longest run of underlined white space (or format
-    /// characters: a layout mark) around it on its line, when both are
-    /// linked formulas that draw their own line; nil otherwise — the run
-    /// has a letter, starts or ends its line, or a neighbour is text or a
-    /// formula shown as its source. One rule for what AppKit leaves out
-    /// (`DocumentSelectionLayoutManager.drawUnderline`) and what
-    /// `drawSpaceUnderline` draws. Asked only of a text that holds such a
-    /// run at all (`hasSpaceBetweenLinkedFormulas`); a run that starts with
-    /// a letter is turned down on its first character, before any
-    /// attribute is read; `drawnFormulas`: the caller knows both neighbours
-    /// draw their own line.
-    static func linkedFormulas(aroundSpaceAt glyphRange: NSRange, in layoutManager: NSLayoutManager,
-                               drawnFormulas: Bool = false) -> (left: Int, right: Int)? {
-        guard let storage = layoutManager.textStorage, glyphRange.length > 0,
-              NSMaxRange(glyphRange) <= layoutManager.numberOfGlyphs else { return nil }
-        // The backing string itself: `string` bridges it to Swift by a copy
-        // of the paragraph's whole text.
-        let text = storage.mutableString
-        func isSpace(_ glyph: Int) -> Bool {
-            let index = layoutManager.characterIndexForGlyph(at: glyph)
-            guard index < text.length, let scalar = Unicode.Scalar(text.character(at: index)) else { return false }
-            // White space that breaks no line (a space separator, a tab) or
-            // a format character (a layout mark).
-            switch scalar.properties.generalCategory {
-            case .spaceSeparator, .format: break
-            default: guard scalar == "\t" else { return false }
-            }
-            return storage.attribute(.underlineStyle, at: index, effectiveRange: nil) != nil
-        }
-        func drawsOwnLine(_ glyph: Int) -> Bool {
-            let index = layoutManager.characterIndexForGlyph(at: glyph)
-            guard index < text.length,
-                  let formula = storage.attribute(.attachment, at: index, effectiveRange: nil) as? FittingMathAttachment,
-                  formula.linkUnderline != nil else { return false }
-            let size = layoutManager.attachmentSize(forGlyphAt: glyph)
-            return size.width > 0 && !formula.showsSource(laidOutAs: size)
-        }
-        var first = glyphRange.location, last = NSMaxRange(glyphRange) - 1
-        guard (first...last).allSatisfy(isSpace) else { return nil }
-        var line = NSRange()
-        layoutManager.lineFragmentRect(forGlyphAt: first, effectiveRange: &line, withoutAdditionalLayout: true)
-        while first > line.location, isSpace(first - 1) { first -= 1 }
-        while last + 1 < NSMaxRange(line), isSpace(last + 1) { last += 1 }
-        guard first > line.location, last + 1 < NSMaxRange(line),
-              drawnFormulas || (drawsOwnLine(first - 1) && drawsOwnLine(last + 1)) else { return nil }
-        return (first - 1, last + 1)
-    }
-
-    /// Whether `text` holds, anywhere, a run of underlined white space (or
-    /// format characters) between two linked formulas — the characters
-    /// alone, before layout: the only texts in which
-    /// `linkedFormulas(aroundSpaceAt:in:)` can name a run (layout only
-    /// takes runs away: a wrap between them, a formula shown as its
-    /// source). Read once per edit of a text
-    /// (`DocumentSelectionLayoutManager`): asking every underlined run of
-    /// every draw cost 2.5 % of a redraw of 2000 linked formulas (measured
-    /// 2026-12-05), and almost no text has such a run.
-    static func hasSpaceBetweenLinkedFormulas(in text: NSAttributedString) -> Bool {
-        let string = text.string as NSString
-        func isSpace(_ index: Int) -> Bool {
-            guard let scalar = Unicode.Scalar(string.character(at: index)) else { return false }
-            switch scalar.properties.generalCategory {
-            case .spaceSeparator, .format: break
-            default: guard scalar == "\t" else { return false }
-            }
-            return text.attribute(.underlineStyle, at: index, effectiveRange: nil) != nil
-        }
-        var previous: Int?
-        var found = false
-        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, range, stop in
-            guard let formula = value as? FittingMathAttachment, formula.linkUnderline != nil else { return }
-            if let previous, range.location > previous + 1,
-               (previous + 1..<range.location).allSatisfy(isSpace) {
-                found = true
-                stop.pointee = true
-            }
-            previous = NSMaxRange(range) - 1
-        }
-        return found
     }
 
     #if DEBUG
-    /// Tests and boards only: draw as the release (6b03eee) drew — its
+    /// Tests and boards only: draw as the release drew — its
     /// branch, decided on Compact's line (the line's bottom less the raise),
     /// and the deep formula's underline at the line's real bottom, whole.
     static var drawsAsReleaseForTesting = false
@@ -1973,9 +1748,6 @@ final class FittingMathAttachment: NSTextAttachment {
     /// Tests: underline plans made so far (`drawLinkUnderline`): once per
     /// placement, never per draw.
     static var underlinePlansMadeForTesting = 0
-    /// Tests: filled lines under a space between two formulas made so far
-    /// (`drawSpaceUnderline`): once per placement, never per draw.
-    static var spacePlansMadeForTesting = 0
     /// Tests: lines read for the ink around a formula (`inkAround`): once
     /// per line per drawing pass, never once per formula on it.
     static var inkLinesReadForTesting = 0
@@ -1994,27 +1766,23 @@ final class FittingMathAttachment: NSTextAttachment {
     static var plansRecordedForTesting: [PlanRecord]?
     /// Tests: when set, every linked formula's line as drawn, in order —
     /// AppKit's words' line or a filled one, its device rows (as
-    /// `PlanRecord.band`) after the own lines of one link were levelled
-    /// (`levelOwnLines`): what the space between two of them continues.
+    /// `PlanRecord.band`).
     static var drawnLinesRecordedForTesting: [(words: Bool, rows: Range<CGFloat>)]?
     /// The step of the last plan made (`PlanRecord.step`).
     static var lastPlanStepForTesting = 0
-    /// Tests only (negative controls): the raise floored to whole units as
-    /// round 7 took it (`underlineChoice`), and no guard against the
+    /// Tests only (negative controls): the raise floored to whole units
+    /// (`underlineChoice`) instead of rounded, and no guard against the
     /// release's line (`makePlan`).
     static var floorsRaiseForTesting = false
     static var skipsReleaseGuardForTesting = false
-    /// Tests only (negative control): the islands kept (rule H off, window
-    /// `withoutIslands` and the page's).
+    /// Tests only (negative control): the islands kept (the window's
+    /// `withoutIslands` and the page's skipped).
     static var keepsIslandsForTesting = false
     /// Tests only (negative control): no clip known (`InkAround.clipBottom`
     /// nil): a line past the view's bottom is not moved up into it.
     static var ignoresClipForTesting = false
-    /// Tests only (negative control): own lines of one link are not
-    /// levelled (`levelOwnLines`, window and page).
-    static var skipsLevellingForTesting = false
-    /// Tests only (negative control): `EmInk.key` without the em's size,
-    /// as 421bf35 kept it (one zoom's reading handed to the next).
+    /// Tests only (negative control): `EmInk.key` without the em's size
+    /// (one zoom's reading handed to the next).
     static var keysInkWithoutSizeForTesting = false
     /// The guard replaced the last plan made (`PlanRecord.guarded`).
     static var lastPlanGuardedForTesting = false
@@ -2037,9 +1805,6 @@ final class FittingMathAttachment: NSTextAttachment {
         let bottomRow: CGFloat
         /// The release's line was drawn instead (`makePlan`'s guard).
         var guarded = false
-        /// An own line's room: the device row its line may not pass
-        /// (`UnderlinePlan.fill`'s `own`, as `band`); nil: no own line.
-        var own: CGFloat?
     }
 
     /// The release's drawing (`drawsAsReleaseForTesting`).
@@ -2060,7 +1825,7 @@ final class FittingMathAttachment: NSTextAttachment {
     }
     #endif
 
-    /// The release's (6b03eee) line under a formula that left the words'
+    /// The release's line under a formula that left the words'
     /// rows: as thick as the text's underline in whole device rows (rounded
     /// up), its bottom on the line's bottom, across the formula's columns —
     /// device columns and rows (down), absolute. The last resort of the
@@ -2085,14 +1850,12 @@ final class FittingMathAttachment: NSTextAttachment {
         /// `band`: its rows; `heavy`: drawn in the words' heavier face
         /// (`LinkUnderline.lineFont`), whose line has the same top here.
         case words(pieces: [Range<CGFloat>]?, band: Range<CGFloat>, heavy: Bool)
-        /// A line filled on rows `band` in `pieces`; `own`: a formula's own
-        /// line under its ink, and the row (exclusive, as `band`) it may be
-        /// lowered to (`levelOwnLines`); nil: another line.
-        case fill(pieces: [Range<CGFloat>], band: Range<CGFloat>, own: CGFloat?)
+        /// A line filled on rows `band` in `pieces`.
+        case fill(pieces: [Range<CGFloat>], band: Range<CGFloat>)
 
         var band: Range<CGFloat> {
             switch self {
-            case .words(_, let band, _), .fill(_, let band, _): return band
+            case .words(_, let band, _), .fill(_, let band): return band
             }
         }
 
@@ -2100,7 +1863,7 @@ final class FittingMathAttachment: NSTextAttachment {
         var pieces: [Range<CGFloat>]? {
             switch self {
             case .words(let pieces, _, _): return pieces
-            case .fill(let pieces, _, _): return pieces
+            case .fill(let pieces, _): return pieces
             }
         }
     }
@@ -2109,10 +1872,9 @@ final class FittingMathAttachment: NSTextAttachment {
     private var underlinePlans: [(key: [CGFloat], plan: UnderlinePlan)] = []
     private static let plansKept = 4
 
-    /// Which line a linked formula's underline is (the lead's rule of
-    /// 2026-12-04, round 5, and its order for deep ink of 2026-12-05, round
-    /// 6): the first of these that keeps a line over at least half the
-    /// formula's width, chosen in ems (`underlineLook`):
+    /// Which line a linked formula's underline is: the first of these that
+    /// keeps a line over at least half the formula's width, chosen in ems
+    /// (`underlineLook`):
     enum UnderlineLook: Equatable {
         /// The words' line, whole: the formula's ink does not reach it.
         case words
@@ -2128,7 +1890,7 @@ final class FittingMathAttachment: NSTextAttachment {
         /// the ink's foot): the release's line under a fraction in a table
         /// cell.
         case ownTight
-        /// The last resort, the release's line (6b03eee's rows): the words'
+        /// The last resort, the release's line (its rows): the words'
         /// (`words`: its line holds text and the formula's ink is inside the
         /// text's descent) or the line's bottom; cut around the ink where
         /// half is kept (`cut`, decided in ems as the rest), else whole — a
@@ -2144,7 +1906,7 @@ final class FittingMathAttachment: NSTextAttachment {
     struct UnderlineContext: Equatable {
         /// The formula's line holds text (its descent is then in the line):
         /// a word, a space, a list marker — never the line's newline, a hard
-        /// break or a table cell's end (rev-u2, 2026-12-04).
+        /// break or a table cell's end.
         var holdsText = false
         /// The deepest descent of that text below the baseline.
         var descender: CGFloat = 0
@@ -2173,7 +1935,7 @@ final class FittingMathAttachment: NSTextAttachment {
     /// 3. `.own`: under its ink — at least a fifth of the line's thickness
     ///    of air, as thick as the words' line — inside the room;
     /// 4. `.release`: the release's line, cut where that keeps half.
-    /// Ink deeper than a descender (`EmFont.descenderSized`, round 6) takes
+    /// Ink deeper than a descender (`EmFont.descenderSized`) takes
     /// `.own` first, then `.ownTight` (no air, on the room's last rows: the
     /// ink ends at or above them and its foot there is flat, `hasFlatFoot`),
     /// then the words' line — whole or cut, but never through a glyph's body
@@ -2216,7 +1978,7 @@ final class FittingMathAttachment: NSTextAttachment {
         func units(_ ems: CGFloat) -> Int { Int((ems * unit - 1e-6).rounded(.up)) }
         let depth = max(context.holdsText ? units(context.descender) : 0, units(context.otherDepth),
                         units(engineDepth), ink.bottom)
-        // The raise to the NEAREST unit (round 8, B-3): Times New Roman's
+        // The raise to the NEAREST unit: Times New Roman's
         // 7.81 units floored to 7 took the unit its bold line needed for
         // `.own` on a last line, and the look fell to AppKit's line
         // through the subscript (`p_n^2`, 300 % 2x: 276 pixels touching).
@@ -2276,7 +2038,7 @@ final class FittingMathAttachment: NSTextAttachment {
     }
 
     /// Whether deep ink may take its own line tight on `band`, the room's
-    /// last rows (round 6, the lead's answer B of 2026-12-05): the band
+    /// last rows: the band
     /// holds no ink, or the ink there covers at least half of its width —
     /// a flat foot (a fraction's denominator ends on the 2's base stroke,
     /// 0.78-0.81 of the width in the pinned fonts; a bare Σ on its foot,
@@ -2292,7 +2054,7 @@ final class FittingMathAttachment: NSTextAttachment {
     }
 
     /// Whether the words' underline rows `words` run through the body of a
-    /// glyph of deep ink (round 6, the lead's answer B of 2026-12-05): a
+    /// glyph of deep ink: a
     /// glyph (ink connected across neighbouring rows, corners included)
     /// that has ink in those rows and reaches below them by more than a
     /// quarter of its own height. The words' line cut around such a glyph
@@ -2301,8 +2063,10 @@ final class FittingMathAttachment: NSTextAttachment {
     /// not under it (½ 0.43, lim_n 0.43, ∫ 0.27 at least). A glyph whose
     /// foot only dips through them (Σ's lower bar 0.17, Σ with limits 0.12
     /// at most) is underlined as text is at a descender: the line passes
-    /// under its body and is cut only at its foot. A glyph wholly below
-    /// the rows does not cut the line at all.
+    /// under its body and is cut only at its foot. Glyphs wholly below
+    /// the rows cut the line only where they lie under at least half the
+    /// formula's width: the line then runs between two parts of the
+    /// formula (a tall fraction's bar and its denominator), not under it.
     static func cutsGlyphBody(rows words: Range<Int>, ink: EmInk) -> Bool {
         // One node per inked span, row by row; spans in neighbouring rows
         // that touch (corners included) are one glyph, joined by union-find.
@@ -2336,6 +2100,11 @@ final class FittingMathAttachment: NSTextAttachment {
             bottom[root] = max(bottom[root] ?? node.row + 1, node.row + 1)
             if words.contains(node.row) { inWords.insert(root) }
         }
+        var below = IndexSet()
+        for (index, node) in nodes.enumerated() where (top[glyph(index)] ?? Int.min) >= words.upperBound {
+            below.insert(integersIn: node.span)
+        }
+        if below.count * 2 >= max(1, ink.extent.count) { return true }
         return inWords.contains { root in
             guard let top = top[root], let bottom = bottom[root] else { return false }
             return (bottom - words.upperBound) * 4 > bottom - top
@@ -2423,14 +2192,14 @@ final class FittingMathAttachment: NSTextAttachment {
     /// - a piece of a line cut at the formula's ink with its own ink on both
     ///   sides and below it (an island inside a Σ) is left out; where less
     ///   than half is then left, the formula's own line under its ink, where
-    ///   its line's room holds it, else the release's line (the lead's rule H);
+    ///   its line's room holds it, else the release's line;
     /// - a header's heavier line (`LinkUnderline.lineFont`) grows down from
     ///   the regular line's top where the view's clip leaves the rows;
     /// - the ink is read as drawn: its smoothed edge half a device row and
     ///   column past the reading, never past the picture's box (`smoothing`,
     ///   `boxRows`);
     /// - a guard: where the line lies on more of the formula's ink than the
-    ///   release's line (78f4d89) would here (`inkMet`, either reading, a
+    ///   release's line would here (`inkMet`, either reading, a
     ///   device pixel of slack), runs along more of its strokes' edges
     ///   (`inkAlong`), or, uncut, touches more of it (`inkTouched`), the
     ///   release's line — or, where the view's clip takes that line, the
@@ -2446,8 +2215,7 @@ final class FittingMathAttachment: NSTextAttachment {
         /// kept half is counted against, counting only the columns the
         /// formula covers whole (`inner`) — a reader's count: the nearest
         /// columns kept exactly half of `whole`, a column less than half of
-        /// the box, and a line's column the formula covers in part is faint
-        /// (round 8).
+        /// the box, and a line's column the formula covers in part is faint.
         let box = column(frame.minX).rounded(.down)..<max(column(frame.minX).rounded(.down) + 1,
                                                            column(frame.maxX).rounded(.up))
         let inner = column(frame.minX).rounded(.up)..<max(column(frame.minX).rounded(.up),
@@ -2481,7 +2249,7 @@ final class FittingMathAttachment: NSTextAttachment {
         /// row off the look's); where that keeps less than half, at the
         /// look's cuts alone; nil where even that does (a line cut at the
         /// ink keeps less than half: its own row or the release's line, never
-        /// the whole line across the ink, round 8).
+        /// the whole line across the ink).
         func kept(cutAt gaps: [Range<CGFloat>], joins: Bool, lookCuts: Bool = true,
                   accepts: ([Range<CGFloat>]) -> Bool = { _ in true }) -> [Range<CGFloat>]? {
             func cut(_ gaps: [Range<CGFloat>]) -> [Range<CGFloat>] {
@@ -2499,7 +2267,7 @@ final class FittingMathAttachment: NSTextAttachment {
         }
         /// Device rows the drawn picture's edge spreads over (its smoothing):
         /// the window draws a formula's ink about half a row past where the
-        /// reading puts it (round 8: Optima ½ at 80 % 2x ended 0.8 into a
+        /// reading puts it (measured: Optima ½ at 80 % 2x ended 0.8 into a
         /// row, its smoothed foot reached the next, and an own row placed
         /// by the bare reading touched it; a cut by the rows' middles left a
         /// pixel of j's tail on the line) — never past the picture's box,
@@ -2508,7 +2276,7 @@ final class FittingMathAttachment: NSTextAttachment {
         /// The picture's box in device rows (down): the reading counts whole
         /// units, which round its edges out — ½'s foot on its box's bottom
         /// read a unit lower, in the next device row, where the release's
-        /// line lay clear of it (round 8, Palatino 100 % 1x).
+        /// line lay clear of it (measured: Palatino 100 % 1x).
         let boxRows = [rows.down(frame.minY), rows.down(frame.maxY)].sorted()
         /// The formula's ink in device rows (down) from `top` to `bottom`
         /// (inside its box), and as drawn `spread` rows past them (inside
@@ -2516,7 +2284,7 @@ final class FittingMathAttachment: NSTextAttachment {
         /// every unit row that reaches there), on the device columns they
         /// cover — spread as wide — `air` columns more each way (a column
         /// of air the smoothing does not fill: j's tail reached the line's
-        /// next column at 150 % 2x in Helvetica Neue, round 8).
+        /// next column at 150 % 2x in Helvetica Neue).
         func inkColumns(from top: CGFloat, to bottom: CGFloat, air: CGFloat, slivers: Bool = false,
                         spread: CGFloat = 0) -> [Range<CGFloat>] {
             let inside = max(top, boxRows[0])..<max(max(top, boxRows[0]), min(bottom, boxRows[1]))
@@ -2552,7 +2320,7 @@ final class FittingMathAttachment: NSTextAttachment {
         /// Whether `band` may grow `extra` rows down: the clip leaves them,
         /// and the formula's ink neither lies in them nor touches them (the
         /// release drew the regular line; a thicker one grown along a
-        /// formula's foot touched more of it, round 8).
+        /// formula's foot touched more of it).
         func grows(_ band: Range<CGFloat>, by extra: CGFloat) -> Bool {
             extra > 0 && band.upperBound + extra <= clipRow
                 && inkColumns(from: band.upperBound - 1, to: band.upperBound + extra + 1, air: 1, slivers: true,
@@ -2565,7 +2333,7 @@ final class FittingMathAttachment: NSTextAttachment {
             let extra = pixels(heavy) - pixels(underline.font)
             return grows(band, by: extra) ? band.lowerBound..<(band.upperBound + extra) : band
         }
-        /// `pieces` without the islands (rule H): a piece between two cuts
+        /// `pieces` without the islands: a piece between two cuts
         /// at the formula's own ink (none at an edge of its columns) with its
         /// own ink below `band` under at least a quarter of it is left out.
         /// nil: less than half the formula's width is left.
@@ -2590,7 +2358,7 @@ final class FittingMathAttachment: NSTextAttachment {
         /// row and a column each way) — a sliver of ink in a row counted (a
         /// reader sees the faint edge of a foot under a line); `smoothed`:
         /// the ink half a device row taller each way (the picture is drawn
-        /// smoothed: round 8, the edge of a "2" a row under its reading).
+        /// smoothed: the edge of a "2" lies a row under its reading).
         func inkCount(_ pieces: [Range<CGFloat>], in band: Range<CGFloat>, margin: CGFloat,
                       smoothed: Bool = false) -> CGFloat {
             var met: CGFloat = 0, row = band.lowerBound
@@ -2628,7 +2396,7 @@ final class FittingMathAttachment: NSTextAttachment {
                 return inkCount(placed.pieces, in: placed.band, margin: 0, smoothed: smoothed)
             }
         }
-        /// The formula as this device draws it (round 8, the guard): the
+        /// The formula as this device draws it (for the guard): the
         /// alpha of every device pixel of its box, the picture drawn once
         /// per plan through the context's own transform (its grid phase, its
         /// smoothing) into a bitmap of just those pixels.
@@ -2664,7 +2432,7 @@ final class FittingMathAttachment: NSTextAttachment {
         }
         /// The device pixels of `plan` the formula's drawn ink covers at
         /// least three eighths of (alpha 96 of 255): the pixels under the
-        /// line that read as ink, dark (round 8: the readings above take
+        /// line that read as ink, dark (the readings above take
         /// every sliver and every partly covered column, so a line over the
         /// thin serif under p's stem, split between two device rows and dark
         /// in neither, counted as much as one through the stem — p_n² in a
@@ -2706,7 +2474,7 @@ final class FittingMathAttachment: NSTextAttachment {
         }
         /// The device pixels of `plan` with the formula's ink right above or
         /// below them, as drawn (a sliver counted, `smoothing`): a line along
-        /// a stroke's edge (round 8: Palatino's Σ_i at 90 % 2x took the
+        /// a stroke's edge (measured: Palatino's Σ_i at 90 % 2x took the
         /// words' line in the one clear row between Σ's bar and the i, the
         /// bar's smoothed edge right above it).
         func inkAlong(by plan: UnderlinePlan) -> CGFloat {
@@ -2753,18 +2521,15 @@ final class FittingMathAttachment: NSTextAttachment {
         /// A filled line on `band`, cut at `gaps` — and at the look's cuts,
         /// where it is the look's line (`lookCuts`; a line the look did not
         /// choose has no cut in ems) —, whole where the cuts keep less than
-        /// half (other ink in its rows, the rounding of its columns) (`own`:
-        /// `UnderlinePlan.fill`).
-        func fill(_ band: Range<CGFloat>, cutAt gaps: [Range<CGFloat>], lookCuts: Bool = true,
-                  own: CGFloat? = nil) -> UnderlinePlan {
-            .fill(pieces: relative(kept(cutAt: gaps, joins: false, lookCuts: lookCuts) ?? [whole]), band: relative(band),
-                  own: own.map { $0 - grid.down })
+        /// half (other ink in its rows, the rounding of its columns).
+        func fill(_ band: Range<CGFloat>, cutAt gaps: [Range<CGFloat>], lookCuts: Bool = true) -> UnderlinePlan {
+            .fill(pieces: relative(kept(cutAt: gaps, joins: false, lookCuts: lookCuts) ?? [whole]), band: relative(band))
         }
         /// A line cut at the formula's own ink, without islands; where that
         /// leaves less than half, its own line under the ink where the room
         /// holds it clear of the ink, else `otherwise`. The look's cuts alone
         /// (ink a device row off the look's rows) only where they touch no
-        /// more of the ink than the release's line (round 8: a column more
+        /// more of the ink than the release's line (measured: a column more
         /// beside a foot the release's line kept clear of); the own line only
         /// where it touches less (a row right under a descender, counted
         /// without its faint edge, where the release's line kept clear).
@@ -2781,7 +2546,7 @@ final class FittingMathAttachment: NSTextAttachment {
                 return read
             }
             // The look's cuts alone only where that line touches and lies on
-            // no more of the ink than the release's (round 8: Helvetica
+            // no more of the ink than the release's (measured: Helvetica
             // Neue's j at 150 % kept a pixel of its tail on the line).
             if let pieces = kept(cutAt: inkGaps(in: band), joins: joins, accepts: { pieces in
                 let release = byRelease()
@@ -2790,16 +2555,19 @@ final class FittingMathAttachment: NSTextAttachment {
                     && inkCount(pieces, in: band, margin: 0, smoothed: true) <= release.smoothed
             }), let left = withoutIslands(pieces, under: band) { return make(left) }
             if let own = ownRow(), own.band.lowerBound > own.lowest {
-                let line = fill(own.band, cutAt: own.gaps, lookCuts: false, own: lastRow)
+                let line = fill(own.band, cutAt: own.gaps, lookCuts: false)
                 if inkTouched(by: line) < byRelease().touched { return line }
             }
             return otherwise()
         }
-        /// `band` as it is where it ends inside the view's clip, else the
-        /// same line, as thick, moved up inside it (B-1: only a line the
-        /// clip really takes moves).
+        /// `band` as it is where it ends inside the view's clip; its rows
+        /// inside the clip where the clip takes only a part of it (what the
+        /// view shows of the release's line); where the clip takes all of
+        /// it, the same line, as thick, moved up inside it. A line with room
+        /// below it never moves.
         func clipped(_ band: Range<CGFloat>) -> Range<CGFloat> {
             band.upperBound <= clipRow ? band
+                : band.lowerBound < clipRow ? band.lowerBound..<clipRow
                 : Self.ownBand(top: band.lowerBound, lowestInk: nil, lastRow: clipRow,
                                pixels: band.upperBound - band.lowerBound)
         }
@@ -2807,13 +2575,13 @@ final class FittingMathAttachment: NSTextAttachment {
         func release(cut: Bool) -> UnderlinePlan {
             let band = heavier(clipped(Self.releaseLine(underline, frame: frame, lineBottom: lineBottom, rows: rows,
                                                         context: context).rows))
-            let uncut = UnderlinePlan.fill(pieces: relative([whole]), band: relative(band), own: nil)
+            let uncut = UnderlinePlan.fill(pieces: relative([whole]), band: relative(band))
             guard cut else { return uncut }
             return cutAtInk(band, joins: false, otherwise: asRelease) {
-                .fill(pieces: relative($0), band: relative(band), own: nil)
+                .fill(pieces: relative($0), band: relative(band))
             }
         }
-        /// What the release (78f4d89) drew here: AppKit's line where the
+        /// What the release drew here: AppKit's line where the
         /// formula reached no deeper than the descender and its line held the
         /// text's descent (its rule, on Compact's line), else its line at the
         /// line's bottom, whole — inside the clip, as thick as a header's line
@@ -2833,13 +2601,13 @@ final class FittingMathAttachment: NSTextAttachment {
         /// The words' line in its own rows, cut where the ink lies in them
         /// (`cut`). Where those rows end past the view's clip (a formula
         /// alone on the last line of its view: its line ends above AppKit's
-        /// underline), the clip took the line or a part of it — the release
-        /// drew its own line there, round 6 lost it (round 7, rev-u3): the
-        /// same line, as thick, moved up inside the clip as `.own` is kept
-        /// inside its room (`ownBand`), filled, cut where the ink lies in its
-        /// new rows. Only there: a line with room below it inside the view
-        /// keeps AppKit's rows (round 8, B-1: the line's bottom moved the
-        /// line of a cell, an item, a note). A header's heavier line
+        /// underline), the line keeps the rows the clip leaves of it; only
+        /// where the clip takes all of it, the same line, as thick, moves up
+        /// inside the clip as `.own` is kept inside its room (`ownBand`),
+        /// filled, cut where the ink lies in its new rows. A line with room
+        /// below it inside the view keeps AppKit's rows (the line's bottom
+        /// would move the line of a cell, an item, a note). A header's
+        /// heavier line
         /// (`lineFont`): AppKit's own where its top is the regular line's,
         /// else filled from that top down; where the clip has no room for
         /// it, the regular line.
@@ -2849,11 +2617,12 @@ final class FittingMathAttachment: NSTextAttachment {
                 return .words(pieces: nil, band: 0..<0, heavy: false)
             }
             guard band.upperBound <= clipRow else {
-                let moved = heavier(Self.ownBand(top: band.lowerBound, lowestInk: nil, lastRow: clipRow,
-                                                 pixels: band.upperBound - band.lowerBound))
-                guard cut else { return .fill(pieces: relative([whole]), band: relative(moved), own: nil) }
+                let moved = band.lowerBound < clipRow ? band.lowerBound..<clipRow
+                    : heavier(Self.ownBand(top: band.lowerBound, lowestInk: nil, lastRow: clipRow,
+                                           pixels: band.upperBound - band.lowerBound))
+                guard cut else { return .fill(pieces: relative([whole]), band: relative(moved)) }
                 return cutAtInk(moved, joins: true, otherwise: asRelease) {
-                    .fill(pieces: relative($0), band: relative(moved), own: nil)
+                    .fill(pieces: relative($0), band: relative(moved))
                 }
             }
             var drawn = band, heavy = false, filled = false
@@ -2869,7 +2638,7 @@ final class FittingMathAttachment: NSTextAttachment {
                 }
             }
             func make(_ pieces: [Range<CGFloat>]) -> UnderlinePlan {
-                if filled { return .fill(pieces: relative(pieces), band: relative(drawn), own: nil) }
+                if filled { return .fill(pieces: relative(pieces), band: relative(drawn)) }
                 return .words(pieces: pieces == [whole] ? nil : relative(pieces), band: relative(drawn), heavy: heavy)
             }
             guard cut else { return make([whole]) }
@@ -2885,7 +2654,7 @@ final class FittingMathAttachment: NSTextAttachment {
             chosen = release(cut: cut)
         case .own:
             guard let own = ownRow() else { chosen = words(); break }
-            chosen = fill(own.band, cutAt: own.gaps, own: lastRow)
+            chosen = fill(own.band, cutAt: own.gaps)
         case .ownTight:
             guard let ink else { chosen = words(); break }
             var near = near
@@ -2894,13 +2663,13 @@ final class FittingMathAttachment: NSTextAttachment {
             let pixels = pixels(underline.font)
             // The row's last device rows, as the release drew it there (its
             // line's bottom rounded as the release's line, inside the clip;
-            // round 8: the room's floored end put it a row higher, on the
+            // the room's floored end would put it a row higher, on the
             // descender); where the room goes on into the next line (its
             // paragraph), where the look put it in ems, never past the room.
             let releaseBottom = min(clipRow, Self.releaseLine(underline, frame: frame, lineBottom: lineBottom, rows: rows,
                                                               context: context).rows.upperBound)
             // Never on its ink: at least the row under the device row its
-            // foot ends in, inside its box (round 8: the look's ems put ½'s
+            // foot ends in, inside its box (the look's ems alone put ½'s
             // line on its foot in Palatino at 100 % 1x).
             let foot = (min(rows.down(baseline + CGFloat(ink.bottom) * unit), boxRows[1]) - 0.08).rounded(.up)
             let top = near.nextTakesUnderline
@@ -2914,9 +2683,9 @@ final class FittingMathAttachment: NSTextAttachment {
                 let ends = [column(box.minX), column(box.maxX)]
                 return (ends.min()!.rounded(.down) - 1)..<(ends.max()!.rounded(.up) + 1)
             }
-            chosen = fill(band, cutAt: gaps, own: max(lastRow, band.upperBound))
+            chosen = fill(band, cutAt: gaps)
         }
-        // The guard (round 8, the lead's design): never on more of the
+        // The guard: never on more of the
         // formula's ink than the release's line here, nor along more of its
         // edges, nor (a whole line) touching more of it. The release: AppKit's
         // line where the formula reached no deeper than the descender and
@@ -2930,9 +2699,9 @@ final class FittingMathAttachment: NSTextAttachment {
         // the release's line as drawn meets the ink as the release's did.)
         // Counted as read and as drawn smoothed: either reading worse by
         // more than a device pixel is worse (one rounds a foot's edge into
-        // the row above the line, the other into the line's row; round 8).
+        // the row above the line, the other into the line's row).
         // A line runs along the formula's strokes no more than the release's
-        // line (round 8: AppKit's line along the foot of a Σ, a cut line
+        // line (measured: AppKit's line along the foot of a Σ, a cut line
         // along an underbrace, that the release's line kept clear of); a
         // line not cut at the ink (whole: the words', the own line) touches
         // no more of it at all; a cut line's ends lie beside the ink by
@@ -2945,7 +2714,7 @@ final class FittingMathAttachment: NSTextAttachment {
         // is one on none of the formula's ink, beside it or along it: those
         // are kept without (more) readings, and every line is read once per
         // plan (`read`) — a table of linked formulas drew a fifth slower
-        // with every reading taken anew (round 8).
+        // with every reading taken anew.
         let reference = asRelease()
         guard chosen != reference else { return chosen }
         let placed = absolute(chosen), theirs = absolute(reference)
@@ -2993,9 +2762,9 @@ final class FittingMathAttachment: NSTextAttachment {
     /// holds it and it keeps a row of air above the ink below; never past
     /// the room (up into the air if it must, thinner if it must), so the
     /// row's clip never takes it — and at least one row: the look was
-    /// decided in ems, the grid only places it, so no zoom loses it (rev-u1,
-    /// 2026-12-04). Off a row of ink, unless the grid's rounding leaves no
-    /// row of the room below the ink: then on the room's last row (round 5).
+    /// decided in ems, the grid only places it, so no zoom loses it. Off a
+    /// row of ink, unless the grid's rounding leaves no row of the room
+    /// below the ink: then on the room's last row.
     static func ownBand(top: CGFloat, lowestInk: CGFloat?, lastRow: CGFloat, pixels: CGFloat,
                         inkBelow: CGFloat? = nil) -> Range<CGFloat> {
         let clear = lowestInk.map { $0 + 1 } ?? -.infinity
@@ -3006,7 +2775,7 @@ final class FittingMathAttachment: NSTextAttachment {
     }
 
     /// A linked formula's ink, in whole units of `perEm` an em of its link's
-    /// font (round 5): its picture drawn as TextKit draws it, at that
+    /// font: its picture drawn as TextKit draws it, at that
     /// resolution, its line's baseline — where the window centres it on the
     /// cap height (`bottomAboveBaseline`) — on a unit row's edge and its
     /// left edge on a unit column's. The engine places the formula against
@@ -3091,7 +2860,7 @@ final class FittingMathAttachment: NSTextAttachment {
 
         #if DEBUG
         /// This reading in `units` an em, each unit row and column widened
-        /// outward (the control of rule C).
+        /// outward (the control of the reading in ems).
         func counted(in units: Int) -> EmInk {
             let factor = CGFloat(units) / CGFloat(perEm)
             func down(_ value: Int) -> Int { Int((CGFloat(value) * factor).rounded(.down)) }
@@ -3109,18 +2878,16 @@ final class FittingMathAttachment: NSTextAttachment {
 
         /// The reading kept for `key` (a formula's source, the link's font
         /// and size, the cap height it is centred on, its box, its scale),
-        /// else `make`'s. The window draws on the main thread, a print
-        /// job may not: the cache is locked (`make` runs outside the lock).
+        /// else `make`'s. Main thread only, as every cache of the link
+        /// underline (`emFonts`, `textUnderlineRowsKept`, `UnderlineScratch`):
+        /// the window draws there, and so does the page, whose formulas are
+        /// placed inside `PrintedFormula.render` (main actor; a print job
+        /// asserts it, `PrintedFormula.job`).
         static func kept(_ key: String, make: () -> EmInk?) -> EmInk? {
-            lock.lock()
-            let hit = cache[key]
-            lock.unlock()
-            if let hit { return hit }
+            if let hit = cache[key] { return hit }
             let made = make()
-            lock.lock()
             if cache.count >= limit { cache.removeAll() }
             cache[key] = .some(made)
-            lock.unlock()
             return made
         }
 
@@ -3129,8 +2896,8 @@ final class FittingMathAttachment: NSTextAttachment {
         /// picture laid out at a size sits in a box of whole points, so its
         /// ink falls on other units of an em at another zoom — a key without
         /// the size handed one zoom's reading to the next, and a line's cuts
-        /// depended on which zoom drew first (round 8: f_g in a list item at
-        /// 100 % 2x cut a column apart after 70 %; 421bf35 too). The look
+        /// depended on which zoom drew first (measured: f_g in a list item at
+        /// 100 % 2x cut a column apart after 70 %). The look
         /// is chosen from the reference in ems (`EmFormula`), the same at
         /// every zoom; this reading only places the line on the device.
         /// The cap height the formula is centred on, the height of the
@@ -3154,14 +2921,11 @@ final class FittingMathAttachment: NSTextAttachment {
         /// Tests: forget every reading (a test that draws made-up pictures
         /// under a formula's source).
         static func forgetAllForTesting() {
-            lock.lock()
             cache.removeAll()
-            lock.unlock()
             EmFormula.forgetAllForTesting()
         }
         #endif
 
-        private static let lock = NSLock()
         private static var cache: [String: EmInk?] = [:]
         private static let limit = 512
     }
@@ -3173,7 +2937,7 @@ final class FittingMathAttachment: NSTextAttachment {
         guard let linkUnderline, let image, image.size.width > 0 else { return nil }
         #if DEBUG
         if Self.readsInkPerSizeForTesting {
-            // 0e86a4e's reading: 8 pixels a point at this size, from the
+            // The per-size reading: 8 pixels a point at this size, from the
             // laid-out box's whole points, counted back in ems.
             let em = linkUnderline.font.pointSize
             return EmInk.reading(image, laidOut: size, bottomAboveBaseline: bottomAboveBaseline(laidOut: size).rounded(),
@@ -3197,8 +2961,8 @@ final class FittingMathAttachment: NSTextAttachment {
     private var ownEmInk: (size: CGSize, ink: EmInk?)?
 
 
-    /// A formula's geometry in ems of its text, read ONCE per formula (round
-    /// 5, rule C): its picture typeset at `size` ems' worth of points
+    /// A formula's geometry in ems of its text, read ONCE per formula: its
+    /// picture typeset at `size` ems' worth of points
     /// (`Reference`), centred on the cap height as the window centres it,
     /// read at `EmInk.unitsPerEm` units an em; and how far the engine's box
     /// reaches below the baseline. The engine sets the scripts of a nested
@@ -3246,29 +3010,22 @@ final class FittingMathAttachment: NSTextAttachment {
             return "\(latex)\u{0}\(Int((capHeightPerEm * 1_000).rounded()))\u{0}\(Int((sizePerEm * 1_000).rounded()))"
         }
 
-        /// The reference kept for `key`, else `make`'s (locked as `EmInk.kept`).
+        /// The reference kept for `key`, else `make`'s (main thread only, as
+        /// `EmInk.kept`).
         static func kept(_ key: String, make: () -> EmFormula?) -> EmFormula? {
-            lock.lock()
-            let hit = cache[key]
-            lock.unlock()
-            if let hit { return hit }
+            if let hit = cache[key] { return hit }
             let made = make()
-            lock.lock()
             if cache.count >= limit { cache.removeAll() }
             cache[key] = .some(made)
-            lock.unlock()
             return made
         }
 
         #if DEBUG
         static func forgetAllForTesting() {
-            lock.lock()
             cache.removeAll()
-            lock.unlock()
         }
         #endif
 
-        private static let lock = NSLock()
         private static var cache: [String: EmFormula?] = [:]
         private static let limit = 512
     }
@@ -3304,8 +3061,8 @@ final class FittingMathAttachment: NSTextAttachment {
     }
 
     #if DEBUG
-    /// The control of rule C (tests only): the ink read per size at 8
-    /// pixels a point, as 0e86a4e read it, instead of once per formula in ems.
+    /// The control of the reading in ems (tests only): the ink read per
+    /// size at 8 pixels a point instead of once per formula in ems.
     static var readsInkPerSizeForTesting = false
     #endif
 
@@ -3404,7 +3161,7 @@ final class FittingMathAttachment: NSTextAttachment {
 
         /// How deep a formula's ink may reach, in units an em, and still be
         /// descender-sized — its words' line cut around it as text is at a
-        /// "p" (round 6, the lead's rule of 2026-12-05): the font's
+        /// "p": the font's
         /// descender, but at least `descenderSizedFloor` of an em. The
         /// descender alone does not tell the formulas apart: they are set in
         /// one math font, the text in many (reference ink bottoms in the
@@ -3551,13 +3308,10 @@ final class FittingMathAttachment: NSTextAttachment {
     /// the formula's line and the next one's range and rect (the plan's key,
     /// no layout); what its line holds is read only for a new placement,
     /// the glyphs beside and below it only for a new placement of the one
-    /// look set among them (`.own`). `spaces`: the text may hold white space
-    /// between two linked formulas (`hasSpaceBetweenLinkedFormulas`).
+    /// look set among them (`.own`).
     static func drawLinkUnderlines(of layoutManager: NSLayoutManager, forGlyphRange glyphRange: NSRange,
-                                   at origin: NSPoint, spaces: Bool = true) {
+                                   at origin: NSPoint) {
         let lines = LineInk()
-        var placed: [(glyph: Int, formula: FittingMathAttachment, key: [CGFloat], line: NSRange,
-                      placed: PlacedUnderline)] = []
         enumerateLinkedFormulaGlyphs(of: layoutManager, forGlyphRange: glyphRange,
                                      at: origin) { formula, frame, baseline, lineBottom, raise, glyph in
             var line = NSRange()
@@ -3573,99 +3327,14 @@ final class FittingMathAttachment: NSTextAttachment {
                        // The clip (`InkAround.clipBottom`): a view resized
                        // without a new layout moves a clamped line.
                        layoutManager.firstTextView?.bounds.maxY ?? -1]
-            guard let made = formula.placeLinkUnderline(frame: frame, baseline: baseline, lineBottom: lineBottom,
-                                                        raise: raise,
-                                                        raiseInEms: formula.raiseInEms(of: layoutManager, glyph: glyph),
-                                                        layoutKey: key, around: {
+            formula.drawLinkUnderline(frame: frame, baseline: baseline, lineBottom: lineBottom, raise: raise,
+                                      raiseInEms: formula.raiseInEms(of: layoutManager, glyph: glyph),
+                                      layoutKey: key, around: {
                 inkAround(formulaAt: glyph, frame: frame, baseline: baseline, of: layoutManager, at: origin,
                           lines: lines, deferringInk: true)
-            }) else { return }
-            placed.append((glyph, formula, key, line, made))
-        }
-        levelOwnLines(&placed, of: layoutManager)
-        var drawn: [(glyph: Int, formula: FittingMathAttachment, frame: CGRect, baseline: CGFloat, key: [CGFloat],
-                     line: DrawnLinkLine)] = []
-        for item in placed {
-            guard let line = item.formula.drawPlaced(item.placed), spaces else { continue }
-            drawn.append((item.glyph, item.formula, item.placed.frame, item.placed.baseline, item.key, line))
-        }
-        // The white space between two of them in their link, on their line
-        // (`drawSpaceUnderline`; AppKit's line there is left out).
-        for (left, right) in zip(drawn, drawn.dropFirst()) where right.glyph > left.glyph + 1 {
-            guard let pair = linkedFormulas(aroundSpaceAt: NSRange(location: left.glyph + 1,
-                                                                   length: right.glyph - left.glyph - 1),
-                                            in: layoutManager, drawnFormulas: true),
-                  pair == (left.glyph, right.glyph) else { continue }
-            left.formula.drawSpaceUnderline(left: left.frame, line: left.line, right: right.frame, line: right.line,
-                                            layoutKey: left.key + [right.frame.minX, right.frame.maxX]) {
-                [left, right].map { formula in
-                    inkAround(formulaAt: formula.glyph, frame: formula.frame, baseline: formula.baseline,
-                              of: layoutManager, at: origin, lines: lines, deferringInk: true)
-                }
-            }
+            })
         }
     }
-
-    /// Own lines of one link's formulas on one line, joined by nothing but
-    /// white space (or touching), at the deepest of them where the deepest
-    /// and the shallowest lie at most `levelledDepth` apart (the lead's
-    /// decision, round 8: "[$p_n^2$ $f_g$](u)" drew two own lines 2 pt
-    /// apart); the space between takes it (`drawSpaceUnderline` takes the
-    /// higher line). A run of three by the same test, as a whole; a word or
-    /// a formula with another line between, a wrap, a wider step: as they
-    /// are. Each only within its own room (`UnderlinePlan.fill`'s `own`),
-    /// else the run stays as it is. Right-to-left: the formulas next to
-    /// each other in the text stand next to each other on the line.
-    private static func levelOwnLines(_ placed: inout [(glyph: Int, formula: FittingMathAttachment, key: [CGFloat],
-                                                        line: NSRange, placed: PlacedUnderline)],
-                                      of layoutManager: NSLayoutManager) {
-        guard placed.count > 1, let storage = layoutManager.textStorage else { return }
-        #if DEBUG
-        if skipsLevellingForTesting { return }
-        #endif
-        func own(_ index: Int) -> CGFloat? {
-            if case .fill(_, _, let own?) = placed[index].placed.plan { return own }
-            return nil
-        }
-        func joined(_ a: Int, _ b: Int) -> Bool {
-            let first = placed[a], second = placed[b]
-            guard own(a) != nil, own(b) != nil, first.line == second.line, second.glyph > first.glyph else { return false }
-            guard second.glyph > first.glyph + 1 else {
-                // Touching: one link's (the same link value on both).
-                let link = { (glyph: Int) in
-                    storage.attribute(.link, at: layoutManager.characterIndexForGlyph(at: glyph), effectiveRange: nil)
-                        as? NSObject
-                }
-                return link(first.glyph).map { link(second.glyph)?.isEqual($0) == true } ?? false
-            }
-            return linkedFormulas(aroundSpaceAt: NSRange(location: first.glyph + 1, length: second.glyph - first.glyph - 1),
-                                  in: layoutManager, drawnFormulas: true).map { $0 == (first.glyph, second.glyph) } ?? false
-        }
-        var start = 0
-        while start < placed.count {
-            var end = start + 1
-            while end < placed.count, joined(end - 1, end) { end += 1 }
-            defer { start = end }
-            guard end - start > 1 else { continue }
-            let run = start..<end
-            let tops = run.map { placed[$0].placed.plan.band.lowerBound + placed[$0].placed.grid.down }
-            let deepest = tops.max()!, step = deepest - tops.min()!
-            guard step > 0, step <= levelledDepth * placed[start].placed.point + 0.001 else { continue }
-            let levelled: [UnderlinePlan] = run.compactMap { index in
-                let item = placed[index].placed
-                guard case .fill(let pieces, let band, let own?) = item.plan else { return nil }
-                let top = deepest - item.grid.down
-                let moved = top..<(top + band.upperBound - band.lowerBound)
-                return moved.upperBound <= own ? .fill(pieces: pieces, band: moved, own: own) : nil
-            }
-            guard levelled.count == run.count else { continue }
-            for (index, plan) in zip(run, levelled) { placed[index].placed.plan = plan }
-        }
-    }
-
-    /// How far apart (points) own lines of one link may lie to be drawn at
-    /// one depth (`levelOwnLines`).
-    static let levelledDepth: CGFloat = 3
 
     /// Every linked formula of `layoutManager` (laid out at `origin`) with
     /// its box, its underline's look (`underlineLook`) and the context it
@@ -3720,7 +3389,7 @@ final class FittingMathAttachment: NSTextAttachment {
     /// font's ascender − descender + leading: TextKit's line is taller in
     /// some faces (Palatino 1.30 em against 1.10), and that phantom raise
     /// of 0.15 em gave a formula alone on its line the words' line, below
-    /// the line's bottom, where the row's clip took it (round 7, rev-u3).
+    /// the line's bottom, where the row's clip took it.
     /// Not at the font's own size: TextKit's line is whole points, so there
     /// its share of an em moves with the zoom (the system face's 1.11 to
     /// 1.26 em between 70 and 300 %), and one formula would take two looks
@@ -3799,7 +3468,7 @@ final class FittingMathAttachment: NSTextAttachment {
         /// Where what the formula's view draws is clipped (flipped y): its
         /// text view's bottom — the bound that holds in every hierarchy (a
         /// text view does not clip to its bounds, and a parent's
-        /// `cacheDisplay` draws a subview past its own: measured, round 8),
+        /// `cacheDisplay` draws a subview past its own: measured),
         /// so a line ending past it is lost in the window's rows — or, in a
         /// table cell, the cell's bottom inside its border, where the row's
         /// rule is painted (`paintTableRules`). nil: none known.
@@ -3808,13 +3477,13 @@ final class FittingMathAttachment: NSTextAttachment {
         /// right as it stands (in right-to-left text the one before it in
         /// the text is on its right), is underlined: the link's words' line
         /// runs on there. Sides, not text order: they are the edges of the
-        /// line's columns (`pieces`), as the page's are (round 7, rev-u3).
+        /// line's columns (`pieces`), as the page's are.
         var underlinedLeft = false
         var underlinedRight = false
 
         /// Reads `beside` and `below` if `inkAround` left them for later:
         /// only the formula's own line (`.own`) is placed among them, so a
-        /// draw reads them for that look alone (round 5, rule E: with the
+        /// draw reads them for that look alone (with the
         /// line's holds read once per line, `LineInk.holds`, this took the
         /// first draw of 2 000 linked fractions at 2x from 37 % over the
         /// release's to 19 %; a work count pins it,
@@ -3849,7 +3518,7 @@ final class FittingMathAttachment: NSTextAttachment {
     /// formula of a line with its columns. A line is read once per pass, not
     /// once per formula on it and once more per formula on the line above:
     /// a paragraph of 200 linked fractions at 2x spent 41 ms of a first draw
-    /// (77 ms, the release 26) reading the same lines again (rev-u1's cost).
+    /// (77 ms, the release 26) reading the same lines again.
     final class LineInk {
         var lines: [Int: [(glyph: Int, ink: InkAround.Ink, columns: Range<CGFloat>)]] = [:]
         /// What each line holds (`LineHolds`), by its first glyph: read
@@ -3874,8 +3543,8 @@ final class FittingMathAttachment: NSTextAttachment {
     }
 
     /// Characters that end a line or a paragraph (a newline, a hard break,
-    /// a table cell's end): not text of the line (rev-u2, 2026-12-04: the
-    /// window counted them, the page does not).
+    /// a table cell's end): not text of the line (the page does not count
+    /// them either).
     static let lineEnds = CharacterSet(charactersIn: "\n\r\u{2028}\u{2029}\u{85}")
 
     /// What ends a paragraph, as `NSString.paragraphRange` takes it (a hard

@@ -593,48 +593,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             }
         }
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
-        FittingMathAttachment.drawLinkUnderlines(of: self, forGlyphRange: glyphsToShow, at: origin,
-                                                 spaces: hasSpaceBetweenLinkedFormulas)
-    }
-
-    /// Whether this text holds white space between two linked formulas
-    /// (`FittingMathAttachment.hasSpaceBetweenLinkedFormulas`), read once
-    /// per edit of the text (`processEditing` forgets it; the text's
-    /// identity and length guard a text swapped in without one): every
-    /// underlined run asks `drawUnderline` below, every draw.
-    private var spaceBetweenFormulas: (text: ObjectIdentifier, length: Int, has: Bool)?
-
-    private var hasSpaceBetweenLinkedFormulas: Bool {
-        guard let storage = textStorage else { return false }
-        let text = ObjectIdentifier(storage)
-        if let known = spaceBetweenFormulas, known.text == text, known.length == storage.length { return known.has }
-        let has = FittingMathAttachment.hasSpaceBetweenLinkedFormulas(in: storage)
-        spaceBetweenFormulas = (text, storage.length, has)
-        return has
-    }
-
-    /// A run of nothing but white space between two linked formulas of one
-    /// link is underlined on their line by
-    /// `FittingMathAttachment.drawSpaceUnderline` (round 6): AppKit's own
-    /// line there sits by the attachments' depth, under the words' — a step
-    /// in the link's line (`FittingMathAttachment.linkedFormulas(aroundSpaceAt:in:)`
-    /// says which runs). Every other run is AppKit's: in a text with no such
-    /// run (`hasSpaceBetweenLinkedFormulas`) nothing is asked, and a run
-    /// with a letter in it is answered at its first glyph.
-    override func drawUnderline(forGlyphRange glyphRange: NSRange, underlineType: NSUnderlineStyle,
-                                baselineOffset: CGFloat, lineFragmentRect: NSRect,
-                                lineFragmentGlyphRange: NSRange, containerOrigin: NSPoint) {
-        #if DEBUG
-        // The release's drawing (boards, tests) kept AppKit's line.
-        let asRelease = FittingMathAttachment.drawsAsReleaseForTesting
-        #else
-        let asRelease = false
-        #endif
-        if !asRelease, hasSpaceBetweenLinkedFormulas,
-           FittingMathAttachment.linkedFormulas(aroundSpaceAt: glyphRange, in: self) != nil { return }
-        super.drawUnderline(forGlyphRange: glyphRange, underlineType: underlineType, baselineOffset: baselineOffset,
-                            lineFragmentRect: lineFragmentRect, lineFragmentGlyphRange: lineFragmentGlyphRange,
-                            containerOrigin: containerOrigin)
+        FittingMathAttachment.drawLinkUnderlines(of: self, forGlyphRange: glyphsToShow, at: origin)
     }
 
     /// Where `drawBackground(forGlyphRange:at:)` draws the container: the
@@ -695,7 +654,6 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
                                  range newCharRange: NSRange, changeInLength delta: Int,
                                  invalidatedRange invalidatedCharRange: NSRange) {
         plainText = nil   // characters or attributes changed: look again
-        spaceBetweenFormulas = nil
         super.processEditing(for: textStorage, edited: editMask, range: newCharRange, changeInLength: delta,
                              invalidatedRange: invalidatedCharRange)
     }

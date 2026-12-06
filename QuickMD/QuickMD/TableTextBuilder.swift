@@ -453,9 +453,9 @@ enum TableTextBuilder {
     /// a body cell, and takes only its line's thickness from the raised
     /// words (`FittingMathAttachment.LinkUnderline.lineFont`); the page
     /// chooses its look from the same regular face (`HeaderWeightAttribute`,
-    /// `printableCell`). Round 7 took look and line from the raised face: a
-    /// header Σ's line went tight onto its lower limit, and the thicker line
-    /// grew up into the formula (round 8, the lead's decision).
+    /// `printableCell`). Taken from the raised face, a header Σ's line would
+    /// go tight onto its lower limit, and the thicker line would grow up
+    /// into the formula.
     static func raiseToHeaderWeight(_ cell: NSMutableAttributedString) {
         let whole = NSRange(location: 0, length: cell.length)
         cell.enumerateAttribute(.font, in: whole) { value, range, _ in
