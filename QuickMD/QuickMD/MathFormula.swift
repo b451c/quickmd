@@ -1049,7 +1049,7 @@ enum MathColorNames {
 ///   price of one line more at most: the chain at 285 pt is four lines that
 ///   keep its parentheses whole, not three that split `(a^2 + 2ab | + b^2)`.
 /// The pieces between breaks are measured once (one typeset each, kept per
-/// formula: `MathFormula.BreakAnalysis`); choosing is arithmetic on their
+/// formula: `MathFormula.Pieces`); choosing is arithmetic on their
 /// widths (a bisection on the widest line, each step one pass over the
 /// pieces per line); past `maximumBalancedPieces` pieces the filled lines are
 /// kept. When one piece is wider than a line (a matrix, a wide fraction) or
@@ -1832,12 +1832,6 @@ enum MathFormula {
         return entryOverhead + bytesPerDisplay * held.displays + bytesPerGlyph * held.glyphs
     }
 
-    /// The displays of `display`'s tree, itself included.
-    static func displayCount(of display: MTDisplay?) -> Int { contents(of: display).displays }
-
-    /// The glyphs of the glyph runs in `display`'s tree.
-    static func glyphCount(of display: MTDisplay?) -> Int { contents(of: display).glyphs }
-
     /// What `display`'s tree holds: its displays, itself included, and the
     /// glyphs of its glyph runs.
     private static func contents(of display: MTDisplay?) -> (displays: Int, glyphs: Int) {
@@ -2170,26 +2164,6 @@ enum MathFormula {
         let rightOverhang: CGFloat
     }
 
-    /// A formula's pieces with the atoms they are pieces of.
-    struct BreakAnalysis {
-        let list: BreakableList
-        let widths: [CGFloat]
-        let leads: [CGFloat]
-        let joins: [CGFloat]
-        let ranks: [MathLineBreaking.Rank]
-        let leftOverhang: CGFloat
-        let rightOverhang: CGFloat
-    }
-
-    /// `latex`'s pieces at `fontSize` and its atoms (both kept), or nil when
-    /// it cannot break.
-    static func breakAnalysis(_ latex: String, fontSize: CGFloat) -> BreakAnalysis? {
-        guard let pieces = pieces(latex, fontSize: fontSize), let list = breakable(latex) else { return nil }
-        return BreakAnalysis(list: list, widths: pieces.widths, leads: pieces.leads, joins: pieces.joins,
-                             ranks: pieces.ranks, leftOverhang: pieces.leftOverhang,
-                             rightOverhang: pieces.rightOverhang)
-    }
-
     /// `latex`'s pieces at `fontSize`, kept in `geometry`.
     private static func pieces(_ latex: String, fontSize: CGFloat) -> Pieces? {
         let key = BreakKey(latex: latex, fontSize: fontSize)
@@ -2519,6 +2493,38 @@ enum MathFormula {
     static func children(of display: MTDisplay) -> [MTDisplay] {
         MTDisplayInk.children(of: display)
     }
+}
+
+#if DEBUG
+/// What only the tests read: the sizes a typeset's cost is estimated from,
+/// a formula's pieces with their atoms, and the display classes the colour
+/// rule knows. The app asks none of them.
+extension MathFormula {
+    /// The displays of `display`'s tree, itself included.
+    static func displayCount(of display: MTDisplay?) -> Int { contents(of: display).displays }
+
+    /// The glyphs of the glyph runs in `display`'s tree.
+    static func glyphCount(of display: MTDisplay?) -> Int { contents(of: display).glyphs }
+
+    /// A formula's pieces with the atoms they are pieces of.
+    struct BreakAnalysis {
+        let list: BreakableList
+        let widths: [CGFloat]
+        let leads: [CGFloat]
+        let joins: [CGFloat]
+        let ranks: [MathLineBreaking.Rank]
+        let leftOverhang: CGFloat
+        let rightOverhang: CGFloat
+    }
+
+    /// `latex`'s pieces at `fontSize` and its atoms (both kept), or nil when
+    /// it cannot break.
+    static func breakAnalysis(_ latex: String, fontSize: CGFloat) -> BreakAnalysis? {
+        guard let pieces = pieces(latex, fontSize: fontSize), let list = breakable(latex) else { return nil }
+        return BreakAnalysis(list: list, widths: pieces.widths, leads: pieces.leads, joins: pieces.joins,
+                             ranks: pieces.ranks, leftOverhang: pieces.leftOverhang,
+                             rightOverhang: pieces.rightOverhang)
+    }
 
     /// Every display class `children(of:)` decides, leaves included.
     static let displayClasses: [MTDisplay.Type] = [
@@ -2528,6 +2534,7 @@ enum MathFormula {
         MTCTLineDisplay.self, MTGlyphDisplay.self, MTGlyphConstructionDisplay.self, MTMadeGlyphDisplay.self,
     ]
 }
+#endif
 
 // MARK: - The `$$` block's formula on screen
 

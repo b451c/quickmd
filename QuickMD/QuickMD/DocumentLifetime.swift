@@ -161,9 +161,6 @@ extension NavigationCommand: DocumentCommandArgument {
 final class DocumentCommandRelay {
     private var perform: ((DocumentCommand) -> Void)?
 
-    /// Bound to a view now.
-    var isBound: Bool { perform != nil }
-
     func bind(_ perform: @escaping (DocumentCommand) -> Void) {
         self.perform = perform
     }
@@ -186,6 +183,14 @@ final class DocumentCommandRelay {
         FocusedDocumentArgumentAction(relay: self)
     }
 }
+
+#if DEBUG
+extension DocumentCommandRelay {
+    /// Bound to a view now (tests: an unbound relay holds no closure, so
+    /// nothing of the view it was bound to stays alive through it).
+    var isBound: Bool { perform != nil }
+}
+#endif
 
 /// A menu command as a focused value: the document's relay, WEAKLY, and the
 /// command — a value, never a closure, so nothing a view publishes for the

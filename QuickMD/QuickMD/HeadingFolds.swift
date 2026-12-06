@@ -211,15 +211,6 @@ struct HeadingFolds {
         return []
     }
 
-    /// The keys View ▸ Fold All Sections folds in `blocks` (a parse): the
-    /// pure form of `foldAll`, for the tests and the docs.
-    static func foldAllKeys(of blocks: [MarkdownBlock]) -> Set<String> {
-        var folds = HeadingFolds()
-        folds.install(blocks: blocks, contentVersion: 0)
-        folds.foldAll(blocks: blocks)
-        return Set(folds.folded.keys)
-    }
-
     /// Unfolds exactly the folds that hide row `row` — the folded sections
     /// whose body holds it, i.e. its ancestors in the outline. A heading's
     /// own fold does not hide the heading, so it stays. True when any
@@ -286,6 +277,19 @@ struct HeadingFolds {
         #endif
     }
 }
+
+#if DEBUG
+extension HeadingFolds {
+    /// The keys View ▸ Fold All Sections folds in `blocks` (a parse): the
+    /// pure form of `foldAll`, for the tests.
+    static func foldAllKeys(of blocks: [MarkdownBlock]) -> Set<String> {
+        var folds = HeadingFolds()
+        folds.install(blocks: blocks, contentVersion: 0)
+        folds.foldAll(blocks: blocks)
+        return Set(folds.folded.keys)
+    }
+}
+#endif
 
 // MARK: - View ▸ Fold All Sections / Unfold All Sections
 

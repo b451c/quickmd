@@ -191,8 +191,6 @@ struct DocumentContainers {
     private(set) var presentationBuilds = 0
     #endif
 
-    var hasContainers: Bool { !containers.isEmpty }
-
     /// Whether the reader sees `container`'s blocks.
     func isOpen(_ container: HTMLContainer) -> Bool {
         chosen[container.key] ?? container.kind.isOpenByDefault

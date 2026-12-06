@@ -86,7 +86,7 @@ final class ContainerPresentationTests: XCTestCase {
         var state = DocumentContainers()
         installed(parse("# Title\n\ntext\n\n- item"), into: &state)
         XCTAssertNil(state.presentation)
-        XCTAssertFalse(state.hasContainers)
+        XCTAssertTrue(state.containers.isEmpty)
         XCTAssertEqual(state.presentationBuilds, 0)
         state.toggle(0)
         XCTAssertFalse(state.reveal(blockId: "text-1"))

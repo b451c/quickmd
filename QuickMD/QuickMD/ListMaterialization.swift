@@ -99,9 +99,6 @@ enum ListFitting {
 
     /// AppKit's fitting size for the last geometry it was asked about.
     struct Cache {
-        /// How often AppKit was asked (the work the cache saves is everything
-        /// else — a counter for the tests and the probe).
-        private(set) var computations = 0
         private var geometry: Geometry?
         private var fitting = CGSize.zero
 
@@ -109,7 +106,6 @@ enum ListFitting {
             if geometry != self.geometry {
                 self.geometry = geometry
                 fitting = compute()
-                computations += 1
             }
             return fitting
         }
