@@ -614,9 +614,9 @@ final class ContainerPresentationTests: XCTestCase {
     /// the caption's first-line capitals (`printedMarkerBaseline`), checked
     /// on the drawn pixels of the very view print draws
     /// (`PrintedContainerSummary`; print hands it `PrintableMath.text`, which
-    /// is this `Text` for a caption without formulas) — the marker's ink
-    /// against a caption of capitals only — in the system font and in a
-    /// font with a tall line box.
+    /// is these lines for a caption without formulas: its `Text` in the
+    /// window's line box) — the marker's ink against a caption of capitals
+    /// only — in the system font and in a font with a tall line box.
     @MainActor
     func testThePrintedMarkerSitsOnTheCaptionsCapitals() throws {
         var themes: [(MarkdownTheme, String)] = [(theme, "system font")]
@@ -625,7 +625,7 @@ final class ContainerPresentationTests: XCTestCase {
             let blocks = MarkdownBlockParser(theme: theme).parse("<details>\n<summary>HHHH</summary>\n</details>")
             guard case .text(let rendered) = blocks[0].content else { return XCTFail("\(kind): no summary row") }
             let view = PrintedContainerSummary(
-                caption: Text(HTMLBlockSyntax.removingToggleLinks(rendered)),
+                caption: PrintedLines(HTMLBlockSyntax.removingToggleLinks(rendered)),
                 captionFont: PrintedContainerSummary.captionFont(
                     of: rendered, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)),
                 color: .black)

@@ -6639,12 +6639,12 @@ final class MathEngineTests: XCTestCase {
         let export = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
         let function = try XCTUnwrap(export.range(of: "static func text(from source: AttributedString"))
-        // Its body: up to the next function of the type (a fixed prefix
-        // lost the lines once the function grew).
-        let rest = export[function.upperBound...]
-        let next = ["\n    static func ", "\n    private static func ", "\n    fileprivate static func "]
-            .compactMap { rest.range(of: $0)?.lowerBound }.min() ?? rest.endIndex
-        let printText = rest[..<next]
+        // The whole function: up to the next declaration's doc comment (its
+        // own comments are indented deeper). A fixed character count ran out
+        // when the function grew (1.17: the window's line box).
+        let rest = export[function.lowerBound...]
+        let printText = rest[..<(rest.range(of: "\n    /// ")?.lowerBound ?? rest.endIndex)]
+        XCTAssertGreaterThan(printText.count, 2_000, "the scan holds the function's body")
         XCTAssertTrue(printText.contains("textSize = run[FormulaTextSizeAttribute.self]"))
         XCTAssertTrue(printText.contains("fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)"))
     }

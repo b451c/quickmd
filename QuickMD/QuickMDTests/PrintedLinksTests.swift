@@ -881,8 +881,8 @@ final class PrintedLinksTests: XCTestCase {
     /// half first (as PDFKit's columns put the rest of a line after the next
     /// one) holds no unit whole; the unit with a formula is found in the
     /// page's lines by their places and gets the same rects as from the true
-    /// reading. A unit without pictures is not looked for again (PDFKit
-    /// splits lines only at pictures).
+    /// reading. So is a unit without pictures (PDFKit reads a list's lines
+    /// out of order too: `testAListPDFKitReadsOutOfOrderKeepsItsLinks`).
     func testAUnitOutOfOrderIsFoundInItsLines() async throws {
         let markdown = "Plain [first](https://example.com/plain) then [around $x^2$ the formula](https://example.com/around) "
             + "and [$y$](https://example.com/y) end."
@@ -912,7 +912,67 @@ final class PrintedLinksTests: XCTestCase {
         var plain = unit
         plain.pictures = []
         plain.links = plain.links.filter { $0.pictures.isEmpty }
-        XCTAssertEqual(PrintedLinks.locate([plain], on: page, reading: scrambled).links, [], "no pictures: no second look")
+        let first = try XCTUnwrap(truth.first)
+        XCTAssertEqual(plain.links.map(\.target), [first.target])
+        XCTAssertEqual(PrintedLinks.locate([plain], on: page, reading: scrambled).links, [first],
+                       "no pictures: looked for again")
+    }
+
+    /// A list with code spans in Hiragino Sans prints a `Text` per line
+    /// (`PrintedLines.windowLines`), and PDFKit reads its lines out of order
+    /// (the item after the link's line read inside it; dotenv's README,
+    /// macOS 27.2): the list is found in its lines by their places, and its
+    /// link keeps the annotation 1.16 gave it, over its own word. The test
+    /// asserts the outcome only (how PDFKit reads depends on the system);
+    /// skipped where Hiragino Sans is not installed.
+    func testAListPDFKitReadsOutOfOrderKeepsItsLinks() async throws {
+        guard DocumentFonts.isInstalled("Hiragino Sans") else { throw XCTSkip("Hiragino Sans is not installed") }
+        let markdown = #"""
+            - `BASIC=basic` becomes `{BASIC: 'basic'}`
+            - empty lines are skipped
+            - lines beginning with `#` are treated as comments
+            - `#` marks the beginning of a comment (unless when the value is wrapped in quotes)
+            - empty values become empty strings (`EMPTY=` becomes `{EMPTY: ''}`)
+            - inner quotes are maintained (think JSON) (`JSON={"foo": "bar"}` becomes `{JSON:"{\"foo\": \"bar\"}"`)
+            - whitespace is removed from both ends of unquoted values (see more on [`trim`](https://example.com/trim)) \#
+            (`FOO=  some value  ` becomes `{FOO: 'some value'}`)
+            - single and double quoted values are escaped (`SINGLE_QUOTE='quoted'` becomes `{SINGLE_QUOTE: "quoted"}`)
+            - single and double quoted values maintain whitespace from both ends (`FOO="  some value  "` becomes \#
+            `{FOO: '  some value  '}`)
+            - double quoted values expand new lines (`MULTILINE="new\nline"` becomes
+            """#
+        var options = ExportOptions.standard(fonts: DocumentFonts(body: "Hiragino Sans"))
+        options.links = true
+        let data = try await exportData(markdown, options)
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertEqual(links(in: pdf).filter { $0.url?.absoluteString == "https://example.com/trim" }.map(\.words),
+                       ["trim"])
+    }
+
+    /// A linked cell whose whole text starts a longer cell of another row
+    /// (micromatch's options table): the cells are centred beside each
+    /// other, so the longer cell's first lines hold that text once, and its
+    /// link must not land on the other cell's plain word — a table cell is
+    /// not looked for again in the page's lines (rev-f2 2026-12-06: the
+    /// annotation sat on row noglobstar's "extglobs").
+    func testALinkedCellIsNotPlacedOnTheLongerCellThatStartsWithItsText() async throws {
+        let markdown = #"""
+            | **Option** | **Type** | **Default value** | **Description** |
+            | --- | --- | --- | --- |
+            | `noext` | `boolean` | `false` | Alias for `noextglob` |
+            | `noextglob` | `boolean` | `false` | Disable support for matching with [extglobs](https://example.com/#extglobs) (like `+(a\|b)`) |
+            | `noglobstar` | `boolean` | `false` | Disable support for matching with extglobs (like `+(a\|b)`) or with globstars, braces, brackets, negations and every other special pattern the library knows, so that a pattern is matched literally |
+            | `nonegate` | `boolean` | `false` | Disable support for negating with leading `!` |
+            """#
+        let pdf = try await export(markdown)
+        // The plain word: the lower of the two (row noglobstar is under row noextglob).
+        let words = places(of: "extglobs", in: pdf)
+        XCTAssertEqual(words.count, 2, "both cells' words printed")
+        let plain = try XCTUnwrap(words.min { $0.rect.midY < $1.rect.midY })
+        for link in links(in: pdf) where link.url?.absoluteString == "https://example.com/#extglobs" {
+            XCTAssertFalse(link.page == plain.page && link.rect.intersects(plain.rect),
+                           "the link is on the other row's plain word: \(link.rect)")
+        }
     }
 
     /// Notes that hold formulas are lines PDFKit reads as columns too: the

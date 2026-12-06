@@ -183,11 +183,11 @@ final class PrintedListTests: XCTestCase {
     /// both passes of the page generator frame it (`ExportOptions
     /// .printedBlock`): moved in by its item's printed indent, in the column
     /// that leaves. `PrintableMath.text` without a formula is
-    /// `Text(printedLines(_:))`.
+    /// `PrintedLines(printedLines(_:))` (its `Text` in the window's line box).
     @MainActor
     static func printed(_ block: MarkdownBlock, background: Color = .white, ink: Color = .black,
-                        text: @escaping (AttributedString, CGFloat) -> Text = { attributed, _ in
-                            Text(MarkdownRenderer.printedLines(attributed))
+                        text: @escaping (AttributedString, CGFloat) -> PrintedLines = { attributed, _ in
+                            PrintedLines(MarkdownRenderer.printedLines(attributed))
                         }) -> some View {
         guard case .text(let attributed) = block.content else { preconditionFailure("a text block") }
         let indent = MarkdownRenderer.printedListIndent(block.listIndent)
@@ -234,10 +234,10 @@ final class PrintedListTests: XCTestCase {
         }
     }
 
-    /// The same, each `Text` built by `text` (print's own: `PrintableMath.text`).
+    /// The same, each piece's lines built by `text` (print's own: `PrintableMath.text`).
     @MainActor
     static func printedInk(_ block: MarkdownBlock,
-                           text: @escaping (AttributedString, CGFloat) -> Text) throws -> [InkLine] {
+                           text: @escaping (AttributedString, CGFloat) -> PrintedLines) throws -> [InkLine] {
         try autoreleasepool {
             inkLines(try image(printed(block, background: .white, text: text)), background: .white)
         }
@@ -1995,20 +1995,20 @@ final class PrintedListTests: XCTestCase {
                        "a text block, a quote's body and its headings, an alert's body and its headings, an item's heading row")
         XCTAssertEqual(count(#"case \.heading\(let text, let level\):\s*(//.*\s*)*PrintedTextBlock\(attributed: text,\s*column: (maxWidth|PrintableQuotedFormula\.bodyWidth\(level: 0, listIndent: listIndent\))\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, fontSize: renderer\.headerFontSize\(level: level\),\s*maxWidth: \$1(, ground: ground)?\)\s*\}"#),
                        2, "a quote's and an alert's heading (1.17): in the body's width, at the heading's size")
-        XCTAssertEqual(count(#"if block\.itemHeading != nil \{\s*(//.*\s*)*PrintedTextBlock\(attributed: renderer\.renderHeading\(title, level: level, row: block\.itemHeading\),\s*column: PrintableMath\.columnWidth - listIndent\) \{\s*PrintableMath\.text\(from: \$0, palette: palette, fontSize: renderer\.headerFontSize\(level: level\),\s*maxWidth: \$1\)\s*\}"#),
-                       1, "an item's heading row: hanging in the column its item leaves, at the heading's size")
-        XCTAssertEqual(count(#"PrintedTextBlock\(attributed: attributedString, column: PrintableMath\.columnWidth - listIndent\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1\)\s*\}"#),
-                       1, "a text block: in the column its item leaves, each piece at its own width")
+        XCTAssertEqual(count(#"if block\.itemHeading != nil \{\s*(//.*\s*)*PrintedTextBlock\(attributed: renderer\.renderHeading\(title, level: level, row: block\.itemHeading\),\s*column: PrintableMath\.columnWidth - listIndent\) \{\s*PrintableMath\.text\(from: \$0, palette: palette, fontSize: renderer\.headerFontSize\(level: level\),\s*maxWidth: \$1, column: \$1\)\s*\}"#),
+                       1, "an item's heading row: hanging in the column its item leaves, at the heading's size, broken there")
+        XCTAssertEqual(count(#"PrintedTextBlock\(attributed: attributedString, column: PrintableMath\.columnWidth - listIndent\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1, column: \$1\)\s*\}"#),
+                       1, "a text block: in the column its item leaves, each piece at its own width, broken there")
         XCTAssertEqual(count(#"ForEach\(Array\(PrintedText\.quoteRuns\(renderer\.printedQuotedBody\(content\)\)\.enumerated\(\)\)"#),
                        2, "a quote's and an alert's body: the runs of its drawn lines")
         XCTAssertEqual(count(#"printedQuotedBody\("#), 2, "no body drawn line by line, unjoined")
-        XCTAssertEqual(count(#"case \.text\(let text\):\s*PrintedTextBlock\(attributed: text,\s*column: (maxWidth|PrintableQuotedFormula\.bodyWidth\(level: 0, listIndent: listIndent\))\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1(, ground: ground)?\)\s*\}"#),
-                       2, "each run in the body's width, its formulas at the width it is drawn in")
+        XCTAssertEqual(count(#"case \.text\(let text\):\s*PrintedTextBlock\(attributed: text,\s*column: (maxWidth|PrintableQuotedFormula\.bodyWidth\(level: 0, listIndent: listIndent\))\)\s*\{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1(, ground: ground)?, column: \$1\)\s*\}"#),
+                       2, "each run in the body's width, its formulas at the width it is drawn in, broken there")
         // The footnote list with display formulas: its text hangs, each
         // formula in its line's column (`PrintedFormulaTextBlock`).
         XCTAssertEqual(count(#"else if BlockTextConverter\.containsDisplayMath\(attributedString\) \{\s*PrintableTextWithFormulas\(attributed: attributedString, palette: palette,\s*column: PrintableMath\.columnWidth - listIndent\)"#),
                        1, "a text block with display formulas, in the column its item leaves")
-        XCTAssertEqual(count(#"PrintedFormulaTextBlock\(attributed: attributed, column: column\) \{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1\)\s*\} formula: \{ formula, width in\s*PrintableMathBlockView\(latex: formula\.latex, palette: palette, column: width, fontSize: formula\.fontSize,"#),
+        XCTAssertEqual(count(#"PrintedFormulaTextBlock\(attributed: attributed, column: column\) \{\s*PrintableMath\.text\(from: \$0, palette: palette, maxWidth: \$1, column: \$1\)\s*\} formula: \{ formula, width in\s*PrintableMathBlockView\(latex: formula\.latex, palette: palette, column: width, fontSize: formula\.fontSize,"#),
                        1, "its text hanging, each formula sized and centred in the width it is handed")
         XCTAssertEqual(count(#"printedPieces\("#), 0, "no piece drawn past PrintedFormulaTextBlock")
     }

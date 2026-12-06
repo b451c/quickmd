@@ -744,9 +744,10 @@ final class ExportOptionsTests: XCTestCase {
             (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(
                 in: code, range: NSRange(code.startIndex..., in: code)) ?? -1
         }
-        XCTAssertEqual(count(#"ground: row == nil \? palette\.formulaTableHeader : nil\)"#), 1, "header cells")
+        XCTAssertEqual(count(#"ground: row == nil \? palette\.formulaTableHeader : nil, inWindowsBox: false\)"#), 1,
+                       "header cells (in SwiftUI's own box, as before 1.17)")
         XCTAssertEqual(count(#"private var ground: NSColor \{ options\.palette\.formulaAlert\(kind\) \}"#), 1)
-        XCTAssertEqual(count(#"(?<!back)ground: ground\)"#), 4,
+        XCTAssertEqual(count(#"(?<!back)ground: ground(, column: \$1)?\)"#), 4,
                        "an alert's lines, headings (1.17) and display formulas, and the quoted formula's test "
                        + "(`drawsDisplayFormula`)")
         XCTAssertEqual(count(#"let ground = ground \?\? palette\.formulaPage"#), 1, "text: the page by default")
