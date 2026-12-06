@@ -1237,13 +1237,16 @@ extension PrintedLines {
     /// or in SwiftUI (one `Text`).
     /// Nil when one `Text` in the box prints the window's lines already —
     /// and always for the system face (a box of `none`), off the main thread,
-    /// without a column, for right-to-left script, and for a run with no font
-    /// of its own (`Text` sets it in the view's font, TextKit could not).
+    /// without a column, for right-to-left script, for a run with no font
+    /// of its own (`Text` sets it in the view's font, TextKit could not), and
+    /// for a soft hyphen (TextKit hyphenates at U+00AD and inside a word that
+    /// holds one; a line `Text` would draw neither hyphen, one `Text` draws both).
     nonisolated static func windowLines(of parts: [Part], in attributed: AttributedString,
                                         dominant: PrintedLineBox.Dominant?, face: PrintedLineBox.Lines?,
                                         column: CGFloat?) -> PrintedLines? {
         guard let column, column > 0, let face, face.box != .none, Thread.isMainThread, let dominant,
-              !attributed.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft) else { return nil }
+              !attributed.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft),
+              !attributed.unicodeScalars.contains("\u{AD}") else { return nil }
         // What is not the dominant face: another font, a formula, a borrowed glyph.
         var fonts = Set<Font>()
         var holdsAFormula = false
@@ -1289,9 +1292,7 @@ extension PrintedLines {
 /// attachment in the window's box (`Part.picture`). Each line
 /// fragment becomes a `PrintedLines.Line`: the parts it holds, without the
 /// line's break and its trailing spaces (a wrapped line ends there in the
-/// window; a `Text` would centre or right-align them), a soft hyphen it wraps
-/// at drawn as the hyphen one `Text` draws there (U+2010: the PDF's text
-/// reads `extra‐` both ways).
+/// window; a `Text` would centre or right-align them).
 struct TextKitParagraph {
     let lines: [PrintedLines.Line]
 
@@ -1323,11 +1324,10 @@ struct TextKitParagraph {
         manager.addTextContainer(container)
         storage.addLayoutManager(manager)
         manager.ensureLayout(for: container)
-        var fragments: [(rect: CGRect, baseline: CGFloat, characters: NSRange, hyphenated: Bool)] = []
+        var fragments: [(rect: CGRect, baseline: CGFloat, characters: NSRange)] = []
         manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { rect, _, _, glyphs, _ in
             fragments.append((rect, Self.baseline(of: glyphs, in: manager, storage: storage),
-                              manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil),
-                              Self.endsInAnInsertedHyphen(glyphs, in: manager, storage: storage)))
+                              manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)))
         }
         let extra = manager.extraLineFragmentRect
         let text = string.string as NSString
@@ -1336,18 +1336,13 @@ struct TextKitParagraph {
             let bottom = index + 1 < fragments.count ? fragments[index + 1].rect.minY
                 : (extra.height > 0 ? extra.minY : fragment.rect.maxY)
             var characters = fragment.characters
-            var ended = false   // the line ends at a break of its own
             while characters.length > 0, Self.isLineEnd(text.character(at: NSMaxRange(characters) - 1)) {
                 characters.length -= 1
-                ended = true
             }
             while characters.length > 0, text.character(at: NSMaxRange(characters) - 1) == 0x20 {
                 characters.length -= 1
             }
-            let hyphenated = fragment.hyphenated && !ended
-                && NSMaxRange(characters) == NSMaxRange(fragment.characters)
-            lines.append(PrintedLines.Line(text: Self.text(of: characters, parts: parts, ranges: ranges,
-                                                           in: string, hyphenated: hyphenated),
+            lines.append(PrintedLines.Line(text: Self.text(of: characters, parts: parts, ranges: ranges),
                                            height: bottom - fragment.rect.minY, baseline: fragment.baseline))
         }
         if extra.height > 0 {
@@ -1396,39 +1391,16 @@ struct TextKitParagraph {
         return first.map { $0.y + $0.box.minY } ?? manager.location(forGlyphAt: glyphs.location).y
     }
 
-    /// Whether TextKit ends the line `glyphs` with a hyphen it inserted —
-    /// at a soft hyphen, or at a hyphenation point of its own inside a word
-    /// that holds soft hyphens ("long\u{AD}wor‐" / "d\u{AD}with"): a last
-    /// glyph on the same character as the glyph before it, which the
-    /// character's font draws for U+2010 or U+002D (not the second glyph of
-    /// a split vowel).
-    private static func endsInAnInsertedHyphen(_ glyphs: NSRange, in manager: NSLayoutManager,
-                                               storage: NSTextStorage) -> Bool {
-        guard glyphs.length > 1 else { return false }
-        let last = NSMaxRange(glyphs) - 1
-        let character = manager.characterIndexForGlyph(at: last)
-        guard character == manager.characterIndexForGlyph(at: last - 1), character < storage.length,
-              let font = storage.attribute(.font, at: character, effectiveRange: nil) as? NSFont else { return false }
-        var units: [UniChar] = [0x2010, 0x2D]
-        var hyphens: [CGGlyph] = [0, 0]
-        _ = CTFontGetGlyphsForCharacters(font as CTFont, &units, &hyphens, 2)
-        let glyph = manager.cgGlyph(at: last)
-        return glyph != 0 && hyphens.contains(glyph)
-    }
-
     /// A line's own break: a paragraph's end or a hard break (`Text` breaks
     /// there itself; a line `Text` holding one would draw a second line).
     private static func isLineEnd(_ unit: unichar) -> Bool {
         unit == 0x0A || unit == 0x0D || unit == 0x2028 || unit == 0x2029
     }
 
-    /// The `Text` of `characters` of `string` (laid out from `parts`, part
-    /// `k` at `ranges[k]`): the slices of the text parts it holds and its
-    /// pictures, in order; when TextKit hyphenates the line (`hyphenated`),
-    /// a hyphen after them in the last character's attributes — a soft
-    /// hyphen there is not drawn itself. Nil when it holds nothing.
-    private static func text(of characters: NSRange, parts: [PrintedLines.Part], ranges: [NSRange],
-                             in string: NSAttributedString, hyphenated: Bool) -> Text? {
+    /// The `Text` of `characters` (laid out from `parts`, part `k` at
+    /// `ranges[k]`): the slices of the text parts it holds and its pictures,
+    /// in order. Nil when it holds nothing.
+    private static func text(of characters: NSRange, parts: [PrintedLines.Part], ranges: [NSRange]) -> Text? {
         guard characters.length > 0 else { return nil }
         var result: Text?
         func add(_ piece: Text) { result = result.map { $0 + piece } ?? piece }
@@ -1439,31 +1411,13 @@ struct TextKitParagraph {
             case .picture(let image, let descent, _):
                 add(Text(Image(nsImage: image)).baselineOffset(-descent))
             case .text(let partText):
-                var local = NSRange(location: shared.location - ranges[index].location, length: shared.length)
-                let last = hyphenated && NSMaxRange(shared) == NSMaxRange(characters)
-                    ? Range(NSRange(location: NSMaxRange(local) - 1, length: 1), in: partText) : nil
-                if let last, partText.unicodeScalars[last.lowerBound] == "\u{AD}" { local.length -= 1 }
-                if local.length > 0, let range = Range(local, in: partText) {
+                let local = NSRange(location: shared.location - ranges[index].location, length: shared.length)
+                if let range = Range(local, in: partText) {
                     add(Text(AttributedString(partText[range])))
-                }
-                if let last {
-                    var hyphen = AttributedString(Self.hyphen(for: string.attribute(.font, at: NSMaxRange(shared) - 1,
-                                                                                    effectiveRange: nil) as? NSFont))
-                    if let run = partText[last].runs.first { hyphen.setAttributes(run.attributes) }
-                    add(Text(hyphen))
                 }
             }
         }
         return result
-    }
-
-    /// The hyphen a line TextKit hyphenates ends with: U+2010, the one
-    /// CoreText draws there, when the face has it; else U+002D.
-    private static func hyphen(for font: NSFont?) -> String {
-        guard let font else { return "\u{2010}" }
-        var unit: UniChar = 0x2010
-        var glyph: CGGlyph = 0
-        return CTFontGetGlyphsForCharacters(font as CTFont, &unit, &glyph, 1) && glyph != 0 ? "\u{2010}" : "-"
     }
 }
 
