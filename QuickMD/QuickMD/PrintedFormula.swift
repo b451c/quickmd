@@ -1243,9 +1243,6 @@ enum PrintedFormula {
             self.context = context
         }
 
-        /// How many formula forms were made (tests).
-        var count: Int { layers.count }
-
         /// The form of the formula `key` (typeset as `typeset`), made at its
         /// second use; nil at its first — draw it glyph by glyph.
         func layer(for key: FormulaKey, _ typeset: MathFormula.Typeset) -> CGLayer? {

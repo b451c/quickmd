@@ -288,6 +288,13 @@ enum BlockLayout {
         /// its row, `MeasuredBlocks.rhythm` — the same layout the caption's
         /// text view runs); nil before the row is measured: the plain line.
         /// `font` is the body font at the row's zoom.
+        /// The control (`ContainerDisclosureControl`) is placed by it: its
+        /// frame — the hit area — is one plain line box tall and starts
+        /// `drop` below the row's top, as it always did, and the triangle is
+        /// drawn off the frame's middle to this value for the plain line
+        /// (nil: no drop), so its centre is this value for the caption. The
+        /// row's height and the hit area do not depend on where the capitals
+        /// are.
         static func controlCentreY(firstLineInkTop: CGFloat?, font: NSFont) -> CGFloat {
             capitalsMiddle(font) + drop(firstLineInkTop: firstLineInkTop, font: font)
         }
@@ -304,15 +311,6 @@ enum BlockLayout {
         /// the line's top: its baseline less half the cap height.
         static func capitalsMiddle(_ font: NSFont) -> CGFloat {
             plainLine(font).baselineOffset - font.capHeight / 2
-        }
-
-        /// The control's frame — its hit area — is one plain line box tall
-        /// and starts `drop` below the row's top, as it always did; the
-        /// triangle is drawn this far from the frame's middle so that its
-        /// centre is `controlCentreY` (negative: up). The row's height and
-        /// the hit area do not depend on where the capitals are.
-        static func glyphOffset(_ font: NSFont) -> CGFloat {
-            capitalsMiddle(font) - plainLine(font).height / 2
         }
 
         /// Print (`MarkdownPrintableBlockView`): where, in the marker's own
