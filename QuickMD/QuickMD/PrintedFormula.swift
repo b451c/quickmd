@@ -1070,12 +1070,14 @@ enum PrintedFormula {
             // Nor on the next line's characters where the release's line
             // touches no ink: a line with air under the formula's ink lay on
             // the tops of the ascenders of a next line set close under the
-            // formula ([$\binom{n}{k}$](u) over "below" in Times New Roman)
+            // formula ([$\binom{n}{k}$](u) over "below" in Times New Roman),
+            // or was cut in two around its "l" ([$\int_0^1 f$](u) in bold),
             // where the release's line, under the formula's box, was clear
             // of every glyph. A glyph or another formula within an ink unit
-            // touches; the formula's own ink only where the line lies above
-            // its outlines' lowest point and on its reading: a row read whole
-            // where any of it is inked put a line 0.14 pt under the foot of
+            // of the line (its pieces on a row joined) touches; the formula's
+            // own ink only where the line lies above its outlines' lowest
+            // point and on its reading: a row read whole where any of it is
+            // inked put a line 0.14 pt under the foot of
             // [$\sqrt{\frac{a}{b}}$](u) on it (touching a foot is no fault).
             // Where the release's line touches ink the next line only cuts
             // pieces (`clear`).
@@ -1086,7 +1088,8 @@ enum PrintedFormula {
             let display = typeset.display
             let outlines = MTDisplayInk.bounds(of: display, in: CGPoint(x: -display.position.x, y: -display.position.y))
             let inkBottom = rect.minY + (display.position.y + outlines.minY) * rect.height / max(typeset.size.height, 1)
-            let landsOnNextLine = chosen.contains { touches($0, nextLines) } && !touches(release, near)
+            let joined = Dictionary(grouping: chosen, by: \.minY).values.map { $0.reduce(CGRect.null) { $0.union($1) } }
+            let landsOnNextLine = joined.contains { touches($0, nextLines) } && !touches(release, near)
                 && (release.maxY <= inkBottom + 0.001 || inkMet([release]) == 0)
             #if DEBUG
             if landsOnNextLine { Self.landedOnNextLineRecordedForTesting?.append((formula, linkForTesting)) }
