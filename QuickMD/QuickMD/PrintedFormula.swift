@@ -467,7 +467,7 @@ enum PrintedFormula {
     ///   right before them ends at its edge, and one that ends the link's
     ///   run on its line ends 1 pt early, as words would; where it meets
     ///   the words' line it reaches `joinOverlap` into it;
-    /// - WHICH line is the window's look (`FittingMathAttachment.underlineLook`,
+    /// - WHICH line is the window's look (`FittingMathAttachment.underlineChoice`,
     ///   one rule, two callers),
     ///   chosen in ems from the same reading of the formula's ink
     ///   (`FittingMathAttachment.EmInk`, kept per formula: the window's,
