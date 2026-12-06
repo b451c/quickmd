@@ -1497,7 +1497,9 @@ final class PrintedFormulaTests: XCTestCase {
 
     /// The next line's ink never chooses a printed formula's look, it only
     /// cuts pieces out of the chosen line (rule C), and never all of it
-    /// (rule A): x alone (its own line), planned with nothing below, then
+    /// (rule A) — but where the line would touch that ink while the
+    /// release's line touches none, which takes the release's line
+    /// (`testAPrintedLineThatWouldTouchTheNextLineTakesTheReleasesWhereThatTouchesNothing`): x alone (its own line), planned with nothing below, then
     /// with a glyph's ink in that line's rows near its right edge — the same
     /// look, a gap at the glyph (half a point of air), at least half of its
     /// width kept; a glyph's ink over the whole line: the same look, the
@@ -1533,6 +1535,145 @@ final class PrintedFormulaTests: XCTestCase {
         // line's, not text beside the formula on its own line.)
         let beside = CGRect(x: rect.maxX + 0.1, y: line.minY - 6, width: 6, height: 6 + line.height)
         XCTAssertEqual(plan([beside]).rects, free.rects, "a neighbour that only touches its end is not under it")
+    }
+
+    /// Where a printed formula's own line would touch the next line's
+    /// characters while the release's line touches no ink, the page draws
+    /// the release's line: a line with air under the ink lay on the tops of
+    /// the ascenders of a next line set close under the formula, where the
+    /// release's line, under the formula's box, was clear. binom, Σ with a
+    /// lower index and a root over a fraction, each before a hard break
+    /// (alone or after words, the first whose own line the page plans), at
+    /// 50 heights a fiftieth of a point apart (the release's line comes
+    /// within a hair of the formula's foot at some: a root's foot 0.14 pt
+    /// over it counted as touching it): planned with nothing below, then
+    /// with an ascender's box whose top meets that line: the release's line
+    /// (on the whole point under the formula's box) where it lies over the
+    /// own line, off the formula's ink, taken for the root at some height;
+    /// the own line's row where the two share it; then with a box reaching
+    /// up to the release's line too: the own line's row (the next line only
+    /// cuts pieces, rule C).
+    @MainActor
+    func testAPrintedLineThatWouldTouchTheNextLineTakesTheReleasesWhereThatTouchesNothing() throws {
+        var looks: [String] = []
+        var checked: [String] = []
+        var taken: [String: Int] = [:]
+        for latex in [#"\binom{n}{k}"#, #"\sum_i"#, #"\sqrt{\frac{a}{b}}"#] {
+            let typeset = try inline(latex)
+            // Alone or after words and before a hard break: the first whose page plan takes its own line.
+            var found: (link: PrintedFormula.LinkUnderline, words: (CGRect) -> [CGRect])?
+            for (string, offset, afterWords) in [("\u{FFFC}\u{2028}below", 0, false), ("ab\u{FFFC}\u{2028}cd", 2, true)]
+            where found == nil {
+                let words = { (rect: CGRect) -> [CGRect] in
+                    afterWords ? [CGRect(x: rect.minX - 6, y: PrintedFormula.LinkUnderline.baseline(of: typeset, in: rect),
+                                         width: 5, height: 7)] : []
+                }
+                let link = try linkUnderline(string, formulaAt: offset, latex: latex)
+                let rect = CGRect(origin: CGPoint(x: 40, y: 50), size: typeset.size)
+                let look = link.plan(under: rect, of: typeset, among: [(typeset, rect)], glyphs: words(rect), height: 200).look
+                looks.append("\(latex) \(afterWords ? "after words" : "alone"): \(look)")
+                if look == .own { found = (link, words) }
+            }
+            guard let (link, words) = found else { continue }
+            checked.append(latex)
+            for step in 0..<50 {
+                let rect = CGRect(origin: CGPoint(x: 40, y: 50 + CGFloat(step) / 50), size: typeset.size)
+                let label = "\(latex) at +\(step)/50 pt"
+                func plan(_ glyphs: [CGRect]) -> (look: FittingMathAttachment.UnderlineLook, rects: [CGRect]) {
+                    let planned = link.plan(under: rect, of: typeset, among: [(typeset, rect)], glyphs: words(rect) + glyphs,
+                                            height: 200)
+                    return (planned.look, planned.rects)
+                }
+                let free = plan([])
+                XCTAssertEqual(free.look, .own, "\(label), nothing below: its own line")
+                let own = try XCTUnwrap(free.rects.first, "\(label), nothing below: underlined")
+                XCTAssertEqual(free.rects.count, 1, "\(label), nothing below: one line")
+                // The release's line: on the whole point (from the block's top) under the formula's box.
+                let box = typeset.alignment.isEmpty ? CGRect(origin: .zero, size: typeset.size) : typeset.alignment
+                let boxBottom = rect.minY + box.minY * rect.height / typeset.size.height
+                let release = CGRect(x: rect.minX, y: 200 - (200 - boxBottom).rounded(.up) - 1, width: rect.width, height: 1)
+                let ascender = CGRect(x: rect.minX + rect.width * 0.3, y: own.minY - 7, width: rect.width * 0.4, height: 7)
+                let landed = plan([ascender])
+                XCTAssertEqual(landed.look, free.look, "\(label): the look stays")
+                if release.minY > own.minY + 0.5 {
+                    XCTAssertEqual(landed.rects, [release], "\(label): the release's line, over the own line \(own)")
+                    // To a raster row: the drawing is read at 4 px/pt.
+                    XCTAssertFalse(try printedInk(typeset, in: rect).meets(release.insetBy(dx: 0, dy: 0.25)),
+                                   "\(label): the release's line off the formula's ink: \(release)")
+                    taken[latex, default: 0] += 1
+                } else {
+                    XCTAssertTrue(!landed.rects.isEmpty && landed.rects.allSatisfy { abs($0.minY - own.minY) < 0.01 },
+                                  "\(label): the release's line in the own line's row: that row stays: \(landed.rects)")
+                }
+                let tall = CGRect(x: ascender.minX, y: ascender.minY, width: ascender.width, height: release.minY - ascender.minY)
+                let kept = plan([tall])
+                XCTAssertEqual(kept.look, free.look, "\(label): the look stays")
+                XCTAssertFalse(kept.rects.isEmpty, "\(label): underlined")
+                XCTAssertTrue(kept.rects.allSatisfy { abs($0.minY - own.minY) < 0.01 }, "\(label): the own line's row: \(kept.rects)")
+            }
+        }
+        XCTAssertTrue(checked.contains(#"\sqrt{\frac{a}{b}}"#) && checked.count >= 2,
+                      "the root and one more take their own line on the page: \(looks)")
+        XCTAssertGreaterThan(taken[#"\sqrt{\frac{a}{b}}"#] ?? 0, 0, "the root's release line is taken at some height: \(taken)")
+    }
+
+    /// A linked formula printed over the next line's ascenders: in every
+    /// installed face with its own Latin letters where the page finds the
+    /// formula's own line on the next line's characters and the release's
+    /// clear of all ink (`landedOnNextLineRecordedForTesting`; a face that
+    /// sets the next line close under the formula), its line ends above the
+    /// next line's ink in the formula's columns, a pixel of air between them
+    /// at 8 px/pt at least, and above every glyph box there by an ink unit
+    /// (to a pixel). [$\binom{n}{k}$](u) and [$\sum_i$](u), then a hard break and
+    /// "below".
+    func testALinkedFormulasPrintedLineStaysOffTheNextLinesAscenders() async throws {
+        let latin = Array("HftnlHFTNL0123456789".utf16)
+        let families = NSFontManager.shared.availableFontFamilies.sorted().filter { family in
+            guard DocumentFonts.isInstalled(family) else { return false }
+            var glyphs = [CGGlyph](repeating: 0, count: latin.count)
+            return CTFontGetGlyphsForCharacters(DocumentFonts(body: family).appKit(size: BlockLayout.Spacing.bodySize)
+                                                    as CTFont, latin, &glyphs, latin.count)
+        }
+        defer { PrintedFormula.LinkUnderline.landedOnNextLineRecordedForTesting = nil }
+        let unit = BlockLayout.Spacing.bodySize / CGFloat(FittingMathAttachment.EmInk.unitsPerEm)
+        var checked = 0
+        for family in families {
+            let options = ExportOptions.standard(fonts: DocumentFonts(body: family))
+            for latex in [#"\binom{n}{k}"#, #"\sum_i"#] {
+                PrintedFormula.LinkUnderline.landedOnNextLineRecordedForTesting = []
+                let data = try await export("A [link $\(latex)$ here](https://e.com/p) and\\\nwords below here", options)
+                guard PrintedFormula.LinkUnderline.landedOnNextLineRecordedForTesting?.isEmpty == false else { continue }
+                let label = "\(family) \(latex)"
+                let page = try XCTUnwrap(try pages(data).first, label)
+                let text = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0), label)
+                let formula = try XCTUnwrap(placeholders(page).first, label)
+                let string = (text.string ?? "") as NSString
+                let below = string.range(of: "below")
+                let boxes = (below.location..<NSMaxRange(below)).map { text.characterBounds(at: $0) }
+                    .filter { !$0.isEmpty && $0.maxX > formula.minX && $0.minX < formula.maxX }
+                let top = try XCTUnwrap(boxes.map(\.maxY).max(), "\(label): the next line under the formula")
+                // The formula's columns from under the next line's tops to its box: the line is the lowest
+                // row inked across nine tenths of them; then the rows down to the next ink.
+                let region = CGRect(x: formula.minX, y: top - 1, width: formula.width, height: formula.minY + 1 - (top - 1))
+                let raster = try self.raster(region, scale: 8, background: options.palette.formulaPage) { $0.drawPDFPage(page) }
+                var line: Int?
+                var next: Int?
+                for y in 0..<raster.height {
+                    let inked = (0..<raster.width).filter { x in
+                        let p = raster.pixel(x, y)
+                        return max(1 - p.r, 1 - p.g, 1 - p.b) > 0.3
+                    }.count
+                    if inked * 10 >= raster.width * 9 { line = y; next = nil } else if line != nil, next == nil, inked > 0 { next = y }
+                }
+                let lineRow = try XCTUnwrap(line, "\(label): a line across the formula above the next line")
+                let nextRow = try XCTUnwrap(next, "\(label): the next line's ink under it")
+                XCTAssertGreaterThan(nextRow - lineRow, 1, "\(label): a pixel of air between the line and the next line's ink")
+                XCTAssertGreaterThan(region.maxY - CGFloat(lineRow) / 8, top + unit,
+                                     "\(label): the line above the next line's glyph boxes by an ink unit (to a pixel)")
+                checked += 1
+            }
+        }
+        guard checked > 0 else { throw XCTSkip("no installed face sets the next line close under a linked formula") }
     }
 
     /// A printed formula's look does not depend on where it falls on the
