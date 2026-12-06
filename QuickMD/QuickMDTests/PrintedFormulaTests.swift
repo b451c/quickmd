@@ -748,13 +748,14 @@ final class PrintedFormulaTests: XCTestCase {
             [^1]: A [remark $v$ link](https://e.com/9) here.
             """
         let auto = MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .light)
-        defer { PrintedFormula.LinkUnderline.looksRecordedForTesting = nil }
+        let previousLooks = PrintedFormula.LinkUnderline.looksRecordedForTesting
+        defer { PrintedFormula.LinkUnderline.looksRecordedForTesting = previousLooks }
         for (label, theme) in [("standard", nil as MarkdownTheme?), ("Auto light", auto), ("Nord", nord)] {
             let options = options(theme)
             PrintedFormula.LinkUnderline.looksRecordedForTesting = []
             let data = try await export(markdown, options)
             let looks = (PrintedFormula.LinkUnderline.looksRecordedForTesting ?? []).map(\.look)
-            PrintedFormula.LinkUnderline.looksRecordedForTesting = nil
+            PrintedFormula.LinkUnderline.looksRecordedForTesting = previousLooks
             XCTAssertFalse(looks.isEmpty, label)
             XCTAssertTrue(looks.allSatisfy { $0 == .words }, "\(label): the words' line, whole: \(looks)")
             let pdf = try XCTUnwrap(PDFDocument(data: data))
@@ -831,11 +832,12 @@ final class PrintedFormulaTests: XCTestCase {
         // beside its ink.
         let tail = "טקסט [שלום $y^2$ עולם](https://e.com/4) עוד."
         XCTAssertEqual(try windowLooks(tail), [.wordsCut], "y²: the window cuts the words' line at its tail")
+        let previous = (PrintedFormula.LinkUnderline.looksRecordedForTesting, PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting)
         PrintedFormula.LinkUnderline.looksRecordedForTesting = []
         PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = []
         defer {
-            PrintedFormula.LinkUnderline.looksRecordedForTesting = nil
-            PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = nil
+            PrintedFormula.LinkUnderline.looksRecordedForTesting = previous.0
+            PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = previous.1
         }
         let printed = try await printedLines(tail, options: options)
         let line = try XCTUnwrap(printed.first, "y²: the formula")
@@ -1094,7 +1096,8 @@ final class PrintedFormulaTests: XCTestCase {
             ("Line 0 [sum $\\sum_{k=0}^{n} k$ end](https://e.com/0) more.", "\\sum_{k=0}^{n} k", "sum"),
             ("| [$p_q$](https://e.com/c) | [beside](https://e.com/d) |\n|---|---|\n| a | b |", "p_q", "beside"),
         ]
-        defer { PrintedFormula.LinkUnderline.looksRecordedForTesting = nil }
+        let previousLooks = PrintedFormula.LinkUnderline.looksRecordedForTesting
+        defer { PrintedFormula.LinkUnderline.looksRecordedForTesting = previousLooks }
         for (markdown, latex, word) in cases {
             let window = try XCTUnwrap(try windowLooks(markdown).first, "\(latex): the window's look")
             for theme in [nil, nord] as [MarkdownTheme?] {
@@ -1104,7 +1107,7 @@ final class PrintedFormulaTests: XCTestCase {
                 let data = try await export(markdown, options)
                 let printed = Set((PrintedFormula.LinkUnderline.looksRecordedForTesting ?? [])
                     .filter { $0.formula == latex }.map { "\($0.look)" })
-                PrintedFormula.LinkUnderline.looksRecordedForTesting = nil
+                PrintedFormula.LinkUnderline.looksRecordedForTesting = previousLooks
                 XCTAssertEqual(printed, ["\(window)"], "\(label): print chooses as the window")
                 let pdf = try XCTUnwrap(PDFDocument(data: data))
                 let page = try XCTUnwrap(try pages(data).first)
@@ -1175,7 +1178,8 @@ final class PrintedFormulaTests: XCTestCase {
         ]
         XCTAssertEqual(try windowLooks(cases[8].markdown), [.release(words: true, cut: false)],
                        "the window keeps the words' line beside p_n²")
-        defer { PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = nil }
+        let previousOwn = PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting
+        defer { PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = previousOwn }
         let options = options()
         for (markdown, formulas) in cases {
             PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = []
@@ -1190,6 +1194,153 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
+    /// Rule H on paper (round 8, rev-u4's B-2), as in the window: no piece
+    /// of a linked formula's line is left enclosed by its own ink
+    /// (`printedLines`' `enclosed`) under Σ and ∏ with limits and ⋃ with a
+    /// subscript, alone, in an item and on a last line, and at least half of
+    /// each formula is underlined. The control: with the islands kept
+    /// (`keepsIslandsForTesting`) the same pages hold enclosed pieces. The
+    /// two lines rev-u4 found cut too eagerly (S-2) print exactly as with
+    /// the islands kept.
+    func testNoPieceOfAPrintedLinkedFormulasLineIsEnclosedByItsInk() async throws {
+        let formulas = [#"\sum_{i=1}^{n}"#, #"\bigcup_{i}"#, #"\prod_{i=1}^n"#]
+        let contexts: [(name: String, make: (String) -> String)] = [
+            ("alone", { "[$\($0)$](https://e.com/alone)" }),
+            ("in an item", { "- [$\($0)$](https://e.com/item)" }),
+            ("on a last line", { "words before\\\nA [link $\($0)$ here](https://e.com/last) and" }),
+        ]
+        let untouched = ["A long line of words before the formula goes on [link $a+b+c+d+e+f+g+h$ here](https://e.com/ww) and more",
+                         "[words gypsy\\\n$a_{\\text{max}}$](https://e.com/wraphb)"]
+        defer { FittingMathAttachment.keepsIslandsForTesting = false }
+        let options = options()
+        var keptEnclosed = 0
+        for formula in formulas {
+            for (context, make) in contexts {
+                for islands in [false, true] {
+                    FittingMathAttachment.keepsIslandsForTesting = islands
+                    let lines = try await printedLines(make(formula), options: options)
+                    XCTAssertEqual(lines.count, 1, "\(formula) \(context): its formula")
+                    if islands {
+                        keptEnclosed += lines.reduce(0) { $0 + $1.enclosed }
+                        continue
+                    }
+                    for line in lines {
+                        XCTAssertEqual(line.enclosed, 0, "\(formula) \(context): enclosed pieces")
+                        XCTAssertGreaterThanOrEqual(line.underlined * 2, line.columns, "\(formula) \(context): underlined")
+                    }
+                }
+            }
+        }
+        for markdown in untouched {
+            // Their pictures: a_max's paragraph prints its formula 3 pt
+            // elsewhere with the link taken out (`printedLines` compares).
+            var pictures: [[UInt8]] = []
+            for islands in [false, true] {
+                FittingMathAttachment.keepsIslandsForTesting = islands
+                let data = try await export(markdown, options)
+                let page = try XCTUnwrap(try pages(data).first, markdown)
+                let rects = placeholders(page)
+                let union = try XCTUnwrap(rects.first.map { rects.reduce($0) { $0.union($1) } }, markdown)
+                pictures.append(try raster(page, CGRect(x: union.minX - 1, y: union.minY - 8, width: union.width + 2,
+                                                        height: union.height + 8)).bytes)
+            }
+            XCTAssertTrue(pictures.count == 2 && pictures[0] == pictures[1], "\(markdown): rule H took a piece of its line")
+        }
+        XCTAssertGreaterThan(keptEnclosed, 0, "control: with the islands kept, pieces inside the formulas' ink")
+    }
+
+    /// Levelling on paper (round 8, the lead's decision; `PrintedFormula
+    /// .LinkUnderline.levelOwnLines`): "[$p_n^2$ $f_g$](u)" printed two own
+    /// lines about 2 pt apart. Own lines of one link's formulas on one line,
+    /// joined by white space only, within 3 pt, print at the deepest: p_n²
+    /// f_g, ½ f_g, ∫₀¹ Σᵢ and the run of three p_n² f_g y — where the page
+    /// gives each of them its own line (`ownUnderInkRecordedForTesting`), all
+    /// in the same rows (`printedLineRows`); with the levelling off
+    /// (`skipsLevellingForTesting`, the control) at least one prints them in
+    /// different rows. A word between two formulas and a wrap print exactly
+    /// as with the levelling off. The system face and Times New Roman.
+    func testPrintedOwnLinesOfOneLinkAreAtOneDepth() async throws {
+        let levelled = ["hello [$p_n^2$ $f_g$](https://e.com/1) world.",
+                        "hello [$\\frac12$ $f_g$](https://e.com/2) world.",
+                        "hello [$\\int_0^1$ $\\sum_i$](https://e.com/3) world.",
+                        "hello [$p_n^2$ $f_g$ $y$](https://e.com/4) world."]
+        let unchanged = ["hello [$p_n^2$ and $f_g$](https://e.com/5) world.",
+                         "hello [$p_n^2$\\\n$f_g$](https://e.com/6) world."]
+        let previousOwn = PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting
+        defer {
+            PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = previousOwn
+            FittingMathAttachment.skipsLevellingForTesting = false
+        }
+        let families = [""] + (NSFontManager.shared.availableFontFamilies.contains("Times New Roman") ? ["Times New Roman"] : [])
+        var levelledRuns = 0, apartUnlevelled = 0
+        for family in families {
+            var options = ExportOptions.standard(fonts: DocumentFonts(body: family, code: ""))
+            options.outline = true
+            options.links = true
+            options.pageNumbers = false
+            options.title = "Formulas"
+            for markdown in levelled + unchanged {
+                let label = "\(family.isEmpty ? "system" : family) \(markdown)"
+                FittingMathAttachment.skipsLevellingForTesting = true
+                let apart = try await printedLineRows(markdown, options: options)
+                FittingMathAttachment.skipsLevellingForTesting = false
+                PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting = []
+                let rows = try await printedLineRows(markdown, options: options)
+                let own = PrintedFormula.LinkUnderline.ownUnderInkRecordedForTesting?.count ?? 0
+                guard rows.count >= 2, apart.count == rows.count else {
+                    XCTFail("\(label): \(rows.count) formulas, \(apart.count) unlevelled"); continue
+                }
+                guard levelled.contains(markdown) else {
+                    XCTAssertEqual(rows, apart, "\(label): printed as with the levelling off")
+                    continue
+                }
+                guard own == rows.count else { continue }
+                levelledRuns += 1
+                XCTAssertEqual(Set(rows).count, 1, "\(label): its own lines in one set of rows \(rows.map { $0.sorted() })")
+                if Set(apart).count > 1 { apartUnlevelled += 1 }
+            }
+        }
+        XCTAssertGreaterThan(levelledRuns, 0, "own lines met")
+        XCTAssertGreaterThan(apartUnlevelled, 0, "control: with the levelling off, own lines in different rows")
+    }
+
+    /// The device rows (4 px/pt, from the top of one drawing of all of page
+    /// 1's formulas) where each formula's columns hold a line pixel, in
+    /// reading order — `printedLines`' line pixels, on one grid for all.
+    private func printedLineRows(_ markdown: String, options: ExportOptions) async throws -> [Set<Int>] {
+        let link = try NSRegularExpression(pattern: #"\[((?:[^\[\]]|\[[^\]]*\])*)\]\([^)]*\)"#)
+        let plain = link.stringByReplacingMatches(in: markdown, range: NSRange(markdown.startIndex..., in: markdown),
+                                                  withTemplate: "$1")
+        let linkedData = try await export(markdown, options)
+        let unlinkedData = try await export(plain, options)
+        let linked = try XCTUnwrap(try pages(linkedData).first, markdown)
+        let unlinked = try XCTUnwrap(try pages(unlinkedData).first, plain)
+        let rects = placeholders(linked)
+        guard let union = rects.first.map({ rects.reduce($0) { $0.union($1) } }) else { return [] }
+        let region = CGRect(x: union.minX - 0.25, y: union.minY - 8, width: union.width + 0.5, height: union.height + 8)
+        let ground = options.palette.formulaPage.usingColorSpace(.sRGB) ?? options.palette.formulaPage
+        func off(_ p: (r: CGFloat, g: CGFloat, b: CGFloat)) -> CGFloat {
+            max(abs(p.r - ground.redComponent), abs(p.g - ground.greenComponent), abs(p.b - ground.blueComponent))
+        }
+        let a = try raster(linked, region, background: ground)
+        let b = try raster(unlinked, region, background: ground)
+        var line = [Bool](repeating: false, count: a.width * a.height)
+        for y in 0..<a.height {
+            var x = 0
+            while x < a.width {
+                var end = x
+                while end < a.width, off(a.pixel(end, y)) > 0.25, off(b.pixel(end, y)) <= 0.1 { end += 1 }
+                if end - x >= 4 { for column in x..<end { line[y * a.width + column] = true } }
+                x = max(end, x + 1)
+            }
+        }
+        return rects.map { rect in
+            let columns = max(0, Int(((rect.minX - region.minX) * 4).rounded()))
+                ..< min(a.width, Int(((rect.maxX - region.minX) * 4).rounded()))
+            return Set((0..<a.height).filter { y in columns.contains { line[y * a.width + $0] } })
+        }
+    }
+
     /// What page 1 of `markdown` draws under each of its formulas (reading
     /// order), at 4 px/pt, against the same document printed with its links
     /// taken out — the same ink at the same places, no line: the formula's
@@ -1198,8 +1349,11 @@ final class PrintedFormulaTests: XCTestCase {
     /// line pixel: a quarter off the page's ground where the unlinked print
     /// is ground (a tenth), in a run of at least a point across (an edge
     /// antialiased in two colours is no line); ink: a tenth off the ground.
+    /// `enclosed`: runs of lined columns at no edge of the formula's with
+    /// ink within three pixels on each side, in the run's rows and one more
+    /// each way (rev-u4's measure, round 8: a piece inside a glyph).
     private func printedLines(_ markdown: String, options: ExportOptions) async throws
-        -> [(columns: Int, underlined: Int, touching: Int)] {
+        -> [(columns: Int, underlined: Int, touching: Int, enclosed: Int)] {
         let link = try NSRegularExpression(pattern: #"\[((?:[^\[\]]|\[[^\]]*\])*)\]\([^)]*\)"#)
         let plain = link.stringByReplacingMatches(in: markdown, range: NSRange(markdown.startIndex..., in: markdown),
                                                   withTemplate: "$1")
@@ -1216,7 +1370,7 @@ final class PrintedFormulaTests: XCTestCase {
         func off(_ p: (r: CGFloat, g: CGFloat, b: CGFloat)) -> CGFloat {
             max(abs(p.r - ground.redComponent), abs(p.g - ground.greenComponent), abs(p.b - ground.blueComponent))
         }
-        var found: [(columns: Int, underlined: Int, touching: Int)] = []
+        var found: [(columns: Int, underlined: Int, touching: Int, enclosed: Int)] = []
         for rect in rects {
             // A pixel more each side: the neighbours of its edge columns.
             let region = CGRect(x: rect.minX - 0.25, y: rect.minY - 8, width: rect.width + 0.5, height: rect.height + 8)
@@ -1236,15 +1390,29 @@ final class PrintedFormulaTests: XCTestCase {
                 }
             }
             let columns = 1..<max(1, a.width - 1)
-            var underlined = 0, touching = 0
+            var underlined = 0, touching = 0, rowsOf: [Int: ClosedRange<Int>] = [:]
             for x in columns {
                 if (0..<a.height).contains(where: { line[$0 * a.width + x] }) { underlined += 1 }
-                for y in 0..<a.height where line[y * a.width + x]
-                    && (ink(x - 1, y) || ink(x + 1, y) || ink(x, y - 1) || ink(x, y + 1)) {
-                    touching += 1
+                for y in 0..<a.height where line[y * a.width + x] {
+                    rowsOf[x] = rowsOf[x].map { min($0.lowerBound, y)...max($0.upperBound, y) } ?? y...y
+                    if ink(x - 1, y) || ink(x + 1, y) || ink(x, y - 1) || ink(x, y + 1) { touching += 1 }
                 }
             }
-            found.append((columns.count, underlined, touching))
+            var enclosed = 0, x = columns.lowerBound
+            while x < columns.upperBound {
+                guard rowsOf[x] != nil else { x += 1; continue }
+                var end = x
+                while end < columns.upperBound, rowsOf[end] != nil { end += 1 }
+                let rows = (x..<end).compactMap { rowsOf[$0] }
+                let ys = (rows.map(\.lowerBound).min()! - 1)...(rows.map(\.upperBound).max()! + 1)
+                func inked(_ span: Range<Int>) -> Bool { span.contains { cx in ys.contains { ink(cx, $0) } } }
+                if x > columns.lowerBound, end < columns.upperBound,
+                   inked(max(columns.lowerBound, x - 3)..<x), inked(end..<min(columns.upperBound, end + 3)) {
+                    enclosed += 1
+                }
+                x = end
+            }
+            found.append((columns.count, underlined, touching, enclosed))
         }
         return found
     }
@@ -1330,12 +1498,13 @@ final class PrintedFormulaTests: XCTestCase {
     /// half: `.wordsCut`); right to left: `…TowardItsWords`.
     func testAnOwnLineOnTheWordsRowsOnPaperJoinsThem() async throws {
         let markdown = "Own: [$w^2$ starts it](https://e.com/w) here."
-        defer { PrintedFormula.LinkUnderline.looksRecordedForTesting = nil }
+        let previousLooks = PrintedFormula.LinkUnderline.looksRecordedForTesting
+        defer { PrintedFormula.LinkUnderline.looksRecordedForTesting = previousLooks }
         PrintedFormula.LinkUnderline.looksRecordedForTesting = []
         let options = options()
         let data = try await export(markdown, options)
         let looks = (PrintedFormula.LinkUnderline.looksRecordedForTesting ?? []).map(\.look)
-        PrintedFormula.LinkUnderline.looksRecordedForTesting = nil
+        PrintedFormula.LinkUnderline.looksRecordedForTesting = previousLooks
         XCTAssertEqual(looks, [.own], "the window's look")
         XCTAssertEqual(try windowLooks(markdown), [.own], "the window's own look")
         let pdf = try XCTUnwrap(PDFDocument(data: data))
@@ -1391,7 +1560,8 @@ final class PrintedFormulaTests: XCTestCase {
         let typeset = try inline("x")
         let rect = CGRect(origin: CGPoint(x: 40, y: 50), size: typeset.size)
         func plan(_ glyphs: [CGRect]) -> (look: FittingMathAttachment.UnderlineLook, rects: [CGRect]) {
-            link.plan(under: rect, of: typeset, among: [(typeset, rect)], glyphs: glyphs, height: 200)
+            let planned = link.plan(under: rect, of: typeset, among: [(typeset, rect)], glyphs: glyphs, height: 200)
+            return (planned.look, planned.rects)
         }
         let free = plan([])
         XCTAssertEqual(free.look, .own, "alone: its own line")
