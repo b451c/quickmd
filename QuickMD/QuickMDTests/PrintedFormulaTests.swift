@@ -1168,6 +1168,107 @@ final class PrintedFormulaTests: XCTestCase {
         }
     }
 
+    /// A tall formula (a fraction over a root, nested subscripts, a sum and a
+    /// union with a limit, an underbrace) on the first line of a paragraph
+    /// printed line by line (a chosen face, `PrintedLines.windowLines`),
+    /// plain and as link text, stays off the next line: its ink — and in a
+    /// link its underline — ends above every glyph box of the next line
+    /// under it. TextKit made the line only as tall as the window's box for
+    /// the formula (centred on the cap height) while the page draws it on its
+    /// own baseline: 1.17's first line-by-line print drew a root, a limit
+    /// and an underbrace's subscript on the next line's words. The formula's
+    /// ink is told by its colour: the text around it is the other role's
+    /// (link text around a plain formula, plain text after a linked one).
+    func testATallFormulaInAParagraphPrintedLineByLineStaysAboveTheNextLine() async throws {
+        let faces = [try? Self.lineByLineFace("TextKit 1 to 4.5 pt taller") { (1..<4.5).contains($0) },
+                     try? Self.lineByLineFace("TextKit 5 pt or more taller") { $0 >= 5 }].compactMap { $0 }
+        guard !faces.isEmpty else { throw XCTSkip("no installed face prints a formula paragraph line by line") }
+        let rest = (1...40).map { String(format: "Hnl%02d", $0) }.joined(separator: " ")
+        for (role, fonts) in faces {
+            let options = ExportOptions.standard(fonts: fonts)
+            let link = try XCTUnwrap(options.palette.nsColor(options.theme.linkColor).usingColorSpace(.sRGB))
+            let plain = try XCTUnwrap(options.palette.mathText.usingColorSpace(.sRGB))
+            XCTAssertGreaterThan(max(abs(link.redComponent - plain.redComponent),
+                                     abs(link.greenComponent - plain.greenComponent),
+                                     abs(link.blueComponent - plain.blueComponent)), 0.3,
+                                 "\(role): link text and a formula are told apart by colour")
+            for latex in [#"\frac{1}{\sqrt 2}"#, "x_{i_{j_k}}", #"\sum_i"#, #"\bigcup_i"#, #"\underbrace{a+b}_n"#] {
+                for linked in [false, true] {
+                    let label = "\(role) (\(fonts.body ?? "system")) \(latex)\(linked ? " in a link" : "")"
+                    let markdown = linked ? "Hft [Hft $\(latex)$ Hft](https://e.com/f) " + rest
+                        : "[Hft Hft](https://e.com/a) $\(latex)$ [" + rest + "](https://e.com/b)"
+                    let data = try await export(markdown, options)
+                    let page = try XCTUnwrap(try pages(data).first, label)
+                    let text = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0), label)
+                    let formula = try XCTUnwrap(placeholders(page).first, label)
+                    // The next line: the highest line of `rest`'s words below the formula's line.
+                    let string = (text.string ?? "") as NSString
+                    let firstLine = text.characterBounds(at: string.range(of: "Hft").location).midY
+                    var words: [[CGRect]] = []
+                    var location = 0
+                    while location < string.length {
+                        let found = string.range(of: "Hnl", options: .literal,
+                                                 range: NSRange(location: location, length: string.length - location))
+                        guard found.location != NSNotFound else { break }
+                        let end = min(string.length, found.location + 5)
+                        words.append((found.location..<end).map { text.characterBounds(at: $0) }.filter { !$0.isEmpty })
+                        location = end
+                    }
+                    let below = words.filter { ($0.first?.midY ?? .infinity) < firstLine - 3 }
+                    let next = try XCTUnwrap(below.compactMap { $0.first?.midY }.max(), "\(label): a next line")
+                    let boxes = below.filter { abs(($0.first?.midY ?? 0) - next) < 2 }.flatMap { $0 }
+                        .filter { $0.maxX > formula.minX && $0.minX < formula.maxX }
+                    let top = try XCTUnwrap(boxes.map(\.maxY).max(), "\(label): words under the formula")
+                    // The formula's lowest ink (and its underline's), in its colour.
+                    let colour = linked ? link : plain
+                    let bottom = (boxes.map(\.minY).min() ?? top) - 2
+                    let region = CGRect(x: formula.minX - 1, y: bottom, width: formula.width + 2,
+                                        height: formula.maxY + 2 - bottom)
+                    let raster = try raster(page, region, background: options.palette.formulaPage)
+                    var lowest: Int?
+                    rows: for y in stride(from: raster.height - 1, through: 0, by: -1) {
+                        for x in 0..<raster.width {
+                            let p = raster.pixel(x, y)
+                            if max(abs(p.r - colour.redComponent), abs(p.g - colour.greenComponent),
+                                   abs(p.b - colour.blueComponent)) < 0.2 {
+                                lowest = y
+                                break rows
+                            }
+                        }
+                    }
+                    let row = try XCTUnwrap(lowest, "\(label): the formula's ink")
+                    let inkBottom = region.minY + CGFloat(raster.height - 1 - row) / 4
+                    XCTAssertGreaterThanOrEqual(inkBottom, top, "\(label): the formula's ink ends at y \(inkBottom), "
+                                                + "the next line's glyph boxes under it reach y \(top)")
+                }
+            }
+        }
+    }
+
+    /// TextKit's pitch less SwiftUI's own for a line of `fonts`' body face
+    /// at the body size: where it is a point or more, a paragraph with a
+    /// formula prints line by line (`PrintedLineBox`).
+    private static func extraPitch(_ fonts: DocumentFonts) -> CGFloat {
+        let size = BlockLayout.Spacing.bodySize
+        return PrintedLineBox.textKitLine(fonts.appKit(size: size)).pitch
+            - PrintedLineBox.swiftUILine(fonts.swiftUI(size: size)).pitch
+    }
+
+    /// The first installed family (in name order) with its own Latin letters
+    /// whose `extraPitch` `accepts`; thrown as a skip where none is (a face is
+    /// the Mac's, not the code's).
+    private static func lineByLineFace(_ role: String, accepts: (CGFloat) -> Bool) throws -> (String, DocumentFonts) {
+        let latin = Array("HftnlHFTNL0123456789".utf16)
+        guard let family = NSFontManager.shared.availableFontFamilies.sorted().first(where: { family in
+            guard DocumentFonts.isInstalled(family) else { return false }
+            let fonts = DocumentFonts(body: family)
+            var glyphs = [CGGlyph](repeating: 0, count: latin.count)
+            return CTFontGetGlyphsForCharacters(fonts.appKit(size: BlockLayout.Spacing.bodySize) as CTFont,
+                                                latin, &glyphs, latin.count) && accepts(extraPitch(fonts))
+        }) else { throw XCTSkip("no installed face is \(role)") }
+        return (role, DocumentFonts(body: family))
+    }
+
     /// The underline under `formula`, measured against the link's words in
     /// `box` (same line): the same rows, in the words' colour and no darker;
     /// joined with no gap to the underlined words `before` / `after` it, or

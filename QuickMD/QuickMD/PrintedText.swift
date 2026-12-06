@@ -1218,11 +1218,13 @@ extension PrintedLines {
         case text(AttributedString)
         /// A formula's placeholder (`PrintedFormula.inline`), drawn
         /// `descent` below the baseline: one picture, never split. `window`:
-        /// the box the window lays the same formula out in
+        /// the box TextKit breaks and measures the paragraph with — the one
+        /// the window lays the same formula out in
         /// (`FittingMathAttachment.bounds`: centred on the text's cap height),
-        /// which makes the window's line as tall as it is — TextKit breaks
-        /// and measures the paragraph with it; it is drawn on its own
-        /// baseline as print always drew it.
+        /// which makes the window's line as tall as it is, reaching down to
+        /// the bottom of the box the page draws it in (on its own baseline,
+        /// as print always drew it), so a line never ends above its own
+        /// picture's bottom (`PrintableMath.text`).
         case picture(NSImage, descent: CGFloat, window: CGRect)
     }
 

@@ -2032,11 +2032,25 @@ enum PrintableMath {
                     // goes below. The formula is drawn over it as outlines.
                     result = result + Text(Image(nsImage: printed.image)).baselineOffset(-printed.descent)
                     let image = printed.image
-                    parts.append(.picture(image, descent: printed.descent, window: FittingMathAttachment.bounds(
+                    let window = FittingMathAttachment.bounds(
                         for: image.size, capHeight: palette.fonts.appKit(size: fontSize).capHeight,
                         availableWidth: .greatestFiniteMagnitude,
                         alignment: image.alignmentRect.isEmpty ? CGRect(origin: .zero, size: image.size)
-                            : image.alignmentRect)))
+                            : image.alignmentRect)
+                    // A line printed line by line is as tall as TextKit makes
+                    // it, but the page draws the picture on its own baseline
+                    // (`descent` below), not centred on the cap height as
+                    // the window: the line reaches down to the picture's
+                    // bottom too — with the window's box alone a tall
+                    // formula reached into the next line's words. Where the
+                    // window's box reaches as deep, the line is the window's.
+                    // Its top stays the window's: in a face with a low cap
+                    // height (Al Tarikh) the page draws even x² higher than
+                    // the window, and the whole page box made every such
+                    // line a point taller than the window's.
+                    let bottom = min(window.minY, -printed.descent)
+                    parts.append(.picture(image, descent: printed.descent, window: CGRect(
+                        x: window.minX, y: bottom, width: window.width, height: window.maxY - bottom)))
                 } else {
                     // In the window's font: the theme's italic at the
                     // formula's size (`inlineFallback`), so a line ends
