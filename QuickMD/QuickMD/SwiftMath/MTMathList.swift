@@ -249,7 +249,8 @@ public class MTMathAtom: NSObject {
             case .table:
                 return MTMathTable(self as! MTMathTable)
             default:
-                return MTMathAtom(self)
+                // QuickMD (v1.17): a made letter stays one when its list is copied again.
+                return self is MTMadeLetter ? MTMadeLetter(self) : MTMathAtom(self)
         }
     }
     
@@ -443,11 +444,28 @@ public class MTLargeOperator: MTMathAtom {
      then the limits (if present) are displayed like a regular subscript/superscript.
      */
     public var limits: Bool = false
+
+    /// QuickMD (v1.17): the name of an `\operatorname` as typed, when it is
+    /// more than plain characters — a command with a meaning (`\hat{x}`,
+    /// `\dot{i}`, `\mathbf{x}`, a space, a script): the typesetter draws this
+    /// list, upright, and `mathListToString` writes it back. nil for a plain
+    /// name and for every other operator: the nucleus, as text, is the name
+    /// (`MTMathListBuilder.isPlainOperatorName`).
+    public var nameList: MTMathList?
+
+    /// QuickMD (v1.17): an `\operatorname`, whose name is TEXT on the
+    /// baseline even when it is one letter (TeX's `\kern0pt` in `\qopname`),
+    /// never a symbol enlarged and centred on the axis as `\sum` is: as one
+    /// glyph, `\operatorname{x̂}` lost its mark and `\operatorname{ż}` was a
+    /// missing-glyph box in six fonts (rev-a2).
+    public var isOperatorName = false
     
     init(_ op:MTLargeOperator?) {
         super.init(op)
         self.type = .largeOperator
         self.limits = op!.limits
+        self.nameList = MTMathList(op!.nameList)
+        self.isOperatorName = op!.isOperatorName
     }
     
     init(value: String, limits: Bool) {
@@ -654,12 +672,18 @@ public class MTAccent: MTMathAtom {
     /// Indicates if this accent should use wide stretching behavior (for \widehat, \widetilde)
     /// vs regular fixed-size accent behavior (for \hat, \tilde).
     public var isWide: Bool = false
+    /// QuickMD (v1.17): read from a character with its mark (a pasted ï, i + U+0307), not from
+    /// a command. Unicode's soft-dotted rule applies to it — an i or j under any mark above is
+    /// drawn without its own dot, as the text shows it — while `\dot{i}` and `\ddot{i}` keep
+    /// the letter's dot, as TeX draws them (`MTTypesetter.accenteeList`).
+    public var isFromCharacter: Bool = false
 
     override public var finalized: MTMathAtom {
         let newAccent = super.finalized as! MTAccent
         newAccent.innerList = newAccent.innerList?.finalized
         newAccent.isStretchy = self.isStretchy
         newAccent.isWide = self.isWide
+        newAccent.isFromCharacter = self.isFromCharacter
         return newAccent
     }
 
@@ -669,12 +693,38 @@ public class MTAccent: MTMathAtom {
         self.innerList = MTMathList(accent?.innerList)
         self.isStretchy = accent?.isStretchy ?? false
         self.isWide = accent?.isWide ?? false
+        self.isFromCharacter = accent?.isFromCharacter ?? false
     }
 
     init(value: String) {
         super.init()
         self.type = .accent
         self.nucleus = value
+    }
+}
+
+// MARK: - MTMadeLetter
+
+/// QuickMD (v1.17): one letter its style has no form of and cannot build from a
+/// letter it has and accents above it — ł, ą, ç, ø, ß, æ in `\textbf`, `\textit`,
+/// `\bm` or as a math letter (italic by default). Drawn from the formula font's
+/// own glyph MADE to the style (`MTMadeGlyphDisplay`): the word keeps one weight
+/// and one slant, where a regular upright ł beside bold or italic letters read
+/// as another font. Only the typesetter makes one, on its working copy
+/// (`MTTypesetter.preparingStyledLetters`); the builder never does, so the list
+/// stays as typed and `mathListToString` writes the letter. Never fused with
+/// its neighbours (`preprocessMathList`): it is drawn by a display of its own.
+/// Also a styled i or j drawn without its dot under a character's mark
+/// (`withoutDot`, `MTTypesetter.accenteeList`).
+final class MTMadeLetter: MTMathAtom {
+    /// The nucleus is a styled i or j (𝐢, 𝗂, 𝕚, …) drawn as its own glyph without the dot
+    /// (`MTMadeGlyphDisplay.Shape.withoutDot`), not made to a style.
+    var withoutDot = false
+
+    override init(_ atom: MTMathAtom?) {
+        super.init(atom)
+        self.type = .ordinary
+        if let made = atom as? MTMadeLetter { withoutDot = made.withoutDot }
     }
 }
 

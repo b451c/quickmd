@@ -825,22 +825,37 @@ struct PrintableBlockquoteView: View {
     private func quoteBody(maxWidth: CGFloat) -> some View {
         let renderer = renderer
         let palette = options.palette
-        return VStack(alignment: .leading, spacing: 4) {
+        // The gap between the body's runs: the one the printed air of its
+        // headings, formulas and blank lines takes off (`printedRunGap`).
+        return VStack(alignment: .leading, spacing: BlockLayout.QuotedHeading.printedRunGap) {
             ForEach(Array(PrintedText.quoteRuns(renderer.printedQuotedBody(content)).enumerated()),
                     id: \.offset) { _, line in
                 switch line {
                 case .blank:
-                    Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
+                    // The paragraph break: the window's share of print's
+                    // text size (D57), whatever the theme's font; no width
+                    // of its own (the box stays as wide as its text).
+                    Color.clear.frame(width: 0, height: BlockLayout.QuotedHeading.printedParagraphBreak)
                 case .text(let text):
                     PrintedTextBlock(attributed: text, column: maxWidth) {
                         PrintableMath.text(from: $0, palette: palette, maxWidth: $1)
                     }
                     .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
                     .foregroundColor(palette.quoteText)
-                case .formula(let latex, let followsDisplay, let indent):
+                case .heading(let text, let level):
+                    // A heading (1.17): its own look, the window's air
+                    // around it at print's size.
+                    PrintedTextBlock(attributed: text, column: maxWidth) {
+                        PrintableMath.text(from: $0, palette: palette, fontSize: renderer.headerFontSize(level: level),
+                                           maxWidth: $1)
+                    }
+                    .foregroundColor(palette.text)
+                    .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
+                    .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
+                case .formula(let latex, let top, let bottom, let indent):
                     // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette, maxWidth: maxWidth - indent,
-                                           followsDisplay: followsDisplay)
+                                           topPadding: top, bottomPadding: bottom)
                         .padding(.leading, indent)
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
@@ -874,7 +889,8 @@ struct PrintableAlertView: View {
     var body: some View {
         let renderer = renderer
         let palette = options.palette
-        VStack(alignment: .leading, spacing: 4) {
+        // As a quote's body: the runs' gap is `printedRunGap`.
+        VStack(alignment: .leading, spacing: BlockLayout.QuotedHeading.printedRunGap) {
             HStack(spacing: 5) {
                 Image(systemName: kind.symbolName)
                     .font(.system(size: 11, weight: .semibold))
@@ -891,7 +907,10 @@ struct PrintableAlertView: View {
                     id: \.offset) { _, line in
                 switch line {
                 case .blank:
-                    Text(" ").font(renderer.theme.fonts.swiftUI(size: 12))
+                    // The paragraph break: the window's share of print's
+                    // text size (D57), whatever the theme's font; no width
+                    // of its own (the box stays as wide as its text).
+                    Color.clear.frame(width: 0, height: BlockLayout.QuotedHeading.printedParagraphBreak)
                 case .text(let text):
                     PrintedTextBlock(attributed: text,
                                      column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)) {
@@ -899,12 +918,23 @@ struct PrintableAlertView: View {
                     }
                     .font(renderer.theme.fonts.swiftUI(size: 12))
                     .foregroundColor(palette.alertText)
-                case .formula(let latex, let followsDisplay, let indent):
+                case .heading(let text, let level):
+                    // A heading (1.17): its own look, the window's air
+                    // around it at print's size.
+                    PrintedTextBlock(attributed: text,
+                                     column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)) {
+                        PrintableMath.text(from: $0, palette: palette, fontSize: renderer.headerFontSize(level: level),
+                                           maxWidth: $1, ground: ground)
+                    }
+                    .foregroundColor(palette.alertText)
+                    .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
+                    .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
+                case .formula(let latex, let top, let bottom, let indent):
                     // Under a list item: in the item's printed column (v1.17).
                     PrintableQuotedFormula(latex: latex, palette: options.palette,
                                            maxWidth: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent)
                                                - indent,
-                                           followsDisplay: followsDisplay,
+                                           topPadding: top, bottomPadding: bottom,
                                            ground: ground)
                         .padding(.leading, indent)
                 case .code(let code, let indent, let box):
@@ -1176,13 +1206,19 @@ class PDFExportManager {
         var located: [Int: PrintedLinks.Located] = [:]
         // The destinations written so far (each once).
         var writtenDestinations: Set<String> = []
+        // Where each destination found inside a block was written: its page
+        // and its line's top below the content area's top — a quoted
+        // heading's bookmark opens there (`PDFOutlinePlan.plan`, 1.17).
+        var foundPlaces: [String: (page: Int, y: CGFloat)] = [:]
         /// Writes the links a slice's render shows: `links` (located once
         /// per block, or per page of a long table) moved by `offset`, cut to
         /// `clip`; the destinations it shows too.
         func writeLinks(_ links: PrintedLinks.Located, offset: CGPoint, clip: CGRect) {
             PrintedLinks.annotate(links.links, in: pdfContext, offset: offset, clip: clip)
             PrintedLinks.writeSpots(links.spots, in: pdfContext, offset: offset, clip: clip, pageHeight: pageHeight,
-                                    written: &writtenDestinations)
+                                    written: &writtenDestinations) { name, top in
+                foundPlaces[name] = (drawnPages, pageHeight - margin - top)
+            }
         }
         /// The destinations a block writes that it did not find (`spots`: a
         /// note or a first reference it could not place; any on a long
@@ -1550,7 +1586,8 @@ class PDFExportManager {
         // move a block: both read the pagination, neither feeds it.
         let outline = options.outline
             ? PDFOutlinePlan.plan(headings: PDFOutlinePlan.headings(of: blocks, renderer: printRenderer),
-                                  measuredIDs: measuredBlocks.map(\.block.id), slices: paginator.slices)
+                                  measuredIDs: measuredBlocks.map(\.block.id), slices: paginator.slices,
+                                  found: foundPlaces)
             : []
         PDFOutlineWriter.write(outline, to: pdfContext, pageHeight: pageHeight, topMargin: margin)
         pdfContext.closePDF()
@@ -2102,18 +2139,20 @@ struct PrintedSourceLeads {
 /// `$$` block's rule at the body's printed width (`PrintableMathBlockView`;
 /// v1.17: broken into lines when it does not fit at 0.7, as on screen —
 /// `DisplayMathAttachment` — where 1.15/1.16 shrank it to 50 % and then
-/// printed its source), centred, with the `Math.verticalPadding` the screen
-/// gives it as paragraph spacing; the LaTeX in monospace when nothing would
-/// be drawn (the screen's test, `MathRendering.displayInText`).
+/// printed its source), centred, with the air the screen gives it as
+/// paragraph spacing at print's size (1.17, D59: the quote's paragraph
+/// break, `PrintedQuoteLine.formula`); the LaTeX in monospace when nothing
+/// would be drawn (the screen's test, `MathRendering.displayInText`).
 struct PrintableQuotedFormula: View {
     let latex: String
     /// The export's colours: formula ink, the source's text colour.
     let palette: PrintPalette
     /// The body's printed width (`PrintableQuotedFormula.bodyWidth`).
     let maxWidth: CGFloat
-    /// Right after another display formula: one padding between them, as
-    /// on screen (the body's `VStack` spacing of 4 is taken back).
-    var followsDisplay = false
+    /// Its padding above and below (`PrintedQuoteLine.formula`: the
+    /// window's air on paper, the body's `VStack` spacing of 4 counted).
+    var topPadding: CGFloat
+    var bottomPadding: CGFloat
     /// What it is printed on: an alert's tint; nil = the page
     /// (`PrintPalette.formulaPage`).
     var ground: NSColor? = nil
@@ -2129,16 +2168,18 @@ struct PrintableQuotedFormula: View {
 
     var body: some View {
         if palette.drawsDisplayFormula(latex, ground: ground) {
-            // The screen's paragraph spacing around it (`Math.verticalPadding`).
+            // The screen's paragraph spacing around it, on paper.
             PrintableMathBlockView(latex: latex, palette: palette, column: maxWidth, ground: ground,
-                                   topPadding: followsDisplay ? -4 : BlockLayout.Math.verticalPadding)
+                                   topPadding: topPadding, bottomPadding: bottomPadding)
         } else {
             // The source, at most `FittingMathAttachment.maximumSourceLines`
-            // lines, as on screen.
+            // lines, as on screen — with the screen's air (D59).
             Text(latex)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundColor(palette.text)
                 .lineLimit(FittingMathAttachment.maximumSourceLines)
+                .padding(.top, topPadding)
+                .padding(.bottom, bottomPadding)
         }
     }
 }
@@ -2170,6 +2211,9 @@ struct PrintableMathBlockView: View {
     /// padding between them, as on screen (the caller's stack spacing taken
     /// into account).
     var topPadding: CGFloat = BlockLayout.Math.verticalPadding
+    /// Below it: the `$$` block's air; a quote's formula passes its own
+    /// (`PrintableQuotedFormula`).
+    var bottomPadding: CGFloat = BlockLayout.Math.verticalPadding
 
     var body: some View {
         Group {
@@ -2191,7 +2235,7 @@ struct PrintableMathBlockView: View {
             }
         }
         .padding(.top, topPadding)
-        .padding(.bottom, BlockLayout.Math.verticalPadding)
+        .padding(.bottom, bottomPadding)
     }
 }
 

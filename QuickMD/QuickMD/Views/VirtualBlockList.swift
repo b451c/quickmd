@@ -1194,7 +1194,9 @@ struct VirtualBlockList: NSViewRepresentable {
             // Every jump takes a landing mark away; a footnote jump asks for
             // its own, shown when it lands (`jumpSettled`).
             var markTarget: FootnoteLandingMarkState.Target?
-            if case .footnote(let aim) = request.anchor { markTarget = .init(blockId: request.blockId, aim: aim) }
+            if case .footnote(let aim) = request.anchor, aim.marksLanding {
+                markTarget = .init(blockId: request.blockId, aim: aim)
+            }
             landingMarks.requested(markTarget)
             landingMark?.cancel()
             footnoteJumpStartTop = nil
@@ -1251,6 +1253,9 @@ struct VirtualBlockList: NSViewRepresentable {
                 if line == nil, case .note(let number) = aim, row < blocks.count,
                    case .text(let list) = blocks[row].content {
                     noteShare = FootnoteLinks.noteShare(number, in: list)
+                } else if line == nil, case .heading(let index) = aim, row < blocks.count {
+                    // A quote's heading: the share of its body before it.
+                    noteShare = QuotedHeadings.of(blocks[row]).first { $0.index == index }?.share
                 }
                 var landing = aim.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
                                              visibleHeight: contentHeight, line: line, noteShare: noteShare)
@@ -1329,6 +1334,13 @@ struct VirtualBlockList: NSViewRepresentable {
             switch aim {
             case .note(let number): index = FootnoteLinks.noteStart(number, in: storage)
             case .reference(let number): index = FootnoteLinks.referenceRange(to: number, in: storage)?.location
+            case .heading(let number):
+                // Its text, not the air above it (`QuotedHeadings.landingLine`).
+                guard let start = QuotedHeadings.start(of: number, in: storage),
+                      let line = QuotedHeadings.landingLine(at: start, in: layoutManager, storage: storage)
+                else { return nil }
+                let origin = textView.textContainerOrigin
+                return textView.convert(line.offsetBy(dx: origin.x, dy: origin.y), to: tableView)
             }
             guard let index, index < storage.length else { return nil }
             let glyph = layoutManager.glyphIndexForCharacter(at: index)

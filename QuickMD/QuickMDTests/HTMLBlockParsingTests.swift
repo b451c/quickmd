@@ -856,18 +856,25 @@ final class HTMLBlockParsingTests: XCTestCase {
     }
 
     /// Formulas: GitHub reads the HTML block before any `$$` (`> $$⏎>
-    /// <!-- x -->⏎> $$` is "$$", the comment, "$$"), and a quote's display
-    /// math is decided as GitHub decides it (`quotedBodyLines`): QuickMD
-    /// agrees. A `<!--` inside a formula beside a comment opens nothing
+    /// <!-- x -->⏎> $$` is "$$", the comment, "$$"), and so does the quote:
+    /// the comment's line is a blank line of the body. Its display math is
+    /// then what the page draws for the body's lines (`quotedBodyLines`, 1.17
+    /// review): `$$`, a blank line, `$$` is an empty formula there, drawn as
+    /// nothing (GitHub draws the two `$$` as text; until the review the quote
+    /// did too). A `<!--` inside a formula beside a comment opens nothing
     /// (formulas are decided first, `unclosedCommentStart`): KNOWN
     /// DEVIATION from GitHub, whose sanitizer reads `$x <!-- y$` as an
     /// unclosed comment.
     func testCommentsAndFormulasInAQuote() throws {
-        XCTAssertEqual(quotes(parse("> $$\n> <!-- x -->\n> $$")), ["> $$ | $$"])
+        guard case .blockquote(let empty, _) = try XCTUnwrap(parse("> $$\n> <!-- x -->\n> $$").first).content else {
+            return XCTFail()
+        }
+        XCTAssertEqual(empty, "$$\n\n$$")
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(empty, definitions: .none), [])
         guard case .blockquote(let math, _) = try XCTUnwrap(parse("> $$\n> x\n> $$").first).content else {
             return XCTFail()
         }
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(math), [.displayMath(latex: "x")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(math, definitions: .none), [.displayMath(latex: "x")])
         let formula = parse("> <!-- a --> $x <!-- y$\n> b")
         XCTAssertEqual(formula.count, 1)
         guard case .blockquote(let shown, _) = try XCTUnwrap(formula.first).content else { return XCTFail() }

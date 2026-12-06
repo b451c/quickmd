@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import PDFKit
 
 /// v1.15 roadmap items 2 + 3: formulas in quotes, alerts, table cells and
 /// headings, typeset as in paragraphs — one string for the view, the
@@ -183,15 +184,15 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(checked, 24)
     }
 
-    /// GitHub keeps these as text: a `$$` that shares its paragraph with text
-    /// (`<p>Before<br>$$E=mc^2$$<br>after</p>` is inline math on GitHub, see
-    /// the report — the segmenter never pairs `$$`), prices, an escaped `$`.
+    /// Prices, an escaped `$` and a code span's stay text in a quote, as on
+    /// GitHub. (A `$$` block that shares its paragraph with text was text
+    /// too until the 1.17 review, GitHub's reading; a quote draws what the
+    /// page draws since, a display formula: the two blocks at the end, and
+    /// `testADisplayFormulaInAQuoteIsThePages`.)
     @MainActor
     func testDollarsThatAreNoFormulaStayTextInAQuote() {
         let recorder = Recorder()
         let cases: [(String, String)] = [
-            ("> Text line\n> $$\n> \\sum_{i=1}^n i\n> $$", "Text line $$ \\sum_{i=1}^n i $$"),
-            ("> $$\n> x\n> $$\n> after", "$$ x $$ after"),
             ("> price $5 and $10", "price $5 and $10"),
             ("> cost \\$y\\$ here", "cost $y$ here"),
             ("> code `$x$` span", "code $x$ span"),
@@ -203,6 +204,22 @@ final class MathInTextKindsTests: XCTestCase {
             XCTAssertEqual(attachments(in: shown ?? NSAttributedString()), 0, markdown)
         }
         XCTAssertEqual(recorder.latex, [], "nothing was typeset")
+        // A `$$` block after a line of text and a `$$` block before one were
+        // text here until the 1.17 review (GitHub's one paragraph); a quote
+        // draws what the page draws since: the text, then a display formula
+        // (`testADisplayFormulaInAQuoteIsThePages`).
+        let blocks: [(String, String, String)] = [
+            ("> Text line\n> $$\n> \\sum_{i=1}^n i\n> $$", "Text line\n\u{FFFC}", "\\sum_{i=1}^n i"),
+            ("> $$\n> x\n> $$\n> after", "\u{FFFC}\nafter", "x"),
+        ]
+        for (markdown, expected, latex) in blocks {
+            let display = Recorder()
+            let parsed = parse(markdown)
+            XCTAssertEqual(parsed.count, 1, markdown)
+            XCTAssertEqual(measure(parsed, math: engine(display)).converted[parsed[0].id]?.string, expected, markdown)
+            XCTAssertEqual(display.latex, [latex], markdown)
+            XCTAssertEqual(display.calls.map(\.size), [20], "\(markdown): typeset as a display formula")
+        }
     }
 
     /// GitHub: `<p>code <code>$x$</code> span and <math-renderer class="js-inline-math">$y$</math-renderer></p>`
@@ -218,8 +235,10 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(recorder.latex, ["y", "y"])
     }
 
-    /// GitHub: `<p>Alert <math-renderer class="js-inline-math">$\alpha$</math-renderer> and<br>$$<br>\sum…$$</p>`
-    /// — inline math typeset, the `$$` lines in the same paragraph are text.
+    /// Inline math typeset, and the `$$` lines after the text a display
+    /// formula, as the page draws them (1.17 review; GitHub: `<p>Alert
+    /// <math-renderer class="js-inline-math">$\alpha$</math-renderer>
+    /// and<br>$$<br>\sum…$$</p>`, the `$$` lines text, as here until then).
     @MainActor
     func testAlertBodyTypesetsItsFormulas() {
         let recorder = Recorder()
@@ -234,9 +253,8 @@ final class MathInTextKindsTests: XCTestCase {
         """)
         guard case .alert = blocks[0].content else { return XCTFail("not an alert") }
         let measured = measure(blocks, math: engine(recorder))
-        XCTAssertEqual(measured.converted[blocks[0].id]?.string,
-                       "Alert \u{FFFC} and $$ \\sum_{i=1}^n i $$\n \n\u{FFFC}")
-        XCTAssertEqual(recorder.latex, ["\\alpha", "\\frac{1}{2}"])
+        XCTAssertEqual(measured.converted[blocks[0].id]?.string, "Alert \u{FFFC} and\n\u{FFFC}\n \n\u{FFFC}")
+        XCTAssertEqual(recorder.latex, ["\\alpha", "\\sum_{i=1}^n i", "\\frac{1}{2}"])
     }
 
     /// A `$` closing a paragraph must not pair with one opening the next.
@@ -607,11 +625,13 @@ final class MathInTextKindsTests: XCTestCase {
                                                    contentWidth: 600, math: nil).mathPendingRows, [])
     }
 
-    /// `$$…$$` that shares its paragraph with text is an INLINE formula on
+    /// `$$…$$` that shares its LINE with text is an INLINE formula on
     /// GitHub, in every kind: `<p>para <M>$$v$$</M> inline</p>`,
-    /// `<blockquote><p>Text <M>$$x$$</M> more</p>`,
-    /// `<blockquote><p><M>$$y$$</M><br>after</p>`, `<td><M>$$z$$</M></td>`,
-    /// `<td>in <M>$$w$$</M> cell</td>`. It copies back with `$$`.
+    /// `<blockquote><p>Text <M>$$x$$</M> more</p>`, `<td><M>$$z$$</M></td>`,
+    /// `<td>in <M>$$w$$</M> cell</td>`. It copies back with `$$`. A quote's
+    /// `$$y$$` line before a line of text is a display formula, as the page
+    /// draws it (1.17 review; GitHub: `<blockquote><p><M>$$y$$</M><br>after`,
+    /// inline, as here until then).
     @MainActor
     func testInTextDoubleDollarIsInlineMathEverywhere() {
         let recorder = Recorder()
@@ -623,6 +643,10 @@ final class MathInTextKindsTests: XCTestCase {
         > $$y$$
         > after
 
+        > $$p$$ $$q$$
+
+        $$r$$ $$s$$
+
         | A | B |
         |---|---|
         | $$z$$ | in $$w$$ cell |
@@ -630,24 +654,33 @@ final class MathInTextKindsTests: XCTestCase {
         let measured = measure(blocks, math: engine(recorder))
         XCTAssertEqual(measured.converted[blocks[0].id]?.string, "para \u{FFFC} inline")
         XCTAssertEqual(measured.converted[blocks[1].id]?.string, "Text \u{FFFC} more")
-        XCTAssertEqual(measured.converted[blocks[2].id]?.string, "\u{FFFC} after")
-        XCTAssertEqual(measured.tables[blocks[3].id]?.string.string, "A\nB\n\u{FFFC}\nin \u{FFFC} cell\n")
-        XCTAssertEqual(recorder.latex, ["v", "x", "y", "z", "w"])
-        XCTAssertEqual(recorder.calls.map(\.size), [14, 14, 14, 14, 14], "inline size")
+        XCTAssertEqual(measured.converted[blocks[2].id]?.string, "\u{FFFC}\nafter")
+        // Two `$$…$$` on one line are two INLINE formulas in a quote, as the
+        // page draws the same line (`mathOpening`: `.text`; rev-h5).
+        XCTAssertEqual(measured.converted[blocks[3].id]?.string, "\u{FFFC} \u{FFFC}")
+        XCTAssertEqual(measured.converted[blocks[4].id]?.string, "\u{FFFC} \u{FFFC}")
+        XCTAssertEqual(measured.tables[blocks[5].id]?.string.string, "A\nB\n\u{FFFC}\nin \u{FFFC} cell\n")
+        XCTAssertEqual(recorder.latex, ["v", "x", "y", "p", "q", "r", "s", "z", "w"])
+        XCTAssertEqual(recorder.calls.map(\.size), [14, 14, 20, 14, 14, 14, 14, 14, 14],
+                       "inline size; the quote's display one")
         XCTAssertEqual(DocumentCopyBuilder.build([.text(measured.converted[blocks[1].id]!)]).plain, "Text $$x$$ more")
     }
 
-    /// A display formula in a quote keeps the air a `$$` block keeps around
-    /// its formula — `BlockLayout.Math.verticalPadding`, as paragraph spacing
-    /// of its own line, so the measured height includes it.
+    /// A display formula in a quote keeps the quote's paragraph break
+    /// (D59, `Spacing.quoteParagraphBreak`) from its text as paragraph
+    /// spacing of its own line, so the measured height includes it; a blank
+    /// line beside it takes no height (its share comes off the formula's
+    /// air). Until 1.17 the `$$` block's 8 pt, at every zoom, on top of the
+    /// blank lines' breaks.
     @MainActor
-    func testQuoteDisplayFormulaHasTheMathBlockAir() {
+    func testQuoteDisplayFormulaHasTheParagraphBreaksAir() {
         let blocks = parse("> above\n>\n> $$\\sum_{i=1}^n i$$\n>\n> below")
         let shown = measure(blocks, math: engine()).converted[blocks[0].id] ?? NSAttributedString()
         let at = (shown.string as NSString).range(of: "\u{FFFC}").location
         let style = shown.attribute(.paragraphStyle, at: at, effectiveRange: nil) as? NSParagraphStyle
-        XCTAssertEqual(style?.paragraphSpacingBefore, BlockLayout.Math.verticalPadding)
-        XCTAssertEqual(style?.paragraphSpacing, BlockLayout.Math.verticalPadding)
+        let air = BlockLayout.Spacing.quoteParagraphBreak(fontScale: 1) - BlockLayout.QuotedHeading.collapsedLine
+        XCTAssertEqual(style?.paragraphSpacingBefore, air)
+        XCTAssertEqual(style?.paragraphSpacing, air)
         let width = BlockLayout.Quote.bodyWidth(contentWidth: 600, level: 1)
         let tight = NSMutableAttributedString(attributedString: shown)
         let plain = NSMutableParagraphStyle()
@@ -655,7 +688,7 @@ final class MathInTextKindsTests: XCTestCase {
         tight.addAttribute(.paragraphStyle, value: plain, range: NSRange(location: at, length: 1))
         XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: shown, width: width)
                         - BlockHeightMeasurer.exactHeight(text: tight, width: width),
-                       2 * BlockLayout.Math.verticalPadding, accuracy: 0.5, "the air is laid out, so measured")
+                       2 * air, accuracy: 0.5, "the air is laid out, so measured")
     }
 
     /// A quote's display formula keeps its source as written: `[^b]` in it
@@ -670,7 +703,7 @@ final class MathInTextKindsTests: XCTestCase {
         guard blocks.count > 1, case .blockquote(let content, _) = blocks[1].content else {
             return XCTFail("no quote: \(blocks.map(\.content))")
         }
-        let lines = MarkdownRenderer.quotedBodyLines(content)
+        let lines = MarkdownRenderer.quotedBodyLines(content, definitions: .none)
         XCTAssertEqual(lines.last, .displayMath(latex: "x[^b] + [a][r]"))
         guard case .text(let text)? = lines.first else { return XCTFail("\(lines)") }
         XCTAssertTrue(text.contains("[a](<https://example.com>)"), text)
@@ -678,7 +711,7 @@ final class MathInTextKindsTests: XCTestCase {
         // The same in one line, and in an alert.
         let one = parse("T[^b]\n\n> [!NOTE]\n> $$x[^b]$$\n\n[^b]: note\n")
         guard one.count > 1, case .alert(_, let alert) = one[1].content else { return XCTFail("no alert") }
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(alert), [.displayMath(latex: "x[^b]")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(alert, definitions: .none), [.displayMath(latex: "x[^b]")])
     }
 
     // MARK: - A note's display formula (v1.17, T5c)
@@ -816,8 +849,9 @@ final class MathInTextKindsTests: XCTestCase {
                                                     availableWidth: 300).size, NSSize(width: 300, height: 20))
     }
 
-    /// Two display formulas in a row inside a quote are ONE padding apart
-    /// (the first's spacing after), not two.
+    /// Two display formulas in a row inside a quote are ONE paragraph break
+    /// apart (the first's spacing after), not two; at the body's start and
+    /// end they keep none (the quote's padding is there).
     @MainActor
     func testConsecutiveDisplayFormulasShareTheirAir() {
         let blocks = parse("> $$a$$\n> $$b$$")
@@ -825,9 +859,222 @@ final class MathInTextKindsTests: XCTestCase {
         XCTAssertEqual(shown.string, "\u{FFFC}\n\u{FFFC}")
         let first = shown.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         let second = shown.attribute(.paragraphStyle, at: 2, effectiveRange: nil) as? NSParagraphStyle
-        XCTAssertEqual(first?.paragraphSpacingBefore, BlockLayout.Math.verticalPadding)
+        XCTAssertEqual(first?.paragraphSpacingBefore, 0)
+        XCTAssertEqual(first?.paragraphSpacing, BlockLayout.Spacing.quoteParagraphBreak(fontScale: 1))
         XCTAssertEqual(second?.paragraphSpacingBefore, 0)
-        XCTAssertEqual(second?.paragraphSpacing, BlockLayout.Math.verticalPadding)
+        XCTAssertEqual(second?.paragraphSpacing, 0)
+    }
+
+    // MARK: - A quote's display formula is one paragraph break from its neighbours (D59)
+
+    /// A quote's or an alert's body (the document's first block) laid out
+    /// as the measurer lays it out (`TaskBoxLine`'s rule at the body's
+    /// width): each line's used box, top to bottom, with its characters,
+    /// and the measured row height.
+    @MainActor
+    private func laidOutBody(_ markdown: String, spacing: BodySpacing,
+                             fontScale: CGFloat) -> (lines: [(box: NSRect, text: String)], height: CGFloat) {
+        let theme = self.theme.withSpacing(spacing)
+        let blocks = parse(markdown, theme: theme, fontScale: fontScale)
+        let measured = measure(blocks, math: engine(), theme: theme, fontScale: fontScale)
+        guard let block = blocks.first, let shown = measured.converted[block.id] else {
+            XCTFail("no body: \(markdown.debugDescription)")
+            return ([], 0)
+        }
+        let width: CGFloat
+        switch block.content {
+        case .blockquote(_, let level): width = BlockLayout.Quote.bodyWidth(contentWidth: 600, level: level)
+        case .alert: width = BlockLayout.Alert.bodyWidth(contentWidth: 600)
+        default:
+            XCTFail("not a quote: \(block.content)")
+            return ([], 0)
+        }
+        let storage = NSTextStorage(attributedString: shown)
+        let manager = NSLayoutManager()
+        manager.delegate = TaskBoxLine.rule(for: shown)
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var lines: [(box: NSRect, text: String)] = []
+        var glyph = 0
+        while glyph < manager.numberOfGlyphs {
+            var range = NSRange()
+            let used = manager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: &range)
+            let characters = manager.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+            lines.append((used, (shown.string as NSString).substring(with: characters)))
+            glyph = NSMaxRange(range)
+        }
+        return (lines, measured.table.heights[0])
+    }
+
+    /// D59 (the owner's decision): a display formula in a quote or an alert
+    /// sits ONE paragraph break (`Spacing.quoteParagraphBreak`: 14 pt x
+    /// zoom, whole points) from the text above and below it — box to box,
+    /// in both spacings, at every zoom, written tight (`a / $$x$$ / b`) or
+    /// between blank lines (`a / blank / $$x$$ / blank / b`), which draw
+    /// alike: a blank line beside a formula takes no height, as beside a
+    /// quoted heading. Until then 8 pt at every zoom tight, and the blank
+    /// lines' breaks on top of the 8 pt (22 pt at 100 %).
+    @MainActor
+    func testAQuotesDisplayFormulaIsOneParagraphBreakFromItsText() {
+        for spacing in [BodySpacing.compact, .comfortable] {
+            for fontScale in [1, 1.5, 2] as [CGFloat] {
+                let paragraphBreak = BlockLayout.Spacing.quoteParagraphBreak(fontScale: fontScale)
+                for head in ["", "[!NOTE]\n> "] {
+                    for formula in ["x", "\\frac{a}{b}"] {
+                        let label = "\(spacing) @\(fontScale) \(head.isEmpty ? "quote" : "alert") \(formula)"
+                        let tight = laidOutBody("> \(head)Above\n> $$\(formula)$$\n> Below", spacing: spacing,
+                                                fontScale: fontScale)
+                        let loose = laidOutBody("> \(head)Above\n>\n> $$\(formula)$$\n>\n> Below", spacing: spacing,
+                                                fontScale: fontScale)
+                        for body in [tight, loose] {
+                            guard let above = body.lines.firstIndex(where: { $0.text.hasPrefix("Above") }),
+                                  let at = body.lines.firstIndex(where: { $0.text.contains("\u{FFFC}") }),
+                                  let below = body.lines.firstIndex(where: { $0.text.hasPrefix("Below") }) else {
+                                XCTFail("\(label): \(body.lines.map(\.text))")
+                                continue
+                            }
+                            XCTAssertEqual(body.lines[at].box.minY - body.lines[above].box.maxY, paragraphBreak,
+                                           accuracy: 0.01, label)
+                            XCTAssertEqual(body.lines[below].box.minY - body.lines[at].box.maxY, paragraphBreak,
+                                           accuracy: 0.01, label)
+                        }
+                        XCTAssertEqual(tight.height, loose.height, "\(label): a blank line beside it takes no height")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two display formulas in a row are one paragraph break apart, tight
+    /// or with a blank line between them, in a quote and an alert, and the
+    /// two forms are the same height.
+    @MainActor
+    func testTwoQuotedFormulasInARowAreOneParagraphBreakApart() {
+        for spacing in [BodySpacing.compact, .comfortable] {
+            for fontScale in [1, 2] as [CGFloat] {
+                let paragraphBreak = BlockLayout.Spacing.quoteParagraphBreak(fontScale: fontScale)
+                for head in ["", "[!WARNING]\n> "] {
+                    let label = "\(spacing) @\(fontScale) \(head.isEmpty ? "quote" : "alert")"
+                    let tight = laidOutBody("> \(head)Above\n> $$x$$\n> $$\\frac{a}{b}$$\n> Below", spacing: spacing,
+                                            fontScale: fontScale)
+                    let loose = laidOutBody("> \(head)Above\n>\n> $$x$$\n>\n> $$\\frac{a}{b}$$\n>\n> Below",
+                                            spacing: spacing, fontScale: fontScale)
+                    for body in [tight, loose] {
+                        let formulas = body.lines.indices.filter { body.lines[$0].text.contains("\u{FFFC}") }
+                        guard formulas.count == 2 else {
+                            XCTFail("\(label): \(body.lines.map(\.text))")
+                            continue
+                        }
+                        XCTAssertEqual(body.lines[formulas[1]].box.minY - body.lines[formulas[0]].box.maxY,
+                                       paragraphBreak, accuracy: 0.01, label)
+                    }
+                    XCTAssertEqual(tight.height, loose.height, label)
+                }
+            }
+        }
+    }
+
+    /// On paper a quote's formula is as far from its text as two printed
+    /// paragraphs are from each other across a blank line (the window's
+    /// break at print's size, D57 + D59), from a heading as the window's
+    /// air says (the heading's printed air takes the stack's gap), from the
+    /// formula above it once; at the body's start and end it keeps none,
+    /// as in the window (until 1.17 print added the `$$` block's 8 pt
+    /// there). The blank lines beside it print as nothing.
+    func testPrintGivesAQuotesFormulaTheWindowsAir() {
+        let renderer = MarkdownRenderer(theme: theme)
+        let heading = BlockLayout.QuotedHeading.self
+        let paragraphBreak = BlockLayout.Spacing.quoteParagraphBreak(fontScale: 1)
+        let air = heading.printedAir(paragraphBreak)
+        XCTAssertEqual(air + heading.printedRunGap, heading.printedParagraphBreak + 2 * heading.printedRunGap,
+                       "the formula's printed gap is the printed break's")
+        func printed(_ content: String) -> [String] {
+            renderer.printedQuotedBody(content).map { line in
+                switch line {
+                case .blank: return "<blank>"
+                case .text(let text): return String(text.characters)
+                case .formula(let latex, let top, let bottom, _): return "<$$\(latex)$$ \(top)/\(bottom)>"
+                case .code(let code, _, _): return "<code \(code)>"
+                case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
+                }
+            }
+        }
+        for content in ["Above\n$$x$$\nBelow", "Above\n\n$$x$$\n\nBelow"] {
+            XCTAssertEqual(printed(content), ["Above", "<$$x$$ \(air)/\(air)>", "Below"], content)
+        }
+        for content in ["$$x$$\n$$y$$", "$$x$$\n\n$$y$$"] {
+            XCTAssertEqual(printed(content), ["<$$x$$ 0.0/\(air)>", "<$$y$$ 0.0/0.0>"], content)
+        }
+        XCTAssertEqual(printed("Above\n\nmore\n$$x$$"), ["Above", "<blank>", "more", "<$$x$$ \(air)/0.0>"])
+        // Beside a heading the PAIR keeps the window's distance at print's
+        // size: the heading's printed air (which gives the collapsed blank
+        // lines between back), the stack's gap and the formula's share add up
+        // to the window's two airs and those lines, times 12/14, whatever
+        // the level and the side (rev-h6, N1: `# H⏎$$x$$` printed 0 + 4 + 12 =
+        // 16 for the window's 3 + 14 = 17, 14.6 at print's size; `## H⏎⏎$$x$$`
+        // 16 for 20). The air on the formula's other side stays its own.
+        func pair(_ content: String) -> (printed: CGFloat, window: CGFloat, other: CGFloat)? {
+            let lines = renderer.printedQuotedBody(content)
+            guard let f = lines.firstIndex(where: { if case .formula = $0 { return true }; return false }),
+                  let h = lines.firstIndex(where: { if case .heading = $0 { return true }; return false }),
+                  abs(f - h) == 1,
+                  case .formula(_, let top, let bottom, _) = lines[f], case .heading(let text, _) = lines[h],
+                  let formulaAir = renderer.renderQuotedBody(content).runs
+                    .compactMap({ $0[QuotedFormulaAirAttribute.self] }).first else { return nil }
+            let style = heading.paragraphStyle(of: text)
+            let padding = heading.printedPadding(of: text)
+            return h < f
+                ? (padding.bottom + heading.printedRunGap + top, (style?.paragraphSpacing ?? 0) + formulaAir.above, bottom)
+                : (bottom + heading.printedRunGap + padding.top, (style?.paragraphSpacingBefore ?? 0) + formulaAir.below,
+                   top)
+        }
+        let pairs: [(String, other: CGFloat)] = [
+            ("# H\n$$x$$\nBelow", air), ("# H\n\n$$x$$\nBelow", air), ("## H\n\n$$x$$", 0), ("### H\n$$x$$\nb", air),
+            ("###### H\n\n\n$$x$$\nb", air), ("$$x$$\n# H", 0), ("a\n$$x$$\n\n## H\nb", air), ("a\n$$x$$\n###### H", air),
+        ]
+        for (content, other) in pairs {
+            guard let measured = pair(content) else { XCTFail("no pair in \(content.debugDescription)"); continue }
+            XCTAssertEqual(measured.printed, (measured.window * heading.printedScale).rounded(), content.debugDescription)
+            XCTAssertEqual(measured.other, other, content.debugDescription)
+        }
+    }
+
+    /// The same on a real page: the step from a line of text to the next
+    /// across a display formula, tight or between blank lines, in a quote
+    /// or an alert, is the formula's printed box and twice the printed
+    /// break's gap (12 pt each: as across a blank line); a second formula
+    /// adds its box and one gap.
+    @MainActor
+    func testAPrintedQuotesFormulaIsABreakFromItsText() async throws {
+        // The math fonts from the source tree: the formulas are printed.
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        let markdown = "> Pa1x one\n>\n> Pb1x two\n\n> Pa2x one\n> $$x$$\n> Pb2x two\n\n"
+            + "> Pa3x one\n>\n> $$x$$\n>\n> Pb3x two\n\n> [!NOTE]\n> Pa4x one\n> $$x$$\n> Pb4x two\n\n"
+            + "> Pa5x one\n> $$x$$\n> $$x$$\n> Pb5x two\n"
+        let options = ExportOptions.standard()
+        let document = await PDFExportManager.prepare(documentText: markdown, options: options)
+        let pdf = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document).flatMap(PDFDocument.init(data:)))
+        func step(_ pair: Int) throws -> CGFloat {
+            let above = try XCTUnwrap(pdf.findString("Pa\(pair)x", withOptions: []).first)
+            let below = try XCTUnwrap(pdf.findString("Pb\(pair)x", withOptions: []).first)
+            let page = try XCTUnwrap(above.pages.first)
+            XCTAssertEqual(below.pages.first, page, "pair \(pair) on one page")
+            return above.bounds(for: page).minY - below.bounds(for: page).minY
+        }
+        let box = try XCTUnwrap(options.palette.displayFormula(
+            "x", column: PrintableQuotedFormula.bodyWidth(level: 1))?.box.height)
+        let gap = BlockLayout.Spacing.quoteParagraphBreak(fontScale: 1) * BlockLayout.QuotedHeading.printedScale
+        let acrossBlank = try step(1)
+        for pair in 2...4 {
+            XCTAssertEqual(try step(pair) - acrossBlank, box + gap, accuracy: 0.6, "pair \(pair)")
+        }
+        XCTAssertEqual(try step(5) - step(2), box + gap, accuracy: 0.6, "two formulas: one gap between them")
     }
 
     /// `# H $a\$b$`: an escaped dollar inside a heading formula stays in its
@@ -1559,19 +1806,23 @@ final class MathInTextKindsTests: XCTestCase {
     /// exactly the soft-break join.
     func testQuotedBodyLines() {
         typealias Line = MarkdownRenderer.QuotedBodyLine
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\frac{a}{b}\n$$"), [.displayMath(latex: "\\frac{a}{b}")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$ a + b $$"), [.displayMath(latex: "a + b")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$a$$\n$$b$$"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\frac{a}{b}\n$$", definitions: .none), [.displayMath(latex: "\\frac{a}{b}")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$ a + b $$", definitions: .none), [.displayMath(latex: "a + b")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$a$$\n$$b$$", definitions: .none),
                        [.displayMath(latex: "a"), .displayMath(latex: "b")], "GitHub: two display formulas")
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\begin{matrix} a \\\\\nb \\end{matrix}\n$$"),
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$\n\\begin{matrix} a \\\\\nb \\end{matrix}\n$$", definitions: .none),
                        [.displayMath(latex: "\\begin{matrix} a \\\\\nb \\end{matrix}")], "a LaTeX \\\\ is no hard break")
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("Before\n$$E=mc^2$$\nafter"), [.text("Before $$E=mc^2$$ after")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$"), [.text("$$$$")])
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n\n$$\nz\n$$\n\nmore"),
+        // As the page draws the lines (1.17 review; GitHub: one paragraph
+        // with an inline formula, as here until then; an empty `$$$$`
+        // draws nothing).
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("Before\n$$E=mc^2$$\nafter", definitions: .none),
+                       [.text("Before"), .displayMath(latex: "E=mc^2"), .text("after")])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("$$$$", definitions: .none), [])
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("text\n\n$$\nz\n$$\n\nmore", definitions: .none),
                        [.text("text"), .blank, .displayMath(latex: "z"), .blank, .text("more")])
         let plain = "one\ntwo  \nthree\n\n- item\nlazy"
-        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(plain),
-                       MarkdownRenderer.joinSoftBreaks(plain.components(separatedBy: "\n"))
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(plain, definitions: .none),
+                       MarkdownRenderer.joinSoftBreaks(plain.components(separatedBy: "\n"), definitions: .none)
                            .map { MarkdownRenderer.isBlankLine($0) ? Line.blank : Line.text($0) })
     }
 }
