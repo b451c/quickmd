@@ -703,7 +703,8 @@ enum PrintedFormula {
         /// under its ink; and a guard: where the rects lie on more of the
         /// formula's ink than the release's line would here
         /// (`inkMet`), or touch the next line's characters where the
-        /// release's line touches no ink, the release's line is drawn.
+        /// release's line touches no ink, or more of them than that line
+        /// clear of the formula's ink, the release's line is drawn.
         func plan(under rect: CGRect, of typeset: MathFormula.Typeset,
                   among formulas: [(typeset: MathFormula.Typeset, rect: CGRect)], glyphs: [CGRect],
                   height: CGFloat) -> (look: FittingMathAttachment.UnderlineLook, rects: [CGRect]) {
@@ -1079,20 +1080,40 @@ enum PrintedFormula {
             // point and on its reading: a row read whole where any of it is
             // inked put a line 0.14 pt under the foot of
             // [$\sqrt{\frac{a}{b}}$](u) on it (touching a foot is no fault).
+            // Nor, where the release's line is clear of the formula's ink,
+            // on more of the next line than that line (the boxes' area
+            // within an ink unit): never worse than the release there. A
+            // bold link's 2-pt line comes within an ink unit of the next
+            // line's boxes too, so "touches nothing" alone kept the own line
+            // on the ascenders where the release's lay on less of them
+            // ([$\binom{n}{k}$](u) in bold over "below" in Times New Roman;
+            // [$\sum_i$](u) over the "b" and "l" in Papyrus).
             // Where the release's line touches ink the next line only cuts
             // pieces (`clear`).
             func touches(_ piece: CGRect, _ boxes: [CGRect]) -> Bool {
                 let reach = piece.insetBy(dx: 0, dy: -unit)
                 return boxes.contains { $0.minX < piece.maxX && $0.maxX > piece.minX && reach.intersects($0) }
             }
+            /// The area (points²) of `boxes` within an ink unit of `piece`.
+            func contact(_ piece: CGRect, _ boxes: [CGRect]) -> CGFloat {
+                boxes.reduce(0) { sum, box in
+                    let shared = piece.insetBy(dx: 0, dy: -unit).intersection(box)
+                    return shared.isNull ? sum : sum + shared.width * shared.height
+                }
+            }
             let display = typeset.display
             let outlines = MTDisplayInk.bounds(of: display, in: CGPoint(x: -display.position.x, y: -display.position.y))
             let inkBottom = rect.minY + (display.position.y + outlines.minY) * rect.height / max(typeset.size.height, 1)
             let joined = Dictionary(grouping: chosen, by: \.minY).values.map { $0.reduce(CGRect.null) { $0.union($1) } }
-            let landsOnNextLine = joined.contains { touches($0, nextLines) } && !touches(release, near)
-                && (release.maxY <= inkBottom + 0.001 || inkMet([release]) == 0)
+            let releaseClear = release.maxY <= inkBottom + 0.001 || inkMet([release]) == 0
+            let releaseTouchesNothing = !touches(release, near)
+            let landsOnNextLine = releaseClear
+                && (joined.contains { touches($0, nextLines) } && releaseTouchesNothing
+                    || chosen.reduce(0) { $0 + contact($1, nextLines) } > contact(release, near))
             #if DEBUG
-            if landsOnNextLine { Self.landedOnNextLineRecordedForTesting?.append((formula, linkForTesting)) }
+            if landsOnNextLine {
+                Self.landedOnNextLineRecordedForTesting?.append((formula, linkForTesting, releaseTouchesNothing))
+            }
             #endif
             guard inkMet(chosen) > inkMet([release]) + unit * unit / 2
                     || (intoNextLine && textMet(chosen) > unit * unit / 2 && textMet(chosen) >= textMet([release]))
@@ -1117,9 +1138,11 @@ enum PrintedFormula {
         /// Tests: when set, every formula whose line the guard replaced with
         /// the release's (`plan`).
         static var guardedRecordedForTesting: [(formula: String, link: String)]?
-        /// Tests: when set, every formula whose line touched the next line's
-        /// characters where the release's line touches no ink (`plan`).
-        static var landedOnNextLineRecordedForTesting: [(formula: String, link: String)]?
+        /// Tests: when set, every formula whose line touched more of the next
+        /// line's characters than the release's line, which is clear of the
+        /// formula's ink (`plan`), and whether that line touches no glyph or
+        /// other formula at all.
+        static var landedOnNextLineRecordedForTesting: [(formula: String, link: String, releaseTouchesNothing: Bool)]?
         #endif
 
         /// The image's alignment box, as the window takes it (`FittingMathAttachment`).
