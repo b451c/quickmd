@@ -714,10 +714,17 @@ public class MTAccent: MTMathAtom {
 /// (`MTTypesetter.preparingStyledLetters`); the builder never does, so the list
 /// stays as typed and `mathListToString` writes the letter. Never fused with
 /// its neighbours (`preprocessMathList`): it is drawn by a display of its own.
+/// Also a styled i or j drawn without its dot under a character's mark
+/// (`withoutDot`, `MTTypesetter.accenteeList`).
 final class MTMadeLetter: MTMathAtom {
+    /// The nucleus is a styled i or j (𝐢, 𝗂, 𝕚, …) drawn as its own glyph without the dot
+    /// (`MTMadeGlyphDisplay.Shape.withoutDot`), not made to a style.
+    var withoutDot = false
+
     override init(_ atom: MTMathAtom?) {
         super.init(atom)
         self.type = .ordinary
+        if let made = atom as? MTMadeLetter { withoutDot = made.withoutDot }
     }
 }
 

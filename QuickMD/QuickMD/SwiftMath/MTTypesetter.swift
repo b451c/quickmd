@@ -1245,7 +1245,7 @@ class MTTypesetter {
         if let list = op.nameList { return list }
         guard let ctFont = styleFont.ctFont else { return nil }
         let missing = op.nucleus.contains { character in
-            let scalars = String(character).precomposedStringWithCanonicalMapping.unicodeScalars
+            let scalars = MTMathAtomFactory.canonicallyComposed(String(character)).unicodeScalars
             guard scalars.count == 1, let scalar = scalars.first else { return false }
             let utf16 = Array(String(scalar).utf16)
             var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
@@ -1601,8 +1601,11 @@ class MTTypesetter {
             } else if atom is MTMadeLetter, accentee.subDisplays.count == 1,
                       let made = accentee.subDisplays[0] as? MTMadeGlyphDisplay {
                 // A dotless letter made bold (`dotlessMadeLetter`): its glyph's attachment,
-                // moved with the outline by half the stroke.
+                // moved with the outline by half the stroke. A styled letter without its dot
+                // (`dotCutLetter`): the dotted letter's own attachment, the same x as a typed
+                // accent over it; one drawn by the fallback font, the middle of its box.
                 let glyph = self.findGlyphForCharacterAtIndex(made.letter.startIndex, inString: made.letter)
+                guard glyph != 0 else { return made.position.x + made.width / 2 }
                 return made.position.x + made.stroke / 2 + styleFont.mathTable!.getTopAccentAdjustment(glyph)
             } else if Self.drawsOneCharacter(atom) {
                 let drawn = atom.type == .variable || atom.type == .number
@@ -1630,12 +1633,16 @@ class MTTypesetter {
 
     /// QuickMD (v1.17): the list an accent is typeset over. A lone i or j —
     /// typed (`\hat{i}`), pasted (i + U+0302) or precomposed (î), all the
-    /// same list — loses its dot under an accent, as OpenType math engines
-    /// draw it (the fonts' dotless forms): the math font's italic dotless
+    /// same list — loses its dot under an accent, the use the OpenType math
+    /// fonts' dotless forms (`dtls`) are made for. TeX and the release
+    /// (78f4d89) keep the dot under a typed `\vec{i}` or `\hat{i}` (authors
+    /// write `\hat{\imath}` there); this rule is QuickMD's since v1.17. The
+    /// letter drawn: the math font's italic dotless
     /// letter (U+1D6A4, U+1D6A5) in the default and italic styles, the
     /// upright one (U+0131, U+0237) in roman, where the font has the glyph
     /// (all twelve bundled fonts have the italic two; Asana Math has no
-    /// U+0237, so its roman j keeps the dot). Before, a typed `\hat{i}` kept
+    /// U+0237, so its roman j is its own j with the dot cut off, under a
+    /// typed accent as under a pasted mark: below). Before, a typed `\hat{i}` kept
     /// the dot under the hat and a pasted one drew an upright ı. A new list
     /// with a copy of the atom: the caller's list is never changed
     /// (constraint 29).
@@ -1648,12 +1655,19 @@ class MTTypesetter {
     /// A character with its mark (a pasted ï, í, ĵ: `MTAccent.isFromCharacter`)
     /// follows Unicode's soft-dotted rule instead: no own dot under any mark
     /// above, as text shows it (ï has two dots, never three), in EVERY style
-    /// (rev-a3: `\textbf{naïve}` drew three dots): bold is the font's upright
-    /// ı / ȷ made bold and bold italic its italic one made bold
-    /// (`dotlessMadeLetter`: Unicode has no bold dotless letter); sans serif,
-    /// typewriter, double-struck and fraktur the upright ı / ȷ, as the release
-    /// drew them (the fonts have no dotless letter in those alphabets); script
-    /// the italic one, the letter `\mathcal` draws for a lowercase i.
+    /// (rev-a3: `\textbf{naïve}` drew three dots).
+    /// Which dotless letter: the font's own where the style has one — the
+    /// italic ı / ȷ for the default and italic styles and for script (the
+    /// letter `\mathcal` draws for a lowercase i is the italic one), the
+    /// upright ı / ȷ for roman. Every other style (bold, bold italic, sans
+    /// serif, typewriter, double-struck, fraktur; Unicode has no dotless
+    /// letter in them) and a style whose dotless letter the font lacks
+    /// (Asana Math's roman ȷ) draws ITS OWN i or j without the dot
+    /// (`dotCutLetter`), so the letter keeps its style: the plain serif ı stood
+    /// for four styles (the lead, 2026-12-05). Where that cut cannot be made
+    /// the letter before it stays: bold the font's ı / ȷ made bold and bold
+    /// italic its italic one made bold (`dotlessMadeLetter`), the other styles
+    /// the upright ı / ȷ, and a font without any dotless form keeps the dot.
     /// `\imath` and `\jmath` are dotless as typed, under every accent.
     func accenteeList(of accent: MTAccent) -> MTMathList? {
         guard let list = accent.innerList, list.atoms.count == 1, let atom = list.atoms.first,
@@ -1670,6 +1684,11 @@ class MTTypesetter {
         default: return list
         }
         let italic = letter == "i" ? "\u{1D6A4}" : "\u{1D6A5}", upright = letter == "i" ? "\u{0131}" : "\u{0237}"
+        func alone(_ atom: MTMathAtom) -> MTMathList {
+            let result = MTMathList()
+            result.add(atom)
+            return result
+        }
         let dotless: String
         switch atom.fontStyle {
         case .defaultStyle, .italic: dotless = italic
@@ -1677,24 +1696,43 @@ class MTTypesetter {
         case .bold, .boldItalic, .sansSerif, .typewriter, .blackboard, .fraktur, .caligraphic:
             // A typed `\mathbf{\hat{i}}` keeps the styled letter with its dot, as before.
             guard accent.isFromCharacter else { return list }
+            if atom.fontStyle == .caligraphic, styleCharacter(letter, fontStyle: .caligraphic) == getDefaultStyle(letter) {
+                dotless = italic
+                break
+            }
+            if let cut = dotCutLetter(atom, letter: letter) { return alone(cut) }
             switch atom.fontStyle {
             case .bold, .boldItalic:
-                return dotlessMadeLetter(atom, italic: italic, upright: upright).map { made in
-                    let result = MTMathList()
-                    result.add(made)
-                    return result
-                } ?? list
+                return dotlessMadeLetter(atom, italic: italic, upright: upright).map(alone) ?? list
             case .caligraphic: dotless = italic
             default: dotless = upright
             }
         }
-        guard holdsGlyph(dotless) else { return list }
+        guard holdsGlyph(dotless) else {
+            // The style's dotless letter is missing from the font (Asana Math's roman ȷ): its own
+            // letter without the dot, else the dotted letter.
+            if atom.fontStyle == .defaultStyle || atom.fontStyle == .italic || atom.fontStyle == .roman,
+               let cut = dotCutLetter(atom, letter: letter) { return alone(cut) }
+            return list
+        }
         let copy: MTMathAtom = atom.copy()
         copy.type = .ordinary
         copy.nucleus = dotless
-        let result = MTMathList()
-        result.add(copy)
-        return result
+        return alone(copy)
+    }
+
+    /// QuickMD (v1.17): `atom`'s i or j as its style draws it (𝐢 bold, 𝗂 sans
+    /// serif, 𝕚 double-struck, …) without its dot (`MTMadeLetter.withoutDot` →
+    /// `MTMadeGlyphDisplay.Shape.withoutDot`), or nil when the dot cannot be cut
+    /// off. The mark is placed by the dotted letter's accent attachment
+    /// (`accentAttachment`), at the dotless letter's height (its box).
+    func dotCutLetter(_ atom: MTMathAtom, letter: Character) -> MTMadeLetter? {
+        guard let styled = UnicodeScalar(styleCharacter(letter, fontStyle: atom.fontStyle)).map(String.init),
+              let ctFont = styleFont.ctFont, MTMadeGlyphDisplay.Shape.withoutDot(styled, in: ctFont) != nil else { return nil }
+        let made = MTMadeLetter(atom)
+        made.nucleus = styled
+        made.withoutDot = true
+        return made
     }
 
     /// QuickMD (v1.17): a dotless i or j in bold or bold italic — the font's

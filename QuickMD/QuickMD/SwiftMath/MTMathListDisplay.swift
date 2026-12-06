@@ -951,8 +951,10 @@ class MTGlyphDisplay : MTDisplayDS {
 
 /// QuickMD (v1.17): a letter its style has no form of (`MTMadeLetter`: ł, ą,
 /// ø, ß in `\textbf`, `\textit`, `\bm`, or as a math letter; a dotless ı / ȷ
-/// under a mark in bold), drawn from the formula font's own glyph MADE to the
-/// style: bold by a stroke around the outline as wide as the font's bold stem
+/// under a mark in bold where the style's own i has no separate dot), drawn
+/// from the formula font's own glyph MADE to the style — or, for a styled i or
+/// j under a character's mark, that letter's own glyph without its dot
+/// (`withoutDot`, `Shape.withoutDot`). Made to the style: bold by a stroke around the outline as wide as the font's bold stem
 /// is wider than its regular one, the advance widened by as much and the
 /// outline moved by half of it (both side bearings kept) and squeezed by as
 /// much in height, so the letter keeps the baseline and the height of the
@@ -993,18 +995,24 @@ final class MTMadeGlyphDisplay: MTDisplay {
     let letter: String
     /// Where the made glyph draws, relative to `position`: the outline and its stroke.
     let inkBox: CGRect
+    /// `letter` is a styled i or j drawn as its own glyph without the dot (`Shape.withoutDot`).
+    let withoutDot: Bool
 
     /// The stroke's corners (see the type's comment).
     static let lineJoin = CGLineJoin.miter
     static let miterLimit: CGFloat = 2
 
-    /// nil when the font has no glyph for `letter` (one character: one UTF-16 unit or a pair).
-    init?(letter: String, style: MTFontStyle, font: MTFont, range: NSRange) {
-        guard let ctFont = font.ctFont, let shape = Shape.of(letter, style: style, in: ctFont) else { return nil }
+    /// nil when the font has no glyph for `letter` (one character: one UTF-16 unit or a pair),
+    /// or, `withoutDot`, when the letter's dot cannot be cut off (`Shape.withoutDot`).
+    init?(letter: String, style: MTFontStyle, font: MTFont, range: NSRange, withoutDot: Bool = false) {
+        guard let ctFont = font.ctFont,
+              let shape = withoutDot ? Shape.withoutDot(letter, in: ctFont) : Shape.of(letter, style: style, in: ctFont)
+        else { return nil }
         self.outline = shape.outline
         self.stroke = shape.stroke
         self.inkBox = shape.inkBox
         self.letter = letter
+        self.withoutDot = withoutDot
         super.init()
         self.width = max(shape.advance + shape.stroke, shape.inkBox.maxX + shape.air)
         self.ascent = max(0, shape.inkBox.maxY)
@@ -1051,6 +1059,88 @@ final class MTMadeGlyphDisplay: MTDisplay {
         private static let lock = NSLock()
         /// Kept shapes; past it the store starts again (a zoom ladder makes a size per step).
         private static let capacity = 2_000
+
+        /// A styled i or j without its dot, per formula font, size and letter; nil kept too
+        /// (a cut that cannot be made is not tried again).
+        private struct CutKey: Hashable {
+            let font: String
+            let size: CGFloat
+            let letter: String
+        }
+        private static var cut: [CutKey: Shape?] = [:]
+
+        /// The styled i or j `letter` (𝐢, 𝒊, 𝗂, 𝚒, 𝕚, 𝔦 and the j's) without its dot: the glyph's
+        /// outline without the sub-paths lying wholly above the x-height — the dot is a closed
+        /// sub-path of its own (two for the double-struck ring) above the stem in all twelve
+        /// fonts and every style they have (208 glyphs, gaps 3.4–14.7 per 100 pt; rev-a4).
+        /// The letter stays the style's own design, where the font's plain ı drew sans serif,
+        /// typewriter, double-struck and fraktur as one serif letter and a stroked ı stood
+        /// for the real bold one. Drawn by the font that draws the dotted letter: the formula's,
+        /// else the system's fallback for it (an alphabet the font lacks, Fira's sans serif).
+        /// Box and width as the font's letters: the advance, or the ink's right edge where it
+        /// reaches past it; no stroke, no shear (the glyph is already the style's).
+        /// nil — the caller keeps its other dotless form — when the cut is not clean: no glyph,
+        /// no sub-path above the x-height, nothing left below it, or a kept part reaching the
+        /// lowest removed one (a dot joined to its stem).
+        static func withoutDot(_ letter: String, in font: CTFont) -> Shape? {
+            let key = CutKey(font: CTFontCopyPostScriptName(font) as String, size: CTFontGetSize(font), letter: letter)
+            lock.lock()
+            if let known = cut[key] { lock.unlock(); return known }
+            lock.unlock()
+            let shape = cutDot(of: letter, in: font)
+            lock.lock()
+            if cut.count >= capacity { cut.removeAll(keepingCapacity: true) }
+            cut[key] = shape
+            lock.unlock()
+            return shape
+        }
+
+        private static func cutDot(of letter: String, in font: CTFont) -> Shape? {
+            let utf16 = Array(letter.utf16)
+            guard (1...2).contains(utf16.count) else { return nil }
+            var glyphs = [CGGlyph](repeating: 0, count: utf16.count)
+            var drawing = font
+            if !CTFontGetGlyphsForCharacters(font, utf16, &glyphs, utf16.count) || glyphs[0] == 0 {
+                drawing = CTFontCreateForString(font, letter as CFString, CFRange(location: 0, length: utf16.count))
+                guard CTFontGetGlyphsForCharacters(drawing, utf16, &glyphs, utf16.count), glyphs[0] != 0 else { return nil }
+            }
+            guard let path = CTFontCreatePathForGlyph(drawing, glyphs[0], nil) else { return nil }
+            let xHeight = CTFontGetXHeight(drawing)
+            var kept: [CGPath] = [], removed: [CGPath] = []
+            for part in subpaths(of: path) {
+                if part.boundingBoxOfPath.minY > xHeight { removed.append(part) } else { kept.append(part) }
+            }
+            guard !kept.isEmpty, !removed.isEmpty else { return nil }
+            let keptTop = kept.map(\.boundingBoxOfPath.maxY).max()!
+            let removedBottom = removed.map(\.boundingBoxOfPath.minY).min()!
+            guard keptTop < removedBottom else { return nil }
+            let outline = CGMutablePath()
+            for part in kept { outline.addPath(part) }
+            var advance = CGSize.zero
+            CTFontGetAdvancesForGlyphs(drawing, .horizontal, glyphs, &advance, 1)
+            return Shape(outline: outline.copy()!, stroke: 0, inkBox: outline.boundingBoxOfPath,
+                         advance: advance.width, air: 0)
+        }
+
+        /// `path` cut at every move: its closed contours, in order.
+        private static func subpaths(of path: CGPath) -> [CGPath] {
+            var parts: [CGMutablePath] = []
+            path.applyWithBlock { element in
+                let points = element.pointee.points
+                switch element.pointee.type {
+                case .moveToPoint:
+                    let part = CGMutablePath()
+                    part.move(to: points[0])
+                    parts.append(part)
+                case .addLineToPoint: parts.last?.addLine(to: points[0])
+                case .addQuadCurveToPoint: parts.last?.addQuadCurve(to: points[1], control: points[0])
+                case .addCurveToPoint: parts.last?.addCurve(to: points[2], control1: points[0], control2: points[1])
+                case .closeSubpath: parts.last?.closeSubpath()
+                @unknown default: break
+                }
+            }
+            return parts
+        }
 
         static func of(_ letter: String, style: MTFontStyle, in font: CTFont) -> Shape? {
             let utf16 = Array(letter.utf16)

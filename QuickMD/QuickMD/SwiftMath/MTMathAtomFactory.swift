@@ -821,6 +821,45 @@ public class MTMathAtomFactory {
         }
     }
 
+    /// QuickMD (v1.17): the most marks a letter is taken apart into (its
+    /// accents, nested in mark order: `atom(forMarkedCharacter:inTextMode:)`).
+    /// No letter of a natural language carries more (Vietnamese two, IPA three
+    /// or four). A letter with more is one ordinary atom, the cluster whole,
+    /// drawn as text (as the release drew it when its letter is not ASCII;
+    /// with an ASCII letter the release dropped it). Why a limit HERE: in
+    /// `\textbf`, `\textit` and `\textsf` the parser keeps such a letter as
+    /// ONE atom (nesting 1) and the typesetter builds its accents
+    /// (`MTTypesetter.preparingStyledLetters`), after the parser's depth limit
+    /// (`MTMathListBuilder.maximumDepth`) and the app's
+    /// (`MathInk.nestsWithinLimit`) have passed it: one recursion per mark,
+    /// 1000 marks 0.28 s (growing with the square), 4000 a crash (rev-a4).
+    /// The one place covers the parse and the typeset.
+    static let maximumMarks = 8
+
+    /// QuickMD (v1.17): whether `ch` holds more scalars than a letter with
+    /// `maximumMarks` marks can — counted on the scalars as typed, before
+    /// anything normalises them. A canonical decomposition never takes a
+    /// scalar away, so such a cluster has more marks than the limit; and
+    /// Foundation's canonical reordering costs the square of a run of marks of
+    /// mixed classes (x + 16 000 marks alternating below / above: 0.18 s, 1000:
+    /// 0.7 ms), so it is never normalised (`canonicallyComposed`).
+    static func exceedsMarkLimit(_ ch: Character) -> Bool {
+        var count = 0
+        for _ in ch.unicodeScalars {
+            count += 1
+            if count > maximumMarks + 1 { return true }
+        }
+        return false
+    }
+
+    /// QuickMD (v1.17): `string` canonically composed (NFC), or as it is when
+    /// one of its characters holds more marks than a letter can
+    /// (`exceedsMarkLimit`): such a character is drawn whole, as typed, and its
+    /// reordering would cost the square of its length.
+    static func canonicallyComposed(_ string: String) -> String {
+        string.contains(where: exceedsMarkLimit) ? string : string.precomposedStringWithCanonicalMapping
+    }
+
     /** QuickMD (v1.17): a letter with combining marks — typed so (x + U+0302, v + U+20D7: no
      precomposed form) or precomposed (ẋ, ā) — which no mapping knew when its first scalar is ASCII:
      it was dropped with its marks, in the window and on paper (`x̂+1` drew "+1"). Read through its
@@ -837,12 +876,20 @@ public class MTMathAtomFactory {
        CJK character. Never the base letter dropped, never a mark.
      A precomposed character this does not typeset as an accent (≠ is = + U+0338, ∉, ệ) is left
      to `atom(forUnicodeCharacter:inTextMode:)`, as before: ≠ stays `\neq`.
+     - More than `maximumMarks` marks: one ordinary atom, the cluster whole (see there).
      */
     public static func atom(forMarkedCharacter ch: Character, inTextMode: Bool) -> MTMathAtom? {
-        let scalars = Array(String(ch).decomposedStringWithCanonicalMapping.unicodeScalars)
         let isMark: (Unicode.Scalar) -> Bool = {
             [.nonspacingMark, .spacingMark, .enclosingMark].contains($0.properties.generalCategory)
         }
+        if exceedsMarkLimit(ch) {
+            // Decided on the scalars as typed: decomposition never takes one away, and its
+            // reordering is what costs (`exceedsMarkLimit`).
+            let typed = ch.unicodeScalars
+            guard let base = typed.first, !isMark(base), typed.dropFirst().allSatisfy(isMark) else { return nil }
+            return MTMathAtom(type: .ordinary, value: String(ch))
+        }
+        let scalars = Array(String(ch).decomposedStringWithCanonicalMapping.unicodeScalars)
         guard scalars.count > 1, let base = scalars.first, !isMark(base),
               scalars.dropFirst().allSatisfy(isMark) else { return nil }
         let precomposed = ch.unicodeScalars.count == 1
@@ -851,6 +898,7 @@ public class MTMathAtomFactory {
         if inTextMode || (base.properties.isEmoji && marks.contains { $0.value == 0xFE0F || $0.value == 0x20E3 }) {
             return whole
         }
+        guard marks.count <= maximumMarks else { return precomposed ? nil : whole }
         let names = marks.compactMap { accentValueToName[String($0)] }
         guard names.count == marks.count else { return precomposed ? nil : whole }
         let baseCharacter = Character(base)

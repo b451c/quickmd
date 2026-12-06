@@ -141,7 +141,9 @@ extension MTTypesetter {
         default:
             return nil
         }
-        let composed = String(character).precomposedStringWithCanonicalMapping.unicodeScalars
+        // A cluster with more marks than a letter carries stays as typed (composing it costs the
+        // square of its marks) and `atom(forMarkedCharacter:)` keeps it whole: drawn as text.
+        let composed = MTMathAtomFactory.canonicallyComposed(String(character)).unicodeScalars
         let hasOwnGlyph = composed.count == 1 && holds(composed.first!.value, in: font)
         let built = (MTMathAtomFactory.atom(forMarkedCharacter: character, inTextMode: false) as? MTAccent)
             .flatMap { holdsMarks(of: $0, in: font) ? $0 : nil }

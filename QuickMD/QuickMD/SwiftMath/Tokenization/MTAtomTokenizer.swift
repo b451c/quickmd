@@ -325,8 +325,9 @@ class MTAtomTokenizer {
 
         // QuickMD (v1.17): a letter made to its style is drawn by its own display,
         // as wide as its widened advance (`MTMadeGlyphDisplay`).
-        if atom is MTMadeLetter,
-           let made = MTMadeGlyphDisplay(letter: text, style: atom.fontStyle, font: font, range: atom.indexRange) {
+        if let letter = atom as? MTMadeLetter,
+           let made = MTMadeGlyphDisplay(letter: text, style: atom.fontStyle, font: font, range: atom.indexRange,
+                                         withoutDot: letter.withoutDot) {
             return MTBreakableElement(
                 content: .display(made),
                 width: made.width,

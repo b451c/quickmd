@@ -135,9 +135,12 @@ public struct MTMathListBuilder {
     /// In text (`inText`: `\text{}` and its kin) no mark is taken away: an
     /// ideographic variation selector after a CJK letter picks the letter's
     /// form, and the text font draws the character whole (rev-a1).
+    /// A character with more marks than a letter can carry is read as typed
+    /// (`MTMathAtomFactory.exceedsMarkLimit`): it is drawn whole, and composing
+    /// it would cost the square of its length.
     static func normalized(_ ch: Character, inText: Bool = false) -> Character {
         let bare = inText ? withoutFormatCharacters(ch) : withoutIgnorableMarks(withoutFormatCharacters(ch))
-        guard bare.unicodeScalars.count > 1 else { return bare }
+        guard bare.unicodeScalars.count > 1, !MTMathAtomFactory.exceedsMarkLimit(bare) else { return bare }
         let composed = String(bare).precomposedStringWithCanonicalMapping
         return composed.count == 1 ? Character(composed) : bare
     }
@@ -190,9 +193,12 @@ public struct MTMathListBuilder {
     /// from the list (`MTLargeOperator.nameList`): flattened to its nuclei,
     /// `\operatorname{\hat{x}}` and `\operatorname{\dot{i}}` drew a bare
     /// letter and `\operatorname{a^2}` an a (rev-a2). A name that draws
-    /// nothing (only spaces or style changes: `\operatorname{\,}`) is an
-    /// error, as an empty one is and as it was before v1.17 (rev-a3: it
-    /// typeset at width 0).
+    /// nothing (`drawsNothing`: `\operatorname{\,}`, `{\ }`,
+    /// `{\color{red}{}}`) is an error, as an empty one is: an operator no one
+    /// can see, whose spacing still moved its neighbours (rev-a3: `{\,}` typeset
+    /// at width 0; rev-a4: `{\ }` drew a blank 6.64 pt wide). Before v1.17 the
+    /// nuclei were joined and only an empty join failed: `{\,}` and
+    /// `{\color{red}{}}` were errors then too, `{\ }` a blank operator.
     mutating func buildOperatorName(limits: Bool) -> MTMathAtom? {
         let oldFontStyle = currentFontStyle
         currentFontStyle = .roman
@@ -200,8 +206,7 @@ public struct MTMathListBuilder {
         currentFontStyle = oldFontStyle
         let name = Self.operatorName(of: content)
         let plain = Self.isPlainOperatorName(content)
-        guard let content, content.atoms.contains(where: { $0.type != .space && $0.type != .style }),
-              !(plain && name.isEmpty) else {
+        guard let content, !Self.drawsNothing(content), !(plain && name.isEmpty) else {
             self.setError(.invalidCommand, message: "Missing operator name for \\operatorname")
             return nil
         }
@@ -209,6 +214,25 @@ public struct MTMathListBuilder {
         op.isOperatorName = true
         if !plain { op.nameList = content }
         return op
+    }
+
+    /// QuickMD (v1.17): whether `list` draws nothing: spaces, style changes,
+    /// blank characters (`\ `), and colour commands around nothing — a
+    /// `\colorbox` too: its background fills its content's box, to which
+    /// spaces and blanks give no height (`\colorbox{red}{\ }` is 6.64 pt wide
+    /// and 0 high). A script draws.
+    static func drawsNothing(_ list: MTMathList?) -> Bool {
+        (list?.atoms ?? []).allSatisfy { atom in
+            guard atom.superScript == nil, atom.subScript == nil else { return false }
+            switch atom {
+            case let color as MTMathColor: return drawsNothing(color.innerList)
+            case let color as MTMathTextColor: return drawsNothing(color.innerList)
+            case let box as MTMathColorbox: return drawsNothing(box.innerList)
+            default:
+                return atom.type == .space || atom.type == .style
+                    || (Swift.type(of: atom) == MTMathAtom.self && atom.nucleus.allSatisfy(\.isWhitespace))
+            }
+        }
     }
 
     /// QuickMD (v1.17): whether an operator's name is plain characters — each
@@ -230,7 +254,9 @@ public struct MTMathListBuilder {
     /// and é / ó / î through `supportedAccentedCharacters` since before
     /// v1.17): the nuclei put together drew `\operatorname{średnia}` as
     /// "́rednia" and `\operatorname{długość}` as "długó́" (rev-a1). An
-    /// accent gives back its letter and its mark, composed.
+    /// accent gives back its letter and its mark, composed (a character with
+    /// more marks than a letter can carry stays as typed:
+    /// `MTMathAtomFactory.canonicallyComposed`).
     static func operatorName(of list: MTMathList?) -> String {
         var name = ""
         for atom in list?.atoms ?? [] {
@@ -240,7 +266,7 @@ public struct MTMathListBuilder {
                 name += atom.nucleus
             }
         }
-        return name.precomposedStringWithCanonicalMapping
+        return MTMathAtomFactory.canonicallyComposed(name)
     }
 
     /// QuickMD (v1.17): `string` with a combining mark that follows a
