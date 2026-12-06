@@ -34,7 +34,7 @@ final class DocumentReadingPosition {
     var provider: (() -> Int?)?
     /// Answers `selectionHint()`. Installed next to `provider`.
     var selectionProvider: (() -> SourceEditSession.SelectionHint?)?
-    /// Answers `place()` (v1.17 T2a): the list's coordinator, installed next
+    /// Answers `place()` (v1.17): the list's coordinator, installed next
     /// to `provider`. WEAK, and an object rather than a closure: this handle
     /// lives in the document view's `@State`, so a closure handed in by that
     /// view would hold the view and, through it, the very storage that holds

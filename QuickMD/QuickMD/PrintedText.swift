@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-// MARK: - Printed text blocks: lists hang as in the window (1.17, T3a)
+// MARK: - Printed text blocks: lists hang as in the window (1.17)
 //
 // Print and PDF draw a `.text` block through SwiftUI `Text`
 // (`MarkdownPrintableBlockView`), which ignores NSParagraphStyle: a list
@@ -196,7 +196,7 @@ enum PrintedText {
     }
 
     /// A display formula line of a printed text block (the footnote list,
-    /// v1.17 T5c): what `BlockTextConverter.printedPieces` says it is, and
+    /// v1.17): what `BlockTextConverter.printedPieces` says it is, and
     /// the column it stands in.
     struct Formula {
         let latex: String
@@ -250,7 +250,7 @@ enum PrintedText {
 
     /// The paragraphs of `attributed`, without their newlines; a string
     /// ending in a newline ends with an empty one (`Text` draws that line).
-    /// Read scalar by scalar (J of the 1.17 cost review): a search by
+    /// Read scalar by scalar: a search by
     /// characters breaks graphemes all the way, and in a long footnote list
     /// that walk was most of print's paragraph work. The same paragraphs: a
     /// newline is a character of its own (Unicode breaks before and after
@@ -1508,7 +1508,7 @@ struct PrintedTextBlock<Lines: View>: View {
 }
 
 /// A printed text block with display formula lines — the footnote list
-/// (v1.17, T5c; `PrintableTextWithFormulas`), top to bottom with no space
+/// (v1.17; `PrintableTextWithFormulas`), top to bottom with no space
 /// between pieces: its runs of text lines as `PrintedTextBlock` (a note
 /// hangs, numbers right-aligned, as in a list without formulas), each
 /// display formula on a line of its own IN ITS LINE'S COLUMN — from the
@@ -1543,11 +1543,11 @@ struct PrintedFormulaTextBlock<Lines: View, Formula: View>: View {
 /// `MarkdownRenderer.PrintedQuoteLine.code`): a printed code block without
 /// its label (`PrintableCodeBlockView`, `BlockLayout.PrintedCode`) — the
 /// same font, line height, ink, padding and box as code outside a quote,
-/// never larger (the lead's call: the window's 13 pt and 12 / 8 printed it
+/// never larger (the window's 13 pt and 12 / 8 printed it
 /// bigger) — from `indent` to the column's end. Its box is that view's
 /// BACKGROUND shape, never a clip around the text, and its code keeps its
 /// ideal height (both in `PrintableCodeBlockView`). Its tokens take the
-/// window's colours (D52) from the quote's printed ink, box `box`
+/// window's colours from the quote's printed ink, box `box`
 /// (`PrintedCode.ink`); without an ink it prints plain.
 struct PrintedQuotedCodeBlock: View {
     let code: String

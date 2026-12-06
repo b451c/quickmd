@@ -235,7 +235,7 @@ enum InlineDrawnWalk {
 /// stand. A listed definition's own text is read where the definition
 /// stands, so a reference inside it counts at that point (`[^a]: see[^c]`
 /// above the paragraph that first cites `[^a]` gives c the lower number).
-/// A reference the reader never sees counts for nothing (v1.17 T2d): one
+/// A reference the reader never sees counts for nothing (v1.17): one
 /// inside a definition that is not listed (nothing drawn cites it, or a
 /// duplicate, which is never shown) or in a picture's alt
 /// (`FootnoteReferenceScan`). So a footnote cited only from such a place
@@ -253,7 +253,7 @@ enum InlineDrawnWalk {
 /// breaks joined (`MarkdownRenderer.joinSoftBreaks`): a code span may run
 /// over a line break and hide a `[^a]` on the next line. A quote is read
 /// as it is drawn (`keepQuoted`): its body's shown lines, so a display
-/// formula's `[^b]` cites nothing (v1.17, T5c; QuickMD's rule for a `$$`
+/// formula's `[^b]` cites nothing (v1.17; QuickMD's rule for a `$$`
 /// block and an inline formula, now in a quote too).
 struct FootnoteNumbering {
     /// Where a text stands: drawn in the body, or the text of a definition
@@ -301,8 +301,8 @@ struct FootnoteNumbering {
     }
 
     /// A `<br>`-only line, which the block loop makes a hard break on the
-    /// line above it (B8): the run's last line ends in one, so nothing joins
-    /// across it — the drawn rows split there too (review F1). No line of
+    /// line above it: the run's last line ends in one, so nothing joins
+    /// across it — the drawn rows split there too. No line of
     /// its own; nothing when the run is empty.
     mutating func lineBreak() {
         guard let last = run.indices.last else { return }
@@ -458,8 +458,8 @@ struct FootnoteDefinitionBody {
             // A lazy line, unless a block starts on it — a footnote
             // definition counted from the note's own container (an item's
             // text, `contentColumn - 4`), not the margin: `- i⏎⏎␣␣␣␣[^a]: A⏎
-            // ␣␣␣␣[^b]: B` is two notes of the item (fix/parser-small review:
-            // the margin's count made the second the first one's text).
+            // ␣␣␣␣[^b]: B` is two notes of the item (counted
+            // from the margin, the second was the first one's text).
             // A `<br>` line is inline HTML in the paragraph
             // (`MarkdownBlockParser.isLineBreakLine`): more of it.
             guard !afterBlank, fence == nil, paragraphOpen,
@@ -562,7 +562,7 @@ struct FootnoteDefinitionBody {
     /// (`MarkdownRenderer.joinSoftBreaks`: a soft break is a space, a hard
     /// break the line ending the inline pass draws as the `<br>` atom),
     /// leading indentation dropped — or, for a paragraph made only of
-    /// `$$…$$` formulas, each formula as a display formula (v1.17, T5c),
+    /// `$$…$$` formulas, each formula as a display formula (v1.17),
     /// read on the RAW lines as a quote's are
     /// (`MarkdownRenderer.quotedBodyLines`, one rule for both: a paragraph
     /// of only `<br>` lines is a line of space there, `.emptyLines`). A code

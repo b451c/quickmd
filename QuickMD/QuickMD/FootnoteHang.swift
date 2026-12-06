@@ -1,6 +1,6 @@
 import AppKit
 
-/// The footnote list's hang (v1.17, D46; board B1): every line of a note —
+/// The footnote list's hang (v1.17): every line of a note —
 /// a wrapped line, a later paragraph, a list or code line inside it (drawn
 /// as plain lines), the line its back link ends — starts at the note's TEXT
 /// edge, as an ordered list item hangs (GitHub: the notes are an `<ol>`).

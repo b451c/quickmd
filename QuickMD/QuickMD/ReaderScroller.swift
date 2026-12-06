@@ -5,7 +5,7 @@ import AppKit
 /// by it. A drag also posts a live scroll, but a value set through
 /// accessibility (VoiceOver, an assistive app) posts nothing else, and a
 /// jump in flight must stop for it and its landing mark go, as for any
-/// scroll the reader starts (v1.17 T2d).
+/// scroll the reader starts (v1.17).
 final class ReaderScroller: NSScroller {
     var onAction: (() -> Void)?
 

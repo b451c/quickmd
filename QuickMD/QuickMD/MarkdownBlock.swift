@@ -268,7 +268,7 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// (`HeadingFolds`): the last section of a document ends before it.
     let isFootnoteList: Bool
     /// A `.heading` that is a list item's FIRST content (`- ## h`,
-    /// `1. # Title`, `1. a⏎   ---`; 1.17, T5b): the item's marker as its
+    /// `1. # Title`, `1. a⏎   ---`; 1.17): the item's marker as its
     /// list lays it out (`MarkdownRenderer.ItemHeadingRow`, by
     /// `MarkdownBlockParser.renderPendingRows`) — four values, not the drawn
     /// row: every view of the heading (its row, the measurer, print, search

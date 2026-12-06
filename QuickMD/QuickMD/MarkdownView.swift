@@ -28,7 +28,7 @@ struct MarkdownView: View {
     /// looked up or stored (the store's own hook asks `BundledDocuments`,
     /// `ReadingPlaces.isRemembered`). A plain value: nothing of
     /// `BundledDocuments` holds this view, so the document is released at its
-    /// close like any other (T10).
+    /// close like any other.
     /// Asked once per document, never per body: the text answer at init (no
     /// disk), the full one on appear and when the file moves.
     @State private var isBundledDocument: Bool
@@ -73,15 +73,15 @@ struct MarkdownView: View {
     @State private var keyMonitor: Any?
     /// The NSWindow hosting this view (set by `WindowConfigurator`); the key
     /// monitor uses it to ignore events addressed to other tabs' windows.
-    /// WEAK (T10): the window owns this view's graph, so a strong reference
+    /// WEAK: the window owns this view's graph, so a strong reference
     /// here kept every closed window with its whole document alive.
     @State private var hostWindowRef = WeakWindowRef()
     private var hostWindow: NSWindow? { hostWindowRef.window }
-    /// The window closed (T10, `releaseClosedDocument`): the view shows and
+    /// The window closed (`releaseClosedDocument`): the view shows and
     /// keeps nothing of its document from then on. Never reset — a document
     /// opened again gets a new window and a new view.
     @State private var isClosed = false
-    /// What the menu commands reach (T10): the focused values below hold it
+    /// What the menu commands reach: the focused values below hold it
     /// weakly; bound in every body pass, unbound at close.
     @State private var commands = DocumentCommandRelay()
     @AppStorage(ColumnFloor.contentsVisibleKey) private var isToCVisible: Bool = false
@@ -189,7 +189,7 @@ struct MarkdownView: View {
     /// Kept across re-parses (the places are found again when used),
     /// forgotten at close; never stored.
     @State private var history = NavigationHistory()
-    /// This window's reopen where the reader stopped (T2c): the place
+    /// This window's reopen where the reader stopped: the place
     /// looked up at once under the file's own spelling, the canonical key
     /// when it comes, whether an explicit navigation spoke for this open,
     /// whether the reader was shown content (`ReopenSession`).
@@ -199,7 +199,7 @@ struct MarkdownView: View {
     @State private var readingPlaceURL: URL?
     /// The list's column room, for a parse at a new zoom in reading mode.
     @State private var documentColumn = DocumentColumn()
-    /// A footnote landing's brief mark (v1.17 T2d): drawn by the list,
+    /// A footnote landing's brief mark (v1.17): drawn by the list,
     /// cancelled with the document's services (`stopDocumentServices`).
     @State private var landingMark = FootnoteLandingMarkPresenter()
     /// Source Edit (v1.12): the raw-Markdown editor over the rendered list, its
@@ -225,7 +225,7 @@ struct MarkdownView: View {
     /// Paces the preview's re-parse (debounce, maximum wait, one parse at a
     /// time). A reference, so a keystroke never re-evaluates this body.
     @State private var previewScheduler = PreviewRefreshScheduler()
-    /// The window's floor (T5i): both minimums — the viewer's and side by
+    /// The window's floor: both minimums — the viewer's and side by
     /// side's, never more than the window has, set from the real window at
     /// the moments the controller names, never derived in the body from a
     /// stale width (SwiftUI would grow the window past the screen) — its
@@ -784,7 +784,7 @@ struct MarkdownView: View {
             hostWindowRef = WeakWindowRef(window)
         }, sized: { window in
             // Opened or restored narrower than the column's floor for the
-            // sidebars it shows: grown now, with its first size (T5i).
+            // sidebars it shows: grown now, with its first size.
             columnFloor.attach(window, state: floorState)
         }))
         .preferredColorScheme(windowColorScheme)
@@ -798,7 +798,7 @@ struct MarkdownView: View {
         .focusedSceneValue(\.exportName, exportName)
         // Print / PDF resolve relative image paths against the document folder.
         .focusedSceneValue(\.exportDocumentLocation, ExportDocumentLocation(url: documentURL))
-        // Every command closure holds only the relay, weakly (T10): what the
+        // Every command closure holds only the relay, weakly: what the
         // menu caches of a closed window reaches nothing of it.
         .focusedSceneValue(\.searchAction, commands.action(.find))
         .focusedSceneValue(\.toggleToCAction, commands.action(.toggleContents))
@@ -872,7 +872,7 @@ struct MarkdownView: View {
     }
 
     var body: some View {
-        // T10: a closed window shows — and keeps — nothing of its document.
+        // A closed window shows — and keeps — nothing of its document.
         // Everything in `documentBody` goes with it: the list and its rows,
         // the parse and measure tasks, the focused values, every observer.
         if isClosed {
@@ -883,9 +883,9 @@ struct MarkdownView: View {
     }
 
     /// `sourceEditStack` plus the moments a reader leaves the document, when
-    /// its place is stored for the next opening (T2c, D9.3), and the moment
-    /// a background tab is shown, when a place still pending is put back
-    /// (D9.4). Each is one notification: nothing runs per scroll, nothing on
+    /// its place is stored for the next opening, and the moment
+    /// a background tab is shown, when a place still pending is put back.
+    /// Each is one notification: nothing runs per scroll, nothing on
     /// a timer. One more split for the type-checker's budget.
     private var rememberingStack: some View {
         sourceEditStack
@@ -931,7 +931,7 @@ struct MarkdownView: View {
             return .handled
         })
         // Side by side keeps the width it needs while it shows (entering grew
-        // the window to it); leaving restores the column's floor (T5i: 400 +
+        // the window to it); leaving restores the column's floor (400 +
         // the sidebars shown, never more than the window has), never shrinks.
         .frame(minWidth: isSideBySideShowing ? columnFloor.sideBySideMinimum : columnFloor.viewerMinimum,
                minHeight: 300)
@@ -1052,7 +1052,7 @@ struct MarkdownView: View {
             // zoom) but the detached parse above keeps running to completion —
             // without this guard a superseded parse can land last and win, which
             // is what made repeated ⌘+/⌘- jump to arbitrary sizes. A window
-            // closed meanwhile (T10) is not cancelled until the body has
+            // closed meanwhile is not cancelled until the body has
             // re-rendered without the list: a result queued before that would
             // refill what the close dropped.
             guard !Task.isCancelled, !isClosed else { return }
@@ -1100,7 +1100,7 @@ struct MarkdownView: View {
             followCrossDocumentAnchor()
             // Where the reader stopped last time — unless one of the two above
             // (or any explicit navigation before) spoke for this open: they
-            // win, D9.2, through `requestScroll` (`ReopenSession.navigated`).
+            // win, through `requestScroll` (`ReopenSession.navigated`).
             applyPendingReopen()
             // The find bar's matches index the PREVIOUS parse's blocks: count
             // again over these (and the measured strings just installed).
@@ -1322,7 +1322,7 @@ struct MarkdownView: View {
         #endif
     }
 
-    // MARK: - Closing (T10)
+    // MARK: - Closing
 
     /// What runs only while the view is shown: the key monitor, the file
     /// watcher, the preview's timers, the edit session's and the export
@@ -1338,7 +1338,7 @@ struct MarkdownView: View {
         fileWatcher?.stop()
         fileWatcher = nil
         previewScheduler.cancel()
-        // A footnote landing's fade (T2d): nothing scheduled outlives the
+        // A footnote landing's fade: nothing scheduled outlives the
         // window or a tab selected away.
         landingMark.cancel()
         SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
@@ -1604,8 +1604,8 @@ struct MarkdownView: View {
 
     static let tooNarrowMessage = "Window too narrow for side by side"
 
-    /// What only this window knows of its sidebars (T5i,
-    /// `ColumnFloorController`): whether its document has headings (unknown
+    /// What only this window knows of its sidebars
+    /// (`ColumnFloorController`): whether its document has headings (unknown
     /// until the first parse lands), Reading Mode, side by side.
     private var floorState: ColumnFloor.WindowState {
         ColumnFloor.WindowState(headings: contentVersion == 0 ? .unknown : headings.isEmpty ? .none : .some,
@@ -1668,7 +1668,7 @@ struct MarkdownView: View {
     /// effort until the next save (the headings come from the saved parse)
     /// and the hidden list stays where the reader was; side by side the
     /// headings are the preview's (the buffer's) and the preview scrolls too.
-    /// `isJump`: the reader's own jump, which Go ▸ Back returns from (D8.1);
+    /// `isJump`: the reader's own jump, which Go ▸ Back returns from;
     /// false for a cross-document open.
     private func selectHeading(_ targetId: String, animated: Bool = true, isJump: Bool) {
         if editSession.isActive {
@@ -1688,7 +1688,7 @@ struct MarkdownView: View {
         requestScroll(to: targetId, anchor: .top, animated: animated)
     }
 
-    // MARK: - Go ▸ Back / Forward (v1.17 T2b)
+    // MARK: - Go ▸ Back / Forward (v1.17)
 
     /// A Contents click or an in-document link to `targetId`, about to
     /// scroll: remembered with where the reader is NOW — the place is asked
@@ -1743,7 +1743,7 @@ struct MarkdownView: View {
     /// layout (parse transaction or the first heights task). A freshly opened
     /// window jumps without animation. Not a jump of THIS window's reader:
     /// Go ▸ Back has nothing to return to here. True when a fragment was
-    /// taken (it wins over the place the reader stopped at, D9.2).
+    /// taken (it wins over the place the reader stopped at).
     @discardableResult
     private func followCrossDocumentAnchor() -> Bool {
         guard !cachedBlocks.isEmpty, measured.table.count == cachedBlocks.count,
@@ -1752,7 +1752,7 @@ struct MarkdownView: View {
         return true
     }
 
-    // MARK: - Reopen where the reader stopped (v1.17 T2c)
+    // MARK: - Reopen where the reader stopped (v1.17)
 
     /// Once per window, at its first appearance: the place this document
     /// was left at, looked up AT ONCE under the file's own spelling without
@@ -1789,7 +1789,7 @@ struct MarkdownView: View {
         }
     }
 
-    /// Puts the reader back at the remembered place (D9.4) at the one moment
+    /// Puts the reader back at the remembered place at the one moment
     /// the list first shows this document's content — its first height
     /// table in a VISIBLE window (the parse transaction or the first heights
     /// task landed, the window became known, key or visible: a background
@@ -1809,7 +1809,7 @@ struct MarkdownView: View {
         guard let found = ReadingPlaces.resolve(entry, in: cachedBlocks, work: &work),
               found.row < cachedBlocks.count else { return }
         // Inside the block a share, which the list keeps until the block's
-        // real height is known (an image still loading, review C6).
+        // real height is known (an image still loading).
         let target = ReadingPlaces.target(of: entry, gapAbove: listGapAbove(documentRow: found.row) ?? 0)
         requestScroll(to: cachedBlocks[found.row].id, anchor: .init(target), animated: false, isReopen: true)
     }
@@ -1827,7 +1827,7 @@ struct MarkdownView: View {
         return table.spacing(row)
     }
 
-    /// The reader leaves the document (D9.3: the window resigns key — a tab
+    /// The reader leaves the document (the window resigns key — a tab
     /// deselected too —, the app resigns active or hides, the window closes,
     /// the app terminates): its place is read from the list NOW and handed
     /// to the store, which stores it for the next opening (written only
@@ -2114,14 +2114,14 @@ struct MarkdownView: View {
 
     /// Copy Markdown (⌘⇧C, the Copy pill) and Copy section (heading button,
     /// ToC): plain text through the one clipboard path, with the same
-    /// "Copied N characters · M words" toast as a selection copy (S-D9) —
+    /// "Copied N characters · M words" toast as a selection copy —
     /// the count tells the reader WHAT was copied, which "Copied!" never did
     /// (a section can be one line or fifty).
     private func copyToClipboard(_ text: String) {
         showToast(DocumentClipboard.write(plain: text, rtf: nil))
     }
 
-    /// The code block's copy button (T5o): what `CopiedCode` decided, through
+    /// The code block's copy button: what `CopiedCode` decided, through
     /// the same clipboard path. Commands copied without their prompts say
     /// how many ("Copied 3 commands"); a block copied as it is shows the
     /// toast every copy shows.
@@ -2309,7 +2309,7 @@ struct MarkdownView: View {
     private func requestScroll(to blockId: String, anchor: VirtualBlockList.Anchor, animated: Bool,
                                isReopen: Bool = false) {
         // Every explicit navigation speaks for this open: a remembered place
-        // never applies after it (T2c E2), whatever comes later.
+        // never applies after it, whatever comes later.
         if !isReopen { reopen.navigated() }
         // A heading, match or anchor inside a closed `<details>` or a folded
         // section: open it (and every one around it) first, as a browser's
@@ -2430,7 +2430,7 @@ struct MarkdownView: View {
                                                         tables: measuredBlocks.tables,
                                                         theme: currentTheme, fontScale: scale)
             await MainActor.run {
-                // A window closed meanwhile takes no late matches (T10).
+                // A window closed meanwhile takes no late matches.
                 guard generation == searchGeneration, !isClosed else { return }
                 searchInFlight = nil
                 let count = results.matchBlockIds.count
@@ -2597,7 +2597,7 @@ struct MarkdownView: View {
     /// id no heading has beeps. `isJump`: a link the reader clicked here (Go ▸
     /// Back returns from it), not a cross-document open.
     ///
-    /// A footnote link first (v1.17 T2d; `#fn:N` / `#fnref:N`, ids no
+    /// A footnote link first (v1.17; `#fn:N` / `#fnref:N`, ids no
     /// heading can have): a reference lands on its note's line in the
     /// footnote list, a note's ↩ on the first reference to it — a jump like
     /// any in-document link. Side by side it moves the preview only, as

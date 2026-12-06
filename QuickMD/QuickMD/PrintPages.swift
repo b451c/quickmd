@@ -1,6 +1,6 @@
 import AppKit
 
-// MARK: - PDF outline and page numbers (v1.17, T3c)
+// MARK: - PDF outline and page numbers (v1.17)
 //
 // Export as PDF writes an outline (the bookmarks sidebar of Preview and
 // Acrobat) from the export's own headings, and can number its pages. Both are
@@ -37,7 +37,7 @@ enum PDFOutlinePlan {
         /// `ToCEntry.shownTitle`: what Contents shows.
         let title: String
         /// `ToCEntry.opensSection`: false for a heading a list item owns
-        /// (1.17, T5b) and for a quoted heading, each a leaf of the outline
+        /// (1.17) and for a quoted heading, each a leaf of the outline
         /// (`plan`).
         var opensSection = true
     }

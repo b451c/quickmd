@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - What the copy button copies (T5o, 1.17)
+// MARK: - What the copy button copies (1.17)
 //
 // A shell session written with prompts (`$ meson setup build`) pasted into a
 // terminal fails: `$` is no command. The code block's copy button therefore

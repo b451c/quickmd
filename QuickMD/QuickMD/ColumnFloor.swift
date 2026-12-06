@@ -2,7 +2,7 @@
 //  ColumnFloor.swift
 //  QuickMD
 //
-//  The narrowest the document column may get (T5i, 1.17).
+//  The narrowest the document column may get (1.17).
 //
 
 import AppKit
@@ -81,7 +81,7 @@ enum ColumnFloor {
 
     /// The floor a window opened now needs before its document is read: the
     /// sidebars as the reader left them. Contents counts whenever it was
-    /// left on (F2, N5): whether the document has headings is known only
+    /// left on: whether the document has headings is known only
     /// after the parse, and growing then would be a visible jump; one that
     /// has none keeps the wider window (never shrink). Reading Mode starts off.
     static func openingRequiredContentWidth(in defaults: UserDefaults) -> CGFloat {
@@ -182,7 +182,7 @@ enum ColumnFloor {
     /// travel must be measured in a space that does not move with the
     /// handle (`SidebarResizeHandle`: the window's): the handle sits on the
     /// edge it moves, so in its own space every point of travel counted
-    /// half and the edge fell behind the pointer (F6; 1.16 too). That space
+    /// half and the edge fell behind the pointer (1.16 too). That space
     /// is not mirrored right to left (measured: SwiftUI puts the leading
     /// view at the window's right, global x 300 of 400, the same in a named
     /// space), while the sidebar then stands at the right with its handle on
@@ -220,7 +220,7 @@ extension ColumnFloor {
     /// The sidebars a window counts: the shared settings (the Documents
     /// sidebar and its width, Contents on or off) as `state` lets them show.
     /// Contents counts until the document turns out to have no headings —
-    /// before the first parse too (F2: the floor at open, no jump later).
+    /// before the first parse too (the floor at open, no jump later).
     static func layout(documentListVisible: Bool, documentListWidth: CGFloat, contentsVisible: Bool,
                        state: WindowState) -> SidebarLayout {
         guard !state.isReadingMode else { return SidebarLayout(documentList: nil, contents: false) }
@@ -334,7 +334,7 @@ final class ColumnFloorController: NSObject, ObservableObject {
     /// width are the ones reading the same settings. Swift weak references,
     /// not an `NSHashTable`: its `allObjects` returns every live object
     /// AUTORELEASED, which kept each window's controller alive until the
-    /// pool drained after any drag-stop question (F9, measured: a closed
+    /// pool drained after any drag-stop question (measured: a closed
     /// window still stopped the drag within the same event).
     private struct Entry {
         weak var controller: ColumnFloorController?
@@ -506,7 +506,7 @@ final class ColumnFloorController: NSObject, ObservableObject {
                                     isFullScreen: window.floorIsFullScreen)
     }
 
-    /// Side by side after a sidebar change or the end of full screen (N6):
+    /// Side by side after a sidebar change or the end of full screen:
     /// grows as a sidebar shown does (`ColumnFloor`: the visible tab only,
     /// clamped to the screen, never for a width change) and is never
     /// refused there — the halves take what is left.
@@ -543,10 +543,10 @@ final class ColumnFloorController: NSObject, ObservableObject {
     /// window showing the sidebar would drop under its floor — 400, or side
     /// by side's 700, beside its Contents (`ColumnFloor.documentListDragLimit`
     /// per window, the smallest wins). Asked once as the drag starts: no
-    /// window changes during it. Only a window the reader can SEE is asked
-    /// (F7): a hidden tab, a minimized window, one on another Space or
+    /// window changes during it. Only a window the reader can SEE is asked:
+    /// a hidden tab, a minimized window, one on another Space or
     /// fully covered is not — one window at its floor out of sight must not
-    /// freeze the handle everywhere. Such a window is N4's case: when it
+    /// freeze the handle everywhere. When such a window
     /// comes back it keeps its frame (becoming key never resizes), its
     /// column is narrower until a sidebar is shown or hidden or the reader
     /// widens it, and its minimum is what it has.

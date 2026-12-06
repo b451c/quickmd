@@ -290,7 +290,7 @@ private struct MermaidWebView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         // Through a weak forwarder: WebKit keeps the controller after the web
         // view is gone, and the coordinator's closures reach the document
-        // view (T10: a closed diagram document stayed alive).
+        // view (a closed diagram document stayed alive).
         let handler = WeakScriptMessageHandler(context.coordinator)
         config.userContentController.add(handler, name: "mermaidHeight")
         config.userContentController.add(handler, name: "mermaidGeometry")

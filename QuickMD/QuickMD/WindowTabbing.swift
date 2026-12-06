@@ -33,7 +33,7 @@ struct WindowConfigurator: NSViewRepresentable {
     }
 
     /// A document window's first size, then `sized` — in the same turn as
-    /// that size, before the window is seen at it (T5i: a window opened or
+    /// that size, before the window is seen at it (a window opened or
     /// restored narrower than its column's floor grows THERE, not later
     /// with a visible jump). After the second `apply`, which would otherwise
     /// put the remembered size back over the growth. `defaults`: where the
@@ -263,7 +263,7 @@ enum WindowSizeMemory {
     }
 
     /// `size` no narrower than the column's floor for the sidebars a window
-    /// opens with (T5i, `ColumnFloor.openingRequiredContentWidth`), so a
+    /// opens with (`ColumnFloor.openingRequiredContentWidth`), so a
     /// window opened or restored narrower than that is at its floor from its
     /// first frame. A document window's frame is as wide as its content.
     static func openingSize(_ size: NSSize, in defaults: UserDefaults) -> NSSize {

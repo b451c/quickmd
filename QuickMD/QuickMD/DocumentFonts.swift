@@ -147,7 +147,7 @@ struct DocumentFonts: Sendable, Hashable {
         return obliqued(font)
     }
 
-    // MARK: - Synthesized oblique (T5e)
+    // MARK: - Synthesized oblique
 
     /// The slant of a synthesized oblique: about what browsers use, and
     /// close to the angle of most designed italics.

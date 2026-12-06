@@ -79,9 +79,9 @@ struct VirtualBlockList: NSViewRepresentable {
         /// (a place inside the block: Go ▸ Back / Forward, a reopen), put
         /// against the list's own height of the block; while that height is
         /// an estimate the anchor keeps the share and places it again when
-        /// the block reports its real height (`PlaceShare`, review C6).
+        /// the block reports its real height (`PlaceShare`).
         case share(CGFloat)
-        /// A footnote link's line inside the block (v1.17 T2d): a note of
+        /// A footnote link's line inside the block (v1.17): a note of
         /// the one footnote list at the top, the reference it came from in
         /// the middle (`FootnoteAim.contentTop`). Aimed at once when the
         /// block's view is on display, else when the jump to the block has
@@ -207,7 +207,7 @@ struct VirtualBlockList: NSViewRepresentable {
     var documentRow: (_ blockId: String, _ listRow: Int) -> Int = { _, row in row }
     /// Answers "how wide is the column's room" on demand (`DocumentColumn`).
     var column: DocumentColumn?
-    /// Draws a footnote landing's brief mark (v1.17 T2d); the document view
+    /// Draws a footnote landing's brief mark (v1.17); the document view
     /// owns it and cancels it at close.
     var landingMark: FootnoteLandingMarkPresenter?
     /// A footnote jump has landed, having moved the content top by that
@@ -311,7 +311,7 @@ struct VirtualBlockList: NSViewRepresentable {
     /// The list's size for SwiftUI, from AppKit's fitting size of the scroll
     /// view's own geometry — never from an Auto Layout pass over every row
     /// view in the table, which SwiftUI otherwise repeats each time a row view
-    /// enters or leaves it (`ListFitting`; T9).
+    /// enters or leaves it (`ListFitting`).
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         ListFitting.size(proposedWidth: proposal.width, proposedHeight: proposal.height,
                          fitting: context.coordinator.fittingSize(of: nsView))
@@ -382,7 +382,7 @@ struct VirtualBlockList: NSViewRepresentable {
                 // them the coordinator's own copy is (it holds the height reports).
                 coordinator.install(blocks: blocks, table: table, contentVersion: contentVersion, rows: rows)
             case .refresh:
-                // D11 — same rows, new highlighting (or a toggle that showed or
+                // Same rows, new highlighting (or a toggle that showed or
                 // hid nothing: its control turns): hand the materialized cells
                 // a fresh root view. SwiftUI diffs it and `.id(block.id)` keeps
                 // each block's state (loaded images, rendered diagrams).
@@ -462,7 +462,7 @@ struct VirtualBlockList: NSViewRepresentable {
         /// could not be located yet (`aimAtPendingMatch`).
         private var matchAim = PendingMatchAim()
         /// A footnote landing's mark: due when the jump lands, gone with the
-        /// reader's scroll, the next jump or a new table (v1.17 T2d).
+        /// reader's scroll, the next jump or a new table (v1.17).
         private var landingMarks = FootnoteLandingMarkState()
         /// What draws it (the document view's, `VirtualBlockList.landingMark`).
         var landingMark: FootnoteLandingMarkPresenter?
@@ -735,7 +735,7 @@ struct VirtualBlockList: NSViewRepresentable {
             rowForBlockId = newRowForBlockId
             // Before `reloadData`, which configures cells (atomic-row tints)
             // from it. Clears the selection on a new content version, keeps it
-            // across width-only reinstalls (S-D11) and carries it by block id
+            // across width-only reinstalls and carries it by block id
             // across a toggle.
             selection.install(blocks: newBlocks, rowForBlockId: rowForBlockId,
                               contentVersion: newVersion, rows: rows)
@@ -869,7 +869,7 @@ struct VirtualBlockList: NSViewRepresentable {
                                                blocks: blocks)
         }
 
-        /// The reader's place for Go ▸ Back / Forward (T2a): the scroll
+        /// The reader's place for Go ▸ Back / Forward: the scroll
         /// anchor, with its row named in the PARSE's rows (`documentRow`; a
         /// block this parse does not have keeps the list's row as the hint —
         /// the content still names it). Nil exactly when `captureAnchor` is.
@@ -1321,7 +1321,7 @@ struct VirtualBlockList: NSViewRepresentable {
             return textView.convert(rect, to: tableView).midY
         }
 
-        /// The line a footnote link aims at in `row` (v1.17 T2d), in the
+        /// The line a footnote link aims at in `row` (v1.17), in the
         /// list's coordinates: note N's first line in the footnote list, or
         /// the first reference to note N, found in the string the block's
         /// text view laid out (`FootnoteLinks.noteStart` / `referenceRange`)
@@ -1356,7 +1356,7 @@ struct VirtualBlockList: NSViewRepresentable {
         /// now it is — glide on to the match. The row's cells are built by
         /// the next layout pass; one is forced, and failing that it is asked
         /// again on the next turns of the run loop. A footnote link's jump
-        /// (v1.17 T2d) is aimed the same way, at its line.
+        /// (v1.17) is aimed the same way, at its line.
         private func aimAtPendingMatch(retries: Int = 2) {
             guard let blockId = matchAim.blockId else { return }
             // Not if the reader has scrolled on meanwhile (their scroll drops
@@ -2475,7 +2475,7 @@ final class SelectionController: NSObject {
 
     /// A press on a row's own control that starts no selection (the
     /// `<details>` triangle, `DisclosureHitArea`): the document still takes
-    /// the keyboard, as after any press in it (S-D4) — ⌘C and the arrow
+    /// the keyboard, as after any press in it — ⌘C and the arrow
     /// keys then act on the document, not on the search field the reader
     /// came from.
     func takeFocusForClick() {

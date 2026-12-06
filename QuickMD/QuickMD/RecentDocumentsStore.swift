@@ -83,7 +83,7 @@ final class RecentDocumentsStore: ObservableObject {
         /// asked once per opening or rename of a window's file and at most
         /// once per reader's click, never by the filter, the seed or the menu.
         var resolveCanonicalPath: @MainActor (URL, @escaping @MainActor (String?) -> Void) -> Void
-        /// The remembered reading places (T2c, O2): a clear forgets them all,
+        /// The remembered reading places: a clear forgets them all,
         /// a removed row that file's. Nil: none are kept (tests that are not
         /// about them).
         var readingPlaces: ReadingPlacesStore? = nil
@@ -531,7 +531,7 @@ final class RecentDocumentsStore: ObservableObject {
         rowOwners.removeAll()
         pendingAnswers.removeAll()
         setRemovedKeys([])
-        // Every remembered reading place too (O2), for every clear: the
+        // Every remembered reading place too, for every clear: the
         // sidebar's, Clear Menu's, AppKit's own through the gate.
         environment.readingPlaces?.forgetAll()
     }
@@ -583,7 +583,7 @@ final class RecentDocumentsStore: ObservableObject {
         notePolicy.refuse(openDocuments(matching: keys))
         let hashes = keys.map(StableHash.fnv1a64)
         setRemovedKeys(removedOrder.filter { !hashes.contains($0) } + hashes)
-        // And the file's remembered reading place, in every spelling known (O2).
+        // And the file's remembered reading place, in every spelling known.
         environment.readingPlaces?.forget(fileKeys: keys)
     }
 
@@ -600,7 +600,7 @@ final class RecentDocumentsStore: ObservableObject {
     /// file once, so an older token of that name is a closed window.
     private func reopen(_ refused: [AnyObject], as url: URL, keys: [String]) {
         notePolicy.release(refused)
-        // Its window may remember its reading place again (T2c, C4).
+        // Its window may remember its reading place again.
         environment.readingPlaces?.release(fileKeys: keys)
         let owner = rememberedOrder.last { rememberedWindows[$0].map { keys.contains($0.key) } ?? false }
         register(url, owner: owner)
