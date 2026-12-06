@@ -1220,11 +1220,11 @@ extension PrintedLines {
         /// `descent` below the baseline: one picture, never split. `window`:
         /// the box TextKit breaks and measures the paragraph with — the one
         /// the window lays the same formula out in
-        /// (`FittingMathAttachment.bounds`: centred on the text's cap height),
-        /// which makes the window's line as tall as it is, reaching down to
-        /// the bottom of the box the page draws it in (on its own baseline,
-        /// as print always drew it), so a line never ends above its own
-        /// picture's bottom (`PrintableMath.text`).
+        /// (`FittingMathAttachment.bounds`: centred on the text's cap height)
+        /// united with the box the page draws it in (on its own baseline, as
+        /// print always drew it): the window's line, grown only by what the
+        /// drawn picture needs above or below, so a line never ends above or
+        /// below its own picture (`PrintableMath.text`).
         case picture(NSImage, descent: CGFloat, window: CGRect)
     }
 

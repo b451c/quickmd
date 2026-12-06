@@ -2037,20 +2037,19 @@ enum PrintableMath {
                         availableWidth: .greatestFiniteMagnitude,
                         alignment: image.alignmentRect.isEmpty ? CGRect(origin: .zero, size: image.size)
                             : image.alignmentRect)
-                    // A line printed line by line is as tall as TextKit makes
-                    // it, but the page draws the picture on its own baseline
-                    // (`descent` below), not centred on the cap height as
-                    // the window: the line reaches down to the picture's
-                    // bottom too — with the window's box alone a tall
-                    // formula reached into the next line's words. Where the
-                    // window's box reaches as deep, the line is the window's.
-                    // Its top stays the window's: in a face with a low cap
-                    // height (Al Tarikh) the page draws even x² higher than
-                    // the window, and the whole page box made every such
-                    // line a point taller than the window's.
-                    let bottom = min(window.minY, -printed.descent)
-                    parts.append(.picture(image, descent: printed.descent, window: CGRect(
-                        x: window.minX, y: bottom, width: window.width, height: window.maxY - bottom)))
+                    // A line printed line by line is the window's line, grown
+                    // only by what its DRAWN picture needs above or below.
+                    // The page draws the picture on its own baseline
+                    // (`descent` below), not centred on the cap height as the
+                    // window lays it out: with the window's box alone a deep
+                    // formula reached into the next line's words and a tall
+                    // superscript stack into the previous line's descenders.
+                    // So TextKit measures the window's box united with the
+                    // drawn one; where the window's box holds the picture
+                    // the line stays the window's.
+                    let drawn = CGRect(x: 0, y: -printed.descent, width: image.size.width,
+                                       height: image.size.height)
+                    parts.append(.picture(image, descent: printed.descent, window: window.union(drawn)))
                 } else {
                     // In the window's font: the theme's italic at the
                     // formula's size (`inlineFallback`), so a line ends

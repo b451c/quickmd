@@ -1180,8 +1180,9 @@ final class PrintedFormulaTests: XCTestCase {
     /// ink is told by its colour: the text around it is the other role's
     /// (link text around a plain formula, plain text after a linked one).
     func testATallFormulaInAParagraphPrintedLineByLineStaysAboveTheNextLine() async throws {
-        let faces = [try? Self.lineByLineFace("TextKit 1 to 4.5 pt taller") { (1..<4.5).contains($0) },
-                     try? Self.lineByLineFace("TextKit 5 pt or more taller") { $0 >= 5 }].compactMap { $0 }
+        let faces = [try? Self.lineByLineFace("TextKit 1 to 4.5 pt taller") { (1..<4.5).contains(Self.extraPitch($0)) },
+                     try? Self.lineByLineFace("TextKit 5 pt or more taller") { Self.extraPitch($0) >= 5 }]
+            .compactMap { $0 }
         guard !faces.isEmpty else { throw XCTSkip("no installed face prints a formula paragraph line by line") }
         let rest = (1...40).map { String(format: "Hnl%02d", $0) }.joined(separator: " ")
         for (role, fonts) in faces {
@@ -1220,29 +1221,112 @@ final class PrintedFormulaTests: XCTestCase {
                         .filter { $0.maxX > formula.minX && $0.minX < formula.maxX }
                     let top = try XCTUnwrap(boxes.map(\.maxY).max(), "\(label): words under the formula")
                     // The formula's lowest ink (and its underline's), in its colour.
-                    let colour = linked ? link : plain
                     let bottom = (boxes.map(\.minY).min() ?? top) - 2
                     let region = CGRect(x: formula.minX - 1, y: bottom, width: formula.width + 2,
                                         height: formula.maxY + 2 - bottom)
-                    let raster = try raster(page, region, background: options.palette.formulaPage)
-                    var lowest: Int?
-                    rows: for y in stride(from: raster.height - 1, through: 0, by: -1) {
-                        for x in 0..<raster.width {
-                            let p = raster.pixel(x, y)
-                            if max(abs(p.r - colour.redComponent), abs(p.g - colour.greenComponent),
-                                   abs(p.b - colour.blueComponent)) < 0.2 {
-                                lowest = y
-                                break rows
-                            }
-                        }
-                    }
-                    let row = try XCTUnwrap(lowest, "\(label): the formula's ink")
-                    let inkBottom = region.minY + CGFloat(raster.height - 1 - row) / 4
-                    XCTAssertGreaterThanOrEqual(inkBottom, top, "\(label): the formula's ink ends at y \(inkBottom), "
+                    let ink = try XCTUnwrap(try inkExtent(on: page, in: region, colour: linked ? link : plain,
+                                                    background: options.palette.formulaPage),
+                                            "\(label): the formula's ink")
+                    XCTAssertGreaterThanOrEqual(ink.bottom, top, "\(label): the formula's ink ends at y \(ink.bottom), "
                                                 + "the next line's glyph boxes under it reach y \(top)")
                 }
             }
         }
+    }
+
+    /// A tall superscript stack on a line under a line of words with
+    /// descenders, printed line by line (a chosen face), plain and as link
+    /// text, stays off the line above: its ink ends below that line's glyph
+    /// boxes (its baseline down to the face's descender). The page draws the
+    /// formula on its own baseline, which for a stack that only rises is
+    /// higher than the window's box for it (centred on the cap height): a
+    /// line made from the window's box — or from it grown downwards only —
+    /// let the stack's top reach into the descenders of the line above. The
+    /// formula's ink is told by its colour (link text around a plain formula,
+    /// plain text around a linked one).
+    func testATallSuperscriptStackInAParagraphPrintedLineByLineStaysBelowThePreviousLine() async throws {
+        let latex = "x^{2^{3^4}}"
+        let reaching = "TextKit 1 pt or more taller, the stack a point or more into the line above on the window's line"
+        let faces = [try? Self.lineByLineFace("TextKit 1 to 4.5 pt taller") { (1..<4.5).contains(Self.extraPitch($0)) },
+                     try? Self.lineByLineFace("TextKit 5 pt or more taller") { Self.extraPitch($0) >= 5 },
+                     try? Self.lineByLineFace(reaching) {
+                         Self.extraPitch($0) >= 1 && Self.reachIntoTheLineAbove(latex, $0) >= 1
+                     }].compactMap { $0 }
+            .reduce(into: [(String, DocumentFonts)]()) { faces, face in    // a family once
+                if !faces.contains(where: { $0.1 == face.1 }) { faces.append(face) }
+            }
+        guard !faces.isEmpty else { throw XCTSkip("no installed face prints a formula paragraph line by line") }
+        let words = (1...6).map { _ in "gypsy jumping quickly" }.joined(separator: " ")
+        let size = BlockTextConverter.inlineFormulaSize(textSize: nil, fontScale: 1)
+        let drawn = try XCTUnwrap(MathFormula.render(latex, fontSize: size, textColor: .black, background: .white,
+                                                     labelMode: .text, textAlignment: .left))
+        for (role, fonts) in faces {
+            let options = ExportOptions.standard(fonts: fonts)
+            let link = try XCTUnwrap(options.palette.nsColor(options.theme.linkColor).usingColorSpace(.sRGB))
+            let plain = try XCTUnwrap(options.palette.mathText.usingColorSpace(.sRGB))
+            for linked in [false, true] {
+                let label = "\(role) (\(fonts.body ?? "system")) \(latex)\(linked ? " in a link" : "")"
+                let markdown = linked ? words + " [Hft $\(latex)$ Hft](https://e.com/f) " + words
+                    : "[" + words + "](https://e.com/a) $\(latex)$ [Hft " + words + "](https://e.com/b)"
+                let data = try await export(markdown, options)
+                let page = try XCTUnwrap(try pages(data).first, label)
+                let text = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0), label)
+                let formula = try XCTUnwrap(placeholders(page).first, label)
+                // Every y of the words: PDFKit gives a glyph the same box on every line.
+                let string = (text.string ?? "") as NSString
+                var ys: [CGRect] = []
+                for (word, letters) in [("gypsy", [1, 4]), ("quickly", [6])] {
+                    var location = 0
+                    while location < string.length {
+                        let found = string.range(of: word, options: .literal,
+                                                 range: NSRange(location: location, length: string.length - location))
+                        guard found.location != NSNotFound else { break }
+                        ys += letters.map { text.characterBounds(at: found.location + $0) }.filter { !$0.isEmpty }
+                        location = NSMaxRange(found)
+                    }
+                }
+                // The formula's line stands on the baseline its picture hangs `descent` below; the line
+                // above stands as far higher as its y's boxes are.
+                let baseline = formula.minY + drawn.descent
+                let own = try XCTUnwrap(ys.first { $0.minY < baseline && $0.maxY > baseline },
+                                        "\(label): a y on the formula's line")
+                let above = try XCTUnwrap(ys.map(\.midY).filter { $0 > own.midY + 2 }.min(),
+                                          "\(label): a y on the line above")
+                // Its glyph boxes end at its baseline less the face's descender (PDFKit's box for a
+                // character is the PDF font's, shallower than that in some faces).
+                let foot = baseline + (above - own.midY) + fonts.appKit(size: BlockLayout.Spacing.bodySize).descender
+                // The formula's highest ink, in its colour (the line above is the other role's).
+                let region = CGRect(x: formula.minX - 1, y: formula.minY, width: formula.width + 2,
+                                    height: above + BlockLayout.Spacing.bodySize - formula.minY)
+                let ink = try XCTUnwrap(try inkExtent(on: page, in: region, colour: linked ? link : plain,
+                                                      background: options.palette.formulaPage),
+                                        "\(label): the formula's ink")
+                XCTAssertLessThanOrEqual(ink.top, foot, "\(label): the formula's ink reaches y \(ink.top), "
+                                         + "the glyph boxes of the line above end at y \(foot)")
+            }
+        }
+    }
+
+    /// The highest and the lowest ink of `page` in `region` within 0.2 of
+    /// `colour` (PDF space: the outer edges of those rows at 4 px per point),
+    /// nil where there is none.
+    private func inkExtent(on page: CGPDFPage, in region: CGRect, colour: NSColor,
+                           background: NSColor) throws -> (top: CGFloat, bottom: CGFloat)? {
+        let raster = try raster(page, region, background: background)
+        var rows: [Int] = []
+        for y in 0..<raster.height {
+            for x in 0..<raster.width {
+                let p = raster.pixel(x, y)
+                if max(abs(p.r - colour.redComponent), abs(p.g - colour.greenComponent),
+                       abs(p.b - colour.blueComponent)) < 0.2 {
+                    rows.append(y)
+                    break
+                }
+            }
+        }
+        guard let highest = rows.first, let lowest = rows.last else { return nil }
+        return (region.minY + CGFloat(raster.height - highest) / 4,
+                region.minY + CGFloat(raster.height - 1 - lowest) / 4)
     }
 
     /// TextKit's pitch less SwiftUI's own for a line of `fonts`' body face
@@ -1254,17 +1338,39 @@ final class PrintedFormulaTests: XCTestCase {
             - PrintedLineBox.swiftUILine(fonts.swiftUI(size: size)).pitch
     }
 
+    /// How far `latex`, drawn on its own baseline in a body line of
+    /// `fonts`, reaches into the glyph boxes of the line above when its line
+    /// is the window's: its top above that line (TextKit's line of the face,
+    /// grown by the window's box for the formula, centred on the cap height)
+    /// less the room the line above keeps under its glyphs' boxes (TextKit's
+    /// descent less the face's).
+    private static func reachIntoTheLineAbove(_ latex: String, _ fonts: DocumentFonts) -> CGFloat {
+        let font = fonts.appKit(size: BlockLayout.Spacing.bodySize)
+        guard let drawn = MathFormula.render(latex, fontSize: BlockTextConverter.inlineFormulaSize(textSize: nil,
+                                                                                                    fontScale: 1),
+                                             textColor: .black, background: .white, labelMode: .text,
+                                             textAlignment: .left) else { return 0 }
+        let image = drawn.image
+        let window = FittingMathAttachment.bounds(
+            for: image.size, capHeight: font.capHeight, availableWidth: .greatestFiniteMagnitude,
+            alignment: image.alignmentRect.isEmpty ? CGRect(origin: .zero, size: image.size) : image.alignmentRect)
+        let line = PrintedLineBox.textKitLine(font)
+        let rise = image.size.height - drawn.descent - max(line.baseline, window.maxY)
+        return rise - (line.pitch - line.baseline + font.descender)
+    }
+
     /// The first installed family (in name order) with its own Latin letters
-    /// whose `extraPitch` `accepts`; thrown as a skip where none is (a face is
-    /// the Mac's, not the code's).
-    private static func lineByLineFace(_ role: String, accepts: (CGFloat) -> Bool) throws -> (String, DocumentFonts) {
+    /// that `accepts`; thrown as a skip where none is (a face is the Mac's,
+    /// not the code's).
+    private static func lineByLineFace(_ role: String,
+                                       accepts: (DocumentFonts) -> Bool) throws -> (String, DocumentFonts) {
         let latin = Array("HftnlHFTNL0123456789".utf16)
         guard let family = NSFontManager.shared.availableFontFamilies.sorted().first(where: { family in
             guard DocumentFonts.isInstalled(family) else { return false }
             let fonts = DocumentFonts(body: family)
             var glyphs = [CGGlyph](repeating: 0, count: latin.count)
             return CTFontGetGlyphsForCharacters(fonts.appKit(size: BlockLayout.Spacing.bodySize) as CTFont,
-                                                latin, &glyphs, latin.count) && accepts(extraPitch(fonts))
+                                                latin, &glyphs, latin.count) && accepts(fonts)
         }) else { throw XCTSkip("no installed face is \(role)") }
         return (role, DocumentFonts(body: family))
     }
