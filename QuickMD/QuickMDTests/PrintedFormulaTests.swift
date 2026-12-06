@@ -48,7 +48,9 @@ import SwiftUI
 /// keeping its outlines [`testAPrintJobKeepsGlyphOutlinesUntilItEnds`]; a
 /// page's formulas not found before it is drawn [the export fails; the scan
 /// `testThePagesDrawEveryBlockThroughPrintedFormula`]; a glyph form keeping
-/// its air by a clear filled box [`testThePagesTextReadsInOrderAroundFormulas`].
+/// its air by a clear filled box [`testThePagesTextReadsInOrderAroundFormulas`];
+/// a printed quote's text in the body face's italic, which reaches the
+/// formulas' placeholders [`testAFormulaInAQuotePrintedInAFaceWithoutAnItalicStaysBetweenItsWords`].
 /// Engine side (`MathEngineTests`): a form keyed without its colour, a form
 /// without its corner marks [`testGlyphFormsDrawTheOutlinesPictureOncePerGlyph`]. One
 /// mutant is equivalent: `MTDisplay.drawLine` reading the run's colour
@@ -1184,6 +1186,16 @@ final class PrintedFormulaTests: XCTestCase {
                      try? Self.lineByLineFace("TextKit 5 pt or more taller") { Self.extraPitch($0) >= 5 }]
             .compactMap { $0 }
         guard !faces.isEmpty else { throw XCTSkip("no installed face prints a formula paragraph line by line") }
+        try await assertTallFormulasStayAboveTheNextLine(faces: faces, quoted: false)
+    }
+
+    /// The five tall formulas of the test above, plain and as link text, on
+    /// the first line of a paragraph (of a quote when `quoted`) in each of
+    /// `faces`: the formula's ink — and in a link its underline — ends above
+    /// every glyph box of the next line under it.
+    private func assertTallFormulasStayAboveTheNextLine(faces: [(String, DocumentFonts)], quoted: Bool,
+                                                        file: StaticString = #filePath,
+                                                        line: UInt = #line) async throws {
         let rest = (1...40).map { String(format: "Hnl%02d", $0) }.joined(separator: " ")
         for (role, fonts) in faces {
             let options = ExportOptions.standard(fonts: fonts)
@@ -1196,8 +1208,9 @@ final class PrintedFormulaTests: XCTestCase {
             for latex in [#"\frac{1}{\sqrt 2}"#, "x_{i_{j_k}}", #"\sum_i"#, #"\bigcup_i"#, #"\underbrace{a+b}_n"#] {
                 for linked in [false, true] {
                     let label = "\(role) (\(fonts.body ?? "system")) \(latex)\(linked ? " in a link" : "")"
-                    let markdown = linked ? "Hft [Hft $\(latex)$ Hft](https://e.com/f) " + rest
-                        : "[Hft Hft](https://e.com/a) $\(latex)$ [" + rest + "](https://e.com/b)"
+                        + (quoted ? " in a quote" : "")
+                    let markdown = (quoted ? "> " : "") + (linked ? "Hft [Hft $\(latex)$ Hft](https://e.com/f) " + rest
+                        : "[Hft Hft](https://e.com/a) $\(latex)$ [" + rest + "](https://e.com/b)")
                     let data = try await export(markdown, options)
                     let page = try XCTUnwrap(try pages(data).first, label)
                     let text = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0), label)
@@ -1228,7 +1241,8 @@ final class PrintedFormulaTests: XCTestCase {
                                                     background: options.palette.formulaPage),
                                             "\(label): the formula's ink")
                     XCTAssertGreaterThanOrEqual(ink.bottom, top, "\(label): the formula's ink ends at y \(ink.bottom), "
-                                                + "the next line's glyph boxes under it reach y \(top)")
+                                                + "the next line's glyph boxes under it reach y \(top)",
+                                                file: file, line: line)
                 }
             }
         }
@@ -1245,7 +1259,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// formula's ink is told by its colour (link text around a plain formula,
     /// plain text around a linked one).
     func testATallSuperscriptStackInAParagraphPrintedLineByLineStaysBelowThePreviousLine() async throws {
-        let latex = "x^{2^{3^4}}"
+        let latex = Self.tallStack
         let reaching = "TextKit 1 pt or more taller, the stack a point or more into the line above on the window's line"
         let faces = [try? Self.lineByLineFace("TextKit 1 to 4.5 pt taller") { (1..<4.5).contains(Self.extraPitch($0)) },
                      try? Self.lineByLineFace("TextKit 5 pt or more taller") { Self.extraPitch($0) >= 5 },
@@ -1256,6 +1270,19 @@ final class PrintedFormulaTests: XCTestCase {
                 if !faces.contains(where: { $0.1 == face.1 }) { faces.append(face) }
             }
         guard !faces.isEmpty else { throw XCTSkip("no installed face prints a formula paragraph line by line") }
+        try await assertTallStackStaysBelowThePreviousLine(faces: faces, quoted: false)
+    }
+
+    /// A superscript stack that only rises, well above a line's ascent.
+    private static let tallStack = "x^{2^{3^4}}"
+
+    /// `tallStack`, plain and as link text, on a line under a line of words
+    /// with descenders (in a quote when `quoted`) in each of `faces`: its ink
+    /// ends below that line's glyph boxes.
+    private func assertTallStackStaysBelowThePreviousLine(faces: [(String, DocumentFonts)], quoted: Bool,
+                                                          file: StaticString = #filePath,
+                                                          line: UInt = #line) async throws {
+        let latex = Self.tallStack
         let words = (1...6).map { _ in "gypsy jumping quickly" }.joined(separator: " ")
         let size = BlockTextConverter.inlineFormulaSize(textSize: nil, fontScale: 1)
         let drawn = try XCTUnwrap(MathFormula.render(latex, fontSize: size, textColor: .black, background: .white,
@@ -1266,8 +1293,9 @@ final class PrintedFormulaTests: XCTestCase {
             let plain = try XCTUnwrap(options.palette.mathText.usingColorSpace(.sRGB))
             for linked in [false, true] {
                 let label = "\(role) (\(fonts.body ?? "system")) \(latex)\(linked ? " in a link" : "")"
-                let markdown = linked ? words + " [Hft $\(latex)$ Hft](https://e.com/f) " + words
-                    : "[" + words + "](https://e.com/a) $\(latex)$ [Hft " + words + "](https://e.com/b)"
+                    + (quoted ? " in a quote" : "")
+                let markdown = (quoted ? "> " : "") + (linked ? words + " [Hft $\(latex)$ Hft](https://e.com/f) " + words
+                    : "[" + words + "](https://e.com/a) $\(latex)$ [Hft " + words + "](https://e.com/b)")
                 let data = try await export(markdown, options)
                 let page = try XCTUnwrap(try pages(data).first, label)
                 let text = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0), label)
@@ -1302,8 +1330,111 @@ final class PrintedFormulaTests: XCTestCase {
                                                       background: options.palette.formulaPage),
                                         "\(label): the formula's ink")
                 XCTAssertLessThanOrEqual(ink.top, foot, "\(label): the formula's ink reaches y \(ink.top), "
-                                         + "the glyph boxes of the line above end at y \(foot)")
+                                         + "the glyph boxes of the line above end at y \(foot)",
+                                         file: file, line: line)
             }
+        }
+    }
+
+    /// An inline formula in a quote printed in a body face without an
+    /// italic or oblique style (1.17 slants such a face itself: its italic is
+    /// a font with a slant matrix, `DocumentFonts.obliqued`) prints in its
+    /// place: between the glyph boxes of the words before and after it, on
+    /// their line — in Latin text, in text written without spaces (SwiftUI's
+    /// own box), and on a later line of a wrapped quote, where a fraction
+    /// over a root's room also ends below the glyph boxes of the line above. The
+    /// printed quote's text took that slanted italic as its environment font,
+    /// and the formula's placeholder (`Text(Image)`, no font of its own) with
+    /// it: SwiftUI then put the picture at the start of the line, over the
+    /// first words, with an empty gap where the formula belongs, and on a
+    /// later line as high as if it had no depth, 8 pt into the line above
+    /// (1.16 printed it in place).
+    func testAFormulaInAQuotePrintedInAFaceWithoutAnItalicStaysBetweenItsWords() async throws {
+        let words = (1...4).map { _ in "gypsy jumping quickly" }.joined(separator: " ")
+        let cases: [(role: String, letters: String, markdown: (Int) -> String, before: String, after: String)] = [
+            ("Latin letters, no italic", "", { _ in "> Hftl $x^2$ Nlth\n" }, "Hftl", "Nlth"),
+            ("kanji and kana, no italic", "漢字かな仮名", { _ in "> 漢字かな $x^2$ 仮名漢字\n" }, "かな", "仮名"),
+            // Plain words: a paragraph of links printed it in place.
+            ("Latin letters, no italic", "", { count in
+                "> " + words + (0..<count).map { _ in " gypsy" }.joined() + " Hftl "
+                    + #"$\frac{1}{\sqrt 2}$"# + " Nlth " + words + "\n"
+            }, "Hftl", "Nlth"),
+        ]
+        var ran = 0
+        for (number, item) in cases.enumerated() {
+            guard let face = try? Self.faceWithoutAnItalic(item.role, letters: item.letters) else { continue }
+            let (role, fonts) = face
+            let options = ExportOptions.standard(fonts: fonts)
+            let wrapped = number == 2
+            // The wrapped case: the first count of extra words that puts both words on one later line.
+            var placed = false
+            for count in 0..<(wrapped ? 12 : 1) {
+                let markdown = item.markdown(count)
+                let label = "\(role) (\(fonts.body ?? "system")) \(markdown.debugDescription)"
+                let data = try await export(markdown, options)
+                let page = try XCTUnwrap(try pages(data).first, label)
+                let pdf = try XCTUnwrap(PDFDocument(data: data), label)
+                let text = try XCTUnwrap(pdf.page(at: 0), label)
+                let before = try XCTUnwrap(pdf.findString(item.before, withOptions: [.literal]).first, label)
+                    .bounds(for: text)
+                let after = try XCTUnwrap(pdf.findString(item.after, withOptions: [.literal]).first, label)
+                    .bounds(for: text)
+                let string = (text.string ?? "") as NSString
+                let first = text.characterBounds(at: 0)
+                if wrapped && (abs(before.midY - after.midY) >= 2 || abs(before.midY - first.midY) < 2) { continue }
+                ran += 1
+                placed = true
+                let formula = try XCTUnwrap(placeholders(page).first, "\(label): the formula's placeholder")
+                XCTAssertLessThan(abs(before.midY - after.midY), 2, "\(label): the words around the formula share a line")
+                XCTAssertTrue(formula.minY < before.maxY && formula.maxY > before.minY,
+                              "\(label): the formula (y \(formula.minY)...\(formula.maxY)) is on the words' line "
+                              + "(y \(before.minY)...\(before.maxY))")
+                XCTAssertGreaterThanOrEqual(formula.minX, before.maxX - 0.5,
+                                            "\(label): the formula starts at x \(formula.minX), "
+                                            + "the word before it ends at x \(before.maxX)")
+                XCTAssertLessThanOrEqual(formula.maxX, after.minX + 0.5,
+                                         "\(label): the formula ends at x \(formula.maxX), "
+                                         + "the word after it starts at x \(after.minX)")
+                guard wrapped else { break }
+                // The lines above the words' line (glyph boxes whose lowest edge is above the words'
+                // middle; a glyph of the words' own line can have a box a little higher than theirs):
+                // the lowest edge of those boxes.
+                let boxes = (0..<string.length).map { text.characterBounds(at: $0) }.filter { !$0.isEmpty }
+                let foot = try XCTUnwrap(boxes.filter { $0.minY > before.midY }.map(\.minY).min(),
+                                         "\(label): a line above the formula's")
+                // The formula's room (its placeholder: the words around it are its ink's colour).
+                XCTAssertLessThanOrEqual(formula.maxY, foot, "\(label): the formula reaches y \(formula.maxY) "
+                                         + "(the words' line: y \(before.minY)...\(before.maxY)), the glyph boxes "
+                                         + "of the line above end at y \(foot)")
+                break
+            }
+            XCTAssertTrue(placed, "\(role) (\(fonts.body ?? "system")): a wrap that puts both words on one later line")
+        }
+        guard ran > 0 else { throw XCTSkip("no installed face lacks an italic") }
+    }
+
+    /// Tall formulas in a quote printed in a body face without an italic
+    /// style stay off the lines around them, as in a paragraph (the two
+    /// tests above): the five on a quote's first line end above the next
+    /// line, a rising stack on a later line ends below the line above.
+    func testATallFormulaInAQuotePrintedInAFaceWithoutAnItalicStaysOffTheLinesAroundIt() async throws {
+        let faces = [try Self.faceWithoutAnItalic("Latin letters, no italic")]
+        try await assertTallFormulasStayAboveTheNextLine(faces: faces, quoted: true)
+        try await assertTallStackStaysBelowThePreviousLine(faces: faces, quoted: true)
+    }
+
+    /// The first installed family (in name order) with its own Latin letters
+    /// and `letters` and no italic or oblique style: its italic is its upright
+    /// face slanted by a text matrix (`DocumentFonts.obliqued`). Thrown as a
+    /// skip where none is installed.
+    private static func faceWithoutAnItalic(_ role: String, letters: String = "") throws -> (String, DocumentFonts) {
+        let own = Array(letters.utf16)
+        return try lineByLineFace(role) { fonts in
+            let size = BlockLayout.Spacing.bodySize
+            var glyphs = [CGGlyph](repeating: 0, count: own.count)
+            return fonts.appKit(size: size, italic: true).textTransform.m21 != 0
+                && (own.isEmpty || CTFontGetGlyphsForCharacters(fonts.appKit(size: size) as CTFont, own, &glyphs,
+                                                                own.count))
         }
     }
 

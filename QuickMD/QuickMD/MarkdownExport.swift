@@ -849,7 +849,7 @@ struct PrintableBlockquoteView: View {
                     PrintedTextBlock(attributed: text, column: maxWidth) {
                         PrintableMath.text(from: $0, palette: palette, maxWidth: $1, column: $1)
                     }
-                    .font(renderer.theme.fonts.swiftUI(size: 12, italic: true))
+                    .font(renderer.theme.fonts.swiftUI(size: 12))
                     .foregroundColor(palette.quoteText)
                 case .heading(let text, let level):
                     // A heading (1.17): its own look, the window's air
