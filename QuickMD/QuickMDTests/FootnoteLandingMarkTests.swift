@@ -2,15 +2,29 @@ import XCTest
 import SwiftUI
 import AppKit
 
-/// The brief mark on what a footnote link landed on (v1.17): which
-/// characters it covers for which jump, when it is due and when it goes,
-/// how it fades, and how it is drawn — behind its own glyphs, line by line,
-/// never on to the column's edges, never in the text itself.
 /// A document view that grows downwards, as the list's table does.
 private final class FlippedDocument: NSView {
     override var isFlipped: Bool { true }
 }
 
+/// What a scroller's own target (the scroll view) gets: every action sent to it.
+private final class ScrollerTargetSpy: NSObject {
+    var hits: [NSScroller] = []
+    @objc func scrolled(_ sender: NSScroller) { hits.append(sender) }
+}
+
+/// Stands at the end of the responder chain (as the app's delegate) for the
+/// spy's action: whatever is sent with no target reaches it.
+@MainActor
+private final class ResponderChainEnd: NSObject, NSApplicationDelegate {
+    var hits = 0
+    @objc func scrolled(_ sender: Any?) { hits += 1 }
+}
+
+/// The brief mark on what a footnote link landed on (v1.17): which
+/// characters it covers for which jump, when it is due and when it goes,
+/// how it fades, and how it is drawn — behind its own glyphs, line by line,
+/// never on to the column's edges, never in the text itself.
 final class FootnoteLandingMarkTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -187,7 +201,9 @@ final class FootnoteLandingMarkTests: XCTestCase {
             scrollView.reflectScrolledClipView(scrollView.contentView)   // what stopping a glide does
         }
         let before = scrollView.contentView.bounds.origin.y
-        scroller.setAccessibilityValue(NSNumber(value: 0.5))
+        withExtendedLifetime(relay) {
+            scroller.setAccessibilityValue(NSNumber(value: 0.5))
+        }
         XCTAssertEqual(told.count, 1, "told once, by the accessibility set alone")
         XCTAssertEqual(try XCTUnwrap(told.first), 0.5, accuracy: 0.001)
         let maxY = 2300 - scrollView.contentView.bounds.height
@@ -196,45 +212,144 @@ final class FootnoteLandingMarkTests: XCTestCase {
                        "the document went where the reader set the scroller")
     }
 
+    /// Scrolling never depends on the relay: it takes a scroller's place only
+    /// when the scroller has a target AND an action to pass on (a scroller
+    /// with either missing keeps AppKit's own wiring, untouched); once both
+    /// are set it does, passes each action on to that target after telling
+    /// the list, and attaching again changes nothing.
+    @MainActor
+    func testTheRelayTakesTheScrollersPlaceOnlyWithSomethingToPassOn() {
+        _ = NSApplication.shared
+        let relay = ReaderScrollerRelay()
+        var told = 0
+        relay.onAction = { told += 1 }
+        let spy = ScrollerTargetSpy()
+        let scroller = NSScroller(frame: NSRect(x: 0, y: 0, width: 15, height: 300))
+        relay.attach(to: scroller)
+        XCTAssertNil(scroller.target, "no target, no action: untouched")
+        XCTAssertNil(scroller.action, "no target, no action: untouched")
+        scroller.target = spy
+        relay.attach(to: scroller)
+        XCTAssertTrue(scroller.target === spy, "no action: untouched")
+        XCTAssertNil(scroller.action, "no action: untouched")
+        scroller.target = nil
+        scroller.action = #selector(ScrollerTargetSpy.scrolled(_:))
+        relay.attach(to: scroller)
+        XCTAssertNil(scroller.target, "no target: untouched")
+        XCTAssertEqual(scroller.action, #selector(ScrollerTargetSpy.scrolled(_:)), "no target: untouched")
+
+        scroller.target = spy
+        relay.attach(to: scroller)
+        XCTAssertTrue(scroller.target === relay, "target and action set: the relay takes the place")
+        XCTAssertNotEqual(scroller.action, #selector(ScrollerTargetSpy.scrolled(_:)))
+        relay.attach(to: scroller)
+        XCTAssertTrue(scroller.target === relay, "attaching again changes nothing")
+        withExtendedLifetime(relay) {
+            _ = scroller.sendAction(scroller.action, to: scroller.target)
+        }
+        XCTAssertEqual(told, 1, "told once")
+        XCTAssertEqual(spy.hits.count, 1, "the action reached the scroller's own target once")
+        XCTAssertTrue(spy.hits.first === scroller, "sent from the scroller")
+    }
+
+    /// With the relay in its place and the scroller's own target gone (the
+    /// scroll view released), a scroller action sends nothing — not to the
+    /// list and not up the responder chain — and nothing breaks.
+    @MainActor
+    func testWithTheScrollersOwnTargetGoneTheRelaySendsNothing() {
+        _ = NSApplication.shared
+        let relay = ReaderScrollerRelay()
+        var told = 0
+        relay.onAction = { told += 1 }
+        let scroller = NSScroller(frame: NSRect(x: 0, y: 0, width: 15, height: 300))
+        weak var gone: ScrollerTargetSpy?
+        autoreleasepool {
+            let spy = ScrollerTargetSpy()
+            gone = spy
+            scroller.target = spy
+            scroller.action = #selector(ScrollerTargetSpy.scrolled(_:))
+            relay.attach(to: scroller)
+            XCTAssertTrue(scroller.target === relay)
+        }
+        XCTAssertNil(gone, "the scroller's own target is gone")
+        let chainEnd = ResponderChainEnd()
+        let savedDelegate = NSApp.delegate
+        NSApp.delegate = chainEnd
+        defer { NSApp.delegate = savedDelegate }
+        withExtendedLifetime(relay) {
+            _ = scroller.sendAction(scroller.action, to: scroller.target)
+        }
+        XCTAssertEqual(told, 0, "nothing told")
+        XCTAssertEqual(chainEnd.hits, 0, "nothing sent up the responder chain")
+    }
+
     /// A drag of the document scroller's knob (the scroller's own tracking,
-    /// fed events posted to this process — none leaves it) tells the list
-    /// before the clip view first moves.
+    /// fed events posted to this process — none leaves it, none is left in
+    /// its queue) tells the list before the clip view first moves, in either
+    /// scroller style. A style whose scroller cannot take the drag here (no
+    /// knob, the style not applied, no tracking at all) is reported as a
+    /// skip, never as a failure.
     @MainActor
     func testADragOfTheScrollersKnobTellsTheListBeforeTheDocumentMoves() throws {
         _ = NSApplication.shared
-        let (scrollView, relay) = Self.documentScrollView(edgeInset: 0)
-        scrollView.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
-        scrollView.documentView = FlippedDocument(frame: NSRect(x: 0, y: 0, width: 300, height: 2300))
-        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 300, height: 300),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.contentView = nil; window.close() }
-        window.contentView = scrollView
-        scrollView.tile()
-        scrollView.layoutSubtreeIfNeeded()
-        let scroller = try XCTUnwrap(scrollView.verticalScroller)
-        var order: [String] = []
-        relay.onAction = { order.append("told") }
-        let moved = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
-                                                           object: scrollView.contentView, queue: nil) { _ in
-            order.append("moved")
+        let posted: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        func drainPosted() {
+            while NSApp.nextEvent(matching: posted, until: nil, inMode: .default, dequeue: true) != nil {}
         }
-        defer { NotificationCenter.default.removeObserver(moved) }
-        let knob = scroller.rect(for: .knob)
-        XCTAssertFalse(knob.isEmpty, "the knob is shown")
-        func event(_ type: NSEvent.EventType, down: CGFloat) throws -> NSEvent {
-            let point = scroller.convert(NSPoint(x: knob.midX, y: knob.midY + (scroller.isFlipped ? down : -down)), to: nil)
-            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
-                                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0,
-                                                    clickCount: 1, pressure: 1))
+        /// The drag in `style`; nil when it ran, else why it could not.
+        func drag(in style: NSScroller.Style) throws -> String? {
+            let (scrollView, relay) = Self.documentScrollView(edgeInset: 0)
+            scrollView.scrollerStyle = style
+            scrollView.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+            scrollView.documentView = FlippedDocument(frame: NSRect(x: 0, y: 0, width: 300, height: 2300))
+            let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 300, height: 300),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.contentView = nil; window.close() }
+            window.contentView = scrollView
+            scrollView.tile()
+            scrollView.layoutSubtreeIfNeeded()
+            let scroller = try XCTUnwrap(scrollView.verticalScroller)
+            guard scroller.scrollerStyle == style else {
+                return "\(style.rawValue): the scroller kept style \(scroller.scrollerStyle.rawValue)"
+            }
+            let knob = scroller.rect(for: .knob)
+            guard !knob.isEmpty else { return "\(style.rawValue): no knob shown" }
+            var order: [String] = []
+            relay.onAction = { order.append("told") }
+            let moved = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                                                               object: scrollView.contentView, queue: nil) { _ in
+                order.append("moved")
+            }
+            defer { NotificationCenter.default.removeObserver(moved) }
+            func event(_ type: NSEvent.EventType, down: CGFloat) throws -> NSEvent {
+                let point = scroller.convert(NSPoint(x: knob.midX, y: knob.midY + (scroller.isFlipped ? down : -down)),
+                                             to: nil)
+                return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                                        windowNumber: window.windowNumber, context: nil,
+                                                        eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            drainPosted()
+            defer { drainPosted() }
+            for step in 1...4 {
+                NSApp.postEvent(try event(.leftMouseDragged, down: CGFloat(step) * 15), atStart: false)
+            }
+            NSApp.postEvent(try event(.leftMouseUp, down: 60), atStart: false)
+            try withExtendedLifetime(relay) {
+                scroller.mouseDown(with: try event(.leftMouseDown, down: 0))
+            }
+            drainPosted()
+            guard !order.isEmpty else { return "\(style.rawValue): the scroller tracked nothing (knob \(knob))" }
+            XCTAssertGreaterThan(scrollView.contentView.bounds.origin.y, 0,
+                                 "style \(style.rawValue): the drag moved the document down")
+            XCTAssertEqual(order.first, "told",
+                           "style \(style.rawValue): told before the document first moved: \(order)")
+            return nil
         }
-        while NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: nil, inMode: .default,
-                              dequeue: true) != nil {}
-        for step in 1...4 { NSApp.postEvent(try event(.leftMouseDragged, down: CGFloat(step) * 15), atStart: false) }
-        NSApp.postEvent(try event(.leftMouseUp, down: 60), atStart: false)
-        scroller.mouseDown(with: try event(.leftMouseDown, down: 0))
-        XCTAssertGreaterThan(scrollView.contentView.bounds.origin.y, 0, "the drag moved the document down")
-        XCTAssertEqual(order.first, "told", "told before the document first moved: \(order)")
+        let skipped = try [NSScroller.Style.legacy, .overlay].compactMap { try drag(in: $0) }
+        if !skipped.isEmpty {
+            throw XCTSkip("a scroller style could not take the drag here: \(skipped.joined(separator: "; "))")
+        }
     }
 
     /// The document's scroller follows the system's scroller style: an

@@ -14,31 +14,42 @@ import AppKit
 /// scroller's target / action pass through here: the scroller's own action
 /// goes on to its own target (the scroll view) after `onAction`. AppKit keeps
 /// that scroller and its target through scroller style and appearance
-/// changes (`DocumentScrollView.configure` attaches the relay once).
+/// changes; the relay is attached in `DocumentScrollView.configure` and again
+/// when the coordinator sets `onAction` and after every tile of the list's
+/// scroll view, so a target / action AppKit sets later is still caught.
+///
+/// Scrolling never depends on the relay: it takes the scroller's place only
+/// when there is a target AND an action to pass on (otherwise AppKit's own
+/// wiring stays and the scroller scrolls as in 1.16, untold), and with that
+/// target gone it sends nothing at all.
 final class ReaderScrollerRelay: NSObject {
     var onAction: (() -> Void)?
     /// The scroller's target and action as AppKit set them.
     private weak var target: AnyObject?
     private var action: Selector?
 
-    /// Puts the relay between `scroller` and its target; attaching again to
-    /// the same scroller changes nothing.
+    /// Puts the relay between `scroller` and its target, only when the
+    /// scroller has both a target and an action; attaching again to the same
+    /// scroller changes nothing (an identity compare).
     func attach(to scroller: NSScroller?) {
-        guard let scroller, scroller.target !== self else { return }
-        target = scroller.target as AnyObject?
-        action = scroller.action
+        guard let scroller, scroller.target !== self,
+              let target = scroller.target, let action = scroller.action else { return }
+        self.target = target
+        self.action = action
         scroller.target = self
         scroller.action = #selector(scrollerMoved(_:))
     }
 
     @objc private func scrollerMoved(_ sender: NSScroller) {
+        // The scroll view gone: nothing to scroll and nothing to tell. Never a
+        // send to a nil target, which would go up the responder chain.
+        guard let action, let target else { return }
         // Stopping a jump in flight puts the knob back where the clip is
         // (`reflectScrolledClipView`); the scroll view must scroll to the
         // reader's value.
         let asked = sender.doubleValue
         onAction?()
         if sender.doubleValue != asked { sender.doubleValue = asked }
-        guard let action, let target else { return }
         NSApp.sendAction(action, to: target, from: sender)
     }
 

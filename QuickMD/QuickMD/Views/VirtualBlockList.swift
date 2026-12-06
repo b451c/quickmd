@@ -553,6 +553,9 @@ struct VirtualBlockList: NSViewRepresentable {
             }
             scrollView.onReaderScroll = { [weak self] in self?.readerScrolled() }
             scrollView.scrollerRelay.onAction = { [weak self] in self?.readerScrolled() }
+            // A scroller wired after `configure` is caught here (a no-op when
+            // the relay already holds its place).
+            scrollView.scrollerRelay.attach(to: scrollView.verticalScroller)
             scrollView.onScrollWheel = { [weak self] event in self?.scrollWheel(event) }
             liveScrollObserver = NotificationCenter.default.addObserver(
                 forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: nil
@@ -1878,9 +1881,13 @@ private struct RowHeightReporter: ViewModifier {
 
 // MARK: - Scroll view
 
-/// Only reason for the subclass: an immediate, non-debounced content-width
-/// report when a window resize finishes, so the re-measure lands within a frame
-/// or two of the user letting go instead of waiting out the debounce.
+/// The document's scroll view: it tells the coordinator what the reader does
+/// to the document — the end of a window resize (an immediate, non-debounced
+/// content-width report, so the re-measure lands within a frame or two of the
+/// user letting go instead of waiting out the debounce), every wheel /
+/// trackpad event before it scrolls, a scroll key or an edge drag-select
+/// (`onReaderScroll`), a move of the vertical scroller (`scrollerRelay`) —
+/// and hands clicks in the content insets to the selection controller.
 final class BlockScrollView: NSScrollView {
     var onEndLiveResize: (() -> Void)?
     /// The reader scrolled: a scroll key or a drag-select at the edge
@@ -1893,6 +1900,14 @@ final class BlockScrollView: NSScrollView {
     /// track or a value set through accessibility (the coordinator sets
     /// `onAction`).
     let scrollerRelay = ReaderScrollerRelay()
+
+    /// A scroller whose target / action AppKit sets (or puts back) only at a
+    /// layout is caught here; an identity compare when the relay already
+    /// holds its place.
+    override func tile() {
+        super.tile()
+        scrollerRelay.attach(to: verticalScroller)
+    }
 
     override func scrollWheel(with event: NSEvent) {
         onScrollWheel?(event)
