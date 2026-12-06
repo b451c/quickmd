@@ -37,7 +37,7 @@ struct FontPickerView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    // Two named looks, no slider (D37): one row beside the
+                    // Two named looks, no slider: one row beside the
                     // size, which it scales with.
                     Picker("Spacing", selection: spacingSelection) {
                         ForEach(BodySpacing.allCases, id: \.self) { spacing in

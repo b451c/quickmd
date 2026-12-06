@@ -296,7 +296,7 @@ struct HeadingFolds {
 /// - Fold All Sections: something left to fold (`HeadingFolds.canFoldAll`:
 ///   off once every section it folds is folded);
 /// - Unfold All Sections: something folded;
-/// - both off while Source Edit covers the list (the editor alone, D1.8),
+/// - both off while Source Edit covers the list (the editor alone),
 ///   so ⌥⇧⌘← / ⌥⇧⌘→ reach the editor then; side by side the rendered
 ///   document is on screen and both work.
 struct FoldMenuState: Equatable {

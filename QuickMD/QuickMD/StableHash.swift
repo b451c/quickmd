@@ -4,7 +4,7 @@ import Foundation
 /// `hashValue` (seeded per process) it gives the same number in every launch
 /// and on every Mac. Not cryptographic: it tells keys apart, so that what is
 /// stored is a number and never the text it stands for (the paths of the
-/// documents removed from the recent list; for spec T2c the anchor
+/// documents removed from the recent list; the anchor
 /// signatures of reading positions).
 ///
 /// Bytes as given: a caller that hashes text hashes ONE canonical form of it

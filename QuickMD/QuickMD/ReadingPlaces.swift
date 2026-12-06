@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 
-// MARK: - A document reopens where the reader stopped (v1.17 T2c)
+// MARK: - A document reopens where the reader stopped (v1.17)
 //
 // When a document is opened, it is shown at the place the reader left it.
 // What is kept for that is exactly what the privacy policy says, and
@@ -25,7 +25,7 @@ import CoreGraphics
 // put back by an ordinary scroll request.
 //
 // "Clear Menu" / "Clear list" forget every place and the sidebar's per-row
-// remove forgets that document's (`RecentDocumentsStore`, O2).
+// remove forgets that document's (`RecentDocumentsStore`).
 //
 // Compiled into the app and the test target (no view code).
 
@@ -88,7 +88,7 @@ struct ReadingPlaces: Equatable {
 
     // MARK: Keys and fingerprints
 
-    /// THE key of a document (review C2: one key per FILE): its CANONICAL
+    /// THE key of a document (one key per FILE): its CANONICAL
     /// path — symlinks resolved, the volume's own letter case
     /// (`RecentDocumentsStore.resolveCanonicalPath`, the resolution the
     /// recent list's remove uses, asked once per opening and per rename,
@@ -113,8 +113,8 @@ struct ReadingPlaces: Equatable {
     }
 
     /// Whether a document's place may be remembered at all: never a
-    /// document inside the app itself (Help ▸ Acknowledgements opens one,
-    /// spec T8), which is never looked up and never stored, as it never
+    /// document inside the app itself (Help ▸ Acknowledgements opens one),
+    /// which is never looked up and never stored, as it never
     /// joins a recent list. THE gate is the recent list's own,
     /// `BundledDocuments.contains` (every spelling the system may report;
     /// one disk resolution per document, which the window's appearance has
@@ -218,7 +218,7 @@ struct ReadingPlaces: Equatable {
         case drop
     }
 
-    /// THE precedence at an opening (D9.2, D9.4), in this order:
+    /// THE precedence at an opening, in this order:
     /// 1. `overruled` — a cross-document `#fragment` or a Source Edit
     ///    landing decided where the document shows: they win;
     /// 2. `isEditing` — Source Edit is active: the list is not what the
@@ -241,8 +241,8 @@ struct ReadingPlaces: Equatable {
         byPath[path]
     }
 
-    /// Where the stored place is in `blocks` (the file's parse now), D9.2
-    /// as amended by review C1, C5 and E1: the row is the first block
+    /// Where the stored place is in `blocks` (the file's parse now):
+    /// the row is the first block
     /// starting at or after the stored line (the last block when the
     /// document now ends before it); the fingerprint is ALWAYS checked —
     /// first there (one hash), then outward from it, nearest first, over the
@@ -281,7 +281,7 @@ struct ReadingPlaces: Equatable {
         }
     }
 
-    /// What the scroll request carries (review C6): a place inside the
+    /// What the scroll request carries: a place inside the
     /// block as its SHARE, which the list puts against its own height of
     /// the block and keeps while that height is an estimate; a place above
     /// the block as points of the space above it now.
@@ -298,7 +298,7 @@ struct ReadingPlaces: Equatable {
         try? JSONEncoder().encode(entries)
     }
 
-    /// Whether a stored entry can be used as it is (review C3): a key that
+    /// Whether a stored entry can be used as it is: a key that
     /// is an absolute path of sane length, a line from 0 to `maxLine`, a
     /// finite fraction from -1 to 1. Anything else is foreign
     /// or corrupt and is DROPPED, never repaired.
@@ -405,7 +405,7 @@ struct ReopenSession: Equatable {
 ///
 /// A window open when the places are forgotten (Clear Menu / Clear list:
 /// every window; a row's remove: the windows of that file) stores nothing
-/// more until its document is opened again (review C4): the flag is SET by
+/// more until its document is opened again: the flag is SET by
 /// the forgetting itself, per window token, and read at every save point —
 /// never inferred from which documents AppKit still lists (at a window's
 /// close it may no longer list it). The recent list's "opened again"
@@ -433,7 +433,7 @@ final class ReadingPlacesStore {
         }
     }
 
-    /// The moments a reader leaves a document (D9.3), each a save; `close`
+    /// The moments a reader leaves a document, each a save; `close`
     /// also ends the window's registration.
     enum SavePoint: CaseIterable {
         case windowResignsKey, appResignsActive, appHides, windowCloses, appTerminates

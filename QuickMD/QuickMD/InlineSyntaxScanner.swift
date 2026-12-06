@@ -378,7 +378,7 @@ enum InlineSyntaxScanner {
         /// line (false for the first).
         let spaceBefore: Bool
         /// An inline `<br>` between this picture and the one before it on
-        /// the line (false for the first): a line break of the row (T5n).
+        /// the line (false for the first): a line break of the row.
         var breakBefore = false
     }
 

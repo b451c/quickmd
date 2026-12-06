@@ -19,8 +19,8 @@ import AppKit
 /// one are the formula's own colour (`formulaInk`) — the author's "ink" on
 /// the other theme. Why OKLCH: its lightness is perceptual and its hue does
 /// not drift when the lightness moves (in CIELAB a blue made lighter turns
-/// purple). Until board 2 the rule kept a colour down to 3 : 1 (greys) or
-/// 1.75 : 1 (colours) and replaced it with the text colour below: pure blue
+/// purple). A rule that kept a colour down to 3 : 1 (greys) or
+/// 1.75 : 1 (colours) and replaced it with the text colour below is too weak: pure blue
 /// on Auto dark's page stayed at 1.93 : 1, hard to read.
 ///
 /// "What it is drawn on" is the formula's ground (`MathGround`: the page, a
@@ -1150,7 +1150,7 @@ enum MathLineBreaking {
     /// break points, each starting with its operator but the first) breaks
     /// into, as ranges of pieces, or nil when it does not break (a single
     /// piece, or all of it on one line).
-    /// - A piece wider than the wrap width widens it (B2): the
+    /// - A piece wider than the wrap width widens it: the
     ///   lines are filled to the widest piece, and the scale
     ///   (`BlockLayout.Math.displayScale`) shrinks the whole formula until
     ///   that piece fits its column — one type size for the formula, never
@@ -1325,9 +1325,9 @@ enum MathLineBreaking {
     /// after it to the end, whenever breaking that off would save less than
     /// a continuation line's `indent` — ONE rule for both ends: a break must
     /// save at least the indent it costs. A piece
-    /// wider than the wrap width widens the lines to this (B2).
+    /// wider than the wrap width widens the lines to this.
     /// - `A = \begin{pmatrix}…`: `A` would save nothing (`A =` is about the
-    ///   indent), so the line is the whole formula: it stays one line (B2
+    ///   indent), so the line is the whole formula: it stays one line (widening
     ///   alone put `A` by itself above `= matrix` for no larger type).
     /// - `E = \left(…\right)^2 + b_1 + …`: `E` stays with the parenthesis.
     /// - `\begin{pmatrix}…\end{pmatrix} = A`: `= A` saves about 2 em and
@@ -1987,8 +1987,7 @@ enum MathFormula {
     ///   `brokenLineGap`), the first at the left edge and the next ones with
     ///   their operator `indent` ems further right;
     ///   A piece wider than a line widens the lines to it, and
-    ///   `displayFrame` shrinks the whole broken formula until it fits
-    ///   (B2);
+    ///   `displayFrame` shrinks the whole broken formula until it fits;
     /// - else (no break point — `aligned`, `cases`, a wide fraction —, or no
     ///   break that saves the indent it costs: a matrix after `A =`) the one
     ///   line, which `displayFrame` shrinks below the floor to the column.
@@ -2343,9 +2342,9 @@ enum MathFormula {
     /// `lines` stacked (`stackPicture`): its size and line count, kept in
     /// `geometry` by the LINES (which pieces go on which line), so a width
     /// change that keeps a formula's lines typesets nothing — every width
-    /// while one piece is wider than a line (B2: the lines are filled to that
+    /// while one piece is wider than a line (the lines are filled to that
     /// piece, whatever the column), and the buckets where a formula's lines
-    /// stay the same (else B2 re-stacked the same lines at every
+    /// stay the same (else the widening re-stacked the same lines at every
     /// bucket). nil: the lines do not typeset.
     private static func stackSize(_ lines: [ClosedRange<Int>], latex: String, fontSize: CGFloat,
                                   textColor: NSColor, background: NSColor,
@@ -2694,7 +2693,7 @@ extension MathRendering {
                                    columnWidth: columnWidth)?.size ?? .zero
         },
         // A display formula on its own line in text — a quote's, an alert's,
-        // a footnote's (v1.17, T5c): the `$$` block's layout at the line's
+        // a footnote's (v1.17): the `$$` block's layout at the line's
         // width, from the same caches (keyed by ink and ground), in the
         // text's ink (a note's) on the text's ground; nothing drawn → nil
         // (the text shows the LaTeX instead).

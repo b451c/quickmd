@@ -13,7 +13,7 @@ struct ToCEntry: Identifiable, Sendable {
     let title: String
     let sourceLine: Int
     /// The heading opens a section (`MarkdownBlock.sectionLevel`): one a
-    /// list item owns (1.17, T5b) is listed, but has no section to copy, so
+    /// list item owns (1.17) is listed, but has no section to copy, so
     /// its row offers no copy button.
     var opensSection = true
     /// Where the entry stands in the outline (Contents' indent and size, the

@@ -59,7 +59,7 @@ enum HTMLImageSyntax {
         /// wrapper-only line (`<p align="center">`, `</p>`, …);
         /// `lineBreakOnly` is true when that line is nothing but `<br>` tags —
         /// the parser turns it into a hard break of the paragraph above.
-        /// `endsWithBreak`: a `<br>` follows the last image (B6: the next
+        /// `endsWithBreak`: a `<br>` follows the last image (the next
         /// line's first picture starts a new line of the row).
         case tags(images: [Tag], lineBreakOnly: Bool, endsWithBreak: Bool)
         /// Recognised tags so far, then the text ends INSIDE an `<img` tag

@@ -37,7 +37,7 @@ struct HeadingBlockView: View {
     /// (`Metrics.titleTrailingPadding`), so nothing re-wraps.
     var isReadingMode: Bool = false
     /// The heading opens a section (`MarkdownBlock.sectionLevel`): a
-    /// heading a list item owns (1.17, T5b) opens none, so it has no copy
+    /// heading a list item owns (1.17) opens none, so it has no copy
     /// button — it would copy nothing. Its strip stays, as in Reading Mode.
     var opensSection: Bool = true
     /// A list item's heading row (`MarkdownBlock.itemHeading`: `1. # Title`,
@@ -541,7 +541,7 @@ struct ReloadDocumentButton: View {
 struct EditSourceButton: View {
     let theme: MarkdownTheme
     /// The pill's own window: only ITS resigning key resets the label. Weak:
-    /// this view lives in the graph the window owns (T10).
+    /// this view lives in the graph the window owns.
     let window: WeakWindowRef
     let action: () -> Void
     let sideBySideAction: () -> Void

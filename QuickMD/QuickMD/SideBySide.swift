@@ -585,7 +585,7 @@ struct SideBySideGrowthState: Equatable {
     /// The frame giving `width` back to a window at `current`: the current
     /// origin (never an old position or display), moved only as far as the
     /// screen's visible frame needs. Never narrower than `minimumWidth`, the
-    /// window's own minimum now (T5i: a sidebar shown while side by side
+    /// window's own minimum now (a sidebar shown while side by side
     /// grew the window needs its column's floor after it, too).
     static func restoredFrame(current: NSRect, width: CGFloat, screen: NSRect?,
                               minimumWidth: CGFloat = 0) -> NSRect {

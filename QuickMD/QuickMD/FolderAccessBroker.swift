@@ -211,7 +211,7 @@ final class FolderAccessBroker {
     /// through here: the decisions below and
     /// `SandboxAccessManager.restoreAccess` (File ▸ Open Folder's
     /// remembered folder). A bookmark that failed is forgotten HERE, for
-    /// this session: one that no longer resolves (spec T5d; also deleted
+    /// this session: one that no longer resolves (also deleted
     /// from the defaults, `restoreBookmark`) and one that resolves but does
     /// not start access (kept in the defaults, so the next launch tries it
     /// again). Left in the list it made the folder look saved, so choosing

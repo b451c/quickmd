@@ -69,13 +69,12 @@ enum BodySpacing: String, CaseIterable, Sendable {
 }
 
 /// What `BodySpacing` gives the lines of BODY text one render pass draws
-/// (D37: Comfortable — every body line 1.4 × its text size tall, and
+/// (Comfortable — every body line 1.4 × its text size tall, and
 /// 0.25 × the body size between list items). `make` returns nil for
 /// compact: the renderer then sets nothing, and every string is the one
 /// it drew before the setting existed.
 ///
-/// The mechanism (chosen on TextKit 1 measurements for the line-spacing
-/// board; `build/line-spacing-board/notes.txt`) is CSS's half-leading:
+/// The mechanism (chosen on TextKit 1 measurements) is CSS's half-leading:
 /// - the paragraph style's `minimumLineHeight` is the line height: TextKit
 ///   puts the extra ABOVE the glyphs;
 /// - every run of the line is raised by half the extra (`baselineOffset`),

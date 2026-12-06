@@ -216,7 +216,7 @@ enum OpenFolderFlow {
     }
 }
 
-// MARK: - Acknowledgements (O9)
+// MARK: - Acknowledgements
 
 /// Help ▸ Acknowledgements: the notices of the components that ship inside
 /// QuickMD (`Acknowledgements.md` in the app's resources), opened in QuickMD

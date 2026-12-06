@@ -2,9 +2,9 @@ import SwiftUI
 import AppKit
 import WebKit
 
-// MARK: - A closed document gives its memory back (T10, 1.17)
+// MARK: - A closed document gives its memory back (1.17)
 //
-// Measured with the T10 probe (the app's own `MarkdownView` hosted in a
+// Measured with a probe (the app's own `MarkdownView` hosted in a
 // window that is never shown, `heap` and `leaks --trace`), and present since
 // long before 1.16: every closed document window kept its whole document —
 // the blocks, the meta, the height and spacing tables, the Contents, the
@@ -57,7 +57,7 @@ struct WeakWindowRef {
 ///    a close it cancels posts nothing, so nothing below runs); its fallback
 ///    for closes that skip it resolves inside the post, in its own observer;
 /// 2. `beforeRelease`, INSIDE the post, while the document is all there: what
-///    must read the document as the reader left it — the reading place (T2c),
+///    must read the document as the reader left it — the reading place,
 ///    which reads the list's place and the blocks;
 /// 3. `onClose`, the release, on the next main-queue turn: after every other
 ///    observer of the post too.

@@ -13,7 +13,7 @@ enum DisplayMathAttribute: AttributedStringKey {
 }
 
 /// The size of the text a formula stands in, where it is not the body's
-/// (v1.17, T5c): the footnote list's notes are 12 × zoom, and
+/// (v1.17): the footnote list's notes are 12 × zoom, and
 /// `MarkdownRenderer.footnoteLook` tags their formulas with it, so an inline
 /// formula there is typeset at 12 × zoom instead of 14 and a display formula
 /// at the `$$` size × 12/14 (`BlockTextConverter.inlineFormulaSize`,
@@ -25,8 +25,8 @@ enum FormulaTextSizeAttribute: AttributedStringKey {
 }
 
 /// A formula drawn in the ink of the text it stands in — its run's own
-/// foreground colour — instead of the theme's text colour (v1.17, T5c; the
-/// lead's decision of 2026-11-27): a footnote's formulas take the note's
+/// foreground colour — instead of the theme's text colour (v1.17):
+/// a footnote's formulas take the note's
 /// secondary colour, inline and display, in the window and in print, as a
 /// formula in link text takes the link's (v1.16). Tagged where the note's
 /// size is (`MarkdownRenderer.footnoteLook`); read where the size is read
@@ -39,7 +39,7 @@ enum FormulaTextInkAttribute: AttributedStringKey {
 
 /// The room every display formula of the footnote list leaves for a note's
 /// ↩ — its width, as laid out at the note's size — whether the ↩ follows
-/// that formula or not (v1.17, T5c; the lead's ruling E2 of 2026-11-27):
+/// that formula or not (v1.17):
 /// fitted to its line less this room on both sides
 /// (`BlockTextConverter.roomReserve`), the same formula is laid out the same
 /// anywhere in the list, a note's last one beside its ↩ included, and every
@@ -53,7 +53,7 @@ enum FormulaRoomAttribute: AttributedStringKey {
 }
 
 /// The air a display formula of a quote's or an alert's body keeps above
-/// and below its line (1.17, D59): the quote's paragraph break
+/// and below its line (1.17): the quote's paragraph break
 /// (`BlockLayout.Spacing.quoteParagraphBreak`) to the body's other lines,
 /// less what the blank `>` lines beside it still take; 0 where another
 /// display formula above already parts them, and at the body's edge (the

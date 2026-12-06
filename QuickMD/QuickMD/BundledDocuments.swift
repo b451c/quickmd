@@ -17,7 +17,7 @@ import Foundation
 ///   the reader's own folder, where a save would break the app's signature.
 /// - The App Store rating prompt neither counts it nor appears over it
 ///   (`ReviewPromptEligibility`).
-/// - Its reading place (spec T2c, `ReadingPlacesStore`, key
+/// - Its reading place (`ReadingPlacesStore`, key
 ///   `readingPositions`) is never looked up and never stored: the store's
 ///   hook, `ReadingPlaces.isRemembered`, asks `contains` at the opening's
 ///   lookup and at every save.

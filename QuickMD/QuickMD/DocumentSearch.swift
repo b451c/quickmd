@@ -35,7 +35,7 @@ struct ParsedDocument: Sendable {
 /// A line break inside a block (`MarkdownRenderer.lineBreak`, U+2028: a
 /// `<br>`, a properties cell's item list) counts as a SPACE for matching: the
 /// reader sees "findme" end one line and "acrossbreak" start the next, and
-/// "findme acrossbreak" must find it (B7; until 1.17 it found nothing). The
+/// "findme acrossbreak" must find it (until 1.17 it found nothing). The
 /// break and the space are one UTF-16 unit each, so the ranges still index
 /// the original and the highlight covers both lines. Only a query WITH a
 /// space can match across a break, so only then is the text scanned for one,
@@ -43,8 +43,8 @@ struct ParsedDocument: Sendable {
 /// other search costs what it did. A query of nothing but white space never
 /// takes a break for a space: such a match would draw nothing, and " "
 /// counts the spaces the document draws (a break counts as a space only in
-/// a match that also holds visible text). A hard break is this same break
-/// (T5p). A new paragraph ("\n": list items, table cells) is not a break of
+/// a match that also holds visible text). A hard break is this same break.
+/// A new paragraph ("\n": list items, table cells) is not a break of
 /// this kind and stays no space.
 func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     guard !term.isEmpty else { return [] }

@@ -160,7 +160,7 @@ struct DocumentSelection: Equatable {
     /// What a list install does to the document selection — the decision
     /// `SelectionController.install` applies.
     enum AfterInstall: Equatable {
-        /// The same rows (a width-only reinstall, S-D11): the selection and
+        /// The same rows (a width-only reinstall): the selection and
         /// the per-row string lengths hold.
         case unchanged
         /// The rows changed: per-row lengths are dropped, and the selection
@@ -515,7 +515,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         return NSRect(x: fill.minX, y: minY, width: fill.width, height: max(0, maxY - minY))
     }
 
-    /// A footnote landing's mark (v1.17 T2d, `FootnoteLandingMarkPresenter`):
+    /// A footnote landing's mark (v1.17, `FootnoteLandingMarkPresenter`):
     /// the characters and the fill, whose alpha is the fade's. Nil: none.
     var landingMark: (range: NSRange, color: NSColor)?
 
@@ -533,8 +533,8 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
 
     /// The ONE per-line walker for what is filled behind its own glyphs —
     /// a `code` chip and a search match, wrapped or not
-    /// (`wrappedBackgroundRects`, T5g / S1) and the footnote landing mark
-    /// (`landingMarkRects`, T2d): per line fragment, the rect of `glyphs` on
+    /// (`wrappedBackgroundRects`) and the footnote landing mark
+    /// (`landingMarkRects`): per line fragment, the rect of `glyphs` on
     /// that line alone, exactly what AppKit fills for a range on one line —
     /// never on to the container's edges, as a selection's wrapped lines
     /// run. A line's ending newline — a paragraph end, a `<br>`
@@ -731,14 +731,14 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// run that wraps AppKit computes its rects as it computes a SELECTION's,
     /// so every line but the last runs on to the container's right edge and
     /// every line but the first starts at its left edge, under a list item's
-    /// hang (T5g, since 1.11; S1 for matches). Here each line fragment gets
+    /// hang (since 1.11; search matches too). Here each line fragment gets
     /// the rects of the run's glyphs on that line alone (`lineGlyphRects`) —
     /// exactly what AppKit fills for a run that fits on one line, which comes
     /// here too since 1.17 (`fillBackgroundRectArray` puts every run's rects
     /// on device pixel rows). A space the line ends with is a glyph of the
     /// run and stays covered, as print (SwiftUI `Text`) covers it. A line
     /// break (`MarkdownRenderer.lineBreak`) the line ends with is NOT: a
-    /// search match may run across a `<br>` (B7), and AppKit's rect for the
+    /// search match may run across a `<br>`, and AppKit's rect for the
     /// break runs on to the right edge, as a selected line end's does; a run
     /// that is nothing but a break draws nothing.
     ///
@@ -1431,7 +1431,7 @@ enum SelectionPiece {
 /// What a copy writes to the pasteboard. `plain` is `rtf.string` with every
 /// `<br>` break (U+2028, `MarkdownRenderer.lineBreak`) as a new line: plain
 /// text has no line inside a paragraph, and every app reads "\n" as one;
-/// RTF keeps U+2028, the break inside its paragraph as drawn (T5n). Every
+/// RTF keeps U+2028, the break inside its paragraph as drawn. Every
 /// other character is the same in both, except the characters plain text
 /// writes after a break in an item or a definition (`plainText`): the way
 /// to the item's text that RTF's paragraph style gives the line.
@@ -1538,7 +1538,7 @@ enum DocumentCopyBuilder {
     /// it with (`CopiedLineLeadAttribute`: the item's text column in
     /// spaces): plain text has no hanging indent, so `- a␣␣⏎  b` pastes as
     /// "• a⏎    b", the second line under the item's text, where the window
-    /// and print draw it and as copy wrote it before T5p (a hard break was
+    /// and print draw it and as copy wrote it before 1.17 (a hard break was
     /// then a new paragraph that started with those characters). A line the break
     /// leaves empty (another break, the end) gets none: an empty line is
     /// copied empty (`emptyWhitespaceLines`). One pass over the breaks.
