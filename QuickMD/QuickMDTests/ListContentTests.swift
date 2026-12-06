@@ -388,7 +388,7 @@ final class ListContentTests: XCTestCase {
     /// after it is not the item's. GitHub: `<ul><li>a</li></ul><pre><code>  code`
     /// (top-level indented code, which QuickMD keeps as text — out of scope).
     /// GitHub: `<ul><li>a</li></ul><pre><code>  code` — the definition ends
-    /// the list, so the line is top-level indented code (board 3, 1.17; it
+    /// the list, so the line is top-level indented code (1.17; it
     /// was text until then).
     func testALinkDefinitionAtTheMarginEndsTheList() {
         let blocks = parse("- a\n\n[x]: http://y\n\n      code")
@@ -396,7 +396,7 @@ final class ListContentTests: XCTestCase {
     }
 
     /// A picture, a table, a quote or a formula under an item is the item's:
-    /// it starts at the item's text (1.17, T4), code after it is still the
+    /// it starts at the item's text (1.17), code after it is still the
     /// item's code and the numbering goes on.
     /// GitHub: all of them and every `<pre><code>code after …` inside the
     /// first `<li>`, then `<li><p>Next</p></li>`.
@@ -469,7 +469,7 @@ final class ListContentTests: XCTestCase {
     }
 
     /// Print draws an item's text where the window does, gutter included
-    /// (1.17, T3a, `PrintedText`): the code lines up with it there, by the
+    /// (1.17, `PrintedText`): the code lines up with it there, by the
     /// window's inset — until 1.17 print had no gutter and the code sat at
     /// the item's characters, 16 pt further left (rewritten on purpose).
     func testPrintedIndentIsTheWindowsInset() throws {
@@ -698,7 +698,7 @@ final class ListContentTests: XCTestCase {
 
     /// Kept deviations from GitHub (footnotes draw list lines literally —
     /// quotes and alerts did until 1.17, checked last; a nested ordered item
-    /// interrupted its parent's text until the fix/parser-small review, now
+    /// interrupted its parent's text earlier, now
     /// as GitHub; an item line two or more columns
     /// right of an item's marker is drawn nested under it even when it is
     /// short of the item's text — under an ordered item or a bullet with a
@@ -722,7 +722,7 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(try markers("-   a\n  - b\n-   c"), "• [•] •")
         XCTAssertEqual(try markers("-\ta\n  - b\n-\tc"), "• [•] •")
         XCTAssertEqual(try markers("-   a\n   - b"), "• [•]")
-        // As GitHub since the fix/parser-small review (a nested list may
+        // As GitHub (a nested list may
         // interrupt an item's own text only with a bullet or `1.`):
         // `<ol start="2"><li>a<br>5. x<br>5. y</li><li>b</li></ol>`.
         XCTAssertEqual(try markers("2. a\n   5. x\n   5. y\n3. b"), "2 3")
@@ -730,7 +730,7 @@ final class ListContentTests: XCTestCase {
         // QuickMD's task items are bullets only, so these stay ordered items with literal text.
         let task = try parse("1. [ ] a\n1. [x] b\n1. c").flatMap { try paragraphs($0) }.map(\.text)
         XCTAssertEqual(task, ["1. [ ] a", "2. [x] b", "3. c"])
-        // As GitHub since the same review: `<ul><li>a<br>3. x<br>3. y</li><li>b<br>3. z</li></ul>`
+        // As GitHub: `<ul><li>a<br>3. x<br>3. y</li><li>b<br>3. z</li></ul>`
         // (a nested list may interrupt the item's paragraph only when it starts at 1).
         XCTAssertEqual(try markers("- a\n  3. x\n  3. y\n- b\n  3. z"), "• •")
         // As GitHub since 1.17: `<blockquote><ol start="7">…`, counted (`QuoteListTests`).
@@ -909,9 +909,9 @@ final class ListContentTests: XCTestCase {
     /// indents were captured as `symbolicIndent` expressions and are
     /// compared by value with the current font. Changed on purpose since:
     /// a rule inside an item (documents 2 and 8) starts at the item's text
-    /// (1.17, T4; GitHub `<li>…<hr></li>`), placed as an item paragraph; a
+    /// (1.17; GitHub `<li>…<hr></li>`), placed as an item paragraph; a
     /// nested item's marker never starts left of its parent's text
-    /// (documents 5 and 8, 1.17, T5f: `• x` under `1.` hanging as `3.`, the
+    /// (documents 5 and 8, 1.17: `• x` under `1.` hanging as `3.`, the
     /// numbers under `☐`): its marker at the parent's text, its text there
     /// plus its own marker (the indent spaces' kern is pinned by
     /// `NestedListColumnTests`).
@@ -996,7 +996,7 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(column("- [ ] task"), 2)
     }
 
-    // MARK: - Top-level indented code (board 3, 1.17)
+    // MARK: - Top-level indented code (1.17)
 
     /// The texts of `blocks`' links (`.link` runs), to see whether a
     /// definition was taken.
@@ -1111,7 +1111,7 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(linkedTexts(after), [])
     }
 
-    /// Unchanged by board 3, and different from GitHub (recorded limits):
+    /// Unchanged in 1.17, and different from GitHub (recorded limits):
     /// - a `$$` block's look-ahead takes an indented `$$` as its closer,
     ///   as it does under a list item (GitHub: `<p>$$<br>a</p><pre><code>$$`);
     /// - front matter is read before any block (YAML keeps its indentation).
@@ -1126,7 +1126,7 @@ final class ListContentTests: XCTestCase {
 
     /// A definition the pre-pass took out between two code lines ends the
     /// code there: the block loop's run stops where `lineMap` skips a
-    /// non-blank source line (review I1). GitHub: `<pre><code>code1</code>
+    /// non-blank source line. GitHub: `<pre><code>code1</code>
     /// </pre><p>code2</p>`, and two code blocks around a definition between
     /// blank lines. A footnote definition takes every line indented four
     /// columns past its container (its continuation), so no code run can
@@ -1139,7 +1139,7 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(shape(parse("Intro\n\n    code1\n\n[x]: /u\n\n    code2")), ["T:Intro", "C:code1", "C:code2"])
         let note = shape(parse("    code1\n\n[^1]: note\n\n    code2\n\nT[^1]"))
         XCTAssertEqual(note.filter { $0.hasPrefix("C") }, ["C:code1"], "\(note)")
-        // The note ends with its way back (v1.17 T2d).
+        // The note ends with its way back (v1.17).
         XCTAssertTrue(note.last?.hasSuffix("1. note\ncode2" + FootnoteLinks.backLinkText) == true, "\(note)")
         // A definition inside a fence is the fence's code, and the fence one block.
         XCTAssertEqual(shape(parse("```\na\n[x]: /u\nb\n```")), ["C:a\n[x]: /u\nb"])
@@ -1147,11 +1147,11 @@ final class ListContentTests: XCTestCase {
 
     /// A link definition is the opening text of a paragraph (CommonMark): the
     /// line after it goes on with that paragraph, and indented code cannot
-    /// interrupt one (review I2). GitHub: `[x]: /u⏎    code` is `<p>code</p>`
+    /// interrupt one. GitHub: `[x]: /u⏎    code` is `<p>code</p>`
     /// with `x` defined; `[x]: /u⏎    [y]: /v` defines both. A footnote's
     /// indented line was already its text (GitHub: `<p>note<br>code</p>`).
     func testTheLineAfterADefinitionGoesOnWithItsParagraph() {
-        // Review I1's first case: the code stops at the definition, and the
+        // The code stops at the definition, and the
         // line below it is that paragraph's (GitHub: `<p>code2</p>`).
         let tight = shape(parse("    code1\n[x]: /u\n    code2"))
         XCTAssertEqual(tight.filter { $0.hasPrefix("C") }, ["C:code1"], "\(tight)")
@@ -1172,7 +1172,7 @@ final class ListContentTests: XCTestCase {
 
     /// What stands at the margin after a list item ends the list, so the
     /// indented code below it is top-level code — four columns, not the
-    /// item's six (review I3; constraint 21: `ListNesting` decides, in both
+    /// item's six (constraint 21: `ListNesting` decides, in both
     /// passes). Each closer was checked with `gh api markdown`: `<ul><li>a
     /// </li></ul>`, the closer, `<pre><code>code` (and `    code` from eight
     /// spaces). An HTML block made of layout tags (`<div>`, `<p
@@ -1193,8 +1193,8 @@ final class ListContentTests: XCTestCase {
 
     /// An HTML block that may interrupt a paragraph (CommonMark kinds 1 and
     /// 6: `<div>`, `<section>`, `<p …>`, `<pre>`, `<table>`) right under an
-    /// item's text, with no blank line, ends the list too (review I4;
-    /// `ListNesting.readIndentedCode`). Checked with `gh api markdown`
+    /// item's text, with no blank line, ends the list too
+    /// (`ListNesting.readIndentedCode`). Checked with `gh api markdown`
     /// (2026-11-27): `- a⏎<div>⏎</div>⏎⏎        code` is `<ul><li>a</li>
     /// </ul><div></div><pre><code>    code`; `- a⏎<div>⏎x⏎</div>⏎- b` is
     /// the list, then the HTML block (whose raw "- b" stays an item here:
@@ -1264,8 +1264,8 @@ final class ListContentTests: XCTestCase {
         XCTAssertEqual(shape(parse("- a\n  <div>\n  </div>\n\n      code")).last, "C>:code")
     }
 
-    /// Both passes end a paragraph at the same HTML start (review F1,
-    /// constraint 22): the definitions pre-pass counts the references the
+    /// Both passes end a paragraph at the same HTML start
+    /// (constraint 22): the definitions pre-pass counts the references the
     /// block loop draws, so a code span may not join the text above the
     /// start to the text below it in one pass only. Probe: `lead `x⏎closer⏎
     /// b` [^c] `d⏎⏎[^c]: C`. A note is listed exactly when a reference to it
@@ -1282,12 +1282,12 @@ final class ListContentTests: XCTestCase {
                        file: file, line: line)
     }
 
-    /// Review F1: "Text `a⏎<div>⏎b` [^c] `d⏎⏎[^c]: C" drew "Text `a" and
+    /// The failing input: "Text `a⏎<div>⏎b` [^c] `d⏎⏎[^c]: C" drew "Text `a" and
     /// "b[^c]d" with the reference inside a code span, yet listed "1. C":
     /// the pre-pass joined the lines across the tag. GitHub lists nothing
     /// (the paragraph ends at `<div>`; what follows is the HTML block's).
     /// Now nothing is listed, top level and under an item, and both passes
-    /// agree for every start of the I4 tests — `<br>` too: the pre-pass
+    /// agree for every start of the HTML-start tests above — `<br>` too: the pre-pass
     /// reads a `<br>`-only line as the hard break the block loop makes of
     /// it (`FootnoteNumbering.lineBreak`), so a code span no longer runs
     /// across it in one pass only.
@@ -1304,14 +1304,14 @@ final class ListContentTests: XCTestCase {
             // Not checked: `<img>` inside a top-level paragraph, which the block
             // loop draws as a picture block of its own while the pre-pass
             // counts across it (no HTML start: kind 7 cannot interrupt that
-            // paragraph); reported apart, it predates I4.
+            // paragraph); reported apart, it is older than this rule.
             for start in starts where !(lead == "Text" && start.hasPrefix("<img")) {
                 assertPassesAgreeOnTheParagraphEnd(lead, start)
             }
         }
     }
 
-    /// Board 3 meets T5o: an indented block of `$ ` lines has no language,
+    /// Top-level indented code and prompt stripping: an indented block of `$ ` lines has no language,
     /// so the copy button copies its commands without the prompts
     /// (`CopiedCode` reads the empty language).
     func testAnIndentedSessionCopiesItsCommands() throws {
@@ -1344,7 +1344,7 @@ final class ListContentTests: XCTestCase {
         // An item whose text starts five columns in does not reach column
         // four: <ol><li>a</li></ol><pre><code>b
         XCTAssertEqual(shape(parse("1.   a\n\n    b")).last, "C:b")
-        // Code under an item is unchanged: the item's (T4).
+        // Code under an item is unchanged: the item's.
         XCTAssertEqual(shape(parse("- a\n\n      code")).last, "C>:code")
         // A definition list ends at the blank line: <p>Term<br>: def</p><pre><code>code?
         XCTAssertEqual(shape(parse("Term\n: def\n\n    code?")).last, "C:code?")
@@ -1364,7 +1364,7 @@ final class ListContentTests: XCTestCase {
     }
 
     /// A block of indented lines inside a quote stays the quote's text (not
-    /// part of board 3: only the top level; GitHub draws it as code inside
+    /// part of the 1.17 change: only the top level; GitHub draws it as code inside
     /// the quote).
     func testIndentedLinesInAQuoteAreUnchanged() {
         XCTAssertFalse(shape(parse("> q\n>\n>     code in quote")).contains { $0.hasPrefix("C") })

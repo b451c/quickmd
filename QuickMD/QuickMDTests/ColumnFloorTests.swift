@@ -2,7 +2,7 @@
 //  ColumnFloorTests.swift
 //  QuickMDTests
 //
-//  The document column's floor (T5i): the window's minimum for the sidebars
+//  The document column's floor: the window's minimum for the sidebars
 //  shown, never more than the window has, the tab rule, and the growth when
 //  a sidebar is shown in a window too narrow for it.
 //
@@ -84,8 +84,8 @@ final class ColumnFloorTests: XCTestCase {
         XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults), ColumnFloor.listWidth)
     }
 
-    /// Contents left on counts at open, before the document is read (F2,
-    /// N5): a window restored too narrow is at its floor from its first
+    /// Contents left on counts at open, before the document is read:
+    /// a window restored too narrow is at its floor from its first
     /// frame instead of jumping when the headings arrive.
     func testAWindowOpensWithTheFloorOfContentsWhenTheReaderLeftItOn() throws {
         let suite = try TemporaryDefaults("ColumnFloor")
@@ -279,7 +279,7 @@ final class ColumnFloorTests: XCTestCase {
                        1150 - 700 - 6 - 221)
     }
 
-    /// The edge is where the pointer is (F6): the width is the start plus
+    /// The edge is where the pointer is: the width is the start plus
     /// the WHOLE travel, both ways, until the range or the stop. The
     /// gesture's space (the window's, not the moving handle's) is the
     /// window check's.
@@ -344,7 +344,7 @@ final class ColumnFloorTests: XCTestCase {
 
 /// One window's floor as `MarkdownView` drives it (`ColumnFloorController`):
 /// the shared sidebar settings reach it with no view in between, so these
-/// tests pin the growth N2 promises end to end: a stand-in window, no
+/// tests pin the growth end to end: a stand-in window, no
 /// screen, the settings in a temporary suite (constraint 28).
 final class ColumnFloorControllerTests: XCTestCase {
     /// A document window without AppKit: what the floor reads and does.
@@ -368,7 +368,7 @@ final class ColumnFloorControllerTests: XCTestCase {
 
     private var suite: TemporaryDefaults!
     private var settings: UserDefaults { suite.defaults }
-    /// The test's own centre (F8): AppKit's observers on the default one
+    /// The test's own centre: AppKit's observers on the default one
     /// would take a stand-in window for an `NSWindow`.
     private let center = NotificationCenter()
     private let withHeadings = ColumnFloor.WindowState(headings: .some)
@@ -444,7 +444,7 @@ final class ColumnFloorControllerTests: XCTestCase {
     }
 
     /// Contents left on counts with the window's first size, before the
-    /// parse (F2, N5): no jump when the headings arrive.
+    /// parse: no jump when the headings arrive.
     func testRememberedContentsCountsBeforeTheFirstParse() {
         settings.set(true, forKey: ColumnFloor.contentsVisibleKey)
         let window = StandInWindow(width: 450)
@@ -536,7 +536,7 @@ final class ColumnFloorControllerTests: XCTestCase {
         XCTAssertEqual(controller.viewerMinimum, 626)
     }
 
-    // MARK: The Documents width is shared by every window (F1, N3)
+    // MARK: The Documents width is shared by every window
 
     /// Window A's drag reaches window B through the shared setting: B keeps
     /// its frame. Only a sidebar shown or hidden grows a window.
@@ -578,7 +578,7 @@ final class ColumnFloorControllerTests: XCTestCase {
     }
 
     /// Windows whose column the width does not reach do not stop the drag:
-    /// one off screen (minimized), a hidden tab (N4: it gets what the group
+    /// one off screen (minimized), a hidden tab (it gets what the group
     /// has when selected), one in Reading Mode.
     func testWindowsTheDragDoesNotReachDoNotStopIt() {
         settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
@@ -608,7 +608,7 @@ final class ColumnFloorControllerTests: XCTestCase {
     }
 
     /// A window the reader cannot see (on another Space, fully covered)
-    /// does not stop the drag (F7): one window at its floor must not freeze
+    /// does not stop the drag: one window at its floor must not freeze
     /// the handle in every other one.
     func testAWindowTheReaderCannotSeeDoesNotStopTheDrag() {
         settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
@@ -622,7 +622,7 @@ final class ColumnFloorControllerTests: XCTestCase {
         XCTAssertNotNil(unseenController.window)
     }
 
-    /// An unseen window is a hidden tab's case (N4): the drag widened the
+    /// An unseen window is a hidden tab's case: the drag widened the
     /// sidebar past its floor, and when it comes back — seen, key — it keeps
     /// its frame; its column is narrower until a sidebar is shown or hidden
     /// or the reader widens the window, and its minimum is what it has.
@@ -651,7 +651,7 @@ final class ColumnFloorControllerTests: XCTestCase {
         XCTAssertEqual(window.frameChanges, 0)
     }
 
-    /// Asking for the drag stop holds no controller past the question (F9):
+    /// Asking for the drag stop holds no controller past the question:
     /// the other windows are read through weak references that leave
     /// nothing in the autorelease pool, so a window closed right after is
     /// gone at once, not when the event (or the test) ends.

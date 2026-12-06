@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 
-/// The brief mark on what a footnote link landed on (v1.17 T2d): which
+/// The brief mark on what a footnote link landed on (v1.17): which
 /// characters it covers for which jump, when it is due and when it goes,
 /// how it fades, and how it is drawn — behind its own glyphs, line by line,
 /// never on to the column's edges, never in the text itself.
@@ -129,7 +129,7 @@ final class FootnoteLandingMarkTests: XCTestCase {
         XCTAssertNil(state.shown)
     }
 
-    /// A mark shows only where the list put the view (T2d X4): the reader
+    /// A mark shows only where the list put the view : the reader
     /// who moves it while the jump is on its way — by any means: the
     /// scroller set through accessibility posts no live scroll and no wheel
     /// event — gets no mark when the jump ends, and a shown mark goes once
@@ -267,7 +267,7 @@ final class FootnoteLandingMarkTests: XCTestCase {
         (textView.layoutManager as? DocumentSelectionLayoutManager)?.landingMark?.color.alphaComponent
     }
 
-    /// The mark's one colour (owner, question 22: B): the focused search
+    /// The mark's one colour : the focused search
     /// match's — what the find bar fills a focused match with, in every
     /// theme, custom ones too (no theme sets it) — weaker: "what you went
     /// to find", never a selection's colour. Pinned as that role, in light
@@ -332,7 +332,7 @@ final class FootnoteLandingMarkTests: XCTestCase {
     /// `cancel` (a scroll, a jump, a new table, the close) removes it at
     /// once, never reports it gone, and a step already scheduled does
     /// nothing. A scheduled step keeps neither the presenter nor the text
-    /// view alive (T10).
+    /// view alive.
     func testACancelledMarkGoesAtOnceAndNothingKeepsTheViewAlive() throws {
         let text = try listText(Self.notes)
         let range = try XCTUnwrap(FootnoteLandingMark.range(for: .note(1), in: text))

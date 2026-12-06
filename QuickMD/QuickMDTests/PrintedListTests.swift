@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 import PDFKit
 
-/// T3a (1.17): lists in Print / PDF stand where the window draws them.
+/// Lists in Print / PDF stand where the window draws them (1.17).
 ///
 /// A printed `.text` block whose paragraphs hang — list items, an item's
 /// later paragraphs and the lines after its hard breaks, definition bodies:
@@ -23,7 +23,7 @@ import PDFKit
 /// and its side bearing — is the same on both, wherever the lines break.
 ///
 /// Negative controls (each checked by breaking the code on purpose):
-/// - `PrintedText.pieces` answering nil (print as on d8d9292: one `Text`) →
+/// - `PrintedText.pieces` answering nil (the old print: one `Text`) →
 ///   `testAWrappedItemContinuesUnderItsText`,
 ///   `testTheLineAfterABreakInAnItemStartsAtItsText`,
 ///   `testOrderedNumbersAreRightAlignedAndTheirTextsShareOneEdge`,
@@ -59,7 +59,7 @@ import PDFKit
 /// - a hanging prefix drawn without its own colours →
 ///   `testANordExportPrintsMarkersAndTextInItsColours` (the checked box)
 ///   and the window comparisons;
-/// - print as on 7e9554e (every quote line its own `Text`) → the quote
+/// - the old print (every quote line its own `Text`) → the quote
 ///   columns, pitch and rhythm tests;
 /// - a paragraph with equal indents and no prefix left flush (the
 ///   predicate without its second shape) →
@@ -79,10 +79,10 @@ import PDFKit
 /// - a note's display formula fitted and centred on the whole column (as
 ///   release printed it), and the text of a list with formulas drawn
 ///   without its hang → `testANotesDisplayFormulaPrintsInItsHangingColumn`.
-/// - print's measure converted AppKit-only (a task box's tag dropped, as on
-///   32e5edd) → `testATaskLineIsMeasuredAsTallAsItPrints`.
-/// - every scalar of the right-to-left blocks taken as strong (as on
-///   32e5edd), and a combining mark taken as a left-to-right letter →
+/// - print's measure converted AppKit-only (a task box's tag dropped)
+///   → `testATaskLineIsMeasuredAsTallAsItPrints`.
+/// - every scalar of the right-to-left blocks taken as strong,
+///   and a combining mark taken as a left-to-right letter →
 ///   `testOnlyAStrongLetterDecidesThatAParagraphRunsRightToLeft`.
 final class PrintedListTests: XCTestCase {
 
@@ -554,7 +554,7 @@ final class PrintedListTests: XCTestCase {
     /// A block with no hanging paragraph prints its one `Text`, as before:
     /// every `Text` its printed block builds is built from the block's own
     /// string in the whole column — `PrintableMath.text` of the same input
-    /// as on 7e9554e; one that hangs is split. Every text block of the
+    /// as before; one that hangs is split. Every text block of the
     /// README and the CHANGELOG, and of a prose fixture. (Not by pixels: the
     /// same `Text` drawn twice in this process — at another place, or after
     /// the system settled a font — may differ by a pixel or two, old code
@@ -589,8 +589,8 @@ final class PrintedListTests: XCTestCase {
         XCTAssertGreaterThan(hanging, 10, "the documents have lists")
     }
 
-    /// Print's paragraphs, read scalar by scalar (J of the 1.17 cost
-    /// review), are the paragraphs the search by characters found: the same
+    /// Print's paragraphs, read scalar by scalar,
+    /// are the paragraphs the search by characters found: the same
     /// ranges for every text block of the README and the CHANGELOG, and
     /// where scalars and characters part — CR LF (one character, never a
     /// newline to that search), a mark right after a newline, emoji
@@ -717,7 +717,7 @@ final class PrintedListTests: XCTestCase {
     /// `Text` never lets the box's fallback font into the line; the measure
     /// must not either (`TaskBoxLine` needs the box's tag, which an AppKit-only
     /// copy drops): a one-line task measured 3 pt taller than it printed,
-    /// left to right and right to left alike (rev-t2 on 32e5edd). Checked
+    /// left to right and right to left alike. Checked
     /// and unchecked, one line and wrapped, and a plain item as the control.
     @MainActor
     func testATaskLineIsMeasuredAsTallAsItPrints() throws {
@@ -793,7 +793,7 @@ final class PrintedListTests: XCTestCase {
                 }
             }
         }
-        // Since T5p the line after the item's hard break is in the item's
+        // Since 1.17 the line after the item's hard break is in the item's
         // paragraph, no hanging paragraph of its own: one fewer than 26.
         XCTAssertGreaterThan(hanging, 24)
     }
@@ -1130,7 +1130,7 @@ final class PrintedListTests: XCTestCase {
     /// its first strong character decides, as the window's natural writing
     /// direction does — prints as the window draws it:
     /// never the left-to-right hang ([marker column][text] from the left
-    /// edge) that a left-to-right paragraph gets (rev-t2 on f5f794e: the
+    /// edge) that a left-to-right paragraph gets (else the
     /// note's "1." printed at the left and its text at the hang, while the
     /// window puts "1." at the line's right end). The window takes its
     /// indents off the line's RIGHT side, so its first line is wider than
@@ -1257,7 +1257,7 @@ final class PrintedListTests: XCTestCase {
     /// it (`$w$`, `$\foo{x}$` then Hebrew); a mark it is still needed for
     /// (`$x$`, `` `קוד` ``, English) carries none of the formula's
     /// attributes, so the formula's source stays its own — the segmenter
-    /// gives print every formula as written (rev-r1 on 06efca0: a mark that
+    /// gives print every formula as written (else a mark that
     /// took the first run's attributes joined the formula's run, and
     /// "<RLM>$\foo{x}$" printed "$\foo{x}" with a stray "$" and the line
     /// left to right). An inline image's placeholder ("[Image: alt]") is a
@@ -1266,7 +1266,7 @@ final class PrintedListTests: XCTestCase {
     /// does, formulas at their size (`ghostMath`: both draw the text's ink
     /// only), the line holding the source of `$\foo{x}$` too: print sets a
     /// source in the window's font, the theme's italic at the formula's size
-    /// (until round 4 of 1.17 in `Text`'s own 13 pt system italic, and that
+    /// (earlier in `Text`'s own 13 pt system italic, and that
     /// line ended elsewhere; the source's place and direction:
     /// `RightToLeftPrintedItemTests
     /// .testAPrintedFormulasSourceReadsLeftToRightInRightToLeftText`).
@@ -1327,7 +1327,7 @@ final class PrintedListTests: XCTestCase {
     /// mark) decides that a paragraph runs right to left; a byte order mark
     /// (U+FEFF, bidi BN) and a combining mark — a Hebrew point, an Arabic
     /// haraka (NSM) — are skipped, as the bidi rules skip them, and the next
-    /// strong character decides (rev-t2 on 32e5edd: an item starting with
+    /// strong character decides (else an item starting with
     /// one of them, then Latin, took the right-to-left path). A combining
     /// mark is no left-to-right letter either: a point before Hebrew letters
     /// still runs right to left. Through the pieces too: such a Latin item
@@ -1374,7 +1374,7 @@ final class PrintedListTests: XCTestCase {
 
     /// The footnote list on paper — the list print draws
     /// (`PrintPreparation.printable`: no back links) — hangs as the window
-    /// draws it (D46, `FootnoteHang`; on paper through each note's marked
+    /// draws it (`FootnoteHang`; on paper through each note's marked
     /// "N. " and the equal indents of its later lines): line by line against
     /// the window; every note's text and every later line of a note —
     /// wrapped, or a later paragraph — on ONE edge, under the text, not the
@@ -1426,7 +1426,7 @@ final class PrintedListTests: XCTestCase {
     // MARK: - A note's display formula on paper
 
     /// A note's display formula prints in the note's HANGING column, as the
-    /// window draws it (T5c; `MathEngineTests
+    /// window draws it (`MathEngineTests
     /// .testEveryDisplayFormulaOfANoteHasOneCentre` pins the window's rule):
     /// fitted to the column less the hang and centred between the hang and
     /// the column's end — not on the whole column, under the numbers. The
@@ -1439,8 +1439,8 @@ final class PrintedListTests: XCTestCase {
     /// where the window centres it (0.5 pt) and as wide as the window's (1
     /// pt: the window floors its line's width) — except one the window's
     /// room for a note's ↩ scales or breaks: the window fits every formula
-    /// of the list to its line less twice the ↩'s width (the lead's ruling
-    /// E2), paper has no ↩ and keeps the hanging column, so such a formula
+    /// of the list to its line less twice the ↩'s width;
+    /// paper has no ↩ and keeps the hanging column, so such a formula
     /// prints as the window's rule draws it in the hanging column, wider
     /// than in the window. The notes' text hangs (handed the column less the
     /// hang). A formula-only note, a formula between two lines of text, a
@@ -1773,12 +1773,12 @@ final class PrintedListTests: XCTestCase {
     /// A quote or an alert without a list line AND without a hard break —
     /// every text line its own paragraph — prints exactly as before:
     /// nothing joined (`quoteRuns` hands back its lines) and every line one
-    /// `Text` of its own string in the body's width, as on 7e9554e — `<br>`,
+    /// `Text` of its own string in the body's width, as in the old print — `<br>`,
     /// blank lines, a setext-looking line, a formula, every such quote and
     /// alert of the README and the CHANGELOG (not by pixels:
     /// `testProsePrintsAsBefore`). The lines a hard break separates are one
     /// run since 1.17 (`testAQuotesHardBreakLinesHaveItsTextsLinePitch`);
-    /// since T5p the break is the `<br>` atom inside its line, so such a
+    /// since 1.17 the break is the `<br>` atom inside its line, so such a
     /// quote has no two text lines in a row: it is checked here with the
     /// others and prints as a `<br>` quote does. One with a list line joins
     /// its list's lines and the text lines next to them.
@@ -1839,7 +1839,7 @@ final class PrintedListTests: XCTestCase {
     /// apart on paper, as in the window, which draws the body as one string
     /// — not print's 4 pt stack gap further down (every shown line was a
     /// `Text` of its own). They are one run (`quoteRuns`: every run of
-    /// consecutive text lines; since T5p the break is the `<br>` atom inside
+    /// consecutive text lines; since 1.17 the break is the `<br>` atom inside
     /// its line, so the run is that one line), and the break still starts a
     /// line of its own on paper; a blank line still gives the paragraph gap.
     @MainActor
@@ -2015,7 +2015,7 @@ final class PrintedListTests: XCTestCase {
 }
 
 /// The cost of a list's string (cost bisect 2026-11-29: lists measured 6 %
-/// more since ae32431): print's count of a hanging paragraph's prefix
+/// more after the print-lists change): print's count of a hanging paragraph's prefix
 /// (`HangingPrefixLengthAttribute`) lies on the whole paragraph, the range
 /// its style covers, so it adds no run — every conversion and scan of the
 /// string walks its runs, and a mark on the prefix alone gave every plain
@@ -2276,7 +2276,7 @@ final class RightToLeftPrintedItemTests: XCTestCase {
     }
 
     /// A formula that does not typeset, printed as its source, in Hebrew
-    /// text: no "$" printed (rev-r1 on 06efca0: a mark that took the first
+    /// text: no "$" printed (else a mark that took the first
     /// run's attributes joined a leading formula's run — "$\foo{x}" with a
     /// stray "$" at the left, the line left to right); the source reads left
     /// to right — its backslash its leftmost glyph — and stands where the
@@ -2286,8 +2286,8 @@ final class RightToLeftPrintedItemTests: XCTestCase {
     /// the left end. Items and a paragraph. A paragraph, a quote, a heading
     /// and a table cell of the natural direction LED by the source read
     /// right to left too: the source is neutral for their direction, as a
-    /// typeset formula is (the lead's decision of 2026-12-04; on paper the
-    /// window's own means since rev-r3: the source a left-to-right
+    /// typeset formula is (on paper the
+    /// window's own means: the source a left-to-right
     /// embedding, a right-to-left mark before it where it leads words that
     /// read right to left, `PrintedSourceLeads`) — the source
     /// at the right end, the full stop at the left, as the window's
@@ -2364,13 +2364,13 @@ final class RightToLeftPrintedItemTests: XCTestCase {
     /// neutral to its neighbours: "- ١٢٣ $\foo{a}$ `שלום` hello" drew
     /// "• ١٢٣ \foo{a} םולש hello" in the window and "• םולש \foo{a} ١٢٣
     /// hello" on paper; "שלום $\foo{a}$ hello." ". \foo{a} hello םולש" and
-    /// ". hello \foo{a} םולש" (rev-r3 on a4e1ea0). Now the window's own means
+    /// ". hello \foo{a} םולש". Now the window's own means
     /// on paper (`PrintableMath.printedSource`, `PrintedSourceLeads`). Per
     /// case the parts' order left to right on the source's line — a part's
     /// place the mean of its glyphs' left edges (the window's from the
     /// layout's glyph origin: one glyph's bounding rect in a right-to-left
     /// run is not its own) — window = paper; for an item, a
-    /// numbered item and a note led by digits, 7f26df7's window order
+    /// numbered item and a note led by digits, the window's order
     /// (digits, source, code, word).
     @MainActor
     func testASourceBesideDigitsPrintsInTheWindowsOrder() async throws {
@@ -2486,7 +2486,7 @@ final class RightToLeftPrintedItemTests: XCTestCase {
 
     /// Every line after a hard break draws on paper as the window reads it,
     /// in every text kind: a paragraph, a quote, an alert, a heading, a table
-    /// cell, a footnote and a definition (rev of round 4 on bac15f3: a
+    /// cell, a footnote and a definition (else a
     /// paragraph's, a quote's, an alert's, a heading's and a cell's
     /// "hello<br>שלום עולם." read its second line right to left in the
     /// window and left to right on paper — a `Text` reads one paragraph in

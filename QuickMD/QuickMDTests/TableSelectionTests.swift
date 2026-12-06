@@ -290,7 +290,7 @@ final class TableSelectionTests: XCTestCase {
     /// led by a formula that does not typeset, in Hebrew text, holds a
     /// right-to-left mark (`leadingSourcesAreNeutral`), and no copy carries
     /// it — one cell (through the builder, as before), several cells and the
-    /// whole table (rev-r3 on a4e1ea0: their TSV field started with U+200F;
+    /// whole table (else their TSV field started with U+200F;
     /// `copiedText` read plain substrings), and the Source Edit hint's
     /// context around a selection in that cell. Each field of a multi-cell or
     /// whole-table copy is what copying that cell alone gives.

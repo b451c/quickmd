@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 
-/// Export as PDF's save panel (v1.17, owner's question 21, variant A): ONE
+/// Export as PDF's save panel (v1.17): ONE
 /// box, "Use the current theme (<name>)", remembered when the reader saves;
 /// the pages prepared while the panel is up are written only when the
 /// choices at Save draw the same, else prepared again (`EarlyExportPreparation`).
@@ -231,7 +231,7 @@ final class ExportPanelTests: XCTestCase {
         }
     }
 
-    /// S2: the box clicked while the panel is up — on, off, twice back —
+    /// The box clicked while the panel is up — on, off, twice back —
     /// and Cancel. The document written is always drawn in the look chosen
     /// at Save; a theme that prepares alike (back where it started, or
     /// Auto's light side against the standard look) reuses the early
@@ -269,7 +269,7 @@ final class ExportPanelTests: XCTestCase {
 
     /// The window's theme changing while the panel is up (box on): Save
     /// prepares in the theme the window shows then.
-    /// A theme switched while the panel is up (T1 of the delta review): the
+    /// A theme switched while the panel is up : the
     /// box names the theme the window shows, and Save draws in that theme —
     /// prepared again, never the early look. The box's name and the written
     /// theme are the same.

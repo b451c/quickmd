@@ -3,7 +3,7 @@ import CoreText
 import CryptoKit
 import SwiftUI
 
-/// Help ▸ Acknowledgements (spec T8, owner decision O9): ONE bundled Markdown
+/// Help ▸ Acknowledgements: ONE bundled Markdown
 /// document names every component that ships inside QuickMD with its
 /// licence, and a document inside the app's bundle is read, never edited.
 ///
@@ -187,14 +187,13 @@ final class AcknowledgementsTests: XCTestCase {
     // MARK: - What Mermaid's bundle carries
 
     /// The notices of every package inside `mermaid.min.js`
-    /// (`Resources/mermaid-THIRD-PARTY-NOTICES.txt`; generator and its input
-    /// list: docs notes of spec T8).
+    /// (`Resources/mermaid-THIRD-PARTY-NOTICES.txt`).
     private static let mermaidNoticesName = "mermaid-THIRD-PARTY-NOTICES.txt"
 
     /// Strings that exist in `mermaid.min.js` only because a package's code is
     /// in it, each found in that package's own sources (the bundle's source
     /// map, or for a package inside another one's prebuilt file, its own
-    /// published code) and nowhere else. Reviewer's five first: note that
+    /// published code) and nowhere else. Note that
     /// `this.chevrotainLexer=new` is Langium's code (its lexer builds
     /// Chevrotain's), so Chevrotain has markers of its own. Packages inside
     /// another one's prebuilt file: heap (cytoscape), path-data-parser and
@@ -283,7 +282,7 @@ final class AcknowledgementsTests: XCTestCase {
             XCTAssertTrue(isListed(package), "the bundle keeps the notice of \(package): not in the notices")
         }
 
-        // Found by review in the bundle's sources: a notice with its own
+        // In the bundle's sources: a notice with its own
         // holder (copied with the MIT text) and a code-origin link (listed).
         let linkOnly = try XCTUnwrap(notices.range(of: "Code credited in the sources only by a link or a reference"))
         XCTAssertTrue(notices[..<linkOnly.lowerBound].contains("Copyright 2025 Y. Daveluy"), "Langium's profiler.ts notice")
@@ -291,8 +290,8 @@ final class AcknowledgementsTests: XCTestCase {
                       "dagre-d3-es's rectangle-intersection link")
 
         // KaTeX's macros follow LaTeX's; the comments citing the definitions
-        // they reproduce are ONE item for the class (owner's decision via the
-        // lead, 2026-11-27), never listed one by one.
+        // they reproduce are ONE item for the class,
+        // never listed one by one.
         let sectionEnd = try XCTUnwrap(notices.range(of: "Notices kept at the end of mermaid.min.js itself"))
         let section = notices[linkOnly.upperBound..<sectionEnd.lowerBound]
         let katexClass = section.split(separator: "\n").filter { $0.hasPrefix("- katex (katex.mjs): its macro definitions") }
@@ -753,7 +752,7 @@ final class AcknowledgementsTests: XCTestCase {
         XCTAssertEqual(resolves, 2, "a `..` spelling is resolved on its own")
     }
 
-    /// A bundled document is released at its close like any other (T10):
+    /// A bundled document is released at its close like any other:
     /// nothing of `BundledDocuments` can hold its view. What it keeps for
     /// the session — the bundle's `Location` and the `Memo` of answers — is
     /// strings and Bools (the memo's lock aside), and the view's own answer

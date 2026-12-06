@@ -1148,7 +1148,7 @@ extension BlockHeightMeasurerTests {
 }
 
 /// The cost of measuring a list (cost bisect 2026-11-28: lists measured 10 %
-/// above 1.16 since cb5bf33, 3 % of it the task box rule asked about every
+/// above 1.16, 3 % of it the task box rule asked about every
 /// line of every block): `TaskBoxLine` is the delegate only of a stack whose
 /// string holds a task box. Work counters, never the clock (constraint 28).
 final class TaskBoxRuleCostTests: XCTestCase {

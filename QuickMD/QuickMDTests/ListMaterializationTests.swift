@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 
-/// T9 (1.17): `ListFitting` — the list answers SwiftUI's sizing itself, with
+/// `ListFitting` (1.17) — the list answers SwiftUI's sizing itself, with
 /// exactly the size SwiftUI would have derived from AppKit's fitting size, and
 /// AppKit is asked for that size again only when the scroll view's own geometry
 /// changes (never because a row view came or went).
@@ -16,7 +16,7 @@ import AppKit
 /// `testSwiftUISizesTheListExactlyAsWithoutAnAnswerOfItsOwn` compares against
 /// SwiftUI's own sizing of the SAME scroll view (an answer that ignored the
 /// fitting size, or gave 0 for an unspecified dimension, fails it — both were
-/// tried in the T9 probe).
+/// tried in a probe).
 final class ListMaterializationTests: XCTestCase {
 
     // MARK: - The size for a proposal
@@ -212,7 +212,7 @@ final class ListMaterializationTests: XCTestCase {
     ///
     /// This does not pin the clip view's frame in the key, and cannot: in a
     /// window AppKit re-tiles inside the `scrollerStyle` setter (macOS 27.2,
-    /// T9 probe: the clip view takes or gives back the scroller's column at
+    /// a probe: the clip view takes or gives back the scroller's column at
     /// once, nothing left needing layout), so a hosted list never shows the
     /// new style with the old clip frame. The pin is
     /// `testAScrollerStyleChangeAtRunTimeIsNeverServedStale`, on a scroll view
@@ -337,7 +337,7 @@ final class ListMaterializationTests: XCTestCase {
     }
 }
 
-/// Sized by SwiftUI from AppKit (no `sizeThatFits`): the behaviour before T9.
+/// Sized by SwiftUI from AppKit (no `sizeThatFits`): the behaviour before 1.17.
 private struct DefaultList: NSViewRepresentable {
     let style: NSScroller.Style
     func makeNSView(context: Context) -> NSScrollView { ListMaterializationTests.listScrollView(style: style, rows: 30) }

@@ -46,7 +46,7 @@ final class SourceTintTests: XCTestCase {
     }
 
     /// An ATX heading one to three columns in (1.17) or an item's heading
-    /// row is ATX by the parser's rule (`atxHeading`, rev-t5a 4): its line
+    /// row is ATX by the parser's rule (`atxHeading`): its line
     /// only — never down to a `---` in the hidden comment below, as an
     /// underline would be.
     func testAnIndentedATXHeadingTintsItsLineOnly() {

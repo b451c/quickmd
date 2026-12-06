@@ -327,7 +327,7 @@ final class FontTests: XCTestCase {
         return false
     }
 
-    // MARK: - Task boxes keep the plain item's line (T5h)
+    // MARK: - Task boxes keep the plain item's line
 
     private static let boxes: [Character] = ["☐", "☑"]
 
@@ -745,7 +745,7 @@ final class FontTests: XCTestCase {
         }
     }
 
-    // MARK: - Emphasis in a family without an italic face (T5e)
+    // MARK: - Emphasis in a family without an italic face
 
     /// Whether `font` draws slanted: an italic or oblique face, or a face
     /// with a skewing text matrix. (A role: never a font name.)
@@ -827,7 +827,7 @@ final class FontTests: XCTestCase {
                                                                  renderer: renderer)),
         ]
         // Two kinds the parser sets itself: a definition term and the
-        // footnote list (whose runs keep their faces since 1.17, S2).
+        // footnote list (whose runs keep their faces since 1.17).
         let parsed = "*Term emphasis* and ***both***\n: def\n\nCited[^1].\n\n[^1]: A note with *emphasis* and ***both***.\n"
         var parsedKinds = 0
         for block in MarkdownBlockParser(theme: theme).parse(parsed) {

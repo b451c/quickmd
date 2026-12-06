@@ -123,7 +123,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         return text.components(separatedBy: "\n").dropFirst().filter { !$0.isEmpty }
     }
 
-    // MARK: - S1: one rule for "this line starts a comment block"
+    // MARK: - One rule for "this line starts a comment block"
 
     /// GitHub (its sanitizer drops everything after an unclosed comment, so
     /// it shows only "Step"):
@@ -134,8 +134,8 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// For cmark the unclosed comment is item 1's and ends with the item:
     /// item 2 and the definition follow. Both passes read it so
     /// (`commentStart` past the item's content column, `CommentBlockReader
-    /// .endsBefore`): the comment is hidden, the definition taken. Until
-    /// 8212d34 the pre-pass took the line for a comment the block loop did
+    /// .endsBefore`): the comment is hidden, the definition taken. Without it
+    /// the pre-pass took the line for a comment the block loop did
     /// not see, and dropped every definition after it. Deviation kept:
     /// GitHub's sanitizer then hides the rest of the page too.
     func testThePrePassAndTheBlockLoopAgreeOnACommentStart() {
@@ -159,7 +159,7 @@ final class HTMLBlockParsingTests: XCTestCase {
             XCTAssertNil(HTMLBlockSyntax.commentStart(in: line), line)
         }
         // The context-free test reads a comment on the LINE, not its marker
-        // (`<!-` and `<!—` are no start at all since rev-p6:
+        // (`<!-` and `<!—` are no start at all:
         // `testADeclarationNeedsAnUpperCaseLetterForEveryReader`).
         for line in ["    <!--", "\t<!--", " \t<!-- x -->"] {
             XCTAssertFalse(MarkdownBlockParser.startsHTMLBlock(line, marker: MarkdownBlockParser.markerLine(line)), line)
@@ -175,7 +175,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertTrue(links(blocks[0]).isEmpty)
     }
 
-    /// rev-p6 5: ONE reading of `<!` and `<?`
+    /// ONE reading of `<!` and `<?`
     /// (`MarkdownBlockParser.declarationBlock`) for an item's first content
     /// (`oneLineHTMLBlock`), a quote's lazy line, a paragraph's end and a
     /// note's line (`startsHTMLBlock`): a declaration needs an UPPER-case
@@ -183,7 +183,7 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// `<!x>`, `<!1>`, `<!É>`, `<!>`, `<!-x>` and `<!doctype html>` are
     /// text, so a quote's lazy line goes on (`> a⏎<!x>`: markdown-it-py
     /// `<blockquote><p>a <!x></p></blockquote>`) and a note's too, as an
-    /// item's and a paragraph's did. Until rev-p6 `startsHTMLBlock` took any
+    /// item's and a paragraph's did. Without it `startsHTMLBlock` took any
     /// `<!`: the quote and the note ended there. `<!X>`, `<!DOCTYPE html>`,
     /// `<![CDATA[`, `<?` and a comment stay blocks.
     func testADeclarationNeedsAnUpperCaseLetterForEveryReader() {
@@ -230,7 +230,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertTrue(links(blocks[0]).isEmpty)
     }
 
-    // MARK: - S2: the text after a comment block's `-->`
+    // MARK: - The text after a comment block's `-->`
 
     /// GitHub: `<!-- TODO --> Remember to run setup.` shows " Remember to run
     /// setup." and `<!-- a⏎--> visible` shows " visible" (the rest of the
@@ -266,7 +266,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(footnoteList(blocks), ["1. first", "2. second"])
     }
 
-    // MARK: - S2/S3: the text after `-->` inside an item
+    // MARK: - The text after `-->` inside an item
 
     /// The text after `-->` of a comment inside an item is the item's: drawn
     /// at its text, and the list goes on (GitHub: " more" inside the `<li>`).
@@ -279,7 +279,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertGreaterThan(style.headIndent, 0, "drawn at the item's text")
     }
 
-    // MARK: - S8: the comment scan is linear
+    // MARK: - The comment scan is linear
 
     /// One line of n `<!--x-->` renders in time linear in n. The closer
     /// search is a byte scan (`HTMLBlockSyntax.commentCloserEnd`); a
@@ -303,7 +303,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
     }
 
-    // MARK: - S5: footnote references inside comments
+    // MARK: - Footnote references inside comments
 
     /// `Intro <!-- [^b] --> text[^a]` with both defined → GitHub lists only a,
     /// as 1. A reference in a comment block cites nothing either; one in a
@@ -329,7 +329,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "`<!--` [^a] `-->`", defined: defined), ["a"])
     }
 
-    // MARK: - S3: comments and ordered lists
+    // MARK: - Comments and ordered lists
 
     /// `1. a⏎1. b⏎<!-- -->⏎1. c` → GitHub `<ol><li>a</li><li>b</li></ol>` +
     /// `<ol><li>c</li></ol>`: the comment at the margin ends the list.
@@ -351,12 +351,12 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(try markers("1. a\n   <!--\n   note\n   -->\n1. b"), "1 2")
     }
 
-    // MARK: - S4: `<details>` inside a list item
+    // MARK: - `<details>` inside a list item
 
     /// GitHub: `<ol><li>a <details><summary>S</summary><p>body</p></details></li><li>b</li></ol>`
     /// — ONE list, b is item 2. The summary row and the body are item a's,
     /// and both start at the item's text, as the `<details>` sits inside the
-    /// `<li>` (1.17, T4): the summary row carries the item's text x as its
+    /// `<li>` (1.17): the summary row carries the item's text x as its
     /// `listIndent` (the view moves the control and the caption in by it,
     /// `BlockLayout.ListInset`), its caption keeps no paragraph indent of
     /// its own, and the body hangs at the same x as any paragraph of the item.
@@ -391,7 +391,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(try markers("1. a\n</details>\n1. b"), "1 1")
     }
 
-    // MARK: - S6: headings with an inline comment
+    // MARK: - Headings with an inline comment
 
     /// GitHub (`mode=markdown`): `## Install <!-- old -->` → `<h2>Install </h2>`,
     /// id `install-`; `## Install <!-- old --> guide` → id `install--guide`;
@@ -431,7 +431,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(shown("a <!-- x"), "a <!-- x")
     }
 
-    // MARK: - S9 and N9: a summary is inline text
+    // MARK: - A summary is inline text
 
     /// GitHub: `<summary># Title</summary>` shows "# Title" (a summary is
     /// phrasing content). Every block marker is drawn as its characters:
@@ -474,7 +474,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(headingCount(body), 0)
     }
 
-    // MARK: - N1: a container tag ends an open summary
+    // MARK: - A container tag ends an open summary
 
     /// `<details>⏎<summary>First⏎Body⏎</details>⏎<details>⏎<summary>B</summary>`
     /// is one HTML block on GitHub, so the browser reads it: `</details>`
@@ -500,11 +500,11 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(blocks.map(container), [nil, 0, 0])
     }
 
-    // MARK: - N2: the tag lexer is linear
+    // MARK: - The tag lexer is linear
 
     /// `<details>` followed by 100 000 `<a b="` on one line, and lines whose
-    /// quoted values never close: the lexer stays linear (it already was at
-    /// 57974da; this pins it).
+    /// quoted values never close: the lexer stays linear (it already was;
+    /// this pins it).
     func testTheTagLexerIsLinearOnUnclosedQuotes() {
         for unit in ["<a b=\"", "<a b='x", "<a b=\"x\" c='"] {
             XCTAssertNotNil(HTMLBlockSyntax.containerLine(in: ["<details>" + String(repeating: unit, count: 100_000)],
@@ -517,7 +517,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         }
     }
 
-    // MARK: - N3: `<b>`, `<i>`, `<code>` in a summary
+    // MARK: - `<b>`, `<i>`, `<code>` in a summary
 
     func testSummaryInlineTagsKeepTheirMarkersTight() throws {
         func caption(_ inner: String) -> String? {
@@ -539,7 +539,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(try traits(of: "a`b", in: summary)?.contains(.monoSpace), true, "one code span")
     }
 
-    // MARK: - N4: a comment before the summary
+    // MARK: - A comment before the summary
 
     /// A browser takes the `<summary>` after a comment as the caption.
     func testACommentBeforeTheSummaryKeepsTheCaption() {
@@ -551,11 +551,11 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(multiLine.compactMap(plainText), ["X"])
     }
 
-    // MARK: - Round 2: the summary look-ahead and summary cost
+    // MARK: - The summary look-ahead and summary cost
 
     /// GitHub's HTML block ends at the blank line: `<summary>Usage⏎⏎```html
     /// ⏎<details>⏎```⏎</details>⏎rest` captions "Usage", the fence is code in
-    /// the body (57974da read it so; the look-ahead had swallowed it).
+    /// the body (PR #66 read it so; the look-ahead had swallowed it).
     func testTheSummaryLookAheadStopsAtABlankLineOrAFence() {
         for markdown in ["<details>\n<summary>Usage\n\n```html\n<details>\n```\n</details>\nrest",
                          "<details>\n<summary>Usage\n```html\n<details>\n```\n</details>\nrest"] {
@@ -588,7 +588,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(parse("<details><summary>\(deep)</summary>\n</details>").first.flatMap(plainText), "y z")
     }
 
-    // MARK: - Round 2: brackets inside inline comments (references, images)
+    // MARK: - Brackets inside inline comments (references, images)
 
     /// `X <!-- [ --> b][r]` with `[r]: http://example.com` → GitHub "X  b]" + a
     /// link "r", in a heading, a quote and a table cell: the `[` inside the
@@ -658,7 +658,7 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// `standaloneImages` reads a line through ONE pair table, as
     /// `imageOnlyLine` does: each image's alt was scanned to the line's end
     /// for a `-->` when it held an unclosed `<!--`, so `intro⏎` + 100 000
-    /// `![<!--](x)` was quadratic (round 5). Every path that asks it: the
+    /// `![<!--](x)` was quadratic. Every path that asks it: the
     /// image-line branch, a paragraph's line, quote laziness, the
     /// definition-list term check, and the scanner itself.
     func testImageLinesWithUnclosedCommentsInTheirAltsAreLinear() {
@@ -684,7 +684,7 @@ final class HTMLBlockParsingTests: XCTestCase {
                        ["<!--", "<!--", "<!--"])
     }
 
-    // MARK: - Round 2: what follows a comment, and comments beside tags
+    // MARK: - What follows a comment, and comments beside tags
 
     /// GitHub: `one⏎⏎<!-- a --> <!-- b -->⏎⏎two` draws one and two only;
     /// `<!-- x --><details>` opens a details.
@@ -763,7 +763,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertTrue(content.contains("continued"), content)
     }
 
-    // MARK: - Round 3: comments inside block quotes and alerts
+    // MARK: - Comments inside block quotes and alerts
 
     /// Each quote or alert block as its markers (or its alert kind) and the
     /// paragraphs `renderQuotedBody` draws, " | " between paragraphs.
@@ -858,10 +858,10 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// Formulas: GitHub reads the HTML block before any `$$` (`> $$⏎>
     /// <!-- x -->⏎> $$` is "$$", the comment, "$$"), and so does the quote:
     /// the comment's line is a blank line of the body. Its display math is
-    /// then what the page draws for the body's lines (`quotedBodyLines`, 1.17
-    /// review): `$$`, a blank line, `$$` is an empty formula there, drawn as
-    /// nothing (GitHub draws the two `$$` as text; until the review the quote
-    /// did too). A `<!--` inside a formula beside a comment opens nothing
+    /// then what the page draws for the body's lines (`quotedBodyLines`,
+    /// 1.17): `$$`, a blank line, `$$` is an empty formula there, drawn as
+    /// nothing (GitHub draws the two `$$` as text).
+    /// A `<!--` inside a formula beside a comment opens nothing
     /// (formulas are decided first, `unclosedCommentStart`): KNOWN
     /// DEVIATION from GitHub, whose sanitizer reads `$x <!-- y$` as an
     /// unclosed comment.
@@ -907,14 +907,14 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertTrue(shown.first?.contains("<!-- x") == true, "\(shown)")
     }
 
-    // MARK: - Round 4: a comment runs on to a later `-->`
+    // MARK: - A comment runs on to a later `-->`
 
     /// A comment opened in an item ends with the item only when no later
     /// line holds a `-->`; otherwise it runs to that line (as the browser
-    /// reads GitHub's page; 57974da did so too). GitHub: `- one⏎  <!--⏎-
+    /// reads GitHub's page; PR #66 did so too). GitHub: `- one⏎  <!--⏎-
     /// two⏎- three⏎  -->⏎⏎after` and `1. one⏎   <!-- old⏎2. two⏎   -->⏎3.
     /// three` show "one" only (its sanitizer then hides the rest; QuickMD
-    /// shows what follows the `-->`). Without a later `-->` the S1 input
+    /// shows what follows the `-->`). Without a later `-->` the comment-block input above
     /// keeps item 2 and its definition
     /// (`testThePrePassAndTheBlockLoopAgreeOnACommentStart`).
     func testACommentInAnItemRunsOnToALaterCloser() throws {
@@ -1033,7 +1033,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         }
     }
 
-    // MARK: - Round 4: an alert after blank quote lines
+    // MARK: - An alert after blank quote lines
 
     /// GitHub (`gh api markdown`, 2026-11-26): blank quote lines before the
     /// marker do not prevent an alert — `>⏎> [!NOTE]⏎> body`, two of them,
@@ -1059,7 +1059,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(quotes(parse("> <!-- x -->\n>\n> [!NOTE]\n> body")), ["note body"])
     }
 
-    // MARK: - Round 5: the first later `-->` ends it, whatever the line is
+    // MARK: - The first later `-->` ends it, whatever the line is
 
     /// The code blocks of `blocks`: language and code.
     private func codeBlocks(_ blocks: [MarkdownBlock]) -> [String] {
@@ -1093,9 +1093,9 @@ final class HTMLBlockParsingTests: XCTestCase {
         }
     }
 
-    // MARK: - Round 5: the text after a quote comment's `-->` on a line without `>`
+    // MARK: - The text after a quote comment's `-->` on a line without `>`
 
-    /// `QuoteTip.endsQuote`: when a quote's comment runs on (round 4) and
+    /// `QuoteTip.endsQuote`: when a quote's comment runs on and
     /// ends on a line WITHOUT `>`, the text after its `-->` is outside the
     /// quote — a paragraph of its own, as beside a comment outside one —
     /// and the quote ends there. It was drawn inside the quote. GitHub draws
@@ -1130,7 +1130,7 @@ final class HTMLBlockParsingTests: XCTestCase {
             + "[^a]: A\n[^b]: B")
         XCTAssertEqual(footnoteList(cited), ["1. B", "2. A"])
         // Unchanged: a closer line with `>` keeps its text in the quote, and
-        // nothing after the `-->` keeps the quote going (round 4).
+        // nothing after the `-->` keeps the quote going.
         XCTAssertEqual(quotes(parse("> a\n> <!-- x\nlazy\n> y --> tail")), ["> a | tail"])
         XCTAssertEqual(quotes(parse("> a\n> <!-- x\n>\ny -->\n> b")), ["> a | b"])
         // In an item, the text stays the item's.
@@ -1139,7 +1139,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(texts(item).map { $0.trimmingCharacters(in: .whitespaces) }, ["• i", "tail"])
     }
 
-    // MARK: - Round 5: a picture's brackets are the inline pass's brackets
+    // MARK: - A picture's brackets are the inline pass's brackets
 
     /// The text of a rendered line and, per link run, "run text->url".
     private func shownInline(_ line: String) -> (text: String, links: [String]) {
@@ -1233,7 +1233,7 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertLessThanOrEqual(row.ratio, 24, row.description)
     }
 
-    // MARK: - Round 2: heading ids, summary footnotes, container-line text in items
+    // MARK: - Heading ids, summary footnotes, container-line text in items
 
     /// GitHub (`mode=markdown`): `## A <!-- x -->`, `## A`, `## A <!-- y -->`,
     /// `## A  <!-- z --> B`, `## A B` → `a-`, `a`, `a--1`, `a---b`, `a-b`.
@@ -1286,13 +1286,13 @@ final class HTMLBlockParsingTests: XCTestCase {
         }
     }
 
-    /// The PR read a container tag after any spaces or tabs. Since board 3
-    /// (1.17) a top-level tab (four columns) makes the line indented code,
+    /// The PR read a container tag after any spaces or tabs. Since 1.17
+    /// a top-level tab (four columns) makes the line indented code,
     /// as on GitHub (`<pre><code>&lt;details&gt;`); up to three spaces it is
     /// the tag.
     func testTabsBeforeTheTag() {
         // A tab runs to column four: the line is top-level indented code
-        // (board 3, 1.17), not a container. GitHub: `<pre><code>&lt;details&gt;`
+        // (1.17), not a container. GitHub: `<pre><code>&lt;details&gt;`
         // for the first, and both tag lines in the code for the second.
         for markdown in ["\t<details>\n<summary>S</summary>\n</details>",
                          "  \t<details>\n\t<summary>S</summary>\n</details>"] {

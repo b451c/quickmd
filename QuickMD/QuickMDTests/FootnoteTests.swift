@@ -154,7 +154,7 @@ final class FootnoteTests: XCTestCase {
     }
 
     /// A note is listed — and numbered — only when the reader can see a
-    /// reference to it (v1.17 T2d, X6): cited only by a definition nothing
+    /// reference to it (v1.17): cited only by a definition nothing
     /// cites (that definition is never drawn), only by a duplicate
     /// definition (never shown), or only in a picture's alt text (drawn as
     /// "[Image: …]" with the brackets as written, or not at all), it is
@@ -180,8 +180,8 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(notes(parse("[text[^a]](https://example.com)\n\n[^a]: A\n")), ["1. A"])
     }
 
-    /// Whatever the parser turns into a picture draws no reference (review
-    /// F1 of T2d): an HTML `<img>` alone on its line, a row of them, a
+    /// Whatever the parser turns into a picture draws no reference:
+    /// an HTML `<img>` alone on its line, a row of them, a
     /// `<picture>`, a linked HTML picture, and an image row mixing Markdown
     /// and HTML — an alt holding `[^p]` cites nothing, so note p is not
     /// listed and the first DRAWN reference is number 1. Decided by the
@@ -259,7 +259,7 @@ final class FootnoteTests: XCTestCase {
         // An empty `[^a]:` takes an indented first line (GitHub `indented first`).
         XCTAssertEqual(notes(parse("Text[^a].\n\n[^a]:\n    indented first\n")), ["1. indented first"])
         // A hard break stays a line break (GitHub `line one<br>`): the
-        // note's next line, at the note's text (the hang, D46).
+        // note's next line, at the note's text (the hang).
         let broken = parse("P[^a]\n\n[^a]: line one  \n  hard break before\n")
         DrawnLines.assertBreaks(listed(broken), ["1. line one", "hard break before"], column: textColumn(broken, "line one"))
         // A code span may run over the soft break (GitHub `<code>code span</code>`).
@@ -411,7 +411,7 @@ final class FootnoteTests: XCTestCase {
     }
 
     /// An ATX line is read by ONE rule wherever it stands
-    /// (`MarkdownBlockParser.atxHeading`, rev-t5a 4): one to three columns
+    /// (`MarkdownBlockParser.atxHeading`): one to three columns
     /// in, hashes alone too. In a note (`<p>note<br>## h<br>lazy</p>`: eight
     /// columns are the note's text; `<p>note</p><h2></h2>` then `<p>lazy</p>`:
     /// an empty heading ends the note's paragraph), in the joining the
@@ -461,14 +461,14 @@ final class FootnoteTests: XCTestCase {
     /// A definition at the margin after a list whose sub-list starts left of
     /// its parent's text (`  - x` under `1. a`) closes every item: it is a
     /// top-level definition and goes on at 4 columns (`four`), as on GitHub
-    /// and before the one list tree (T5j, 1.17).
+    /// and before the one list tree (1.17).
     func testADefinitionAtTheMarginAfterAShortSubListGoesOnAtFour() {
         let blocks = parse("Ref[^n].\n\n1. a\n  - x\n\n[^n]: note\n\n    four\n")
         XCTAssertEqual(notes(blocks), ["1. note", "four"])
         XCTAssertFalse(bodyTexts(blocks).joined(separator: "|").contains("four"), bodyTexts(blocks).description)
     }
 
-    /// RECORDED LIMIT (1.17, T5j review finding 2): `  - x` two columns
+    /// RECORDED LIMIT (1.17): `  - x` two columns
     /// under `1.` (short of its text) is drawn nested under it, so `1.`
     /// stays open (`ListNesting`, one tree) and `   [^n]: note` at its
     /// text is a definition IN item 1: it goes on at 3 + 4 columns, and
@@ -476,7 +476,7 @@ final class FootnoteTests: XCTestCase {
     /// GitHub and QuickMD before 1.17 had ended the numbered list at
     /// `  - x` (CommonMark), read the definition at the top level and kept
     /// `four` in the note. Restoring that needs a second view of which
-    /// items CommonMark closed, the second tree T5j removed. No word is
+    /// items CommonMark closed, the second tree 1.17 removed. No word is
     /// lost: `four` is drawn in the item.
     func testRecordedLimitADefinitionAtTheTextOfAParentKeptOpenGoesOnFromThatText() {
         let blocks = parse("Ref[^n].\n\n1. a\n  - x\n\n   [^n]: note\n\n    four\n")
@@ -496,8 +496,8 @@ final class FootnoteTests: XCTestCase {
                        ["1. A", "2. B", "3. C"])
     }
 
-    /// R4: the references inside a DUPLICATE definition, which is never
-    /// shown, count for nothing (v1.17 T2d; GitHub counts them where the
+    /// The references inside a DUPLICATE definition, which is never
+    /// shown, count for nothing (v1.17; GitHub counts them where the
     /// duplicate stands, `X{b=3} Y{c=2}`, and 1.16 did): `Ref{a=1}`,
     /// `X{b=2} Y{c=3}`.
     func testReferencesInADuplicateDefinitionCountForNothing() {
@@ -563,7 +563,7 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "[^\(long)] [^a]", defined: [long, "a"]), [long, "a"])
     }
 
-    // MARK: - A note's inline look (S2, 1.17)
+    // MARK: - A note's inline look (1.17)
 
     /// The footnote list's attributed text (the synthetic last block).
     private func noteList(_ markdown: String, theme: MarkdownTheme, fontScale: CGFloat = 1) -> AttributedString? {
@@ -650,7 +650,7 @@ final class FootnoteTests: XCTestCase {
                        BlockHeightMeasurer.exactHeight(text: ns, width: 300))
     }
 
-    // MARK: - Display formulas in a note (v1.17, T5c)
+    // MARK: - Display formulas in a note (v1.17)
 
     /// The list's lines after the rule, as the converter reads them: a
     /// display formula line as `display: <its LaTeX>` (`DisplayMathAttribute`,
@@ -678,7 +678,7 @@ final class FootnoteTests: XCTestCase {
         return Array(lines.dropFirst())
     }
 
-    /// QuickMD's own behaviour (owner's decision O1, 2026-11-26): a
+    /// QuickMD's own behaviour : a
     /// paragraph of a note made only of `$$…$$` formulas shows each as a
     /// display formula on a line of its own — the rule a quote follows
     /// (`quotedBodyLines`, read on the raw lines). GitHub draws none of it
@@ -730,7 +730,7 @@ final class FootnoteTests: XCTestCase {
             XCTAssertEqual(shown.last, String(repeating: "─", count: 32) + "\n1. A\n2. B", markdown.debugDescription)
         }
         // The other readers of a line under an item's note or paragraph
-        // count from the item too (checked in the review: as the release).
+        // count from the item too (as the release does).
         let note = String(repeating: "─", count: 32) + "\n1. A"
         for markdown in ["x[^a]\n\n- i\n  - j\n\n    para\n    [^a]: A",
                          "x[^a]\n\n- i\n  - j\n\n    > q\n    [^a]: A",
@@ -762,7 +762,7 @@ final class FootnoteTests: XCTestCase {
     /// through, so each document draws as its twin without the comment —
     /// right under the definition a note, after a blank line indented code,
     /// after a blank line and text at the margin that text's lazy line.
-    /// rev-p4: the comment counted as a line of text above, which made the
+    /// Else the comment counted as a line of text above, which made the
     /// second and third shapes a note and the last one a note too. Under an
     /// item the comment at the margin ends the list, as for every line after
     /// it (`- a⏎<!-- c -->⏎  b` draws b outside the item; GitHub): the
@@ -789,8 +789,8 @@ final class FootnoteTests: XCTestCase {
     }
 
     /// The line above a definition's line, past the hidden comments, is one
-    /// lookup however long the run of comments is: rev-p4 measured the walk
-    /// back over the run, asked once per comment line, at 7.5 s for 20 000
+    /// lookup however long the run of comments is: a walk
+    /// back over the run, asked once per comment line, took 7.5 s for 20 000
     /// one-line comments under a definition (0.6 s in the release). Both
     /// comment forms; linear work costs ~8x at 8n, the walk 30-40x here.
     func testALongRunOfHiddenCommentsUnderADefinitionCostsLinearTime() {
@@ -805,7 +805,7 @@ final class FootnoteTests: XCTestCase {
 
     /// A note's lazy lines cost linear time: each one was taken by a copy
     /// of the open note, which copied the note's lines every line — 0.8 s
-    /// for 20 000 plain lazy lines, 3.7 s for 40 000 `<br>` lines (rev-p5),
+    /// for 20 000 plain lazy lines, 3.7 s for 40 000 `<br>` lines,
     /// in the parse and in the definition list's reading alike (a `<br>`
     /// line is taken by the same step). Linear work costs ~8x at 8n, the
     /// copies ~25x here.
@@ -828,7 +828,7 @@ final class FootnoteTests: XCTestCase {
     /// definition. Wherever the rule calls the first line a definition
     /// (within three columns of the deepest container its indent reaches,
     /// `startsWithinContainer`; generated here, not written by hand) all
-    /// three are notes, listed and numbered as the release (360b46b) lists
+    /// three are notes, listed and numbered as the release lists
     /// them: "x¹²³" and notes 1-3.
     func testDefinitionsOneUnderAnotherAreEachANoteUnderEveryContainer() {
         // name, the lines before the definitions, each definition line's
@@ -977,13 +977,13 @@ final class FootnoteTests: XCTestCase {
         XCTAssertEqual(try shownNotes("T[^1]\n\n[^1]: \(item)\n"), ["1. - a", "b", "2. y"], "without a formula")
     }
 
-    /// A hard break in a note is its paragraph's line break (T5p, the `<br>`
+    /// A hard break in a note is its paragraph's line break (the `<br>`
     /// atom U+2028): a `$$` line after one, or a formula a hard break
     /// follows, shares its paragraph with text, so it is an inline formula
     /// on a drawn line of that paragraph, never a display formula of its
     /// own — the same rule however many lines the paragraph draws. Only a
     /// paragraph of formulas alone is display (`quotedBodyLines`). In a
-    /// quote the line is what the page draws since the 1.17 review: the
+    /// quote the line is what the page draws since 1.17: the
     /// text, then a display formula (`testADisplayFormulaInAQuoteIsThePages`).
     func testAHardBreakBesideANotesFormulaKeepsItInline() throws {
         let br = "\u{2028}"
@@ -1005,7 +1005,7 @@ final class FootnoteTests: XCTestCase {
 
     /// A note's formulas carry the note's size, 12 x zoom
     /// (`FormulaTextSizeAttribute`): an inline one is typeset at it and a
-    /// display one at the `$$` size x 12/14 (v1.17, T5c; before, 14 pt
+    /// display one at the `$$` size x 12/14 (v1.17; before, 14 pt
     /// formulas stood in 12 pt notes). No other text's formulas carry one,
     /// so every paragraph, quote and cell converts exactly as before.
     func testANotesFormulasCarryTheNotesSize() throws {
@@ -1031,8 +1031,8 @@ final class FootnoteTests: XCTestCase {
         }
     }
 
-    /// A reference inside a quote's display formula cites nothing (v1.17,
-    /// T5c; QuickMD's rule, as for a `$$` block and an inline formula), so a
+    /// A reference inside a quote's display formula cites nothing (v1.17;
+    /// QuickMD's rule, as for a `$$` block and an inline formula), so a
     /// note cited only there is not listed — through every turn of the block
     /// loop's quote grouping: `$$` lines, one line, a lazy line, a nested
     /// quote, a quote blank line between text and formula, a level change in
@@ -1074,8 +1074,8 @@ final class FootnoteTests: XCTestCase {
             ("after text and a quote blank line", "T[^a]\n\n> Text[^c]\n>\n> $$\n> x[^b]\n> $$\n", ["1. a", "2. c"]),
             ("an alert", "T[^a]\n\n> [!NOTE]\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
             ("text, not a formula", "T[^a]\n\n> Text x[^b]\n", ["1. a", "2. b"]),
-            // After text, `$$` lines are a formula, as on the page (1.17
-            // review; GitHub: text, as here until then).
+            // After text, `$$` lines are a formula, as on the page (1.17;
+            // GitHub: text, as here until then).
             ("`$$` after text", "T[^a]\n\n> Text\n> $$\n> x[^b]\n> $$\n", ["1. a"]),
             ("`$$` after text with a reference", "T[^a]\n\n> Text[^c]\n> $$\n> x[^b]\n> $$\n> d[^c]\n",
              ["1. a", "2. c"]),
@@ -1099,9 +1099,9 @@ final class FootnoteTests: XCTestCase {
         return digits[character] ?? (character.isNumber ? character : nil)
     }
 
-    /// A note's ↩ (v1.17 T2d) ends its LAST line, and when that line is a
-    /// display formula, it follows the formula on the formula's line (T5c,
-    /// answer 4) — never a line of its own, never inside the formula, after
+    /// A note's ↩ (v1.17) ends its LAST line, and when that line is a
+    /// display formula, it follows the formula on the formula's line
+    /// — never a line of its own, never inside the formula, after
     /// the last of two formulas. A note whose formula stands before more
     /// text ends with the text; a note of formulas only keeps its number's
     /// line. The converter keeps it there (`makeMathString`), the formula

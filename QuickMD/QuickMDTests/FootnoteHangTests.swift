@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 
-/// The footnote list's hang (v1.17, D46; board B1): every line of a note —
+/// The footnote list's hang (v1.17): every line of a note —
 /// a wrapped line, a later paragraph, a list or code line inside it, the
 /// line its back link ends — starts at the note's TEXT edge, not under its
 /// number; the numbers are right-aligned in a hang as wide as the widest
@@ -255,7 +255,7 @@ final class FootnoteHangTests: XCTestCase {
     /// a second paragraph, a list, code) or are one short line each; and no
     /// line above carries a head indent (the fixture's heading and paragraph
     /// have none of their own), so the hang reaches nothing there. The
-    /// window's pixels above the list are checked by the board's probe.
+    /// window's pixels above the list are checked outside the unit tests.
     func testNothingAboveTheListMovesWhatTheNotesHoldDecidesNothingThere() throws {
         let prose = Self.document.components(separatedBy: "\n[^1]:").first! + "\n"
         let oneLine = prose + (1...10).map { "[^\($0)]: Note \($0)." }.joined(separator: "\n") + "\n"

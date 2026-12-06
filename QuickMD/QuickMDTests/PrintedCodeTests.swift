@@ -4,7 +4,7 @@ import AppKit
 import PDFKit
 
 /// Code blocks in Print and Export as PDF are syntax-coloured as on screen
-/// (v1.17, T3e; the owner's O10 c): the window's ONE highlighter decides the
+/// (v1.17): the window's ONE highlighter decides the
 /// tokens (`BlockTextConverter.codeTokens`), print colours them in the roles
 /// of the theme the export uses — the light syntax palette in the standard
 /// look (Print, and Export as PDF by default), the theme's own in a themed
@@ -23,7 +23,7 @@ final class PrintedCodeTests: XCTestCase {
     private let solarizedLight = MarkdownTheme.theme(named: ThemeName.solarizedLight, colorScheme: .light)
     private let autoDark = MarkdownTheme.theme(named: ThemeName.auto, colorScheme: .dark)
 
-    /// The board's languages, each with every token role the generic
+    /// The sample languages, each with every token role the generic
     /// highlighter knows, plus an unknown word (coloured on screen too).
     static let samples: [(language: String, code: String)] = [
         ("swift", """
@@ -186,12 +186,12 @@ final class PrintedCodeTests: XCTestCase {
     }
 
     /// Splitting the highlighter into token roles changed no colour on
-    /// screen: for every bundled theme (light and dark), the board's
+    /// screen: for every bundled theme (light and dark), the sample
     /// languages, the plain words and an unknown word, at two zooms, the
     /// window's string is the release highlighter's — the same characters,
     /// the same font and the same painted colour on every character, so the
     /// same pixels. (The window's pixels before / after are also compared by
-    /// the board's probe.)
+    /// a pixel probe.)
     func testTheWindowsColoursAreThoseOfBeforeTheSplit() throws {
         let board = Self.samples.map(\.code).joined(separator: "\n")
         let codes = Self.samples.map { ($0.language, $0.code) } + [
@@ -423,7 +423,7 @@ final class PrintedCodeTests: XCTestCase {
     }
 
     /// The export holds the inks of a page's blocks, not the document's
-    /// (review rev-pc: every block's coloured string was built before page 1
+    /// (else every block's coloured string was built before page 1
     /// and kept to the end, 7.8 MB per 3 000-line Swift block): with 40
     /// coloured code blocks over many pages, the most inks alive at once is
     /// never more than the renderers the generator holds
@@ -695,7 +695,7 @@ final class PrintedCodeTests: XCTestCase {
     }
 
 
-    // MARK: A quote's or an alert's code (1.17, D52)
+    // MARK: A quote's or an alert's code (1.17)
 
     /// A quote's body: a fenced block per sample, then a plain-text block
     /// and a bare fence, a line of text between each two.
@@ -715,7 +715,7 @@ final class PrintedCodeTests: XCTestCase {
     }
 
     /// A fenced block in a quote or an alert prints in the window's token
-    /// colours (D52: "code in Print and every exported PDF has the window's
+    /// colours ("code in Print and every exported PDF has the window's
     /// syntax colours"), in the export's roles: the block's printed ink
     /// (`PrintedCode.ink`, made by the page generator) holds one entry per
     /// fenced block of the body, in order — the window's tokens
@@ -724,8 +724,8 @@ final class PrintedCodeTests: XCTestCase {
     /// printed box draws (`printedQuotedBody`'s `.code`, numbered by `box`);
     /// a plain-text block and a bare fence none (printed as before, as the
     /// window draws them plain). A body with no fence, or only plain ones,
-    /// has no ink. Until the merge with the release (a76afa3) a quote's code
-    /// printed without token colours (950401d: the box only).
+    /// has no ink. Earlier a quote's code
+    /// printed without token colours (the box only).
     func testAQuotesCodePrintsTheWindowsTokensInTheExportsRoles() throws {
         for head in ["", "> [!TIP]\n"] {
             let markdown = head + Self.quotedSamples

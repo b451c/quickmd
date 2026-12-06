@@ -132,7 +132,7 @@ final class PrintPreparationTests: XCTestCase {
     }
 
     /// What printed as code only for lack of time reaches the window's
-    /// message (T3f), from the renderer's count.
+    /// message, from the renderer's count.
     func testTheDiagramsWithoutTimeReachTheDocument() async {
         let renderer = FakeRenderer()
         renderer.pictures = [Self.first: picture()]
@@ -151,7 +151,7 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertFalse(prepared.blocks.isEmpty)
     }
 
-    /// The light parse runs OFF the main thread (R1 of the T3f review): a
+    /// The light parse runs OFF the main thread: a
     /// 1.1 MB document takes about 1 s, and the GitHub build's save panel —
     /// up while Export prepares — runs in our process: on the main thread it
     /// froze while the reader typed a name. One parse per preparation.
@@ -266,7 +266,7 @@ final class PrintPreparationTests: XCTestCase {
                        "the window first, then the typing")
     }
 
-    /// The review of 1.17: ⌘P, then typing in the same window (its find
+    /// The failing input: ⌘P, then typing in the same window (its find
     /// field) when the pages were ready — the panel opened and the next
     /// Return printed. It waits for a pause in the typing; "typing" is a key
     /// press made after the command or the window's return.
@@ -286,7 +286,7 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(next(typedAgo: .infinity), .present)
     }
 
-    /// The delta review of 1.17: every ⌘P waited 0.75 s, also with no
+    /// Before the fix every ⌘P waited 0.75 s, also with no
     /// diagrams — its own key press counted as typing; so did ⌘Tab / ⌘` back
     /// to the window. A key press before the command or the return, or
     /// within `typingTolerance` after it, is the one that caused it.
@@ -314,7 +314,7 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(next(paused: 10), .present)
     }
 
-    /// The review of 1.17: a panel popping up an hour after ⌘P is worse
+    /// A panel popping up an hour after ⌘P is worse
     /// than pressing it again (instant then, from the cache).
     func testPagesThatWaitedTooLongForTheirWindowAreDropped() {
         func next(waited: TimeInterval) -> PrintPreparation.Next {
@@ -326,7 +326,7 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(next(waited: PrintPreparation.maximumWaitForWindow + 1), .drop)
     }
 
-    /// The review of 1.17: a Source Edit session started after the save
+    /// Before the fix a Source Edit session started after the save
     /// panel closed cancelled the export (a beep, no file). The reader chose
     /// a file: it is written, with the saved text (== disk, also while
     /// editing).
@@ -400,11 +400,11 @@ final class PrintPreparationTests: XCTestCase {
     }
 
     /// Print's look is decided by the print job itself and is the standard
-    /// one: the job takes no theme from anyone (review of T3b: Print built
+    /// one: the job takes no theme from anyone (Print built
     /// from the window's theme printed dark in a Dracula window).
     /// Run with Export's "Use the current theme" switch ON (a suite added to
     /// the standard defaults, removed after): a Print that read it would
-    /// show here (D2 of the T3b delta review: with the switch off a Print
+    /// show here (with the switch off a Print
     /// built by `forExport` passed).
     func testEveryPreparationOfAPrintIsTheStandardLook() async throws {
         let suite = try TemporaryDefaults("PrintLook")
@@ -1012,7 +1012,7 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(offscreen.calls.map(\.source), [sources[0]])
     }
 
-    /// The 1.17 window run (W1): 30 valid diagrams of about 1.4 s each
+    /// 30 valid diagrams of about 1.4 s each
     /// (as the screen draws them) all print as pictures — a render that
     /// ANSWERS, drawn or failed, takes nothing of the document's budget,
     /// however long the document. Until now the budget ran out after 14 of
@@ -1032,8 +1032,8 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(collected.outOfTime, 0)
     }
 
-    /// A FAILED answer takes nothing of the budget either (P1 of the T3f
-    /// delta review: only `.rendered` was pinned): 20 broken diagrams of
+    /// A FAILED answer takes nothing of the budget either (earlier only
+    /// `.rendered` was pinned): 20 broken diagrams of
     /// 1.5 s each — 30 s of failures — and the valid one after them is
     /// still drawn.
     func testDiagramsThatFailTakeNothingOfTheBudget() async {
@@ -1086,7 +1086,7 @@ final class PrintPreparationTests: XCTestCase {
     /// A job ends after `jobLimit` (60 s) whatever its diagrams do: 100 that
     /// answer in 1 s each do not hold Print for minutes with nothing but
     /// "Preparing diagrams…" — the rest prints as code, and the window says
-    /// so (the lead's addition to W1).
+    /// so.
     func testAJobOfDiagramsThatAnswerEndsAtItsTotalLimit() async {
         XCTAssertEqual(DiagramPictures.jobLimit, 60)
         let sources = (0..<100).map { unique("graph TD\n  J\($0)-->K") }
@@ -1100,7 +1100,7 @@ final class PrintPreparationTests: XCTestCase {
         XCTAssertEqual(collected.outOfTime, 41)
     }
 
-    // MARK: What had no time is told (T3f)
+    // MARK: What had no time is told
 
     /// A diagram prints as code without a word only when its code is wrong:
     /// one that timed out, and one the budget left no time for, are counted
@@ -1189,7 +1189,7 @@ final class PrintPreparationTests: XCTestCase {
         diagrams.map { "```mermaid\n\($0)\n```\n" }.joined(separator: "\n")
     }
 
-    /// R2 of the T3f review: Cancel in Export's save panel stops the work
+    /// Cancel in Export's save panel stops the work
     /// begun when the panel opened — no render starts after it (the one in
     /// flight ends: `OffscreenDiagramSession`). Without that, Cancel rendered
     /// on for up to 20 s. The panel's end is ONE call for Save and Cancel

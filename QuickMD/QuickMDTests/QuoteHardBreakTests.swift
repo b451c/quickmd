@@ -9,7 +9,7 @@ import SwiftUI
 /// trimmed, `markerLine`), so `> a␣␣⏎> b` showed "a b"; only the backslash
 /// worked. The rule is the document's own (`joinSoftBreaksIndexed`,
 /// `endsWithHardBreak`): the body keeps each line's trailing white space.
-/// Since T5p a hard break is the `<br>` atom inside its paragraph, so these
+/// Since 1.17 a hard break is the `<br>` atom inside its paragraph, so these
 /// pins describe its ROLE (`DrawnLines`: a new line of the same paragraph
 /// at the text column) and compare it with its `<br>` twin.
 final class QuoteHardBreakTests: XCTestCase {
@@ -145,7 +145,7 @@ final class QuoteHardBreakTests: XCTestCase {
     }
 
     /// Search, copy and print read the break too: search finds a phrase
-    /// across it as across a `<br>` (T5p, the break is one space for a
+    /// across it as across a `<br>` (the break is one space for a
     /// query with one), a copy of the quote has the line break, print draws
     /// two lines — in a quote and in an alert, as their `<br>` twins.
     @MainActor
@@ -172,7 +172,7 @@ final class QuoteHardBreakTests: XCTestCase {
     }
 
     /// The row of a quote or an alert with a hard break is its `<br>`
-    /// twin's row (T5p: one atom), at three widths and three zooms — a
+    /// twin's row (one atom), at three widths and three zooms — a
     /// quote, a nested quote, an alert, an item in a quote, the two-space
     /// and the backslash form — and draws the twin's lines.
     func testAHardBrokenQuotesRowIsItsBreakTagTwins() throws {
@@ -225,7 +225,7 @@ final class QuoteHardBreakTests: XCTestCase {
     /// and `> a\⇥⏎> b` drew two lines where the same lines outside a quote
     /// and GitHub draw "a\ b", and `> a\␣` before a nested quote lost its
     /// backslash. Such a line keeps one space after the backslash; two
-    /// spaces still break as outside. A fence's lines read as before (Q6).
+    /// spaces still break as outside. A fence's lines read as before.
     func testABackslashBeforeWhiteSpaceReadsAsOutsideAQuote() throws {
         func outsideText(_ markdown: String) throws -> String {
             guard case .text(let text) = try XCTUnwrap(parse(markdown).first).content else {
@@ -245,8 +245,8 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertEqual(bodies("> a\\ \n> > b"), ["a\\", "b"])
         // A fence's code line is code (1.17, the quote's code block): as
         // written, its backslash and the space after it kept, no break
-        // (until then a code span over the joined line, T5p's reading;
-        // the code box read the line trimmed, "a\\", until the merge).
+        // (earlier a code span over the joined line;
+        // the code box read the line trimmed, "a\\").
         XCTAssertEqual(bodies("> ```\n> a\\ \n> ```"), ["a\\ "])
     }
 
@@ -267,7 +267,7 @@ final class QuoteHardBreakTests: XCTestCase {
         XCTAssertEqual(try content("> Title  \n> ==="), "Title\n===")
     }
 
-    /// Each quote's and alert's body is built once (review R3: every group
+    /// Each quote's and alert's body is built once (every group
     /// built an alert's body as well as a quote's, so a body full of hard
     /// breaks ran the soft-break join twice as often): a document of quotes,
     /// alerts and a nested quote, every one with a hard break, builds exactly
@@ -316,7 +316,7 @@ final class QuoteHardBreakTests: XCTestCase {
             ("> # h  ", "# h", "h"),
             ("> text  \n>\n> more", "text\n\nmore", "text\n \nmore"),
             ("> text  \n> - item", "text\n- item", "text\n• item"),
-            // The break shown as its `<br>` twin shows it (T5p).
+            // The break shown as its `<br>` twin shows it.
             ("> a  \n> b", "a  \nb", bodies("> a<br>b")[0]),
             // A code line is code: as written (its fence lines trimmed).
             ("> ```swift  \n> let a = 1  \n> ```", "```swift\nlet a = 1  \n```", "let a = 1  "),
@@ -336,8 +336,8 @@ final class QuoteHardBreakTests: XCTestCase {
     //
     // A quote's fenced block is its code box and a thematic break in it a
     // rule (both 1.17, the quote branches); a hard break is one drawn break
-    // (T5p). Where they meet. Each test says what release 8521de0 alone and
-    // the quote branch alone (4495fee) drew.
+    // (1.17). Where they meet. Each test says what the hard-break change
+    // alone and the quote change alone drew.
 
     /// The hard break forms and the `<br>` tag.
     private static let breaksAndTag = breaks + ["<br>"]
@@ -419,8 +419,8 @@ final class QuoteHardBreakTests: XCTestCase {
     /// closing line (CommonMark: only spaces and tabs may follow one), so
     /// the block runs to the body's end, the backslash its code.
     /// Release alone: "x b" then "c" — the closing fence's line and "b"
-    /// joined into one code span. Branch alone: "x", "b", "c" each a
-    /// paragraph of its own (the break was a joined line before T5p).
+    /// joined into one code span. The quote change alone: "x", "b", "c" each a
+    /// paragraph of its own (the break was a joined line before the hard-break change).
     func testAHardBreakRightAfterAQuotesFenceBreaksTheParagraphAfterIt() throws {
         for head in ["", "> [!NOTE]\n"] {
             for hard in Self.breaks {
@@ -518,8 +518,8 @@ final class QuoteHardBreakTests: XCTestCase {
     /// and a quoted item (whose fence's indent comes off, as at the top
     /// level); the end of a deeper `>` line in the fence too; a copy keeps
     /// it between code lines (a selection's trailing blank lines are
-    /// trimmed wherever they stand, `DocumentCopyBuilder`). Release
-    /// 8521de0: the fence was the quote's text. Until this fix: the line
+    /// trimmed wherever they stand, `DocumentCopyBuilder`). With the
+    /// hard-break change alone the fence was the quote's text. Until this fix: the line
     /// arrived empty (`> ```⏎> a⏎>␣␣␣⏎> ```` gave "a", ""), so a copy lost
     /// its white space, and `> > a␣␣` lost its end ("> a").
     func testAQuotedCodeLineOfWhiteSpaceKeepsIt() throws {
@@ -845,7 +845,7 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("> a\n> b\n> ===", [["h1:a\nb"]]),
             ("> a  \n> ===", [["h1:a"]]),
             ("> # h\n> ===", [["h1:h", "text:==="]]),
-            // A deliberate deviation (rev-h1, kept): GitHub reads the marker
+            // A deliberate deviation (kept): GitHub reads the marker
             // as the paragraph's first line and makes "[!NOTE] a" a heading
             // of a plain quote; QuickMD keeps the alert and its heading "a".
             ("> [!NOTE]\n> a\n> ---", [["h2:a"]]),
@@ -868,7 +868,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// A line the page reads as HTML — a `<br>` line, a `<div>` or `</div>`
     /// line, an `<img>` line — right above an underline makes no heading in
     /// a quote, as on the page, which reads an underline only under a line
-    /// of text it buffers (`MarkdownBlockParser.takesHTMLLine`; rev-h5: an
+    /// of text it buffers (`MarkdownBlockParser.takesHTMLLine`; else an
     /// EMPTY heading for `> <br>⏎> ===`, "<br>" and "text <br>" in
     /// Contents). A `<br>` line inside the paragraph an underline does make
     /// a heading of is the line's break, folded as the page folds it: "text
@@ -914,7 +914,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     }
 
     /// One rule for every reader of an underline, the page's and a quote's
-    /// (1.17 review, F1): a line opening an HTML block that may interrupt a
+    /// (1.17): a line opening an HTML block that may interrupt a
     /// paragraph (CommonMark kinds 1 and 6: `<hr>`, `<table>`, `<section>`,
     /// `<pre>`) ends the paragraph above it and is never a heading's text;
     /// a FIRST line opening any HTML block (kind 7 too: `<span>`, a custom
@@ -980,8 +980,8 @@ final class HeadingsInQuotesTests: XCTestCase {
         // paragraph above it, it is no paragraph's text, and the next line
         // starts afresh — on the page and in a quote alike (markdown-it:
         // `<pre>x</pre>⏎===` is the block and the text "===", `<pre>x</pre>⏎
-        // text⏎===` the block and the heading "text"). Until 1.17 headings
-        // round 6 the page drew the heading "<pre>x</pre>" (or "… tail"), and
+        // text⏎===` the block and the heading "text"). Earlier
+        // the page drew the heading "<pre>x</pre>" (or "… tail"), and
         // "<pre>x</pre>⏎text" for the last; the quote joined the block into
         // its text.
         let oneLine: [(String, [String], [String])] = [
@@ -1088,7 +1088,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// - a line short of a quoted item's text column is a lazy line of the
     ///   item's paragraph, so `</pre>` and a lone `<span>` there (kind 7)
     ///   go on with it and an underline at the item's text makes the item's
-    ///   heading (`ListNesting.lazyLinesGoOn`; rev-h6 round 5: no heading,
+    ///   heading (`ListNesting.lazyLinesGoOn`; else no heading,
     ///   where markdown-it draws one). `<hr>` (kind 6) still interrupts it;
     ///   the page, whose block loop starts a paragraph at such a line, keeps
     ///   `- a⏎<span>⏎  ===` "a" and the text "<span> ===".
@@ -1130,7 +1130,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// (kind 7), which cannot interrupt a paragraph. The paragraph goes on
     /// and an underline under it makes the heading "text </pre>" on the
     /// page, in an item and in a quote alike (markdown-it `<h1>text\n
-    /// </pre></h1>`; 1.17 headings round 6, rev-h7: the page ended the
+    /// </pre></h1>`; earlier the page ended the
     /// paragraph at `</pre>` — "text", then the text "</pre> ===" — 72 cases
     /// of its matrix). Where no paragraph is open it is a block's first line,
     /// as `<span>` is; the opening tag still interrupts (the control).
@@ -1181,11 +1181,11 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// quoted line is alone. The quote's references are written in before
     /// its body is read (`ReferenceLinks.inlined(quoteBody:)`), and a joined
     /// group goes back with its soft breaks as line ends, so every reader of
-    /// the body sees the lines it sees without the definition (1.17 headings
-    /// round 6, rev-h7 SHOULD-FIX 3: the group went back as ONE line, so `>
+    /// the body sees the lines it sees without the definition (else
+    /// the group went back as ONE line, so `>
     /// <div>⏎> t[a][r]⏎> ---` with `[r]: /u` lost its heading — "<div> t[a]"
     /// opened an HTML block — and drew a rule, `===` drew "<div> t¹ ===").
-    /// Pinned on the reviewer's inputs and on random bodies of the shapes
+    /// Pinned on those inputs and on random bodies of the shapes
     /// whose reading a joined line could change: a tag line, an alert's
     /// first line, a table row, an item marker after a soft break, a hard
     /// break, code, a lazy line. (A reference PICTURE is one only with its
@@ -1239,8 +1239,8 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// A body draws a table as its text (it has no table reader), so an
     /// underline under a paragraph a table starts in (header over
     /// separator, as the block loop reads one) makes no heading: `---` is
-    /// a rule, `===` text, as 78f4d89 drew them — never a heading of the
-    /// whole table with a Contents entry (rev-h8 R1; markdown-it: a table
+    /// a rule, `===` text — never a heading of the
+    /// whole table with a Contents entry (markdown-it: a table
     /// and a rule). A title with no table above it stays a heading: a pipe
     /// alone, or a lazy line between header and separator (no table on
     /// the page either; markdown-it: a heading).
@@ -1275,7 +1275,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// A paragraph after a quoted list item and a display formula is the
     /// body's own (the formula's `$$` line starts a block, as the page's
     /// `ListNesting.read` takes it), so an underline under it makes it a
-    /// heading, as the page draws `- a⏎$$x$$⏎b⏎---` (rev-h5: the item's
+    /// heading, as the page draws `- a⏎$$x$$⏎b⏎---` (the item's
     /// text went on through the formula and the underline drew a rule, or
     /// "b ===").
     func testAnUnderlineAfterAFormulaUnderAQuotedItemMakesAHeading() throws {
@@ -1296,7 +1296,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// definitions pre-pass's reader too (`QuoteTip`, the quote branch's
     /// reading line by line): a lazy line after it is no part of the quote
     /// (`> $$x$$⏎lazy`: the formula, then "lazy", a paragraph of the
-    /// page), and a definition after it is one. Until the 1.17 review the
+    /// page), and a definition after it is one. Earlier the
     /// reader took the formula line for paragraph text: "lazy" drawn in the
     /// quote, `[r]: /u` drawn as text and `[a][r]` left unresolved.
     func testAQuotedFormulaEndsTheParagraphForLazyLinesAndDefinitions() throws {
@@ -1333,7 +1333,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// A link definition inside a quoted `$$` block that a later line of its
     /// group closes is the formula's text, a blank quote line before it or
     /// not, as the page's `$$⏎⏎[r]: /u⏎$$` is the formula "[r]: /u":
-    /// `[a][r]` stays as written (1.17 review, F2; the pre-pass reads ahead
+    /// `[a][r]` stays as written (the pre-pass reads ahead
     /// for the closer once per block, `DefinitionPlacement
     /// .readQuotedFormulaAhead`). Until then a blank line ended the
     /// paragraph the pre-pass saw, so it took the definition: "a" linked to
@@ -1370,8 +1370,8 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// (above) and as the page's `$$⏎[^1]: y⏎$$` is the formula "[^1]: y":
     /// no note is listed and `x[^1]` stays as written. A footnote definition
     /// may interrupt a paragraph, so the pre-pass asks about the block's own
-    /// paragraph lines too, not only after a blank line (1.17 headings round
-    /// 6, the footnote sibling of F2: the note was taken, "x¹" linked to it,
+    /// paragraph lines too, not only after a blank line (else,
+    /// as for a link above, the note was taken, "x¹" linked to it,
     /// and the quote drawn empty). Without a closer in the group it is a
     /// note, as on the page.
     func testAFootnoteDefinitionInAQuotedFormulaIsTheFormulas() throws {
@@ -1421,7 +1421,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// goes onto the paragraph line above it (a soft break, as the body's
     /// join draws it), so a code span or a formula across it holds it
     /// unchanged (`> \`a⏎===⏎> b\`` is the code "a === b", markdown-it-py and
-    /// the release). rev-h1: the line was escaped, and the code span showed
+    /// the release). Before the fix the line was escaped, and the code span showed
     /// "a \=== b", a formula `a \= b`. After a hard break or an alert's
     /// marker it is still a line of its own, escaped, drawn "===".
     func testALazyUnderlineShapeKeepsItsTextInAQuote() throws {
@@ -1435,7 +1435,7 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(ToCEntry.entries(of: parse("x\n\n> a\n===\n> # h")).map(\.sourceLine), [4])
         XCTAssertEqual(try drawn("> a  \n===").map(\.text), ["a", "==="])
         XCTAssertEqual(contents("> [!NOTE]\n==="), ["\\==="])
-        // A hard break the lazy line ends with stays one (rev-h3: dropped
+        // A hard break the lazy line ends with stays one (dropped
         // with its trailing spaces, `> a⏎===  ⏎> b` drew "a === b"); a
         // backslash break was kept already.
         for markdown in ["> a\n===  \n> b", "> > a\n> ===  \n> > b", "> a\n===\\\n> b"] {
@@ -1514,7 +1514,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// above it — blank `>` lines before the text, a comment, a run of blank
     /// lines, the alert's marker and a blank line after it, a definition
     /// taken out, a paragraph whose reference the parser inlined (its lines
-    /// joined) — and a Setext heading's first title line. rev-h1: the line
+    /// joined) — and a Setext heading's first title line. Before the fix the line
     /// was the quote's first line plus the body's index, so a Contents click
     /// with Source Edit on scrolled the editor one to two lines too high.
     func testAQuotedHeadingsLineIsTheLineItIsWrittenOn() {
@@ -1532,7 +1532,7 @@ final class HeadingsInQuotesTests: XCTestCase {
             // A body whose group ends in lines it leaves out (blank lines, a
             // comment, a nested quote after them), with a reference the
             // parser inlines: the body's lines and their source lines are
-            // trimmed by one rule (rev-h3: the heading took the old offset,
+            // trimmed by one rule (the heading took the old offset,
             // one line high), an alert's too, its first line's joined lines
             // (`alertFirstLine`) none of the body's.
             ("x\n\n> a\n>\n>\n> # h\n> see [r]\n>\n\n[r]: /u", "> # h"),
@@ -1542,7 +1542,7 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("x\n\n> [!NOTE]\n>     ```\n>     x\n>     ```\n>\n> # h\n> see [r]\n\n[r]: /u", "> # h"),
             // An alert whose body starts with lines the body leaves out
             // (white space that is no blank line, U+00A0 / U+3000): the
-            // heading's line counts from the first line it keeps (rev-h4:
+            // heading's line counts from the first line it keeps (not
             // from the body's first line, one or two lines high).
             ("x\n\n> [!NOTE]\n>     \u{00A0}\n> # h", "> # h"),
             ("x\n\n> [!NOTE]\n>     \u{00A0}\n>     \u{00A0}\n> # h", "> # h"),
@@ -1572,7 +1572,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// An alert's first line joins the lines after it while each may be
     /// more of its text (`alertFirstLine`), and asks of each appended line
     /// only whether it holds a backtick (a code span or fence may start
-    /// there): rev-h4 timed the whole joined line scanned on every pass,
+    /// there): the whole joined line scanned on every pass was
     /// quadratic (`> [!NOTE]⏎>     ```` then 8 000 indented lines: 16 s).
     /// Work, not the clock: the cost ratio of 8 times the lines.
     func testAnAlertsFirstLineJoinIsLinear() {
@@ -1636,7 +1636,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// formula, or opened by one, it is as tall as the same heading in text,
     /// keeps the pair's air above it and its place for a jump
     /// (`BlockTextConverter.HeadingLine`) — in a quote and on the page.
-    /// rev-h1: `> ## $x$` measured 20 where `> ## a` measured 34 (the line
+    /// Before the fix `> ## $x$` measured 20 where `> ## a` measured 34 (the line
     /// TextKit's default 12 pt font's, sized by the image), and after text
     /// the heading lost its air.
     func testAHeadingOfFormulasIsAsTallAsAHeadingOfText() throws {
@@ -1671,7 +1671,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// A quoted heading's formula takes the heading's line and mark because
     /// it is a heading's, at every level: an h6 is as large as the body's
     /// text, so a size test left `> a⏎>⏎> ###### $x$` without its mark (a
-    /// Contents jump found nothing), its air and its line (8.10 pt; rev-h3).
+    /// Contents jump found nothing), its air and its line (8.10 pt).
     /// A formula that does not typeset, drawn as its italic source, keeps
     /// them too, in its own face. At several zooms: as tall as the heading
     /// in text, line by line, and as its twin without the blank line.
@@ -1718,9 +1718,9 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// A display formula right next to a quoted heading is a formula and the
     /// heading a heading, as on the page (`$$x$$⏎# h`): the heading ends the
     /// formula's paragraph, so the pair measures as its twin with blank lines
-    /// between, at every zoom. Until the review the formula's paragraph ran
+    /// between, at every zoom. Earlier the formula's paragraph ran
     /// over the heading to the next blank line, was no paragraph of formulas,
-    /// and the formula became inline text (rev-h3's twins: 8 pt lower at
+    /// and the formula became inline text (the twins: 8 pt lower at
     /// 100 %). A paragraph of a formula and text stays text, a heading next
     /// to it or not.
     func testAFormulaNextToAQuotedHeadingIsAFormula() throws {
@@ -1746,7 +1746,7 @@ final class HeadingsInQuotesTests: XCTestCase {
         }
         // The one reader of a body's formula lines (references in them are
         // kept as written) reads them so: as the page, a formula line after
-        // text or before it is a formula (rev-h4's item A: until then the
+        // text or before it is a formula (earlier the
         // paragraph's text).
         XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["$$x$$", "# h", "text"]), [0])
         XCTAssertEqual(MarkdownRenderer.displayFormulaLines(["a", "$$x$$", "## h", "$$\\frac{a}{b}", "$$"]), [1, 3, 4])
@@ -1758,8 +1758,8 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// the body's lines (`QuoteBodyTwin`: the page's parse of them without
     /// their `> `), read by the page's own reading (`BodyFormulaReader`):
     /// - a closed `$$` block's lines are the formula's, never code, however
-    ///   far they are indented (rev-h4's blocker: `> $$⏎>     x^2⏎> $$` drew
-    ///   text, a code box and text; the page and e59350e a formula), and an
+    ///   far they are indented (else `> $$⏎>     x^2⏎> $$` drew
+    ///   text, a code box and text; the page a formula), and an
     ///   unclosed `$$` is paragraph text that goes on as the page's does;
     /// - a one-line `$$…$$` is a formula next to text, before it, after it
     ///   and between two lines of it (item A: until then the paragraph's
@@ -1833,7 +1833,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// (`QuotedHeadings.landingLine`): from the aimed top to the heading's
     /// baseline is what it is for the same heading at the body's top (no
     /// air), as a page heading's text lands at the content top — under
-    /// text, a list, code, at 100 % and 200 %, in both spacings. rev-h1:
+    /// text, a list, code, at 100 % and 200 %, in both spacings. Before the fix
     /// the line fragment's top, its air included, landed an h2 under text
     /// about 35 pt lower.
     func testAJumpToAQuotedHeadingLandsOnItsText() throws {
@@ -1957,7 +1957,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// baseline to the next line's cap top (`headingBelow`) — whether or
     /// not blank `>` lines stand between them (they never add to it,
     /// constraint 18), at every zoom and in both spacings (Comfortable's
-    /// taller, raised body lines are counted in the air). Until the board:
+    /// taller, raised body lines are counted in the air). Earlier:
     /// 10 pt above, 4 below, plus every blank line.
     func testAQuotedHeadingsAirIsThePairs() throws {
         for (scale, spacing) in [(CGFloat(1), BodySpacing.compact), (1.5, .compact), (1, .comfortable),
@@ -2002,8 +2002,8 @@ final class HeadingsInQuotesTests: XCTestCase {
     }
 
     /// A quoted item that is a heading draws its marker in the heading's
-    /// size and weight, as the document's heading row does (D47; until the
-    /// board it was the body's size, the title after it), its title at the
+    /// size and weight, as the document's heading row does (earlier
+    /// it was the body's size, the title after it), its title at the
     /// list's text x.
     func testAQuotedHeadingRowsMarkerIsTheHeadingsSize() throws {
         for (markdown, marker) in [("> - ## Title\n> - b", "•"), ("> 1. ## Title\n> 2. b", "1.")] {
@@ -2067,10 +2067,10 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(BlockLayout.QuotedHeading.printedPadding(of: try heading("## H\nb")).top, 0, "the body's first line")
         // Every collapsed line of the run beside the heading comes back, a
         // `<br>` line between them too: the window's spacing plus a point
-        // for each (rev-h3: only the one next to the heading, so "blank,
+        // for each (only the one next to the heading, so "blank,
         // <br>, blank" lost a point on paper) and, for a line of `<br>`s the
         // heading's air counted, that line's window height (print leaves it
-        // out: rev-h4's twin, 7 pt more on paper with it); none under a
+        // out: its twin, 7 pt more on paper with it); none under a
         // heading whose run ends at another heading (that one's air counted
         // them).
         let point = BlockLayout.QuotedHeading.collapsedLine
@@ -2111,7 +2111,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// window in both spacings at three zooms and on paper, at every level.
     /// Standing alone between blank lines it is an empty line, which the
     /// heading's air counts (`spacingQuotedHeadings`: never shorter than the
-    /// twin, between two headings as tall, rev-h4's twin) and print leaves
+    /// twin, between two headings as tall) and print leaves
     /// out, its height given back to that air (`printedQuotedBody`; the
     /// exact air: `testPrintKeepsAQuotedHeadingsAir`).
     func testALineOfBreaksBesideAQuotedHeadingIsThePages() throws {
@@ -2195,7 +2195,7 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// stack's gap (`BlockLayout.QuotedHeading.BesideDrawnBreaks`), so the
     /// printed `<br>` line and the heading stand the window's point apart —
     /// print stood them the whole 4 pt gap apart, 3 pt more than the
-    /// window (rev-h5's chains: +21 on paper for the window's +18). Quote
+    /// window (chains of them: +21 on paper for the window's +18). Quote
     /// and alert; the heading's other side keeps its air. Print's spacing
     /// is Compact, whatever the window's (`ExportOptions`).
     @MainActor
@@ -2334,14 +2334,14 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("> a\n>\n>     -\tx", [["text:a", "blank", "code:-\tx"]]),
             (">\t\tcode", [["code:  code"]]),
             // Right under an alert's marker: more of the marker's paragraph
-            // (GitHub: the note's text "code"; rev-h1), after a blank line
+            // (GitHub: the note's text "code"), after a blank line
             // code.
             ("> [!NOTE]\n>     code", [["text:code"]]),
             ("> [!NOTE]\n>     code\n>     more", [["text:code more"]]),
             ("> [!NOTE]\n>\n>     code", [["code:code"]]),
             ("> > x\n> >\n> >     code", [["text:x", "blank", "code:code"]]),
             // After a display formula, one line or several: code, as on the
-            // page (rev-h3: joined to the formula's line, "$$ x $$ b").
+            // page (joined to the formula's line, "$$ x $$ b").
             ("> $$x$$\n>     b", [["math:x", "code:b"]]),
             ("> $$\n> x\n> $$\n>     b", [["math:x", "code:b"]]),
             (">     a\n> $$x$$\n>     b", [["code:a", "math:x", "code:b"]]),
@@ -2360,9 +2360,9 @@ final class HeadingsInQuotesTests: XCTestCase {
         }
         // A block's start there is text too: no heading, no fence.
         XCTAssertEqual(try drawn("> [!NOTE]\n>     # h\n>     ```").map(\.text), ["# h ```"])
-        // Its hard break stays one (rev-h3: "a b"). A backtick fence's shape
+        // Its hard break stays one ("a b"). A backtick fence's shape
         // there is the paragraph's text: with the lines that go on with it, a
-        // code span (GitHub; rev-h3: the fences were drawn as written); a
+        // code span (GitHub; else the fences were drawn as written); a
         // tilde fence's shape, or one no backtick ends, is drawn as written.
         XCTAssertEqual(try drawn("> [!NOTE]\n>     a  \n>     b").map(\.text), ["a", "b"])
         for markdown in ["> [!NOTE]\n>     ```\n>     x\n>     ```", "> [!NOTE]\n>     ```\n>     x ```"] {

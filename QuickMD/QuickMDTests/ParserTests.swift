@@ -340,7 +340,7 @@ final class ParserTests: XCTestCase {
         XCTAssertTrue(rows.allSatisfy { $0.count == 3 })
     }
 
-    /// DELIBERATE DEVIATION from GitHub (owner's decision, 2026-11-27): a
+    /// DELIBERATE DEVIATION from GitHub: a
     /// line with no pipe right after a table's last row, starting no block,
     /// is a paragraph under the table. GitHub (GFM: a table ends only at a
     /// blank line or a block start) makes it one more row, the whole line
@@ -1711,7 +1711,7 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(gapBlocks.count, 2, "\(gapBlocks.map(\.id))")
         XCTAssertEqual(gapBlocks[1].sourceLine, 81)
     }
-    // MARK: - Link definitions over lines (1.17, with board 3)
+    // MARK: - Link definitions over lines (1.17)
 
     /// The texts of `blocks` (text rows as drawn, other kinds by id).
     private func drawn(_ blocks: [MarkdownBlock]) -> [String] {
@@ -1732,8 +1732,8 @@ final class ParserTests: XCTestCase {
     }
 
     /// A definition's title may stand on the next line, alone (CommonMark):
-    /// the definition takes it. It was left behind as text, and since
-    /// board 3 an indented one became a code block. QuickMD does not use
+    /// the definition takes it. It was left behind as text, and with top-level
+    /// indented code (1.17) an indented one became a code block. QuickMD does not use
     /// titles; the line must only go. Expected values: `gh api markdown
     /// -f mode=gfm`, 2026-11-27 (`<p>See <a href="http://y" title="title">`).
     func testALinkDefinitionTakesItsTitleFromTheNextLine() {
@@ -1802,7 +1802,7 @@ final class ParserTests: XCTestCase {
         // "http://y").
         let note = parse("See [^x].\n\n[^x]:\n    http://y")
         XCTAssertEqual(drawn(note).first, "See ¹.")
-        // The note ends with its way back (v1.17 T2d).
+        // The note ends with its way back (v1.17).
         XCTAssertTrue(drawn(note).last?.hasSuffix("1. http://y" + FootnoteLinks.backLinkText) == true, "\(drawn(note))")
     }
 

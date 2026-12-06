@@ -1,7 +1,7 @@
 import XCTest
 import AppKit
 
-/// A nested list never starts left of its parent's text (1.17, T5f): the
+/// A nested list never starts left of its parent's text (1.17): the
 /// marker of a nested item starts at its level's indent, but never left of
 /// the text of the item that owns it (`ListNesting.itemParent` →
 /// `MarkdownRenderer.itemLineLayout(parent:)`) — `max(level indent, parent's
@@ -179,7 +179,7 @@ final class NestedListColumnTests: XCTestCase {
         }
     }
 
-    /// Markers nested on one line (T5a) follow the same rule against the
+    /// Markers nested on one line follow the same rule against the
     /// marker before them, so they and the items below them share one
     /// column, under a wide parent too: the inner marker of `1. - aaa` and
     /// the next `- bbb` both start at the outer item's text in a list
@@ -321,7 +321,7 @@ final class NestedListColumnTests: XCTestCase {
     /// numbers count on past it. GitHub ends the list there (the bullet is
     /// short of the item's text) — a deviation kept on purpose: it is one of
     /// the most common ways a nested list is written. Its marker starts at
-    /// its parent's text (T5f), as the lists under `9.` do.
+    /// its parent's text, as the lists under `9.` do.
     func testABulletTwoColumnsUnderANumberIsNestedUnderIt() throws {
         XCTAssertEqual(try lines("1. a\n  - x\n1. b"), ["1. a", "    • x", "2. b"])
         let markdown = ((1...8).map { "\($0). step" }
@@ -387,7 +387,7 @@ final class NestedListColumnTests: XCTestCase {
     // MARK: - Blocks under a nested item
 
     /// A block under a nested item reads that item's column (`listItemColumn`
-    /// through `ownedItem`, T4): it starts where the nested item's text is
+    /// through `ownedItem`): it starts where the nested item's text is
     /// drawn, under a wide parent too; so does a later paragraph of it.
     func testABlockUnderANestedItemStartsAtItsText() throws {
         let markdown = list(to: 10, nested: "   - bbb\n\n     > quote\n\n     ```\n     code\n     ```\n")
@@ -424,7 +424,7 @@ final class NestedListColumnTests: XCTestCase {
         XCTAssertEqual(try x("1", line: 1, in: string), try x("aaa", line: 0, in: string), accuracy: 0.01)
     }
 
-    // MARK: - One tree (T5j)
+    // MARK: - One tree
 
     /// The block whose drawn string contains `needle`, and the paragraph
     /// (line) of it that does.
@@ -439,7 +439,7 @@ final class NestedListColumnTests: XCTestCase {
     }
 
     /// ONE tree for whom an item line is drawn under and who owns what
-    /// follows (`ListNesting.items`, T5j). `  - x` two columns under `1.`
+    /// follows (`ListNesting.items`). `  - x` two columns under `1.`
     /// (short of its text) has always been drawn nested under it, so `1.`
     /// is still open for what follows at ITS text: a paragraph, a rule, a
     /// code block there are `1.`'s — at its text — and `1. b` after them is

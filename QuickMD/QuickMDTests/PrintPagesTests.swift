@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 import PDFKit
 
-/// The PDF outline and page numbers of Export as PDF (v1.17, T3c). The page
+/// The PDF outline and page numbers of Export as PDF (v1.17). The page
 /// generator (MarkdownExport.swift, outside the suite by design) only calls
 /// what is tested here: `PDFOutlinePlan` (which heading, which page, which
 /// y, which parent), `PDFOutlineWriter` (CoreGraphics' outline and title,
@@ -166,7 +166,7 @@ final class PrintPagesTests: XCTestCase {
         Heading(id: id, level: level, title: id, opensSection: false)
     }
 
-    /// rev-t5a 3: a heading a list item owns (`1. # Step`) is never a parent:
+    /// A heading a list item owns (`1. # Step`) is never a parent:
     /// a leaf under the section that holds its list — the last heading that
     /// opens one — and the next heading nests as if it were not there:
     /// `# Top⏎1. # Step⏎## Next` is Top(Step Next), not Top Step(Next).
@@ -430,7 +430,7 @@ final class PrintPagesTests: XCTestCase {
         XCTAssertEqual(CGFloat(pixel[2]) / 255, expected.blueComponent, accuracy: 2.0 / 255)
     }
 
-    /// C3 (owner's rule, no exception): the number reads on its page — the
+    /// With no exception: the number reads on its page — the
     /// secondary role at 4.5 : 1 or more, else the text role — in every
     /// bundled theme on both sides, the default print palette and a custom
     /// theme whose secondary role is its page: none under 4.5 : 1.
@@ -492,7 +492,7 @@ final class PrintPagesTests: XCTestCase {
 
     // MARK: The options
 
-    /// C2 (owner's rule): the PDF's title is the name the reader gave the
+    /// The PDF's title is the name the reader gave the
     /// PDF — the saved file's name without ".pdf" — never a path, never the
     /// source's name; the written info dictionary holds that title, the
     /// Producer and the dates CoreGraphics adds, nothing else.

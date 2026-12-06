@@ -1,7 +1,7 @@
 import XCTest
 import AppKit
 
-/// View ▸ Fold All Sections / Unfold All Sections (v1.17, owner 2026-11-26):
+/// View ▸ Fold All Sections / Unfold All Sections (v1.17):
 /// which sections Fold All folds (`HeadingFolds.foldAllTargets`, one level
 /// of the outline), that the reader's own folds are kept, where the reader
 /// lands, the menu state (`FoldMenuState`) and the cost on a long document.
@@ -12,7 +12,7 @@ import AppKit
 /// - the shallowest level that occurs at all, not more than once →
 ///   `testASingleTitleKeepsItsH2sInSight`;
 /// - the shallowest repeated level before one with three foldable sections
-///   (round 3's rule) → `testTheLevelWithThreeFoldableSectionsComesFirst`;
+///   → `testTheLevelWithThreeFoldableSectionsComesFirst`;
 /// - a repeated level of empty sections that does not fall through →
 ///   `testOneHeadingFoldsItsOwnSectionAndEmptyRepeatsFallThrough`;
 /// - Fold All left on once everything it folds is folded →
@@ -20,7 +20,7 @@ import AppKit
 /// - Fold All dropping the reader's folds → `testTheReadersDeeperFoldsAreKeptAndUnfoldAllClearsEverything`;
 /// - a rebuild per section → `testFoldAllOnFiveThousandHeadingsIsOnePassAndOneRebuild`;
 /// - the hiding row kept where it was although it was above the window
-///   (round 2's rule alone) → `testFoldAllLandsOnTheFoldedHeadingThatHeldTheTopRow`;
+///   → `testFoldAllLandsOnTheFoldedHeadingThatHeldTheTopRow`;
 /// - the commands on while the editor covers the list →
 ///   `testTheMenuIsOffWhileTheEditorCoversTheList`.
 final class FoldAllTests: XCTestCase {
@@ -119,7 +119,7 @@ final class FoldAllTests: XCTestCase {
     /// first, so a second H1 (a README's second title, a document in two
     /// parts, a setext heading) no longer collapses the document to two
     /// rows. Shapes of `real-micromatch-readme.md` (270 rows to 2 under
-    /// round 3's rule) and `test-v1.1-features.md` (41 to 2).
+    /// this rule) and `test-v1.1-features.md` (41 to 2).
     func testTheLevelWithThreeFoldableSectionsComesFirst() {
         // Two H1s, many H2s under them (micromatch: "# micromatch",
         // "# Sponsors").
@@ -195,7 +195,7 @@ final class FoldAllTests: XCTestCase {
         let blocks = parse(markdown)
         let keys = HeadingFolds.foldAllKeys(of: blocks)
         XCTAssertEqual(keys, [HeadingFolds.key(level: 1, title: "Title", ordinal: 0).key])
-        // Inside the box the reader still folds by hand (round 2's rule).
+        // Inside the box the reader still folds by hand.
         var state = installed(blocks)
         state.toggleFold(blockId: headingId(blocks, "Q1"))
         XCTAssertEqual(shown(state, blocks), ["Title", "intro", "FAQ", "Q1", "Q2", "two", "Only", "only text"])

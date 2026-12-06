@@ -3,7 +3,7 @@ import XCTest
 
 /// The lines a text DRAWS, as a reader sees them — never the characters that
 /// make a break. Since 1.17 a hard break (`a␣␣⏎b`, `a\⏎b`, a `<br>` line) and
-/// an inline `<br>` are ONE line break (T5p: `MarkdownRenderer.hardBreakJoin`
+/// an inline `<br>` are ONE line break (`MarkdownRenderer.hardBreakJoin`
 /// → the `<br>` atom), so a test of a break pins its ROLE: a new line inside
 /// the same paragraph, at the text column of that paragraph. Whatever
 /// character draws it, these answers stay.
