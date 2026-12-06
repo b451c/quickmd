@@ -266,7 +266,7 @@ extension PrintedGrid: PrintedBands {
     }
 }
 
-/// Where a block taller than a page may be cut (V3 of the rev-t8 review): a
+/// Where a block taller than a page may be cut (V3): a
 /// cut never goes through a line of text, so no word is printed on two
 /// pages, and no line is in the text of two pages (a search hit or a copy
 /// on a page that does not show it). Read from the block drawn alone into a
@@ -274,7 +274,7 @@ extension PrintedGrid: PrintedBands {
 /// glyph's own ink, a fraction of a point larger) and every picture it
 /// paints (an emoji is a picture, not a glyph; so is a formula's image) —
 /// side by side ink too (a table row's cells). A cut is allowed only in a
-/// gap no ink crosses. Never PDFKit's line boxes (R1 of the rev-t8 review):
+/// gap no ink crosses. Never PDFKit's line boxes:
 /// in most fonts they touch or overlap while the ink is 2-5 pt apart
 /// (Helvetica Neue, Times New Roman, Charter, Avenir Next, Baskerville,
 /// Gill Sans, Courier New, Andale Mono, a line with an Arabic, Thai or

@@ -95,7 +95,7 @@ extension MTTypesetter {
     /// `atoms` (the typesetter's working copies) with every Latin letter its
     /// style has no form of drawn in one design with its word, decided per font
     /// (`\textbf{źdźbło}` drew ź and ł regular, upright: another font beside
-    /// the bold letters; owner, 2026-12-04):
+    /// the bold letters):
     /// 1. a letter the style has under accents above (ź ó ñ č ř, capitals too)
     ///    is that letter under those accents (`MTAccent`, `isFromCharacter`), as
     ///    `\mathbf{ź}` is: the accent placed by the accent code;
@@ -133,7 +133,7 @@ extension MTTypesetter {
             // the engine draws every other lowercase `\mathcal` letter. Where the font lacks
             // the whole alphabet (Fira has no script capitals, no sans serif, no fraktur;
             // KpMath no double-struck lowercase but k) the system's fallback font draws it, as
-            // before v1.17: a script L must stay a script L (rev-a3, the lead's decision).
+            // before v1.17: a script L must stay a script L.
             guard atom.fontStyle != .defaultStyle, atom.fontStyle != .roman,
                   !holds(styleCharacter(character, fontStyle: atom.fontStyle), in: font),
                   holdsAlphabet(of: character, fontStyle: atom.fontStyle, in: font) else { return nil }

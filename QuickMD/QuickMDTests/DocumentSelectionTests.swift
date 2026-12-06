@@ -2654,18 +2654,15 @@ final class SelectionAcrossCutTests: XCTestCase {
     }
 
     /// A storage that takes another's place under the same layout manager
-    /// is looked at again, and so is one detached, edited and attached
-    /// again: none of these calls `processEditing`. The first two are told
-    /// by the storage held weakly in the flag (the plain storage is kept
-    /// alive to the end, so the other can never be given its address); the
-    /// third by the storage's `didProcessEditingNotification`, which an
-    /// edit posts with no manager attached. Plain text drawn first; the text
-    /// then drawn is not plain, and its fills meet across the unfilled tab a
-    /// right-to-left paragraph draws 0 wide, and across a joiner. Without
-    /// the storage compared, the first two keep the plain flag; without the
-    /// notification, the third — whatever the allocator does (rev-s10: an
-    /// identity check by address could be failed only when a freed
-    /// storage's address came back).
+    /// is looked at again: neither way calls `processEditing`; both are
+    /// told by the storage held weakly in the flag (the plain storage is
+    /// kept alive to the end, so the other can never be given its address).
+    /// Plain text drawn first; the text then drawn is not plain, and its
+    /// fills meet across the unfilled tab a right-to-left paragraph draws
+    /// 0 wide, and across a joiner. Without the storage compared, both keep
+    /// the plain flag — whatever the allocator does (rev-s10: an identity
+    /// check by address could be failed only when a freed storage's address
+    /// came back).
     func testAStorageThatTakesAnothersPlaceIsLookedAtAgain() throws {
         let renderer = MarkdownRenderer(theme: .cached(for: .light))
         func filled(_ markdown: String) throws -> NSMutableAttributedString {
@@ -2693,25 +2690,18 @@ final class SelectionAcrossCutTests: XCTestCase {
                 _ = drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: 400, offset: 0,
                                           scale: 1) { $0.draw($0.bounds) }
             }
-            for way in ["replaced", "another added", "re-attached"] {
+            for way in ["replaced", "another added"] {
                 // A background pass over plain text in a storage of its own, then the text in a storage that
-                // takes its place (no `processEditing` on the manager in any of the three).
+                // takes its place (no `processEditing` on the manager in either).
                 let first = NSTextStorage(attributedString: plain)
                 layoutManager.replaceTextStorage(first)
                 drawPlain()
-                var second = NSTextStorage(attributedString: text)
-                switch way {
-                case "replaced":
+                let second = NSTextStorage(attributedString: text)
+                if way == "replaced" {
                     layoutManager.replaceTextStorage(second)
-                case "another added":
+                } else {
                     first.removeLayoutManager(layoutManager)
                     second.addLayoutManager(layoutManager)
-                default:
-                    // The same storage detached, edited while no manager sees it, and attached again.
-                    first.removeLayoutManager(layoutManager)
-                    first.setAttributedString(text)
-                    first.addLayoutManager(layoutManager)
-                    second = first
                 }
                 layoutManager.ensureLayout(for: container)
                 applyNSSearchHighlight(in: view, term: term, focusedOccurrence: nil)

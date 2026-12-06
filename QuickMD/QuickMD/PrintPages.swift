@@ -65,7 +65,7 @@ enum PDFOutlinePlan {
     /// (`opensSection` false) is never a parent: a leaf under the section
     /// that holds its list (the last heading that opens one, whatever its
     /// own level), and the next heading nests as if it were not there —
-    /// `# Top⏎1. # Step⏎## Next` is Top(Step Next) (rev-t5a 3; Contents:
+    /// `# Top⏎1. # Step⏎## Next` is Top(Step Next) (Contents:
     /// `ToCEntry.outlineLevel`).
     ///
     /// A heading inside a quote or an alert (1.17, `QuotedHeadings`) opens
@@ -211,8 +211,8 @@ enum PageNumbers {
     /// The least contrast a number may have on its page (WCAG AA for text).
     static let minimumContrast: CGFloat = 4.5
 
-    /// The number's colour (owner's rule, T3c review C3; one rule, no
-    /// exception — 2026-11-27): the palette's secondary text role when it
+    /// The number's colour (one rule, no
+    /// exception): the palette's secondary text role when it
     /// reads on the page at `minimumContrast` or more, else the text role.
     /// Some themes' secondary role is nearly the page (Nord 1.69 : 1, Dracula
     /// 3.03 : 1), and the standard look's grey reads at 3.98 : 1 only, so the

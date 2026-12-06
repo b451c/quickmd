@@ -556,9 +556,9 @@ struct MarkdownRenderer: Sendable {
     /// the code "a\ b" and `` `a␣␣⏎b` `` "a␣␣␣b" (until 1.17 both drew
     /// "a b"); so is the white space ending a line there that makes no
     /// break (CommonMark: the line ending is the one space, nothing else
-    /// goes): `` `a␣⏎b` `` is "a␣␣b" (1.17 round 2; a continuation line's
+    /// goes): `` `a␣⏎b` `` is "a␣␣b" (a continuation line's
     /// LEADING white space still goes, as the CommonMark reference parsers
-    /// and GitHub drop it at block level — owner 2026-12-05). Which line
+    /// and GitHub drop it at block level). Which line
     /// ends those are is decided once per paragraph with its code spans
     /// known (`joinReadingCodeSpans`), never per line: a span closes where
     /// the inline pass closes it, lines later — read with `definitions`,
@@ -792,7 +792,7 @@ struct MarkdownRenderer: Sendable {
         /// header and separator rows both in it, as the block loop reads a
         /// table (`MarkdownBlockParser.startsTable`): a body draws a table as
         /// its text, so an underline under it makes no heading — `---` is a
-        /// rule there, `===` text, as in 78f4d89 (1.17 rev-h8 R1:
+        /// rule there, `===` text (else
         /// `> | a | b |⏎> |---|---|⏎> ---` was a heading of the whole table,
         /// Contents entry and all).
         func holdsTable(from first: Int, to end: Int) -> Bool {
@@ -2022,7 +2022,7 @@ struct MarkdownRenderer: Sendable {
         // A line of `<br>`s a heading's air counted prints as nothing: its
         // height goes back to that air (below). Printed as a line it came on
         // top of the air: a stack gap and a line of print's text more than
-        // the window, which counts it in the air (rev-h4's twin: `> # A⏎>⏎>
+        // the window, which counts it in the air (`> # A⏎>⏎>
         // <br>⏎>⏎> # B` 7 pt taller on paper than `> # A⏎> # B`, the same
         // height in the window).
         let inHeadingAir = rendered.contains { if case .heading = $0.line { return true }; return false }
@@ -2089,8 +2089,8 @@ struct MarkdownRenderer: Sendable {
                 // counted it (`spacingQuotedHeadings`: none under a heading
                 // with another heading next below it). Every one of the run
                 // of blank lines and `<br>` lines on that side, as the
-                // window's air counts them (rev-h3: only the one next to the
-                // heading, so "blank, <br>, blank" lost a point on paper);
+                // window's air counts them (counting only the one next to the
+                // heading, "blank, <br>, blank" lost a point on paper);
                 // a `<br>` line it counted gives back its whole height.
                 /// The air the collapsed blank lines and the counted `<br>`
                 /// lines took from `row` on in `step`'s direction, up to the
@@ -2129,7 +2129,7 @@ struct MarkdownRenderer: Sendable {
                     line.text, above: above.air, below: below.endsAtHeading ? 0 : below.air)
                 // Beside `<br>` lines drawn as space (at the body's edge,
                 // no air of its own there): print's stack gap would stand
-                // it off further than the window does (rev-h5's chains).
+                // it off further than the window does.
                 if above.drawnBreaks || below.drawnBreaks {
                     heading[BlockLayout.QuotedHeading.BesideDrawnBreaks.self] =
                         .init(above: above.drawnBreaks, below: below.drawnBreaks)
@@ -2538,8 +2538,8 @@ struct MarkdownRenderer: Sendable {
     /// The lines a quote or alert body shows — screen (`renderQuotedBody`)
     /// and print (`PrintableBlockquoteView`, `PrintableAlertView`) alike.
     ///
-    /// Display math inside a quote is what the page draws (1.17 review,
-    /// rev-h4; `formulaParagraphs`): a `$$x$$` line, or `$$` / LaTeX lines /
+    /// Display math inside a quote is what the page draws
+    /// (`formulaParagraphs`): a `$$x$$` line, or `$$` / LaTeX lines /
     /// `$$`, is a display formula wherever it stands — "Before⏎$$E$$⏎after"
     /// is a paragraph, a formula and a paragraph — and `$$x$$ text` or an
     /// unclosed `$$` is text, where the segmenter reads an inline formula.
@@ -2759,7 +2759,7 @@ struct MarkdownRenderer: Sendable {
     /// never "a <br> b" (1.17 review) — unless the line end is inside a
     /// code span, where the tags are the span's text (`` > `a⏎> <br>⏎> b`⏎>
     /// === `` is the code "a <br> b", `unfoldingLineBreaksInCode`), as the
-    /// page's title reads them (1.17 round 2).
+    /// page's title reads them.
     private static func setextHeading(level: Int, source: String, lines: ArraySlice<String>,
                                       definitions: InlineDrawnWalk.Definitions) -> QuotedBodyLine {
         var lines = Array(lines)
@@ -2769,9 +2769,9 @@ struct MarkdownRenderer: Sendable {
         if let first = lines.first, let innermost = itemMarkers(first).last {
             // A task's title starts after its box, which the row draws from
             // `source` (`> - [ ] x⏎>   ===` is "☐ x", as the page's `- [ ] x⏎  ===`;
-            // until 1.17 headings round 6 the quote drew "☐ [ ] x"), only when a
+            // never "☐ [ ] x"), only when a
             // title is left: `> - [ ] ⏎>   ===` is the h1 "[ ]" under a bullet, as
-            // the page's (`MarkdownBlockParser`'s item Setext branch, rev-p6),
+            // the page's (`MarkdownBlockParser`'s item Setext branch),
             // its row drawn from the item line without the white space that
             // made the box. The box is the joined line's, as the row draws it
             // (`> - [ ]⏎>   b⏎>   ===` draws one: its line joins "- [ ] b"), and
@@ -2995,7 +2995,7 @@ struct MarkdownRenderer: Sendable {
     /// "Alone" is the page's own function (`MarkdownBlockParser
     /// .standingLineBreaks`), asked about the raw lines: never the shown lines
     /// around it, which lose what draws nothing — `> <br>⏎> $$$$` stood alone
-    /// there and drew an empty line where the page draws nothing (rev-h5).
+    /// there and drew an empty line where the page draws nothing.
     /// `raw`: the body's lines (`first` indexes them).
     ///
     /// A blank line is a paragraph break BETWEEN two shown lines: one with
@@ -3077,8 +3077,8 @@ struct MarkdownRenderer: Sendable {
     /// each one's first line and its formulas, in order (none for an empty
     /// `$$$$`, which the page draws as nothing).
     ///
-    /// A quote's or an alert's body (`blockFences` given; 1.17 review,
-    /// rev-h4): every `$$` line outside its blocks of code is read as the
+    /// A quote's or an alert's body (`blockFences` given):
+    /// every `$$` line outside its blocks of code is read as the
     /// block loop reads a page's (`MarkdownBlockParser.BodyFormulaReader`)
     /// — a formula of one line or a block to its closing line, which ends
     /// the paragraph around it; `$$x$$ text` and an unclosed `$$` stay
@@ -3407,7 +3407,7 @@ struct MarkdownRenderer: Sendable {
     /// string: the row is drawn when a view asks (`renderHeading`), as every
     /// heading is — kept drawn, a document of heading rows parsed 17 %
     /// slower and held 90 % more memory; measured at each draw, every
-    /// re-measure (a window resize) paid the marker's width again (rev-t5a 5).
+    /// re-measure (a window resize) paid the marker's width again.
     struct ItemHeadingRow: Equatable, Sendable {
         /// The marker glyphs as the list draws them, the spaces placing them
         /// first (`ItemLineLayout.glyphs`, joined).
@@ -3424,7 +3424,7 @@ struct MarkdownRenderer: Sendable {
         let markerKern: CGFloat
         /// The item is a task (its box is the last of `glyphs`): whether it is
         /// checked; nil for any other item. The box is drawn as a task item
-        /// line's box and a checked task's title as its text (rev-p6).
+        /// line's box and a checked task's title as its text.
         var task: Bool? = nil
     }
 
@@ -3464,7 +3464,7 @@ struct MarkdownRenderer: Sendable {
     /// box (`renderItemLine`): the checkbox colour when checked, tagged for
     /// `TaskBoxLine`; a checked task's title is struck through in the
     /// secondary colour, as its text would be — still the heading's size,
-    /// weight, Contents entry and outline (rev-p6, the lead's decision).
+    /// weight, Contents entry and outline.
     /// Every view of a heading asks this: its row, the measurer, print,
     /// search and copy.
     func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
@@ -4584,7 +4584,7 @@ struct MarkdownRenderer: Sendable {
     /// (a break is a scalar of its own, always between characters): a
     /// search per break made a String of the rest of the text each time —
     /// 40 000 `<br>` lines under an item or a definition cost seconds
-    /// (rev-p5). Not private: its cost is pinned on its own
+    /// to parse. Not private: its cost is pinned on its own
     /// (`LineBreakTagTests`), as a whole parse in a Debug test spends its time
     /// elsewhere and hides the search's quadratic share.
     static func markBreaks(_ content: inout AttributedString, lead: AttributedString) {

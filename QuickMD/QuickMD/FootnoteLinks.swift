@@ -452,8 +452,8 @@ enum FootnoteLandingMark {
 
     /// The fill at full strength: the focused search match's colour
     /// (`SearchHighlight.focused`, the same in every theme), weaker — "what
-    /// you went to find", never a selection's colour (owner, T2d question
-    /// 22: B; the theme's link colour read as a selection and went).
+    /// you went to find", never a selection's colour (the theme's link
+    /// colour reads as a selection).
     static var color: NSColor { SearchHighlight.focused.withAlphaComponent(0.30) }
 }
 

@@ -301,7 +301,7 @@ enum SelectionRows {
     /// without the marks the window holds for its layout only
     /// (`DocumentCopyBuilder.removeLayoutMarks`: a cell led by a source in
     /// Hebrew text, "| $\foo{a}$ שלום |", copied a U+200F into its TSV field
-    /// across cells and in the whole table — rev-r3 on a4e1ea0; one cell
+    /// across cells and in the whole table; one cell
     /// copies through the builder and never did). Asked once per copy: a
     /// table without formulas or marks reads plain substrings.
     private static func copiedText(of string: NSAttributedString) -> (NSRange) -> String {

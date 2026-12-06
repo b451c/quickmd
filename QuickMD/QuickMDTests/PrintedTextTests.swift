@@ -3544,39 +3544,24 @@ extension PrintedLinePitchTests {
     }
 
     /// The PDF's text of a paragraph printed line by line is the one `Text`'s
-    /// word for word: a soft hyphen it wraps at is the same hyphen, a no-break
-    /// space the same character, and every pair of words — across a line
-    /// break too — is found as often.
+    /// word for word: a no-break space is the same character, and every pair
+    /// of words — across a line break too — is found as often.
     func testAParagraphPrintedLineByLineHasTheOneTextsPDFText() throws {
         let face = try Self.fewMore()
-        let column = PrintableMath.columnWidth
-        let options = ExportOptions.standard(fonts: face.fonts)
-        // A first line of plain words that TextKit ends at a soft hyphen; a
-        // formula (the line path) and a no-break space further on.
+        // Plain words that wrap; a formula (the line path) and a no-break
+        // space further on.
         let rest = (0..<40).map { "Hsr\($0)" }.joined(separator: " ")
-        var markdown: String?
-        for count in 1..<80 {
-            let candidate = (0..<count).map { "Hsw\($0)" }.joined(separator: " ")
-                + " extra\u{AD}ordinarily " + rest + " $x^2$ one\u{A0}two " + rest
-            let block = try XCTUnwrap(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(candidate).first)
-            guard case .text(let attributed) = block.content else { continue }
-            if try Self.textKitLineStrings(attributed, width: column).first?.unicodeScalars.last?.value == 0xAD {
-                markdown = candidate
-                break
-            }
-        }
-        let text = try XCTUnwrap(markdown, "\(face.label): a first line that wraps at the soft hyphen")
+        let text = (0..<30).map { "Hsw\($0)" }.joined(separator: " ") + " " + rest + " $x^2$ one\u{A0}two " + rest
         let lineByLine = try Self.printedParagraph(text, fonts: face.fonts)
         XCTAssertNotNil(lineByLine.printedLines, "\(face.label): printed line by line")
         let paper = try XCTUnwrap(try Self.renderedPDF(lineByLine).page(at: 0)?.string)
         let oneTextPDF = try Self.renderedPDF(try Self.printedParagraph(text, fonts: face.fonts, column: nil))
         let oneText = try XCTUnwrap(oneTextPDF.page(at: 0)?.string)
         XCTAssertEqual(Self.flowing(paper), Self.flowing(oneText), face.label)
-        XCTAssertTrue(paper.contains("extra\u{2010}") || paper.contains("extra-"), "\(face.label): \(paper)")
         XCTAssertEqual(paper.unicodeScalars.filter { $0.value == 0xA0 }.count,
                        oneText.unicodeScalars.filter { $0.value == 0xA0 }.count, face.label)
         let lineByLinePDF = try Self.renderedPDF(lineByLine)
-        let words = text.split(separator: " ").map(String.init).filter { !$0.contains("$") && !$0.contains("\u{AD}") }
+        let words = text.split(separator: " ").map(String.init).filter { !$0.contains("$") }
         for (left, right) in zip(words, words.dropFirst()) {
             let pair = left + " " + right
             XCTAssertEqual(lineByLinePDF.findString(pair, withOptions: []).count,
@@ -3584,38 +3569,49 @@ extension PrintedLinePitchTests {
         }
     }
 
-    /// TextKit also hyphenates a word that holds soft hyphens at a point of
-    /// its own ("long\u{AD}wor‐" / "d\u{AD}with…"), drawing a hyphen it
-    /// inserts: the line printed line by line ends in that hyphen too, as
-    /// the one `Text` printed it (until then only a line ending AT a soft
-    /// hyphen got one). The control: the line ends at no soft hyphen.
-    func testALineTextKitHyphenatesInsideASoftHyphenedWordPrintsTheHyphen() throws {
+    /// A paragraph holding a soft hyphen prints as one `Text` in a face
+    /// printed line by line, even with a formula: TextKit hyphenates at
+    /// U+00AD (and inside a word that holds one) and a line `Text` would
+    /// draw no hyphen there. Its hyphen is printed where the one `Text` wraps
+    /// at the soft hyphen, and each of its words once.
+    func testAParagraphWithASoftHyphenPrintsItsHyphenAndItsWordsOnce() throws {
         let face = try Self.fewMore()
         let column = PrintableMath.columnWidth
         let options = ExportOptions.standard(fonts: face.fonts)
-        let words = ["extra\u{AD}ordi\u{AD}narily", "long\u{AD}word\u{AD}with\u{AD}soft\u{AD}hyphens"]
-        var found: [(markdown: String, end: String)] = []
-        for count in 1..<160 {
-            let candidate = "Soft hyphens " + (0..<count).map { "Sa\($0)" }.joined(separator: " ") + " "
-                + words.joined(separator: " ") + " tail $x^2$ " + Self.words("Hsy", 20)
+        let rest = (0..<30).map { "Hsr\($0)" }.joined(separator: " ") + " $x^2$ "
+            + (0..<30).map { "Hst\($0)" }.joined(separator: " ")
+        // A paragraph whose first line TextKit ends at the soft hyphen, and
+        // the one `Text` (no column: never line by line) too.
+        var found: String?
+        for count in 1..<80 where found == nil {
+            let candidate = (0..<count).map { "Hsw\($0)" }.joined(separator: " ") + " extra\u{AD}ordinarily " + rest
             let block = try XCTUnwrap(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(candidate).first)
             guard case .text(let attributed) = block.content,
-                  let first = try Self.textKitLineStrings(attributed, width: column).first,
-                  let last = first.split(separator: " ").last.map(String.init),
-                  last.unicodeScalars.last?.value != 0xAD else { continue }
-            // The line ends inside a word that holds soft hyphens, at none of them.
-            if words.contains(where: { $0 != last && $0.hasPrefix(last) }) {
-                found.append((candidate, last.replacingOccurrences(of: "\u{AD}", with: "")))
+                  try Self.textKitLineStrings(attributed, width: column).first?.unicodeScalars.last?.value == 0xAD
+            else { continue }
+            let oneText = try Self.renderedPDF(try Self.printedParagraph(candidate, fonts: face.fonts, column: nil))
+            if let page = oneText.page(at: 0)?.string, page.contains("extra\u{2010}") || page.contains("extra-") {
+                found = candidate
             }
         }
-        // The report's break, "wor|d", where the face gives it.
-        let (markdown, end) = try XCTUnwrap(found.first { $0.end.hasSuffix("wor") } ?? found.first,
-                                            "\(face.label): a first line TextKit hyphenates at no soft hyphen")
-        let lineByLine = try Self.printedParagraph(markdown, fonts: face.fonts)
-        XCTAssertNotNil(lineByLine.printedLines, "\(face.label): printed line by line")
-        let paper = try XCTUnwrap(try Self.renderedPDF(lineByLine).page(at: 0)?.string)
-        XCTAssertTrue(paper.contains(end + "\u{2010}") || paper.contains(end + "-"),
-                      "\(face.label): \"\(end)\" ends in a hyphen: \(paper)")
+        let markdown = try XCTUnwrap(found, "\(face.label): a first line that wraps at the soft hyphen")
+        let printed = try Self.printedParagraph(markdown, fonts: face.fonts)
+        XCTAssertNil(printed.printedLines, "\(face.label): one Text")
+        let paper = try XCTUnwrap(try Self.renderedPDF(printed).page(at: 0)?.string)
+        XCTAssertTrue(paper.contains("extra\u{2010}") || paper.contains("extra-"), "\(face.label): \(paper)")
+        // Tokens of the page, a word hyphenated across lines joined again.
+        var tokens: [String] = []
+        for token in Self.flowing(paper).split(separator: " ").map(String.init) {
+            if let last = tokens.last, last.hasSuffix("\u{2010}") || last.hasSuffix("-") {
+                tokens[tokens.count - 1] = String(last.dropLast()) + token
+            } else {
+                tokens.append(token)
+            }
+        }
+        for word in markdown.replacingOccurrences(of: "\u{AD}", with: "").split(separator: " ").map(String.init)
+        where !word.contains("$") {
+            XCTAssertEqual(tokens.filter { $0 == word }.count, 1, "\(face.label): \"\(word)\" in \(paper)")
+        }
     }
 
     /// A link whose words wrap is clickable on both lines, to the same

@@ -3,7 +3,7 @@ import AppKit
 // MARK: - Export as PDF: the save panel's choices (v1.17)
 //
 // Export as PDF's save panel carries an accessory with the reader's choices
-// for the file (owner, question 21, variant A): "Use the current theme
+// for the file: "Use the current theme
 // (<name>)" and "Page numbers". What the boxes are, their titles and states,
 // what they make of `ExportOptions` and when they are remembered is decided
 // here, in a pure value (`ExportPanelChoices`); the AppKit view only shows it

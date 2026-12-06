@@ -472,8 +472,8 @@ enum PrintedLinks {
                             headingsOf: mayHoldQuotedHeading(block) ? block.id : nil)
             unit.band = string.1
             unit.order = index
-            // A unit holding right-to-left script keeps no link (L1 of the
-            // rev-t5a review, a recorded limit): PDFKit reads such a line in
+            // A unit holding right-to-left script keeps no link (a recorded
+            // limit): PDFKit reads such a line in
             // its own order, and a mirrored word (`שלום` / `םולש`) was found
             // where the other one stands. It is still placed, so no shorter
             // unit lands inside it.
@@ -855,7 +855,7 @@ enum PrintedLinks {
     /// table cell, unless it holds pictures: a row's cells are centred beside
     /// each other and read into each other's lines, and a longer cell of
     /// another row that starts with the cell's whole text would take its
-    /// link (rev-f2 2026-12-06: micromatch's noextglob and noglobstar rows).
+    /// link (micromatch's noextglob and noglobstar rows).
     /// `reading`: the page's, as PDFKit gives it (tests hand in another).
     static func locate(_ units: [Unit], on page: PDFPage, frames: [CGRect] = [], reading: Reading? = nil) -> Located {
         let read = reading ?? Reading(string: page.string ?? "")

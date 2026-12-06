@@ -457,7 +457,7 @@ public class MTLargeOperator: MTMathAtom {
     /// baseline even when it is one letter (TeX's `\kern0pt` in `\qopname`),
     /// never a symbol enlarged and centred on the axis as `\sum` is: as one
     /// glyph, `\operatorname{x̂}` lost its mark and `\operatorname{ż}` was a
-    /// missing-glyph box in six fonts (rev-a2).
+    /// missing-glyph box in six fonts.
     public var isOperatorName = false
     
     init(_ op:MTLargeOperator?) {

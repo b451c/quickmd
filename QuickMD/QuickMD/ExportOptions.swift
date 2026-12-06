@@ -105,8 +105,8 @@ struct ExportOptions {
     /// The PDF's title (its info dictionary, shown by browser viewers in the
     /// tab): the name the reader gave the PDF in the save panel — the saved
     /// file's name without ".pdf". Never a path, never the SOURCE file's
-    /// name (`salary-draft.md` saved as `Plan.pdf` says "Plan"; owner's rule,
-    /// T3c review C2). CoreGraphics adds only its Producer (the macOS
+    /// name (`salary-draft.md` saved as `Plan.pdf` says "Plan").
+    /// CoreGraphics adds only its Producer (the macOS
     /// version) and the dates; no Author, no Creator.
     static func title(forSavedFile url: URL) -> String {
         url.pathExtension.lowercased() == "pdf" ? url.deletingPathExtension().lastPathComponent
@@ -225,7 +225,7 @@ struct PrintPalette {
     /// A quote prints in print's own box, in `quoteBackground` (the standard
     /// look of 1.0–1.16), or — false — as the window draws it: its bars
     /// only, the window's indent and padding (`BlockLayout.Quote`). Print's
-    /// box lowered a themed quote's contrast (review of T3b: Solarized text
+    /// box lowered a themed quote's contrast (Solarized text
     /// on the code background 3.64, links 3.00), and "as in the window" is
     /// what the option promises. `PrintRhythm.row` reads it too, so the
     /// gaps follow the layout the quote really has.
@@ -421,8 +421,8 @@ struct PrintPalette {
 
 // MARK: - Code blocks (T3e)
 
-/// A code block's ink in Print and Export as PDF (v1.17, T3e; the owner's
-/// O10 c): syntax-coloured as on screen. The tokens are the window's
+/// A code block's ink in Print and Export as PDF (v1.17):
+/// syntax-coloured as on screen. The tokens are the window's
 /// (`BlockTextConverter.codeTokens`, the one highlighter), their colours the
 /// ROLES of the theme the export uses (`ExportOptions.theme`): the light
 /// syntax palette in the standard look (Print, and Export as PDF by
