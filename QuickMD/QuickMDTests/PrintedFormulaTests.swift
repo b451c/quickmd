@@ -1498,13 +1498,17 @@ final class PrintedFormulaTests: XCTestCase {
     /// The next line's ink never chooses a printed formula's look, it only
     /// cuts pieces out of the chosen line (rule C), and never all of it
     /// (rule A) — but where the line would touch that ink while the
-    /// release's line touches none, which takes the release's line
-    /// (`testAPrintedLineThatWouldTouchTheNextLineTakesTheReleasesWhereThatTouchesNothing`): x alone (its own line), planned with nothing below, then
-    /// with a glyph's ink in that line's rows near its right edge — the same
-    /// look, a gap at the glyph (half a point of air), at least half of its
-    /// width kept; a glyph's ink over the whole line: the same look, the
-    /// line whole (a line that crosses ink beats none); a neighbour that only
-    /// touches its end is not under it.
+    /// release's line touches none, or touches less of it, which takes the
+    /// release's line
+    /// (`testAPrintedLineThatWouldTouchTheNextLineTakesTheReleasesWhereThatTouchesNothing`):
+    /// x alone (its own line), planned with nothing below, then with a
+    /// glyph's ink in that line's rows near its right edge — the same look,
+    /// a gap at the glyph (half a point of air), at least half of its width
+    /// kept; a glyph's ink over the whole line, its top just into the
+    /// release's line (on the whole point under the formula's box): the same
+    /// look, the release's line, whole (it lies on less of the glyph than
+    /// the own line through it); a neighbour that only touches its end is
+    /// not under it.
     @MainActor
     func testThePrintedNextLineOnlyCutsPieces() throws {
         let link = try linkUnderline("\u{FFFC}", formulaAt: 0, latex: "x")
@@ -1530,7 +1534,12 @@ final class PrintedFormulaTests: XCTestCase {
         let wide = CGRect(x: line.minX - 1, y: line.minY - 2, width: line.width + 2, height: line.height + 2.1)
         let over = plan([wide])
         XCTAssertEqual(over.look, free.look, "a glyph below never chooses the look")
-        XCTAssertEqual(over.rects, free.rects, "no half kept: the line whole")
+        let box = typeset.alignment.isEmpty ? CGRect(origin: .zero, size: typeset.size) : typeset.alignment
+        let boxBottom = rect.minY + box.minY * rect.height / typeset.size.height
+        let release = CGRect(x: rect.minX, y: 200 - (200 - boxBottom).rounded(.up) - 1, width: rect.width, height: 1)
+        XCTAssertGreaterThan(release.minY, line.minY, "the release's line above the own line")
+        XCTAssertLessThan(release.minY, wide.maxY, "the glyph reaches into the release's line")
+        XCTAssertEqual(over.rects, [release], "no half kept: the release's line, on less of the glyph, whole")
         // (Its top in the line's rows, under the formula's baseline: the next
         // line's, not text beside the formula on its own line.)
         let beside = CGRect(x: rect.maxX + 0.1, y: line.minY - 6, width: 6, height: 6 + line.height)
@@ -1550,10 +1559,13 @@ final class PrintedFormulaTests: XCTestCase {
     /// with an ascender's box whose top meets that line: the release's line
     /// (on the whole point under the formula's box) where it lies over the
     /// own line, off the formula's ink, taken for the root at some height,
-    /// and also where a letter rising into the own line's row only cuts
-    /// that line in two; the own line's row where the two share it; then with a box reaching
-    /// up to the release's line too: the own line's row (the next line only
-    /// cuts pieces, rule C).
+    /// also where a letter rising into the own line's row only cuts that
+    /// line in two, and where a hairline stroke beside the ascender comes
+    /// within half an ink unit of the release's line (that line touches the
+    /// next line less than the own line: never worse than the release); the
+    /// own line's row where the two share it; then with a box reaching up to
+    /// the release's line too: the own line's row (the next line only cuts
+    /// pieces, rule C).
     @MainActor
     func testAPrintedLineThatWouldTouchTheNextLineTakesTheReleasesWhereThatTouchesNothing() throws {
         var looks: [String] = []
@@ -1605,6 +1617,13 @@ final class PrintedFormulaTests: XCTestCase {
                     // A letter of the next line rising into the own line's row only: that line cut in two around it.
                     let letter = CGRect(x: rect.midX - 0.5, y: own.minY - 7, width: 1, height: 7.5)
                     XCTAssertEqual(plan([letter]).rects, [release], "\(label): cut around a letter below: the release's line")
+                    // A hairline stroke of the next line reaching to within half an ink unit of the release's line:
+                    // that line touches the next line, but less than the own line on the ascender.
+                    let unit = 14 / CGFloat(FittingMathAttachment.EmInk.unitsPerEm) // the link's 14 pt
+                    let stroke = CGRect(x: rect.minX + rect.width * 0.85, y: own.minY - 7, width: 0.5,
+                                        height: release.minY - unit / 2 - (own.minY - 7))
+                    XCTAssertEqual(plan([ascender, stroke]).rects, [release],
+                                   "\(label): the release's line touches the next line less: the release's line")
                 } else {
                     XCTAssertTrue(!landed.rects.isEmpty && landed.rects.allSatisfy { abs($0.minY - own.minY) < 0.01 },
                                   "\(label): the release's line in the own line's row: that row stays: \(landed.rects)")
@@ -1623,13 +1642,16 @@ final class PrintedFormulaTests: XCTestCase {
 
     /// A linked formula printed over the next line's ascenders: in every
     /// installed face with its own Latin letters where the page finds the
-    /// formula's own line on the next line's characters and the release's
-    /// clear of all ink (`landedOnNextLineRecordedForTesting`; a face that
-    /// sets the next line close under the formula), its line ends above the
-    /// next line's ink in the formula's columns, a pixel of air between them
-    /// at 8 px/pt at least, and above every glyph box there by an ink unit
-    /// (to a pixel). [$\binom{n}{k}$](u) and [$\sum_i$](u), then a hard break and
-    /// "below".
+    /// formula's own line on more of the next line's characters than the
+    /// release's line (`landedOnNextLineRecordedForTesting`; a face that
+    /// sets the next line close under the formula), its line lies on none of
+    /// the next line's ink in the formula's columns (the same page with the
+    /// link's text unlinked has no ink in the line's inner rows; the own line
+    /// lay on the ascenders' tops in Papyrus and Malayalam Sangam MN); where
+    /// the release's line touches no glyph box at all, a pixel of air lies
+    /// between it and that ink at 8 px/pt and it ends above every glyph box
+    /// there by an ink unit (to a pixel). [$\binom{n}{k}$](u) and
+    /// [$\sum_i$](u), then a hard break and "below".
     func testALinkedFormulasPrintedLineStaysOffTheNextLinesAscenders() async throws {
         let latin = Array("HftnlHFTNL0123456789".utf16)
         let families = NSFontManager.shared.availableFontFamilies.sorted().filter { family in
@@ -1641,12 +1663,14 @@ final class PrintedFormulaTests: XCTestCase {
         defer { PrintedFormula.LinkUnderline.landedOnNextLineRecordedForTesting = nil }
         let unit = BlockLayout.Spacing.bodySize / CGFloat(FittingMathAttachment.EmInk.unitsPerEm)
         var checked = 0
+        var compared = 0
         for family in families {
             let options = ExportOptions.standard(fonts: DocumentFonts(body: family))
             for latex in [#"\binom{n}{k}"#, #"\sum_i"#] {
                 PrintedFormula.LinkUnderline.landedOnNextLineRecordedForTesting = []
                 let data = try await export("A [link $\(latex)$ here](https://e.com/p) and\\\nwords below here", options)
-                guard PrintedFormula.LinkUnderline.landedOnNextLineRecordedForTesting?.isEmpty == false else { continue }
+                guard let landed = PrintedFormula.LinkUnderline.landedOnNextLineRecordedForTesting, !landed.isEmpty
+                else { continue }
                 let label = "\(family) \(latex)"
                 let page = try XCTUnwrap(try pages(data).first, label)
                 let text = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0), label)
@@ -1671,6 +1695,25 @@ final class PrintedFormulaTests: XCTestCase {
                 }
                 let lineRow = try XCTUnwrap(line, "\(label): a line across the formula above the next line")
                 let nextRow = try XCTUnwrap(next, "\(label): the next line's ink under it")
+                // The same page unlinked: no ink in the line's inner rows (a point is 8 rows; its edge rows left
+                // out). A symbol face whose unlinked words take another width moves the formula: not compared.
+                let plainData = try await export("A link $\(latex)$ here and\\\nwords below here", options)
+                let plain = try XCTUnwrap(try pages(plainData).first, label)
+                let plainFormula = try XCTUnwrap(placeholders(plain).first, label)
+                if abs(plainFormula.minX - formula.minX) < 0.01, abs(plainFormula.minY - formula.minY) < 0.01 {
+                    let unlinked = try self.raster(region, scale: 8, background: options.palette.formulaPage) {
+                        $0.drawPDFPage(plain)
+                    }
+                    let onInk = (max(0, lineRow - 4)..<lineRow).reduce(0) { sum, y in
+                        sum + (0..<unlinked.width).filter { x in
+                            let p = unlinked.pixel(x, y)
+                            return max(1 - p.r, 1 - p.g, 1 - p.b) > 0.3
+                        }.count
+                    }
+                    XCTAssertEqual(onInk, 0, "\(label): the line on none of the next line's ink")
+                    compared += 1
+                }
+                guard landed.contains(where: \.releaseTouchesNothing) else { checked += 1; continue }
                 XCTAssertGreaterThan(nextRow - lineRow, 1, "\(label): a pixel of air between the line and the next line's ink")
                 XCTAssertGreaterThan(region.maxY - CGFloat(lineRow) / 8, top + unit,
                                      "\(label): the line above the next line's glyph boxes by an ink unit (to a pixel)")
@@ -1678,6 +1721,7 @@ final class PrintedFormulaTests: XCTestCase {
             }
         }
         guard checked > 0 else { throw XCTSkip("no installed face sets the next line close under a linked formula") }
+        XCTAssertGreaterThan(compared, 0, "a page compared with its unlinked twin")
     }
 
     /// A printed formula's look does not depend on where it falls on the
