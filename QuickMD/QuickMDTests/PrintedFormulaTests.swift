@@ -1748,9 +1748,9 @@ final class PrintedFormulaTests: XCTestCase {
     /// A tall formula (a fraction over a root, nested subscripts, a sum and a
     /// union with a limit, an underbrace) on the first line of a paragraph
     /// printed line by line (a chosen face, `PrintedLines.windowLines`),
-    /// plain and as link text, stays off the next line: its ink — and in a
-    /// link its underline — ends above every glyph box of the next line
-    /// under it. TextKit made the line only as tall as the window's box for
+    /// plain and as link text, stays off the next line: in the columns of
+    /// each glyph box of the next line under it, its ink — and in a link its
+    /// underline — ends above that box. TextKit made the line only as tall as the window's box for
     /// the formula (centred on the cap height) while the page draws it on its
     /// own baseline: 1.17's first line-by-line print drew a root, a limit
     /// and an underbrace's subscript on the next line's words. The formula's
@@ -1801,11 +1801,21 @@ final class PrintedFormulaTests: XCTestCase {
                     let bottom = (boxes.map(\.minY).min() ?? top) - 2
                     let region = CGRect(x: formula.minX - 1, y: bottom, width: formula.width + 2,
                                         height: formula.maxY + 2 - bottom)
-                    let ink = try XCTUnwrap(try inkExtent(on: page, in: region, colour: linked ? link : plain,
+                    _ = try XCTUnwrap(try inkExtent(on: page, in: region, colour: linked ? link : plain,
                                                     background: options.palette.formulaPage),
-                                            "\(label): the formula's ink")
-                    XCTAssertGreaterThanOrEqual(ink.bottom, top, "\(label): the formula's ink ends at y \(ink.bottom), "
-                                                + "the next line's glyph boxes under it reach y \(top)")
+                                      "\(label): the formula's ink")
+                    // Box by box, in the box's own columns: a line cut short of a
+                    // glyph is clear of it, however low it runs beside it.
+                    for box in boxes {
+                        let minX = max(formula.minX - 1, box.minX), maxX = min(formula.maxX + 1, box.maxX)
+                        guard maxX > minX else { continue }
+                        let columns = CGRect(x: minX, y: bottom, width: maxX - minX, height: formula.maxY + 2 - bottom)
+                        guard let ink = try inkExtent(on: page, in: columns, colour: linked ? link : plain,
+                                                      background: options.palette.formulaPage) else { continue }
+                        XCTAssertGreaterThanOrEqual(ink.bottom, box.maxY,
+                                                    "\(label): the formula's ink over x \(minX)..<\(maxX) ends at y "
+                                                    + "\(ink.bottom), the next line's glyph box there reaches y \(box.maxY)")
+                    }
                 }
             }
         }

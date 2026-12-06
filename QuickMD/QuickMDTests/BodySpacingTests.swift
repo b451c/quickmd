@@ -1891,17 +1891,20 @@ final class BodySpacingTests: XCTestCase {
     /// Rule H in the window (round 8, rev-u4's B-2): no piece of a linked
     /// formula's line is left enclosed by the formula's own ink
     /// (`inkAgainstTheRelease`'s `enclosed`: the bar of a sigma, the inside
-    /// of a cup) under Σ and ∏ with limits and ⋃ with a subscript, alone, in
-    /// an item and on a last line, in Palatino on Comfortable and the system
-    /// face on both spacings, at three zooms, 1x and 2x. The control: with
-    /// the islands kept (`keepsIslandsForTesting`) the same drawings hold
-    /// enclosed pieces. And the two lines rev-u4 found cut too eagerly (S-2:
+    /// of a cup) under Σ and ∏ with limits and ⋃ with a subscript, and Σ
+    /// and ∐ with limits before a term (their limits under less than half
+    /// the formula: the words' line, cut; the others take the release's
+    /// line, `cutsGlyphBody`), alone, in an item and on a last line, in
+    /// Palatino on Comfortable and the system face on both spacings, at
+    /// three zooms, 1x and 2x. The control: with the islands kept
+    /// (`keepsIslandsForTesting`) the same drawings hold enclosed pieces. And the two lines rev-u4 found cut too eagerly (S-2:
     /// a wide formula with no ink below its line inside it, a subscript word
     /// on a last line) are drawn exactly as with the islands kept: rule H
     /// takes nothing of them.
     @MainActor
     func testNoPieceOfALinkedFormulasLineIsEnclosedByItsInk() {
-        let formulas = [#"\sum_{i=1}^{n}"#, #"\bigcup_{i}"#, #"\prod_{i=1}^n"#]
+        let formulas = [#"\sum_{i=1}^{n}"#, #"\bigcup_{i}"#, #"\prod_{i=1}^n"#, #"\sum_{i=1}^{n} x_i"#,
+                        #"\coprod_{i=1}^{n} X"#]
         let contexts: [(name: String, make: (String) -> String)] = [
             ("alone", { "[$\($0)$](https://e.com/alone)" }),
             ("in an item", { "- [$\($0)$](https://e.com/item)" }),
@@ -1959,7 +1962,7 @@ final class BodySpacingTests: XCTestCase {
                 }
             }
         }
-        XCTAssertGreaterThanOrEqual(checked, 108, "drawn (the system face alone: 108)")
+        XCTAssertGreaterThanOrEqual(checked, 180, "drawn (the system face alone: 180)")
         XCTAssertGreaterThan(keptEnclosed, 0, "control: with the islands kept, pieces inside the formulas' ink")
     }
 
@@ -2688,8 +2691,10 @@ final class BodySpacingTests: XCTestCase {
     /// air or tight, never the words' line beside the 2's body; ∫f and lim_n
     /// have no flat foot and a body the words' rows run through (∫'s tail,
     /// the n) — their own line, else the release's at the line's bottom (the
-    /// stepped look); Σ with limits — its own line, else the words' line,
-    /// level under the Σ's foot, cut at the limits.
+    /// stepped look); Σ with limits — its own line, else the release's at
+    /// the line's bottom: its lower limit lies under at least half its
+    /// width, so the words' line would run between the Σ and the limit
+    /// (`cutsGlyphBody`).
     /// Round 7 let ∫f, lim_n and Σ with limits take their own line tight
     /// too: the raise read from the line TextKit lays out was floored a unit
     /// of 64 lower (the system face 6.78 to 6, Times New Roman 7.81 to 7),
@@ -2701,7 +2706,7 @@ final class BodySpacingTests: XCTestCase {
         let release: Set<String> = ["release(words: false, cut: true)", "release(words: false, cut: false)"]
         return [#"\frac12"#: ["own", "ownTight"], #"\sum"#: ["own", "ownTight"],
                 #"\int f"#: release.union(["own"]), #"\lim_{n}"#: release.union(["own"]),
-                #"\sum_{k=0}^{n} k"#: ["own", "words", "wordsCut"]]
+                #"\sum_{k=0}^{n} k"#: release.union(["own"])]
     }()
     private static let ladderContexts = ["line", "last", "alone", "item", "cell", "heading", "note"]
 
