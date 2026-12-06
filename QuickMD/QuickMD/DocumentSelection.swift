@@ -604,25 +604,50 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         backgroundOrigin = origin
         drawnLines = [:]
-        defer { drawnLines = nil }
+        passPlain = nil
+        defer { drawnLines = nil; passPlain = nil }
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
     }
 
-    /// `isPlain` of the text, with the storage it was found for: found at
-    /// the first background pass that asks and kept until the text changes
-    /// (`processEditing`) — a scan of the whole text on every pass cost a
+    /// `isPlain` of the text: found at the first background pass that asks
+    /// and kept until the text changes (`processEditing`, `storageEdited`)
+    /// or the storage does — a scan of the whole text on every pass cost a
     /// paragraph of 2000 chips about 1 % more per draw (measured 2026-12-05).
+    /// The storage is held weakly, not by its `ObjectIdentifier`: a freed
+    /// storage's identifier was handed out again in 999 of 1000 allocations
+    /// (rev-s9 2026-12-05); a freed one leaves nil, which matches no storage.
     private var plainText: PlainFlag?
 
-    /// The storage is held weakly and compared by identity (`===`): a
-    /// storage that takes another's place gets no `processEditing`
-    /// (`replaceTextStorage`, or one removed and another added), and a freed
-    /// storage's `ObjectIdentifier` was handed out again in 999 of 1000
-    /// allocations (rev-s9 2026-12-05) — a freed one is nil here, never
-    /// another's.
     private struct PlainFlag {
         weak var storage: NSTextStorage?
         let plain: Bool
+    }
+
+    /// `textIsPlain` of the background pass running: the weak storage is
+    /// compared once a pass, not once a fill — once a fill cost 1.5–2 % per
+    /// draw (rev-s10 2026-12-06).
+    private var passPlain: Bool?
+
+    /// The storage whose edits `storageEdited` hears. An edit made while the
+    /// storage has no layout manager reaches no `processEditing`, yet the
+    /// storage still posts `didProcessEditingNotification` (measured
+    /// 2026-12-06), so the same storage detached, edited and attached again
+    /// is looked at again. Not an override of `textStorage`, which AppKit
+    /// reads all through a draw: a Swift override of it (even one that only
+    /// adds a `didSet`) cost every draw 6–8 % (measured 2026-12-06).
+    private weak var watchedStorage: NSTextStorage?
+
+    @objc private func storageEdited(_ notification: Notification) {
+        plainText = nil
+    }
+
+    private func watchEdits(of storage: NSTextStorage) {
+        guard watchedStorage !== storage else { return }
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSTextStorage.didProcessEditingNotification, object: nil)
+        center.addObserver(self, selector: #selector(storageEdited(_:)),
+                           name: NSTextStorage.didProcessEditingNotification, object: storage)
+        watchedStorage = storage
     }
 
     override func processEditing(for textStorage: NSTextStorage, edited editMask: NSTextStorageEditActions,
@@ -641,10 +666,18 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// rule. 2000 left-to-right chips cost 7 % more with the whole rule
     /// (measured 2026-12-05, half of it the levels read).
     private var textIsPlain: Bool {
-        guard drawnLines != nil, let storage = textStorage else { return false }
-        if let known = plainText, known.storage === storage { return known.plain }
-        let found = Self.isPlain(storage)
-        plainText = PlainFlag(storage: storage, plain: found)
+        guard drawnLines != nil else { return false }
+        if let known = passPlain { return known }
+        guard let storage = textStorage else { return false }
+        let found: Bool
+        if let known = plainText, known.storage === storage {
+            found = known.plain
+        } else {
+            found = Self.isPlain(storage)
+            plainText = PlainFlag(storage: storage, plain: found)
+            watchEdits(of: storage)
+        }
+        passPlain = found
         return found
     }
 
@@ -831,11 +864,60 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         let string = storage.mutableString
         var beside: [NSRect] = []
         var looked: [Int: Bool] = [:]   // a line's candidates, each looked at once: whether a walk ends there
+        var sequence = Self.noSequence   // the composed sequence last looked up (`holdsAPlace`)
+        func holds(_ glyph: Int) -> Bool {
+            holdsAPlace(glyph, property: propertyForGlyph(at: glyph), character: characterIndexForGlyph(at: glyph),
+                        in: string, sequence: &sequence)
+        }
+        /// The composed character sequence `character` is in.
+        func composedSequence(at character: Int) -> NSRange {
+            if !NSLocationInRange(character, sequence) { sequence = string.rangeOfComposedCharacterSequence(at: character) }
+            return sequence
+        }
+        /// Whether another fill than the run holds `character`.
+        func filled(_ character: Int) -> Bool {
+            character < storage.length && !NSLocationInRange(character, charRange)
+                && (temporaryAttribute(.backgroundColor, atCharacterIndex: character, effectiveRange: nil) != nil
+                    || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil)
+        }
+        // A glyph that holds no place is drawn in the rect of the glyph of
+        // its composed sequence that holds one before it (a Khmer cluster's
+        // coeng and subscript letter in their base's), and so is the fill
+        // that holds it: a run that starts with such glyphs — Find matching
+        // the subscript letter of "ក្ក" — is filled over that glyph too, and
+        // its neighbour lies before it. Likewise a neighbour that holds no
+        // other fill is filled when one of the glyphs drawn in its rect is
+        // (rev-s10 2026-12-05: "abc `code`ក្ក xyz", Find "ក", 61 gaps and 74
+        // overlaps of 792 checks, as in the release). Not the whole composed
+        // sequence: NSString's runs on across a joiner ("e" U+200D "x" is
+        // one), TextKit draws "e" and "x" each in its own rect.
+        var runGlyphs = glyphs
+        if glyphs.length > 0, !holds(glyphs.location) {
+            let own = composedSequence(at: characterIndexForGlyph(at: glyphs.location))
+            var base = glyphs.location - 1
+            while base >= 0, characterIndexForGlyph(at: base) >= own.location, !holds(base) { base -= 1 }
+            if base >= 0, characterIndexForGlyph(at: base) >= own.location {
+                runGlyphs = NSRange(location: base, length: NSMaxRange(glyphs) - base)
+            }
+        }
+        /// Whether a glyph drawn in `glyph`'s rect after it (holding no
+        /// place, of its composed sequence) is held by another fill.
+        func filledInItsRect(_ glyph: Int, character: Int) -> Bool {
+            var next = glyph + 1
+            guard isValidGlyphIndex(next), !holds(next) else { return false }   // the common case: a glyph of its own
+            let own = composedSequence(at: character)
+            while isValidGlyphIndex(next) {
+                let nextCharacter = characterIndexForGlyph(at: next)
+                guard NSLocationInRange(nextCharacter, own), !holds(next) else { return false }
+                if filled(nextCharacter) { return true }
+                next += 1
+            }
+            return false
+        }
         /// `glyph`'s rects when another fill holds it.
         func rectsIfFilled(_ glyph: Int, character: Int) -> [NSRect]? {
             guard character < storage.length, !NSLocationInRange(character, charRange),
-                  temporaryAttribute(.backgroundColor, atCharacterIndex: character, effectiveRange: nil) != nil
-                    || storage.attribute(.backgroundColor, at: character, effectiveRange: nil) != nil else { return nil }
+                  filled(character) || filledInItsRect(glyph, character: character) else { return nil }
             return lineGlyphRects(forGlyphRange: NSRange(location: glyph, length: 1), origin: origin).rects
         }
         /// Whether a walk ends at `glyph`: it holds a place (`holdsAPlace`)
@@ -848,7 +930,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         func ends(at glyph: Int) -> Bool {
             if let known = looked[glyph] { return known }
             let property = propertyForGlyph(at: glyph), character = characterIndexForGlyph(at: glyph)
-            var result = holdsAPlace(glyph, property: property, character: character, in: string)
+            var result = holdsAPlace(glyph, property: property, character: character, in: string, sequence: &sequence)
             if result, let rects = rectsIfFilled(glyph, character: character) {
                 beside += rects
                 result = rects.contains { $0.width > 0 }
@@ -859,11 +941,11 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
             looked[glyph] = result
             return result
         }
-        var index = glyphs.location
-        while index < NSMaxRange(glyphs) {
+        var index = runGlyphs.location
+        while index < NSMaxRange(runGlyphs) {
             var line = NSRange()
             _ = lineFragmentRect(forGlyphAt: index, effectiveRange: &line, withoutAdditionalLayout: true)
-            let part = NSIntersectionRange(glyphs, line)
+            let part = NSIntersectionRange(runGlyphs, line)
             guard part.length > 0 else { break }
             looked.removeAll(keepingCapacity: true)
             // The glyphs before and after the part in the characters' order
@@ -896,13 +978,20 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// direction. By the CHARACTER and by what TextKit draws for it, not by
     /// `.controlCharacter` (a tab and a formula's U+FFFC are control glyphs
     /// and hold a place; a ZWNJ is not and holds none). None: a null glyph
-    /// (the rest of a ligature, lam-alef's alef); a glyph of its base's
-    /// cluster (`.nonBaseCharacter`); a line's end; and a combining mark
-    /// (general category M: Mn, Mc, Me) or a character Unicode makes
-    /// default-ignorable (joiners U+200C / U+200D, U+034F, direction marks,
-    /// embeddings and isolates, U+200B, U+2060, U+FEFF, variation
-    /// selectors, the soft hyphen) unless TextKit draws it on its own
-    /// (`drawnOnItsOwn`). A mark's glyph property does not say it: the
+    /// (the rest of a ligature, lam-alef's alef); a line's end; and, unless
+    /// TextKit draws it on its own (`drawnOnItsOwn`), a glyph TextKit marks
+    /// `.nonBaseCharacter`, a combining mark (general category M: Mn, Mc,
+    /// Me) or a character Unicode makes default-ignorable (joiners U+200C /
+    /// U+200D, U+034F, direction marks, embeddings and isolates, U+200B,
+    /// U+2060, U+FEFF, variation selectors, the soft hyphen). The non-base
+    /// property does not say a glyph is part of its base's cluster: a LONE
+    /// Hangul vowel or final jamo has it, yet begins its sequence and is
+    /// drawn on its own, 11.24 pt wide at 14 pt (rev-s10 2026-12-05: "abc
+    /// xyz`ᅡcode` end", Find "xyz", 36 gaps and 16 overlaps of 472 checks;
+    /// of the 368 conjoining jamo, every one of U+1161–U+11F9 — the
+    /// extended blocks U+A960–A97F and U+D7B0–D7FF are plain glyphs,
+    /// properties 0, measured 2026-12-06).
+    /// A mark's glyph property does not say it either: the
     /// Devanagari i-matra U+093F and the Thai U+0E34 have none, and their
     /// rect is their cluster's (rev-s9 2026-12-05: "abc कि`code` xyz", Find
     /// "क", 23 gaps and 36 overlaps of 528 checks). Nor does being
@@ -915,9 +1004,17 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// (not a control glyph, 6.45 pt at 14 pt) drawn inside its run, and
     /// that one holds a place; the soft hyphen's own control glyph, there
     /// and elsewhere, is 0 wide.
-    func holdsAPlace(_ glyph: Int, property: GlyphProperty, character: Int, in string: NSString) -> Bool {
-        if property.contains(.null) || property.contains(.nonBaseCharacter) { return false }
+    ///
+    /// `sequence`: the composed character sequence `drawnOnItsOwn` last
+    /// looked up, kept by a caller that asks about many glyphs of one text
+    /// while it does not change (`noSequence` to start).
+    func holdsAPlace(_ glyph: Int, property: GlyphProperty, character: Int, in string: NSString,
+                     sequence: inout NSRange) -> Bool {
+        if property.contains(.null) { return false }
         guard character < string.length else { return false }
+        if property.contains(.nonBaseCharacter) {
+            return drawnOnItsOwn(glyph, property: property, character: character, in: string, sequence: &sequence)
+        }
         let unit = string.character(at: character)
         switch unit {
         case 0x0A, 0x0D, 0x85, 0x2028, 0x2029: return false   // a line's end
@@ -935,8 +1032,11 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         case .nonspacingMark, .spacingMark, .enclosingMark: break
         default: guard scalar.properties.isDefaultIgnorableCodePoint else { return true }
         }
-        return drawnOnItsOwn(glyph, property: property, character: character, in: string)
+        return drawnOnItsOwn(glyph, property: property, character: character, in: string, sequence: &sequence)
     }
+
+    /// No composed character sequence looked up yet (`holdsAPlace`).
+    static let noSequence = NSRange(location: NSNotFound, length: 0)
 
     /// Whether TextKit draws the glyph of a mark or of a default-ignorable
     /// character on its own: not a control glyph, its character begins a
@@ -952,17 +1052,50 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
     /// not found: TextKit gives Devanagari's and Myanmar's (U+093F, U+102B,
     /// U+102C, U+103B) their cluster's rect. Read only for these characters,
     /// and only where the walk or a line's direction asks.
-    private func drawnOnItsOwn(_ glyph: Int, property: GlyphProperty, character: Int, in string: NSString) -> Bool {
-        guard !property.contains(.controlCharacter),
-              string.rangeOfComposedCharacterSequence(at: character).location == character,
-              let container = textContainer(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
-        else { return false }
-        let one = NSRange(location: glyph, length: 1)
-        var width: CGFloat = 0
-        enumerateEnclosingRects(forGlyphRange: one, withinSelectedGlyphRange: one, in: container) { rect, _ in
-            width = max(width, rect.width)
+    ///
+    /// The sequence is looked up once per sequence, not once per character
+    /// (`sequence` keeps the last one; inside it a character begins it only
+    /// at its start): the lookup scans to both ends of the sequence, and a
+    /// run of K joiners or marks is ONE sequence, so a walk across it cost
+    /// K × K — 2.6 s per draw for 8 000 U+200D beside a chip, linear before
+    /// (rev-s10 2026-12-05). Where NSString's lookups disagree with each
+    /// other the sequence does not decide: right after a U+200D (a lookup at
+    /// "a" in "a" U+200D U+3164 runs on over U+3164, one at U+3164 starts
+    /// there) and after a jungseong U+11A3–U+11A7 (the second of two:
+    /// apart in a lookup at it, together in one at the first) — the only
+    /// two places in 57 942 strings of every mark, default-ignorable and
+    /// conjoining jamo after a letter, a space, a joiner, itself and before
+    /// a joiner (measured 2026-12-06). There TextKit's rects do: the glyph
+    /// is drawn on its own when its rect is not the glyph's before it
+    /// (U+3164 and a lone U+1161 after a joiner have their own, U+0301 and
+    /// a second joiner the cluster's; two U+11A3 share one).
+    private func drawnOnItsOwn(_ glyph: Int, property: GlyphProperty, character: Int, in string: NSString,
+                               sequence: inout NSRange) -> Bool {
+        guard !property.contains(.controlCharacter) else { return false }
+        /// The glyph's enclosing rects: their union and the widest one's width.
+        func rects(_ glyph: Int, in container: NSTextContainer) -> (union: NSRect, width: CGFloat) {
+            let one = NSRange(location: glyph, length: 1)
+            var union = NSRect.null, width: CGFloat = 0
+            enumerateEnclosingRects(forGlyphRange: one, withinSelectedGlyphRange: one, in: container) { rect, _ in
+                union = union.union(rect)
+                width = max(width, rect.width)
+            }
+            return (union, width)
         }
-        return width > 0
+        func container() -> NSTextContainer? {
+            textContainer(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true)
+        }
+        let before = character > 0 ? string.character(at: character - 1) : 0
+        if (before == 0x200D && string.character(at: character) != 0x200D) || (0x11A3...0x11A7).contains(before) {
+            guard let container = container() else { return false }
+            let own = rects(glyph, in: container)
+            return own.width > 0 && (glyph == 0 || own.union != rects(glyph - 1, in: container).union)
+        }
+        // The sequence before the container: a mark inside a sequence (a run
+        // of U+0301 after its base) is answered without a container looked up.
+        if !NSLocationInRange(character, sequence) { sequence = string.rangeOfComposedCharacterSequence(at: character) }
+        guard sequence.location == character, let container = container() else { return false }
+        return rects(glyph, in: container).width > 0
     }
 
     /// How `line`'s glyphs stand (`DrawnLine`) as TextKit DRAWS them: the
@@ -1013,8 +1146,10 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         }
         let reset = Self.resetByRuleL1(roles)
         guard reset.contains(true) else { return Self.drawnLine(levels: levels) }
+        var sequence = Self.noSequence   // the composed sequence last looked up (`holdsAPlace`)
         func drawn(_ index: Int) -> Bool {
-            holdsAPlace(line.location + index, property: properties[index], character: characters[index], in: string)
+            holdsAPlace(line.location + index, property: properties[index], character: characters[index], in: string,
+                        sequence: &sequence)
         }
         // The paragraph's level: every level is it or higher, and it is 0 or
         // 1 — a glyph L1 leaves alone at 0 says 0 (a line's end holds no

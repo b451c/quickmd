@@ -2412,7 +2412,11 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// or ends with one meets the match beside it; a combining mark that has
     /// no glyph property (the Devanagari i-matra, Thai U+0E34) holds none
     /// (rev-s9 2026-12-05: a page column between them; the i-matra case as
-    /// in the release, its twin with U+093E fixed in round 5). Where two
+    /// in the release, its twin with U+093E fixed in round 5). A lone Hangul
+    /// vowel or final, which TextKit marks non-base, holds a place, also
+    /// right after a joiner, as U+3164 does there; a match on a Khmer
+    /// subscript letter is filled over its whole cluster, and the chip
+    /// beside the cluster's base meets it (rev-s10 2026-12-05). Where two
     /// fills meet is found by POSITION: every fill's line rects, two of them
     /// touching on a line. No ink is drawn.
     @MainActor
@@ -2432,8 +2436,18 @@ final class SelectionAcrossCutTests: XCTestCase {
         // Default-ignorable yet drawn with an advance of its own: holds a place (rev-s9). At four zooms: where
         // the fills meet falls on another fraction of a pixel at each (the offset moves the drawing up and down
         // only), and the right-to-left one (a right-to-left paragraph only unprefixed) parted at 0.9 and 1.25.
+        // A lone Hangul vowel or final is marked non-base, yet drawn on its own (rev-s10): a vowel, a final and an
+        // archaic final from another font (U+11F9, 13 pt), after a match and (right to left) before one. Not one
+        // of the extended blocks (U+A960–A97F, U+D7B0–D7FF): TextKit marks those as plain glyphs (properties 0,
+        // measured 2026-12-06), so the non-base rule never meets them. The word joiner at the end makes the
+        // left-to-right text not plain (`isPlain`), so the whole rule decides. And after a joiner, where
+        // NSString's lookups disagree, U+3164 and a lone vowel each in a rect of their own.
         let drawnIgnorable = [("abc xyz`\u{3164}code` end", "xyz"), ("abc xyz`\u{FFA0}code` end", "xyz"),
-                              ("שלום `קוד\u{3164}`עולם סוף", "עולם")]
+                              ("שלום `קוד\u{3164}`עולם סוף", "עולם"),
+                              ("abc xyz`\u{1161}code` end\u{2060}", "xyz"), ("abc xyz`\u{1175}code` end\u{2060}", "xyz"),
+                              ("abc xyz`\u{11A8}code` end\u{2060}", "xyz"), ("abc xyz`\u{11F9}code` end\u{2060}", "xyz"),
+                              ("שלום `קוד\u{1161}`עולם סוף", "עולם"),
+                              ("abc e\u{200D}`\u{3164}code` xyz", "e"), ("abc e\u{200D}`\u{1161}code` xyz", "e")]
         let cases: [(markdown: String, term: String?, wrapAfter: String?)] = [
             ("`chip`match then words", "match", nil),
             ("AVAVAV then words", "AV", nil),
@@ -2455,6 +2469,11 @@ final class SelectionAcrossCutTests: XCTestCase {
             // A mark with no glyph property (the i-matra, Thai U+0E34) holds no place; the twin's has one (rev-s9).
             ("abc \u{0915}\u{093F}`code` xyz", "\u{0915}", nil), ("abc \u{0915}\u{093E}`code` xyz", "\u{0915}", nil),
             ("`chip\u{0E01}`\u{0E34}match then words", "match", nil),
+            // Find matches the subscript letter of a Khmer cluster, and its fill covers the whole cluster, base
+            // and all: the chip beside the base meets it (rev-s10, as in the release), and so do two such matches.
+            // The chip after the cluster met it before the rule too: a guard that the rule leaves that side alone.
+            ("abc `code`\u{1780}\u{17D2}\u{1780} xyz", "\u{1780}", nil), ("abc \u{1780}\u{17D2}\u{1780}`code` xyz", "\u{1780}", nil),
+            ("\u{1780}\u{17D2}\u{1780}\u{1780}\u{17D2}\u{1780} words", "\u{1780}", nil),
         ] + allRightToLeft.map { ($0.0, "מילה", nil) } + tabDrawnWithNoWidth.map { ($0.0, $0.1, nil) }
             + drawnIgnorable.map { ($0.0, $0.1, nil) }
         for (markdown, term, wrapAfter) in cases {
@@ -2631,13 +2650,18 @@ final class SelectionAcrossCutTests: XCTestCase {
     }
 
     /// A storage that takes another's place under the same layout manager
-    /// is looked at again: `replaceTextStorage` (and a storage removed and
-    /// another added) calls no `processEditing`, and a freed storage's
-    /// identity is handed out again (999 of 1000 allocations, rev-s9
-    /// 2026-12-05), so the flag holds its storage weakly. Plain text drawn
-    /// in a first storage, which is then released; the second storage's
-    /// text is not plain, and its fills meet across the unfilled tab a
-    /// right-to-left paragraph draws 0 wide, and across a joiner.
+    /// is looked at again, and so is one detached, edited and attached
+    /// again: none of these calls `processEditing`. The first two are told
+    /// by the storage held weakly in the flag (the plain storage is kept
+    /// alive to the end, so the other can never be given its address); the
+    /// third by the storage's `didProcessEditingNotification`, which an
+    /// edit posts with no manager attached. Plain text drawn first; the text
+    /// then drawn is not plain, and its fills meet across the unfilled tab a
+    /// right-to-left paragraph draws 0 wide, and across a joiner. Without
+    /// the storage compared, the first two keep the plain flag; without the
+    /// notification, the third — whatever the allocator does (rev-s10: an
+    /// identity check by address could be failed only when a freed
+    /// storage's address came back).
     func testAStorageThatTakesAnothersPlaceIsLookedAtAgain() throws {
         let renderer = MarkdownRenderer(theme: .cached(for: .light))
         func filled(_ markdown: String) throws -> NSMutableAttributedString {
@@ -2661,26 +2685,80 @@ final class SelectionAcrossCutTests: XCTestCase {
                 return XCTFail("no document selection layout manager")
             }
             layoutManager.selectionCoveredRange = nil
-            // A background pass over plain text in a first storage of its own; an empty one takes its place
-            // and the first is let go; then the second storage, made after that, takes the empty one's place
-            // (no `processEditing` on either swap).
-            let between = NSTextStorage()
-            autoreleasepool {
-                let first = NSTextStorage(attributedString: plain)
-                layoutManager.replaceTextStorage(first)
+            func drawPlain() {
                 _ = drawnThroughTransform([PlacedView(view: view, place: 0, chips: [])], width: 400, offset: 0,
                                           scale: 1) { $0.draw($0.bounds) }
-                layoutManager.replaceTextStorage(between)
             }
-            let second = NSTextStorage(attributedString: text)
-            layoutManager.replaceTextStorage(second)
-            layoutManager.ensureLayout(for: container)
-            applyNSSearchHighlight(in: view, term: term, focusedOccurrence: nil)
-            met += fillsMeetOnOneColumn(view, layoutManager, text: text, term: term, width: 400,
-                                        offsets: [0, 0.25, 0.5, 0.75], name: "in a second storage: \(markdown)")
-            withExtendedLifetime((between, second)) {}
+            for way in ["replaced", "another added", "re-attached"] {
+                // A background pass over plain text in a storage of its own, then the text in a storage that
+                // takes its place (no `processEditing` on the manager in any of the three).
+                let first = NSTextStorage(attributedString: plain)
+                layoutManager.replaceTextStorage(first)
+                drawPlain()
+                var second = NSTextStorage(attributedString: text)
+                switch way {
+                case "replaced":
+                    layoutManager.replaceTextStorage(second)
+                case "another added":
+                    first.removeLayoutManager(layoutManager)
+                    second.addLayoutManager(layoutManager)
+                default:
+                    // The same storage detached, edited while no manager sees it, and attached again.
+                    first.removeLayoutManager(layoutManager)
+                    first.setAttributedString(text)
+                    first.addLayoutManager(layoutManager)
+                    second = first
+                }
+                layoutManager.ensureLayout(for: container)
+                applyNSSearchHighlight(in: view, term: term, focusedOccurrence: nil)
+                met += fillsMeetOnOneColumn(view, layoutManager, text: text, term: term, width: 400,
+                                            offsets: [0, 0.25, 0.5, 0.75], name: "\(way): \(markdown)")
+                withExtendedLifetime((first, second)) {}
+            }
         }
         XCTAssertGreaterThan(met, 0, "fills meet")
+    }
+
+    /// The place rule looks a composed character sequence up once, not once
+    /// per character of it (`holdsAPlace`): the lookup scans to both ends of
+    /// the sequence, and a run of K joiners or marks after a letter is ONE
+    /// sequence, so asking about each of them cost K × K (rev-s10
+    /// 2026-12-05: 8 000 U+200D beside a chip, 2.6 s per draw; 41 ms in the
+    /// release). Both places that ask about every glyph they pass: the walk
+    /// from a fill to its neighbours (`glyphRectsOfFillsBeside`) and a
+    /// line's drawn order with a glyph Unicode's rule L1 resets
+    /// (`drawnLine`, the space a right-to-left line ends with). A joiner
+    /// (U+200D) and a spacing mark with no glyph property (U+093F); one line
+    /// wide enough for the whole run. Cost at 8 K against K, CPU time
+    /// (linear about 8, quadratic about 64).
+    func testARunOfJoinersOrMarksIsLookedAtOnce() {
+        for (name, unit) in [("U+200D", "\u{200D}"), ("U+093F", "\u{093F}")] {
+            for (place, prefix, suffix) in [("the walk", "w ", " end"), ("a line's drawn order", "\u{05E7}\u{05D5}\u{05D3} w ", " שלום ")] {
+                let result = CostScaling.compare(small: 400, limit: 20) { count in
+                    let text = NSMutableAttributedString(string: prefix + "c0" + String(repeating: unit, count: count) + "zq" + suffix,
+                                                         attributes: [.font: NSFont.systemFont(ofSize: 14)])
+                    let chip = NSRange(location: (prefix as NSString).length, length: 2)
+                    text.addAttribute(.backgroundColor, value: Self.chipRed, range: chip)
+                    let view = selectedView(text, width: 1_000_000).view
+                    guard let manager = view.layoutManager as? DocumentSelectionLayoutManager else {
+                        XCTFail("no document selection layout manager")
+                        return {}
+                    }
+                    var line = NSRange()
+                    _ = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &line)
+                    XCTAssertEqual(NSMaxRange(line), manager.numberOfGlyphs, "\(name), \(place): one line")
+                    if place == "the walk" {
+                        return { _ = manager.glyphRectsOfFillsBeside(chip, origin: .zero) }
+                    }
+                    guard case .mixed = manager.drawnLine(line) else {
+                        XCTFail("\(name): a line split by direction")
+                        return {}
+                    }
+                    return { _ = manager.drawnLine(line) }
+                }
+                XCTAssertLessThan(result.ratio, 20, "\(name), \(place): \(result)")
+            }
+        }
     }
 
     /// A line's glyphs from left to right (`drawnLine(levels:)`: Unicode's
