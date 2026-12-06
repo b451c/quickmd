@@ -1305,7 +1305,7 @@ final class BodySpacingTests: XCTestCase {
     }
 
     /// A linked formula's underline takes the same look in both spacings
-    /// where its line's room is the same (`underlineLook`, from its ink in
+    /// where its line's room is the same (`underlineChoice`, from its ink in
     /// ems: a box reaching deep does not make it deep), and one at the words'
     /// rows is underlined exactly as in Compact: its free pixel rows down to
     /// the underline are the same, at 100 % and 125 %, on 1× and 2×, in the

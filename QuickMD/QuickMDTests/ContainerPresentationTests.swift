@@ -591,8 +591,6 @@ final class ContainerPresentationTests: XCTestCase {
             XCTAssertEqual(Summary.controlCentreY(firstLineInkTop: (plainInkTop ?? 0) + 6, font: font), caps + 6,
                            accuracy: 0.01, "text 6 pt lower, \(kind), at \(scale): the control too")
             XCTAssertEqual(Summary.drop(firstLineInkTop: (plainInkTop ?? 0) + 6, font: font), 6, accuracy: 0.01)
-            // The triangle is drawn off the hit area's middle by the difference.
-            XCTAssertEqual(Summary.plainLine(font).height / 2 + Summary.glyphOffset(font), caps, accuracy: 0.01)
         }
     }
 

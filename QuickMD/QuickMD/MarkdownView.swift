@@ -2745,9 +2745,10 @@ struct ContainerDisclosureControl: View {
             .foregroundColor(theme.textColor)
             .rotationEffect(.degrees(isOpen ? 90 : 0))
             // Centred on the first line's capitals (`controlCentreY`): drawn
-            // off the frame's middle, which moves neither the frame nor the
+            // off the frame's middle to the plain line's value (no drop: the
+            // frame below carries it), which moves neither the frame nor the
             // hit area.
-            .offset(y: Metrics.glyphOffset(font))
+            .offset(y: Metrics.controlCentreY(firstLineInkTop: nil, font: font) - lineHeight / 2)
             // A first line's box tall, as low as the caption's first line.
             .frame(width: width, height: lineHeight)
             .overlay(DisclosureHitArea(toolTip: Self.toolTip(isOpen: isOpen), action: toggle))

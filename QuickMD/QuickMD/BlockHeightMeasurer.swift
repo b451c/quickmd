@@ -288,6 +288,13 @@ enum BlockLayout {
         /// its row, `MeasuredBlocks.rhythm` — the same layout the caption's
         /// text view runs); nil before the row is measured: the plain line.
         /// `font` is the body font at the row's zoom.
+        /// The control (`ContainerDisclosureControl`) is placed by it: its
+        /// frame — the hit area — is one plain line box tall and starts
+        /// `drop` below the row's top, as it always did, and the triangle is
+        /// drawn off the frame's middle to this value for the plain line
+        /// (nil: no drop), so its centre is this value for the caption. The
+        /// row's height and the hit area do not depend on where the capitals
+        /// are.
         static func controlCentreY(firstLineInkTop: CGFloat?, font: NSFont) -> CGFloat {
             capitalsMiddle(font) + drop(firstLineInkTop: firstLineInkTop, font: font)
         }
@@ -304,15 +311,6 @@ enum BlockLayout {
         /// the line's top: its baseline less half the cap height.
         static func capitalsMiddle(_ font: NSFont) -> CGFloat {
             plainLine(font).baselineOffset - font.capHeight / 2
-        }
-
-        /// The control's frame — its hit area — is one plain line box tall
-        /// and starts `drop` below the row's top, as it always did; the
-        /// triangle is drawn this far from the frame's middle so that its
-        /// centre is `controlCentreY` (negative: up). The row's height and
-        /// the hit area do not depend on where the capitals are.
-        static func glyphOffset(_ font: NSFont) -> CGFloat {
-            capitalsMiddle(font) - plainLine(font).height / 2
         }
 
         /// Print (`MarkdownPrintableBlockView`): where, in the marker's own
@@ -1620,7 +1618,7 @@ final class FittingMathAttachment: NSTextAttachment {
     ///   `underlinePosition` (measured: Menlo 13 says 0.8 pt, AppKit draws
     ///   1.1–1.75 pt), so only AppKit's own drawing meets the text's
     ///   underline on either side exactly, at every scale.
-    /// - Which line it takes is its look (`underlineLook`), chosen in ems
+    /// - Which line it takes is its look (`underlineChoice`), chosen in ems
     ///   from the formula's ink (`EmInk`, read once per formula) and its
     ///   line's metrics: one look per formula, weight, context and spacing,
     ///   at every zoom and scale, and always a line over at least half the
@@ -1873,7 +1871,7 @@ final class FittingMathAttachment: NSTextAttachment {
 
     /// Which line a linked formula's underline is: the first of these that
     /// keeps a line over at least half the formula's width, chosen in ems
-    /// (`underlineLook`):
+    /// (`underlineChoice`):
     enum UnderlineLook: Equatable {
         /// The words' line, whole: the formula's ink does not reach it.
         case words
@@ -1923,32 +1921,6 @@ final class FittingMathAttachment: NSTextAttachment {
         var joinsRight = false
     }
 
-    /// The look of a formula with ink `ink`, whose engine box reaches
-    /// `engineDepth` ems below the baseline, in a link set in a font with
-    /// metrics `font`, in `context` — in whole units of `ink.perEm` an em:
-    /// 1. `.words`: no ink in the words' rows, which the line's room holds;
-    /// 2. `.wordsCut`: their line cut around the ink in those rows (two
-    ///    units of air each way, no piece under a quarter em unless it joins
-    ///    the words at an edge), when what is kept is at least half of the
-    ///    ink's width;
-    /// 3. `.own`: under its ink — at least a fifth of the line's thickness
-    ///    of air, as thick as the words' line — inside the room;
-    /// 4. `.release`: the release's line, cut where that keeps half.
-    /// Ink deeper than a descender (`EmFont.descenderSized`) takes
-    /// `.own` first, then `.ownTight` (no air, on the room's last rows: the
-    /// ink ends at or above them and its foot there is flat, `hasFlatFoot`),
-    /// then the words' line — whole or cut, but never through a glyph's body
-    /// (`cutsGlyphBody`) — then 4.
-    /// The room: the line's depth (its text's descent, its formulas'), the
-    /// raise, and where the next line is the paragraph's, that line's
-    /// raise and the air above its letters (its ascent less its tallest
-    /// letter): the next line's ink only cuts pieces out of a line there
-    /// (`makePlan`), it never chooses one.
-    static func underlineLook(ink: EmInk, engineDepth: CGFloat, font: EmFont,
-                              context: UnderlineContext) -> UnderlineLook {
-        underlineChoice(ink: ink, engineDepth: engineDepth, font: font, context: context).look
-    }
-
     /// A look and where it is cut, in units of the ink (`cuts`: the ink's
     /// columns in the chosen line's rows, two units of air each way; empty
     /// where the look is whole). The device cuts there, and also where ink
@@ -1970,7 +1942,28 @@ final class FittingMathAttachment: NSTextAttachment {
         var line: Range<Int> = 0..<0
     }
 
-    /// `underlineLook`, with its cuts.
+    /// The look of a formula with ink `ink`, whose engine box reaches
+    /// `engineDepth` ems below the baseline, in a link set in a font with
+    /// metrics `font`, in `context`, with its cuts — in whole units of
+    /// `ink.perEm` an em:
+    /// 1. `.words`: no ink in the words' rows, which the line's room holds;
+    /// 2. `.wordsCut`: their line cut around the ink in those rows (two
+    ///    units of air each way, no piece under a quarter em unless it joins
+    ///    the words at an edge), when what is kept is at least half of the
+    ///    ink's width;
+    /// 3. `.own`: under its ink — at least a fifth of the line's thickness
+    ///    of air, as thick as the words' line — inside the room;
+    /// 4. `.release`: the release's line, cut where that keeps half.
+    /// Ink deeper than a descender (`EmFont.descenderSized`) takes
+    /// `.own` first, then `.ownTight` (no air, on the room's last rows: the
+    /// ink ends at or above them and its foot there is flat, `hasFlatFoot`),
+    /// then the words' line — whole or cut, but never through a glyph's body
+    /// (`cutsGlyphBody`) — then 4.
+    /// The room: the line's depth (its text's descent, its formulas'), the
+    /// raise, and where the next line is the paragraph's, that line's
+    /// raise and the air above its letters (its ascent less its tallest
+    /// letter): the next line's ink only cuts pieces out of a line there
+    /// (`makePlan`), it never chooses one.
     static func underlineChoice(ink: EmInk, engineDepth: CGFloat, font: EmFont,
                                 context: UnderlineContext) -> UnderlineChoice {
         let unit = CGFloat(ink.perEm)
@@ -2149,20 +2142,23 @@ final class FittingMathAttachment: NSTextAttachment {
     static var allowsLessThanHalfForTesting = false
     #endif
 
-    /// The look of this formula laid out at `frame` on a line with
-    /// `baseline`, among `near`, on a line Settings ▸ Spacing raised by
-    /// `raiseInEms` (nil: no ink, or no metrics: the words' line).
-    func underlineLook(frame: CGRect, baseline: CGFloat, raiseInEms: CGFloat, near: InkAround) -> UnderlineLook {
-        underlineChoice(frame: frame, raiseInEms: raiseInEms, near: near).look
-    }
-
-    /// `underlineLook`, with its cuts.
+    /// The look of this formula laid out at `frame`, among `near`, on a
+    /// line Settings ▸ Spacing raised by `raiseInEms`, with its cuts (no
+    /// ink, or no metrics: the words' line, whole).
     func underlineChoice(frame: CGRect, raiseInEms: CGFloat, near: InkAround) -> UnderlineChoice {
         guard let linkUnderline, let formula = emFormula(laidOut: frame.size),
               let font = Self.emFont(of: linkUnderline) else { return UnderlineChoice(look: .words, rows: 0..<0, cuts: []) }
         return Self.underlineChoice(ink: formula.ink, engineDepth: formula.depth, font: font,
                                     context: context(near, raiseInEms: raiseInEms))
     }
+
+    #if DEBUG
+    /// `underlineChoice`'s look alone, for the tests (`linkUnderlineLooks`);
+    /// the drawing and the page read the choice with its cuts.
+    func underlineLook(frame: CGRect, baseline: CGFloat, raiseInEms: CGFloat, near: InkAround) -> UnderlineLook {
+        underlineChoice(frame: frame, raiseInEms: raiseInEms, near: near).look
+    }
+    #endif
 
     /// `near` in ems of the link's font, with the raise.
     private func context(_ near: InkAround, raiseInEms: CGFloat) -> UnderlineContext {
@@ -3335,6 +3331,7 @@ final class FittingMathAttachment: NSTextAttachment {
         }
     }
 
+    #if DEBUG
     /// Every linked formula of `layoutManager` (laid out at `origin`) with
     /// its box, its underline's look (`underlineLook`) and the context it
     /// was chosen in: what tests check the drawing and the page against,
@@ -3357,6 +3354,7 @@ final class FittingMathAttachment: NSTextAttachment {
         }
         return found
     }
+    #endif
 
     /// How far Settings ▸ Spacing raises this formula's line, in ems of its
     /// link's font, as the spacing makes it before TextKit's whole points:
