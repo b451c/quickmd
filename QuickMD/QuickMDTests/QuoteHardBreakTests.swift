@@ -1236,6 +1236,42 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(differing, [], "\(differing.count) bodies read otherwise with a definition")
     }
 
+    /// A body draws a table as its text (it has no table reader), so an
+    /// underline under a paragraph a table starts in (header over
+    /// separator, as the block loop reads one) makes no heading: `---` is
+    /// a rule, `===` text, as 78f4d89 drew them — never a heading of the
+    /// whole table with a Contents entry (rev-h8 R1; markdown-it: a table
+    /// and a rule). A title with no table above it stays a heading: a pipe
+    /// alone, or a lazy line between header and separator (no table on
+    /// the page either; markdown-it: a heading).
+    func testAnUnderlineUnderAQuotedTableMakesNoHeading() {
+        let table = "> | a | b |\n> |---|---|\n> | c | d |"
+        let cases: [(String, [[String]], [String])] = [
+            (table + "\n> ---", [["text:| a | b | |---|---| | c | d |", "rule"]], []),
+            ("> text\n" + table + "\n> ---", [["text:text | a | b | |---|---| | c | d |", "rule"]], []),
+            ("> [!NOTE]\n" + table + "\n> ---", [["text:| a | b | |---|---| | c | d |", "rule"]], []),
+            (table + "\n> ===", [["text:| a | b | |---|---| | c | d | ==="]], []),
+            ("> Title\n> ---", [["h2:Title"]], ["Title"]),
+            ("> a | b\n> ---", [["h2:a | b"]], ["a | b"]),
+            ("> | a | b |\nlazy\n> |---|---|\n> Title\n> ---",
+             [["h2:| a | b |\nlazy\n|---|---|\nTitle"]], ["| a | b | lazy |---|---| Title"]),
+        ]
+        for (markdown, expected, toc) in cases {
+            XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), toc, markdown.debugDescription)
+            // Print reads the same rows (`printedQuotedBody`).
+            let printedHeadings = contents(markdown).flatMap { renderer.printedQuotedBody($0) }.filter { line in
+                if case .heading = line { return true }
+                return false
+            }
+            XCTAssertEqual(printedHeadings.count, toc.count, "printed: " + markdown.debugDescription)
+        }
+        // With a definition and a note (fuzz pl1 #5178): no heading either.
+        let defined = "> | h |\n> | - |\n> | c [^1] |\n> Title [a][r]\n> ===\n\n[r]: https://example.com/r\n[^1]: n"
+        XCTAssertFalse(kinds(defined).joined().contains { $0.hasPrefix("h") }, "\(kinds(defined))")
+        XCTAssertEqual(ToCEntry.entries(of: parse(defined)).map(\.title), [], defined.debugDescription)
+    }
+
     /// A paragraph after a quoted list item and a display formula is the
     /// body's own (the formula's `$$` line starts a block, as the page's
     /// `ListNesting.read` takes it), so an underline under it makes it a

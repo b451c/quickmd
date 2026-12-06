@@ -785,6 +785,24 @@ struct MarkdownRenderer: Sendable {
             lineJoined?(joined.count - 1, joined[joined.count - 1].line.utf8.count, line + 1)
             joined[joined.count - 1].line += Self.hardBreakJoin + paragraphLine(text, first: false, quoteBody: quoteBody)
         }
+        // How far the open paragraph's lines were read for a table's start
+        // (`holdsTable`): each line once, however many `===` follow.
+        var tableScan = (first: -1, next: 0, found: false)
+        /// Whether a table starts inside the paragraph `lines[first..<end]`,
+        /// header and separator rows both in it, as the block loop reads a
+        /// table (`MarkdownBlockParser.startsTable`): a body draws a table as
+        /// its text, so an underline under it makes no heading — `---` is a
+        /// rule there, `===` text, as in 78f4d89 (1.17 rev-h8 R1:
+        /// `> | a | b |⏎> |---|---|⏎> ---` was a heading of the whole table,
+        /// Contents entry and all).
+        func holdsTable(from first: Int, to end: Int) -> Bool {
+            if tableScan.first != first { tableScan = (first, first, false) }
+            while !tableScan.found, tableScan.next + 1 < end {
+                tableScan.found = MarkdownBlockParser.startsTable(lines, at: tableScan.next)
+                tableScan.next += 1
+            }
+            return tableScan.found
+        }
 
         for (index, line) in lines.enumerated() {
             let breaksAfterBackslash = backslashBreak
@@ -825,7 +843,8 @@ struct MarkdownRenderer: Sendable {
                standIns?[index] != true, let underline = MarkdownBlockParser.SetextUnderline(line),
                underline.underlines(ownerColumn: nesting.openParagraphColumn),
                !nesting.paragraphIsHTML,
-               !MarkdownBlockParser.takesHTMLLine(lines, at: index - 1) {
+               !MarkdownBlockParser.takesHTMLLine(lines, at: index - 1),
+               !(joined.last.map { holdsTable(from: $0.first, to: index) } ?? false) {
                 // A Setext underline under the open paragraph: a line of its
                 // own, the paragraph's heading (`bodyLine`) — an item's first
                 // paragraph its heading row, the item goes on. Not under an
@@ -834,7 +853,8 @@ struct MarkdownRenderer: Sendable {
                 // ===", `---` there a rule), nor right after a line the
                 // page's HTML branches take (`takesHTMLLine`: `<br>`,
                 // `</div>`, `<details>`), which the page never underlines:
-                // there it is more text, or a rule.
+                // there it is more text, or a rule. Nor under a
+                // table (`holdsTable`).
                 if inPlainParagraph {
                     nesting.block(startingAt: line)
                 } else {

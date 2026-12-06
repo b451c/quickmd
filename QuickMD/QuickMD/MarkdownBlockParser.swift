@@ -2740,9 +2740,22 @@ struct MarkdownBlockParser: Sendable {
     }
 
     /// Check if line matches table separator pattern (e.g., |---|---|)
-    private func isTableSeparator(_ line: String) -> Bool {
+    private static func isTableSeparator(_ line: String) -> Bool {
         Self.markerLine(line)
             .range(of: MarkdownTheme.tableSeparatorPattern, options: .regularExpression) != nil
+    }
+
+    /// Whether `lines[index]` is a table's header row: a line with two or
+    /// more `|` that is no separator and no task item, over a separator
+    /// row. The one test of where a table starts: `tableEnd` asks it, and
+    /// so does a quote's body before it underlines a paragraph
+    /// (`MarkdownRenderer.joinSoftBreaksIndexed`: no heading under a table).
+    static func startsTable(_ lines: [String], at index: Int) -> Bool {
+        let line = lines[index]
+        guard index + 1 < lines.count, Self.holdsTwoPipes(line) else { return false }
+        let marker = Self.markerLine(line)
+        return !marker.isEmpty && !Self.isTableSeparator(marker) && Self.isTableSeparator(lines[index + 1])
+            && MarkdownRenderer.taskTextStart(line) == nil
     }
 
     /// The table whose header row would be `lines[index]`: a line with two
@@ -2763,13 +2776,9 @@ struct MarkdownBlockParser: Sendable {
     /// (With as many cells as the separator GitHub draws a table under the
     /// bullet whose first header cell is "[ ]"; the lead's call: text.)
     private func tableEnd(_ lines: [String], at index: Int) -> Int? {
-        let line = lines[index]
-        guard index + 1 < lines.count, Self.holdsTwoPipes(line) else { return nil }
-        let marker = Self.markerLine(line)
-        guard !marker.isEmpty, !isTableSeparator(marker), isTableSeparator(lines[index + 1]),
-              MarkdownRenderer.taskTextStart(line) == nil else { return nil }
+        guard Self.startsTable(lines, at: index) else { return nil }
         var end = index + 2
-        while end < lines.count && lines[end].unicodeScalars.contains("|") && !isTableSeparator(lines[end])
+        while end < lines.count && lines[end].unicodeScalars.contains("|") && !Self.isTableSeparator(lines[end])
                 && !Self.interruptsTable(lines[end]) {
             end += 1
         }
@@ -4097,7 +4106,7 @@ struct MarkdownBlockParser: Sendable {
         if MarkdownRenderer.isThematicBreak(next, containerColumn: containerColumn) { return true }
         if MarkdownRenderer.isListItem(next) { return MarkdownRenderer.canInterruptParagraph(next) }
         if Self.startsHTMLBlock(next, marker: marker, interruptingParagraph: true) { return true }
-        return Self.pipeCount(next) >= 2 && index + 2 < lines.count && isTableSeparator(lines[index + 2])
+        return Self.pipeCount(next) >= 2 && index + 2 < lines.count && Self.isTableSeparator(lines[index + 2])
     }
 
     /// What `imageParagraph` found at a line.
@@ -4300,7 +4309,7 @@ struct MarkdownBlockParser: Sendable {
         // Table rows (the table branch needs a separator to fire, but a pipe row
         // is still a table row, not a term) and separators
         if Self.pipeCount(line) >= 2 { return false }
-        if isTableSeparator(trimmed) { return false }
+        if Self.isTableSeparator(trimmed) { return false }
 
         // Rules and setext underlines
         if MarkdownRenderer.isRuleRun(trimmed) { return false }
@@ -4601,7 +4610,7 @@ struct MarkdownBlockParser: Sendable {
                 if let last = current.indices.last,
                    cutsParagraph(lines, at: index, references: references)
                     || (Self.startsNoBlock(line) && !Self.markerLine(line).hasPrefix(">")
-                        && !(index + 1 < end && Self.holdsTwoPipes(line) && isTableSeparator(lines[index + 1]))) {
+                        && !(index + 1 < end && Self.holdsTwoPipes(line) && Self.isTableSeparator(lines[index + 1]))) {
                     Self.breakBeforeCut(&current[last])
                 }
                 break
