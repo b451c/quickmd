@@ -7,7 +7,7 @@ import os
 // A menu command's key carries a `FocusedDocumentAction` (or its argument
 // variant): a weak relay and a plain command, never a closure. A closure built
 // in the document view's body would capture the whole document and outlive
-// its window in the menu (T10, `DocumentLifetime.swift`). Every key here is
+// its window in the menu (`DocumentLifetime.swift`). Every key here is
 // listed, with its value type, in `DocumentLifetimeTests`' focused-value
 // registry, which reads these declarations: a new key fails there until it is
 // listed as a command or as plain values.
@@ -427,8 +427,8 @@ struct PrintableTableView: View, TableAlignmentProvider {
 /// A code block in print/PDF: the options' code font, the code text and box
 /// in the palette's code roles, every number `BlockLayout.PrintedCode`'s —
 /// the same view prints a quote's fenced block, without a label
-/// (`PrintedQuotedCodeBlock`). Its tokens are coloured as on screen (v1.17,
-/// T3e): `ink` is the block's printed ink (`PrintedCode.ink`; a quote's
+/// (`PrintedQuotedCodeBlock`). Its tokens are coloured as on screen (v1.17):
+/// `ink` is the block's printed ink (`PrintedCode.ink`; a quote's
 /// fenced block is its quote's box `box`), made just before the block is
 /// measured and held as long as its renderer; nil — a plain block, a
 /// diagram's fallback — prints the code as before. The code keeps its
@@ -464,7 +464,7 @@ struct PrintableCodeBlockView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         // The rounded shape is the ground's only: a clip over the text drew
-        // its wrapped lines in the label's grey (K1, `PrintedTextTests`).
+        // its wrapped lines in the label's grey (`PrintedTextTests`).
         .background(RoundedRectangle(cornerRadius: Metrics.cornerRadius).fill(options.palette.codeBackground))
     }
 }
@@ -492,7 +492,7 @@ struct PrintableImageView: View {
     /// The placeholder's and the caption's colours (`ExportOptions.palette`).
     let palette: PrintPalette
 
-    /// The D4 rule applies as on screen (`PrintImageLayout.displayWidth`, the
+    /// The image width rule applies as on screen (`PrintImageLayout.displayWidth`, the
     /// page cap, the column): an image is never drawn wider than its own
     /// width, so icons stay icon-sized.
     private static let maxHeight = PrintImageLayout.maxHeight
@@ -518,7 +518,7 @@ struct PrintableImageView: View {
                 .font(.system(size: 11))
                 .padding(8)
                 // The rounded shape is the ground's only, never a clip over
-                // the label (K1).
+                // the label.
                 .background(RoundedRectangle(cornerRadius: 4).fill(palette.codeBackground))
             }
 
@@ -650,7 +650,7 @@ struct MarkdownPrintableBlockView: View {
                             of: attributedString, fallback: theme.fonts.appKit(size: BlockLayout.Spacing.bodySize)),
                         color: palette.text)
                 } else if BlockTextConverter.containsDisplayMath(attributedString) {
-                    // The footnote list with display formulas (v1.17, T5c).
+                    // The footnote list with display formulas (v1.17).
                     PrintableTextWithFormulas(attributed: attributedString, palette: palette,
                                               column: PrintableMath.columnWidth - listIndent)
                 } else {
@@ -796,7 +796,7 @@ struct PrintableBlockquoteView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         // The rounded shape is the ground's only: a clip over the text
-        // printed a quote under a list item white (K1, `PrintedTextTests`).
+        // printed a quote under a list item white (`PrintedTextTests`).
         .background(RoundedRectangle(cornerRadius: 4).fill(options.palette.quoteBackground))
     }
 
@@ -842,7 +842,7 @@ struct PrintableBlockquoteView: View {
                 switch line {
                 case .blank:
                     // The paragraph break: the window's share of print's
-                    // text size (D57), whatever the theme's font; no width
+                    // text size, whatever the theme's font; no width
                     // of its own (the box stays as wide as its text).
                     Color.clear.frame(width: 0, height: BlockLayout.QuotedHeading.printedParagraphBreak)
                 case .text(let text):
@@ -940,7 +940,7 @@ struct PrintableAlertView: View {
                 switch line {
                 case .blank:
                     // The paragraph break: the window's share of print's
-                    // text size (D57), whatever the theme's font; no width
+                    // text size, whatever the theme's font; no width
                     // of its own (the box stays as wide as its text).
                     Color.clear.frame(width: 0, height: BlockLayout.QuotedHeading.printedParagraphBreak)
                 case .text(let text):
@@ -979,8 +979,8 @@ struct PrintableAlertView: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         // The tint and the bar, rounded together inside the ground: a clip
-        // over the text printed its lines after the first in the accent (K1,
-        // `PrintedTextTests`). The bar lies in the padding, under no text.
+        // over the text printed its lines after the first in the accent
+        // (`PrintedTextTests`). The bar lies in the padding, under no text.
         .background {
             ZStack(alignment: .leading) {
                 Rectangle().fill(accent.opacity(BlockLayout.Alert.tintOpacity))
@@ -1048,7 +1048,7 @@ class PDFExportManager {
 
         // The panel's choices (`ExportPanelChoices`): as the reader last saved
         // them, for the theme the window shows at the command. The pages are
-        // prepared in those from the moment the panel opens (T3f); Save
+        // prepared in those from the moment the panel opens; Save
         // prepares again when the choices or the theme changed meanwhile.
         let themeAtCommand = context?.theme()
         let choicesAtCommand = ExportPanelChoices.atCommand(windowTheme: themeAtCommand)
@@ -1060,7 +1060,7 @@ class PDFExportManager {
         savePanel.message = "Choose a location to save the PDF"
         savePanel.accessoryView = accessory?.view
         savePanels[key] = savePanel
-        // The box names the theme the window shows (T1 of the delta review):
+        // The box names the theme the window shows:
         // a theme switched while the panel is up re-titles it, so the box and
         // the export at Save name the same theme. The theme is a setting
         // (`selectedTheme`), so a defaults change is the moment to look.
@@ -1072,7 +1072,7 @@ class PDFExportManager {
                                                                 object: nil, queue: .main) { _ in
             Task { @MainActor in accessory?.windowShows(target.context?.theme()) }
         }
-        // The pages are prepared while the reader picks a place (T3f): from
+        // The pages are prepared while the reader picks a place: from
         // the moment the panel opens, with the text and choices at the command.
         let early = EarlyExportPreparation(text: documentText,
                                            options: choicesAtCommand.options(windowTheme: themeAtCommand)) {
@@ -1194,7 +1194,7 @@ class PDFExportManager {
         // (the options' theme: its fonts set the headings' ink).
         let printRenderer = MarkdownRenderer(theme: options.theme)
 
-        // One pass, block by block (J of the 1.17 cost review): each block is
+        // One pass, block by block: each block is
         // measured, placed (`PrintRhythm.Paginator`), and every page the
         // placing made final is drawn at once — with the renderer that
         // measured its blocks: a block is laid out once per export, a block
@@ -1224,7 +1224,7 @@ class PDFExportManager {
         // Every placed segment is drawn, and every header band drawn alone
         // over one: a renderer that hands no drawing (or a formula not found
         // in it) fails the export, never a page with a block or a table's
-        // header missing (K4).
+        // header missing.
         var placedCount = 0
         var drawnCount = 0
         // Links that work in the PDF (Export as PDF only): what each block
@@ -1313,8 +1313,8 @@ class PDFExportManager {
                     PrintedLayout.renderStarts()
                     #endif
                     // A page's slice of a long table: a table of its rows only,
-                    // head + slice tall, rounded only at the table's real ends
-                    // (H2 of the T3h review). Drawn whole, clipped only to its own
+                    // head + slice tall, rounded only at the table's real ends.
+                    // Drawn whole, clipped only to its own
                     // frame as every block is (the box's outer half-stroke stays
                     // off the margin, as on every other table) — never a slice
                     // cut out of the whole table. In the export's look, as every
@@ -1343,7 +1343,7 @@ class PDFExportManager {
                             draw(pdfContext)
                             pdfContext.restoreGState()
                             // Its links: this page's rows (and its header band),
-                            // read from this page's own view (L3) — the page its
+                            // read from this page's own view — the page its
                             // formulas were found on, when it has one.
                             if let rowLinks = linkPlan?.blocks[segment.block.id]?.restricted(to: tableSlice) {
                                 writeLinks(scratch.map { PrintedLinks.locate(rowLinks, on: $0) }
@@ -1358,7 +1358,7 @@ class PDFExportManager {
                     // A slice that starts or ends inside a row taller than a page
                     // (cut between its lines): a table of the rows it touches,
                     // under the header band drawn alone when it repeats — never
-                    // the whole table, clipped (R3 of the rev-t8 review).
+                    // the whole table, clipped.
                     if let bands = tableBands[segment.block.id],
                        let rowSlice = PrintRhythm.rowSlice(offset: segment.sliceOffset, height: segment.sliceHeight,
                                                            head: segment.head, header: bands.header, rows: bands.rows,
@@ -1427,9 +1427,9 @@ class PDFExportManager {
                     // Any other block, or slice of one: drawn by the renderer
                     // that measured it. A table (measured by its bands) gets
                     // one here; one broken between rows that gets here (a
-                    // slice in a header band taller than a page, N2) is drawn
+                    // slice in a header band taller than a page) is drawn
                     // whole, its rows taller than a page from the top as their
-                    // cuts were read (M of the rev-t8 delta review: centred
+                    // cuts were read (centred
                     // here, a short cell's first lines were drawn on no page).
                     let renderer = renderers[slice.block] ?? {
                         #if DEBUG
@@ -1450,7 +1450,7 @@ class PDFExportManager {
                         drawnCount += 1
                         // The view's vector commands straight into the PDF page: a
                         // slice keeps its slice's clip (the cut is the page break,
-                        // between lines since V3), a table or a box its frame; only
+                        // between lines), a table or a box its frame; only
                         // bare text printed whole may reach `textInkAllowance` past
                         // its frame. (A continued table's header band is drawn by
                         // the two table paths above: no slice with one gets here.)
@@ -1504,13 +1504,13 @@ class PDFExportManager {
         // Measure each block's size in points: laid out, nothing drawn
         // (`PrintedLayout.measureKeepingRenderer`). Never a bitmap to learn a
         // size — one of a long table is hundreds of MB, and when it could not
-        // be made the block was left out of the PDF (K4) — and never a block
+        // be made the block was left out of the PDF — and never a block
         // left out: a size that cannot be had fails the export, never a
         // shorter PDF. A table is measured by its bands
         // (`PrintRhythm.tableHeight`): the grid is never laid out whole to
-        // learn its height (V2), and a long one is drawn by rows from the
+        // learn its height, and a long one is drawn by rows from the
         // same bands. A block taller than a page also gets where it may be
-        // cut between its lines (`PrintedLineCuts`, V3): no word on two pages.
+        // cut between its lines (`PrintedLineCuts`): no word on two pages.
         for block in blocks {
             // Each block's renders in an autorelease pool of their own: a
             // render leaves its CoreText objects (lines, runs, typesetter
@@ -1537,7 +1537,7 @@ class PDFExportManager {
                                   height: PrintRhythm.tableHeight(header: tableBands.header, rows: tableBands.rows,
                                                                   rule: PrintedTableBox.rule))
                 } else {
-                    // A code block's printed ink (T3e) is made now, for this
+                    // A code block's printed ink is made now, for this
                     // block alone, and held by its view: it lives as long as
                     // the renderer that measures and draws the block, which
                     // goes with the block's last page — never the whole
@@ -1630,7 +1630,7 @@ class PDFExportManager {
         return pdfData as Data
     }
 
-    /// Where a table may be cut inside its `tall` rows (V3, taller than a
+    /// Where a table may be cut inside its `tall` rows (taller than a
     /// page: `PrintRhythm.rowsTallerThanAPage`): the gaps between lines that
     /// every cell of the row has (`PrintedLineCuts` of the row drawn alone,
     /// its cells from the top as print draws it, or of a key-value table
@@ -1753,7 +1753,7 @@ class PrintManager {
                 return
             }
             // Diagrams that print as code only for lack of time: said in the
-            // window, under the panel (T3f).
+            // window, under the panel.
             if let message = DiagramPictures.outOfTimeMessage(count: document.diagramsOutOfTime, exported: false) {
                 target.showMessage(message)
             }
@@ -2093,12 +2093,12 @@ enum PrintableMath {
     /// (`BlockTextConverter.makeNSAttributedString`, `asSource`): it reads
     /// left to right inside and stands for its neighbours as the window's
     /// does — a left-to-right edge on each side, so digits, spaces and words
-    /// beside it take the window's order. An isolate (until rev-r3 on
-    /// a4e1ea0) was neutral to them: "- ١٢٣ $\foo{a}$ `שלום` hello" printed
+    /// beside it take the window's order. An isolate
+    /// was neutral to them: "- ١٢٣ $\foo{a}$ `שלום` hello" printed
     /// "שלום \foo{a} ١٢٣" against the window's "١٢٣ \foo{a} שלום", "שלום
     /// $\foo{a}$ hello." its "hello" left of the source. It is still NEUTRAL
-    /// for its paragraph's direction, as a typeset formula is (the lead's
-    /// decision of 2026-12-04): where it would be the first strong letter
+    /// for its paragraph's direction, as a typeset formula is:
+    /// where it would be the first strong letter
     /// of a right-to-left `Text` paragraph a right-to-left mark goes first
     /// (`PrintedSourceLeads`), as the window's (`leadingSourcesAreNeutral`)
     /// — "$\foo{a}$ שלום עולם." reads right to left like "$y^2$ שלום עולם.".
@@ -2180,7 +2180,7 @@ struct PrintedSourceLeads {
 /// v1.17: broken into lines when it does not fit at 0.7, as on screen —
 /// `DisplayMathAttachment` — where 1.15/1.16 shrank it to 50 % and then
 /// printed its source), centred, with the air the screen gives it as
-/// paragraph spacing at print's size (1.17, D59: the quote's paragraph
+/// paragraph spacing at print's size (1.17: the quote's paragraph
 /// break, `PrintedQuoteLine.formula`); the LaTeX in monospace when nothing
 /// would be drawn (the screen's test, `MathRendering.displayInText`).
 struct PrintableQuotedFormula: View {
@@ -2213,7 +2213,7 @@ struct PrintableQuotedFormula: View {
                                    topPadding: topPadding, bottomPadding: bottomPadding)
         } else {
             // The source, at most `FittingMathAttachment.maximumSourceLines`
-            // lines, as on screen — with the screen's air (D59).
+            // lines, as on screen — with the screen's air.
             Text(latex)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundColor(palette.text)
@@ -2239,7 +2239,7 @@ struct PrintableMathBlockView: View {
     /// (`PrintableBlockView` pads the block by the item's indent).
     var column: CGFloat = PrintableMath.columnWidth
     /// The `$$` block's size; a footnote's display formula is smaller, as
-    /// on screen (`BlockTextConverter.displayFormulaSize`, v1.17 T5c).
+    /// on screen (`BlockTextConverter.displayFormulaSize`, v1.17).
     var fontSize: CGFloat = BlockLayout.Math.fontSize
     /// What it is printed on: an alert's tint (its colours are judged
     /// against it, `MathColorRule`); nil = the page (`PrintPalette.formulaPage`).
@@ -2280,7 +2280,7 @@ struct PrintableMathBlockView: View {
 }
 
 /// A printed text block with display formula lines — the footnote list
-/// (v1.17, T5c): its runs of text lines hanging as in the window
+/// (v1.17): its runs of text lines hanging as in the window
 /// (`PrintedTextBlock`), each display formula on a line of its own, centred
 /// by the `$$` block's rule (`PrintableMathBlockView`) in its line's column
 /// — a note's hanging column, as the window fits and centres it — at the
