@@ -4624,7 +4624,10 @@ final class MathEngineTests: XCTestCase {
         // picture cache —, then the seam.
         Self.fillPictureCache()
         MathFormula.resetCachesForTesting()
-        let id = UUID().uuidString.prefix(8)
+        // A fixed id, never a random one: about 1 % of random ids made the
+        // long formulas wider than 382 pt holds at 0.7, so they broke and
+        // typeset at every width ("105 vs 0"). The caches were reset above.
+        let id = "0A1B2C3D"
         // A document of ordinary formulas, some scaled at narrow widths (the
         // longest, 531 pt, stays on one line down to 372 pt at 0.7).
         let ordinary = (0..<40).map { index in
