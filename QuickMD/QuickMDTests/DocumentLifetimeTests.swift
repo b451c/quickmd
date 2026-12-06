@@ -3,14 +3,14 @@ import SwiftUI
 import AppKit
 import WebKit
 
-/// T10 (1.17): a closed document window gives its memory back.
+/// Since 1.17 a closed document window gives its memory back.
 ///
 /// The document view itself (`MarkdownView`) is not in the test target. These
 /// tests host stand-ins that use the SAME pieces the view uses
 /// (`DocumentLifetime.swift`), in real windows that are never shown, close the
 /// windows and check weak references. They prove each piece lets go; that the
-/// real view uses them is shown by the T10 probe (the app's sources, the real
-/// view; recipe in the T10 notes).
+/// real view uses them is shown by a probe (the app's sources, the real
+/// view).
 ///
 /// Negative controls (each made by hand, each fails its test):
 /// - `WeakWindowRef` holding the window strongly →
@@ -35,7 +35,7 @@ import WebKit
 ///   `testEveryFocusedValueKeyOfTheAppIsACommandOrPlainValues`.
 /// What only the real view shows (a strong window put back in `MarkdownView`,
 /// its close point removed, a late parse after the close, the reading place of
-/// the real list) is the T10 probe's (`probe-t10/run.sh`).
+/// the real list) is checked by a probe outside the unit tests.
 final class DocumentLifetimeTests: XCTestCase {
 
     // MARK: - The window, held weakly
@@ -64,7 +64,7 @@ final class DocumentLifetimeTests: XCTestCase {
 
     // MARK: - The one close point
 
-    /// Math round 11, R1: the one close point lets the formula caches go
+    /// The one close point lets the formula caches go
     /// when the window it closes was the last document window — after the
     /// document's own release — and keeps them while another document
     /// window is open (`ClosedDocumentCaches`, the registry of
@@ -437,7 +437,7 @@ final class DocumentLifetimeTests: XCTestCase {
     }
 
     /// The menu keeps the focused values it last read after their window has
-    /// closed (T10), so none may reach the document. Every `FocusedValueKey`
+    /// closed, so none may reach the document. Every `FocusedValueKey`
     /// the app declares (read from its sources) is in the registry above with
     /// the type it declares, and that type is a command (a weak relay and
     /// plain values), plain values (no reference or closure inside, checked

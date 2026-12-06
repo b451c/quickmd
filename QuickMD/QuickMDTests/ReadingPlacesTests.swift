@@ -1,8 +1,8 @@
 import XCTest
 import AppKit
 
-/// A document reopens where the reader stopped (`ReadingPlaces.swift`, v1.17
-/// T2c): what is stored (exactly the privacy sentence's fields), the order
+/// A document reopens where the reader stopped (`ReadingPlaces.swift`, v1.17):
+/// what is stored (exactly the privacy sentence's fields), the order
 /// and the cap, the very top storing nothing, writes only on a change, a
 /// corrupt store, the ±50-row rule for a changed file, the precedence at an
 /// opening (a `#fragment`, a Source Edit landing, a reader who moved), the
@@ -15,7 +15,7 @@ import AppKit
 ///
 /// Negative controls (each checked by breaking the code on purpose and
 /// seeing the named test fail):
-/// - the search limited to a window of rows around the line's row (round 2's
+/// - the search limited to a window of rows around the line's row (an earlier
 ///   ±50) → `testAPlaceIsFoundHoweverFarTheRowItsLineNamesHasDrifted`;
 /// - the search not nearest-first (from row 0) → `testTheHashesAnOpeningCosts`;
 /// - the stored row taken on trust (`sameRows` true, the first draft's rule
@@ -128,7 +128,7 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertEqual(ReadingPlaces.fingerprint(signature: "a"), Int64(bitPattern: 0xaf63_dc4c_8601_ec8c))
     }
 
-    /// One key per FILE (review C2): the canonical path in the recent
+    /// One key per FILE: the canonical path in the recent
     /// list's spelling (`RecentDocumentsStore.fileKey`), so a window on a
     /// symlinked folder, or in another letter case, stores under the key a
     /// row removed by the real path forgets. The URL's own spelling only
@@ -206,7 +206,7 @@ final class ReadingPlacesTests: XCTestCase {
     }
 
     /// A foreign or corrupt entry is DROPPED at decode, never repaired, and
-    /// the good ones beside it are kept (review C3): a row or a line of
+    /// the good ones beside it are kept: a row or a line of
     /// `Int.max` / `Int.min` / below 0, a fraction that is not a finite
     /// number from -1 to 1, a wrong type, an empty, relative or 1 MB path,
     /// a missing fingerprint, an element that is not an object. Before, a
@@ -398,7 +398,7 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertEqual(relaunched.entry(for: url("a"), key: key(url("a")))?.fraction, 0.5)
     }
 
-    // MARK: - Windows open when the places are forgotten (review C4)
+    // MARK: - Windows open when the places are forgotten
 
     /// After a clear, a window open at that moment stores nothing at ANY
     /// save point in ANY order (the flag is set by the clear itself, read at
@@ -468,7 +468,7 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertEqual(places.entry(for: url("a"), key: key(url("a")))?.line, blocks[5].sourceLine)
     }
 
-    // MARK: - One open, its events in any order (review round 3 E2)
+    // MARK: - One open, its events in any order
 
     private let alias = "/ReadingPlacesTests/link/x.md"
     private let real = "/ReadingPlacesTests/real/x.md"
@@ -582,9 +582,9 @@ final class ReadingPlacesTests: XCTestCase {
         XCTAssertNotEqual(ReadingPlacesStore.resolutionQueue.label, RecentDocumentsStore.resolutionQueue.label)
     }
 
-    // MARK: - Finding the place again (D9.2)
+    // MARK: - Finding the place again
 
-    /// The stored row is never taken on trust (review C1): the fingerprint
+    /// The stored row is never taken on trust: the fingerprint
     /// is checked there first. A file that looks unchanged (another version
     /// of the app parsing it differently; a same-size rewrite within a
     /// coarse timestamp) and now has two paragraphs above the place: the
@@ -615,7 +615,7 @@ final class ReadingPlacesTests: XCTestCase {
     }
 
     /// A reopen applies a place only where the reader's block is found by
-    /// its fingerprint (review round 4 G2): a file that is no longer that
+    /// its fingerprint: a file that is no longer that
     /// document — a report or a note regenerated at the same path — opens
     /// at the TOP, never at the old line in text the reader has never seen.
     /// The fingerprint is the block's first 80 characters, so an edit at
@@ -659,7 +659,7 @@ final class ReadingPlacesTests: XCTestCase {
     }
 
     /// The row a stored LINE names now drifts by the lines inserted above,
-    /// not by the blocks (review round 3 E1; the reviewer's probe): a
+    /// not by the blocks: a
     /// 120-line code block added at the top of 200 one-line paragraphs moves
     /// the reader's paragraph ONE row (row 100 → 101) but the row at its old
     /// line sixty. The fingerprint is looked for outward from that row over
@@ -691,7 +691,7 @@ final class ReadingPlacesTests: XCTestCase {
     }
 
     /// A reopen hands the list a place inside its block as a SHARE, which
-    /// the list keeps until the block's real height is known (review C6: a
+    /// the list keeps until the block's real height is known (a
     /// place 3/4 down a picture that is a 100 pt placeholder at launch); a
     /// place above the block as points of the space above it now.
     func testAReopenHandsTheListAShareOfTheBlock() {
@@ -731,7 +731,7 @@ final class ReadingPlacesTests: XCTestCase {
                                             path: "/a.md"), .keep)
     }
 
-    // MARK: - Precedence at an opening (D9.2, D9.4)
+    // MARK: - Precedence at an opening
 
     func testAFragmentOrASourceEditLandingWinsOverTheRememberedPlace() {
         var asked = 0
@@ -846,7 +846,7 @@ final class ReadingPlacesTests: XCTestCase {
 
     // MARK: - The cost of an opening
 
-    /// Opening a document costs what the review asked for, counted in
+    /// Opening a document costs a bounded amount, counted in
     /// fingerprints compared (never the clock): the defaults are decoded
     /// once per process and each opening is one dictionary read; an
     /// unchanged document costs ONE hash; a block now 6 000 rows from the

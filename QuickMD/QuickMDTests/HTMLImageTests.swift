@@ -188,7 +188,7 @@ final class HTMLImageTests: XCTestCase {
     }
 
     func testWrapperOnlyLinesProduceNoBlocks() {
-        // A `<br>` line alone is a line of space since 1.17 (B8); among
+        // A `<br>` line alone is a line of space since 1.17; among
         // other wrappers it is still none.
         for line in ["<p align=\"center\">", "</p>", "<div>", "<div class=\"x\">", "</div>", "<center>",
                      "</center>", "<picture>", "</picture>", "<source srcset=\"a.png\">",
@@ -198,7 +198,7 @@ final class HTMLImageTests: XCTestCase {
     }
 
     /// A wrapper-only line is never a block of its own and never drawn as
-    /// text. Rewritten on purpose with review I4 (option B, one rule as on
+    /// text. Rewritten on purpose in 1.17 (one rule as on
     /// GitHub): the earlier choice that such a line "never splits a
     /// paragraph" is replaced — `</p>`, `<p>`, `<div …>` are HTML blocks of
     /// kind 6, which interrupt a paragraph (GitHub: `<p>first line</p>`,
@@ -235,7 +235,7 @@ final class HTMLImageTests: XCTestCase {
     /// At a block boundary a `<br>` line that does not stand alone (a blank
     /// line or the document's edge on BOTH sides) stays a no-op: no block,
     /// no break added to anything, nothing literal. Standing alone it is a
-    /// line of space since 1.17 (B8, `LineBreakTagTests`).
+    /// line of space since 1.17 (`LineBreakTagTests`).
     func testLineBreakOnlyLineNotStandingAloneIsANoOp() {
         XCTAssertEqual(kinds(parse("<br>\nfirst")), ["text"])
         XCTAssertEqual(plainText(parse("<br>\nfirst")[0]), "first")
@@ -245,7 +245,7 @@ final class HTMLImageTests: XCTestCase {
         XCTAssertEqual(kinds(afterHeading), ["heading", "text"])
         XCTAssertEqual(plainText(afterHeading[1]), "text")
         // A wrapper that is not `<br>` never adds a break: `<p>` ends the
-        // paragraph (kind 6, review I4: rewritten on purpose, it was "a b";
+        // paragraph (kind 6; rewritten on purpose in 1.17, it was "a b";
         // GitHub `<p>a</p><p>⏎b`), and `<br><p>` is no HTML block start at
         // all (neither kind 6 nor one complete tag), so the paragraph goes on.
         XCTAssertEqual(parse("a\n<p>\nb").compactMap(plainText), ["a", "b"])

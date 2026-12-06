@@ -585,7 +585,7 @@ final class SearchTests: XCTestCase {
         XCTAssertNil(DocumentSearch.focus(in: ids, at: 2), "no third occurrence to focus")
     }
 
-    // MARK: - A line break counts as a space (B7)
+    // MARK: - A line break counts as a space
 
     /// The string `block`'s view shows: a text kind's (`viewString`) or a
     /// table's (the builder's, as `TableTextView` installs it).
@@ -661,7 +661,7 @@ final class SearchTests: XCTestCase {
     /// Counts and ⌘G order stay right: matches across a break and on one
     /// line are separate occurrences in reading order, and each focused
     /// occurrence paints the k-th highlight of its block.
-    /// T5p (review nit a): a HARD break — two trailing spaces, a trailing
+    /// Since 1.17 a HARD break — two trailing spaces, a trailing
     /// backslash, a line of nothing but `<br>` inside the paragraph — is the
     /// same line break as an inline `<br>`, so "findme acrossbreak" finds a
     /// phrase across it in every text kind that has one (before: 0 results,
@@ -760,7 +760,7 @@ final class SearchTests: XCTestCase {
     /// holding the break itself still finds it.
     /// A query of nothing but white space never matches a break: " " counts
     /// the spaces the document draws, as before 1.17, and ⌘G never stops on
-    /// a match that draws nothing (the review: " " went 8 -> 15). A break
+    /// a match that draws nothing (" " went 8 -> 15). A break
     /// counts as a space only in a match that also holds visible text.
     func testAQueryOfSpacesAloneNeverMatchesABreak() {
         let lineBreak = MarkdownRenderer.lineBreak

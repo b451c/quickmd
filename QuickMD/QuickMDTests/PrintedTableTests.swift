@@ -117,7 +117,7 @@ final class PrintedTableTests: XCTestCase {
         }
     }
 
-    /// E of the rev-t8 review: a row taller than a page (`topAlignedRows`)
+    /// A row taller than a page (`topAlignedRows`)
     /// starts its cells at its top — a short cell stands on the first line
     /// of a long one, so the lines of both run from one top and share their
     /// gaps; every other row keeps its cells centred.
@@ -217,7 +217,7 @@ final class PrintedTableTests: XCTestCase {
         }
     }
 
-    // MARK: - A page of a long table (H2 of the T3h review)
+    // MARK: - A page of a long table
 
     /// A grid of `count` rows of one short line each, `rows` drawn, with
     /// the slice's furniture.
@@ -274,8 +274,8 @@ final class PrintedTableTests: XCTestCase {
         XCTAssertEqual(ratio, 2, accuracy: 0.05, "linear: twice the rows, twice the work (\(totals))")
     }
 
-    /// A slice that starts or ends inside a row taller than a page (R3 of the
-    /// rev-t8 review) is a table of the rows it touches: drawn where the
+    /// A slice that starts or ends inside a row taller than a page
+    /// is a table of the rows it touches: drawn where the
     /// pagination puts it, it paints exactly what the whole table drawn and
     /// clipped to the slice painted (the page loop's way before), and the
     /// header band it repeats is the header alone, square at its top.
@@ -365,7 +365,7 @@ final class PrintedTableTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: bytes, count: width * rows * 4))
     }
 
-    /// Through the page generator (R3 of the rev-t8 review): a long table
+    /// Through the page generator: a long table
     /// with one row taller than a page never lays the whole table out, and
     /// the bands it builds stay a few per row (each page of the tall row drew
     /// the whole table, clipped: 3 000 rows, 3.3 -> 8.3 s, +270 MB).
@@ -420,7 +420,7 @@ final class PrintedTableTests: XCTestCase {
         XCTAssertEqual(middle.pixel(x: 100, y: 0.75), whole.pixel(x: 100, y: 0.75), "half a line, as a whole table")
     }
 
-    /// The header's ground stays in its band (K2 of the cells review): it is
+    /// The header's ground stays in its band: it is
     /// the box's rounded shape run 2 radii below the band and cut there, so
     /// without the cut the header grey lay over the first row's top. The
     /// first row's ground right under the header rule is the ground of every
@@ -493,7 +493,7 @@ final class PrintedTableTests: XCTestCase {
         func alpha(x: CGFloat, fromBottom y: CGFloat) -> UInt8 { pixel(x: x, fromBottom: y)[3] }
     }
 
-    /// The page loop draws a long table by rows (V1 of the rev-t8 review),
+    /// The page loop draws a long table by rows,
     /// pinned by what an export DOES, not by its source: through the page
     /// generator, every row's band is built a few times (measured, drawn on
     /// its page) plus a header per page — linear in rows and pages,
@@ -522,7 +522,7 @@ final class PrintedTableTests: XCTestCase {
         XCTAssertEqual(ratio, 2, accuracy: 0.15, "twice the rows, twice the work (\(builds))")
     }
 
-    /// A table is measured by its bands (V2 of the rev-t8 review): the
+    /// A table is measured by its bands: the
     /// header, the rows and the rules between them add up to the height the
     /// whole table lays out to, exactly — grids with and without a header,
     /// wrapped cells, alignments, a table under a list item, front matter.
@@ -565,7 +565,7 @@ final class PrintedTableTests: XCTestCase {
         XCTAssertEqual(tables, 4)
     }
 
-    /// The whole grid is never laid out to measure a table (V2): a long
+    /// The whole grid is never laid out to measure a table: a long
     /// table's export lays out only its pages' slices; a short one's lays
     /// the grid out exactly as often as drawing it once does.
     func testTheWholeGridIsNeverLaidOutToMeasureATable() async throws {

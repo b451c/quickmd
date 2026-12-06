@@ -495,8 +495,8 @@ final class InlineSyntaxTests: XCTestCase {
 
     /// The footnote numbering scan reads a text as the renderer draws it:
     /// a link's destination holds no reference, its text does; a picture
-    /// the renderer draws holds none (its alt is drawn as plain text, v1.17
-    /// T2d; GitHub numbers it). GitHub: `[t](x[^a]) then[^b]` numbers b only
+    /// the renderer draws holds none (its alt is drawn as plain text, v1.17;
+    /// GitHub numbers it). GitHub: `[t](x[^a]) then[^b]` numbers b only
     /// (a unlisted); `<y [^a]>` destinations too.
     func testFootnoteScanSkipsLinkDestinations() {
         XCTAssertEqual(FootnoteReferenceScan.labels(in: "[t](x[^a]) then[^b] and [u](<y [^a]>)",

@@ -2,7 +2,7 @@ import XCTest
 import PDFKit
 import SwiftUI
 
-/// Links in Export as PDF (v1.17, T3k): web and mail links open, in-document
+/// Links in Export as PDF (v1.17): web and mail links open, in-document
 /// links jump to their heading, nothing else is a link; each is annotated
 /// over its own words — every line of it, on every page it is drawn on —
 /// and what cannot be placed with certainty gets no annotation. The PDF is
@@ -310,7 +310,7 @@ final class PrintedLinksTests: XCTestCase {
     /// A picture cut by a page break is annotated on both pages, over the
     /// part each shows: every part of every picture is a link somewhere
     /// (a line of text, by contrast, is the page's that shows most of it).
-    /// Since V3 a row of pictures taller than a page is cut BETWEEN its
+    /// Since 1.17 a row of pictures taller than a page is cut BETWEEN its
     /// pictures (pictures are ink) and print caps a picture at 700 pt, under
     /// a page: in a real export no picture is cut any more, every one is
     /// covered whole on its page; the rule for a cut one is checked on
@@ -465,8 +465,8 @@ final class PrintedLinksTests: XCTestCase {
 
     /// A footnote reference jumps to its note — the page and the line the
     /// note's text starts on, `PDFOutlineWriter.headroom` above it, as a
-    /// heading's bookmark opens — never through a heading's id (L2 of the
-    /// rev-t5a review: a `## fn:1` heading is there, `#fn1` jumps to it). A
+    /// heading's bookmark opens — never through a heading's id (else, with
+    /// a `## fn:1` heading there, `#fn1` jumps to it). A
     /// `#fnref:N` link jumps back to the first printed reference to note N.
     func testAFootnoteReferenceJumpsToItsNote() async throws {
         let filler = (1...60).map { "Filler line \($0) to push the notes down." }.joined(separator: "\n\n")
@@ -552,7 +552,7 @@ final class PrintedLinksTests: XCTestCase {
 
     /// A table longer than a page draws each page's rows as a table of its
     /// own (`PrintRhythm.tableSlice`): each page's links are read from that
-    /// page's view and are its rows' (L3 of the rev-t5a review) — every row's
+    /// page's view and are its rows' — every row's
     /// link once, on the page that shows the row, over its words; a link in
     /// the header band on every page that repeats it. A row taller than a
     /// page (cut between its lines, `PrintRhythm.rowSlice`) keeps every one
@@ -590,7 +590,7 @@ final class PrintedLinksTests: XCTestCase {
     // MARK: - Right to left
 
     /// A unit (a paragraph, a quote's line, a cell) that holds right-to-left
-    /// script gets no annotation (L1 of the rev-t5a review, a recorded
+    /// script gets no annotation (a recorded
     /// limit): PDFKit reads such a line in its own order, and a mirrored word
     /// stood where the other one is. Its left-to-right links go with it; the
     /// other units keep theirs.
@@ -625,7 +625,7 @@ final class PrintedLinksTests: XCTestCase {
         let plain = "# Title [draft]\n\nPlain text with no link at all.\n\n> A quote with [brackets] (and parentheses).\n"
             + "lazy line\n> [!NOTE]\n> 2^3 [x]\n\n| a [1] | b |\n|---|---|\n| 1 | [ ] (2) |\n\n"
             + "```swift\nlet x = 1\n```\n\n- item one\n- item two\n\n"
-            // F6 of the rev-pl review: `<` and `@` that open no link, links
+            // `<` and `@` that open no link, links
             // that can be no annotation.
             + "| a<br>b | c |\n|---|---|\n| 1 | x <= y |\n\n# C++ <T>\n\n> mail me @ home\n\n## Ping @team\n\n"
             + "Only [local](notes.md) here.\n\n[![pic](x.png)](notes.md)\n\n> see a <b>bold</b> word\n"
@@ -657,8 +657,8 @@ final class PrintedLinksTests: XCTestCase {
 
     /// Placing units is one walk (`PrintedLinks.Matcher`): units that start
     /// alike — 300 and 2 400 lines "line N plain words …", one with a link —
-    /// cost work in proportion to their number, never its square (F3 of the
-    /// rev-pl review: the three-scalar index took 4 s for 2 400); and an
+    /// cost work in proportion to their number, never its square
+    /// (a three-scalar index took 4 s for 2 400); and an
     /// export of a quote of such paragraphs with one link the same way.
     func testPlacingUnitsIsLinear() async throws {
         func work(_ count: Int) -> (work: Int, placed: Int) {
@@ -801,7 +801,7 @@ final class PrintedLinksTests: XCTestCase {
     /// An emoji is a picture with no characters; whether a PDF draws it as
     /// an image depends on the system's emoji font. On every system its link
     /// gets an annotation over the link's words or none — never over other
-    /// words, never on another line (F5 of the rev-pl review).
+    /// words, never on another line.
     func testAnEmojiInLinkTextIsNeverAWrongRect() async throws {
         let pdf = try await export("Then 🚀 rocket [🚀 launch now](https://example.com/r) here.\n\n"
                                    + "[👍](https://example.com/thumb) alone, and [go 👍 on](https://example.com/on).")
@@ -860,8 +860,8 @@ final class PrintedLinksTests: XCTestCase {
     /// keeps its annotation, the plain one too, and a link the split cuts in
     /// two is one rect over its own words. Whether PDFKit splits a given
     /// paragraph depends on its lines and on the system (macOS 27.2 splits
-    /// this one): the test asserts the outcome only (F4 of the rev-pl
-    /// review); `testAUnitOutOfOrderIsFoundInItsLines` makes the split.
+    /// this one): the test asserts the outcome only;
+    /// `testAUnitOutOfOrderIsFoundInItsLines` makes the split.
     func testAParagraphPDFKitReadsAsColumnsKeepsItsLinks() async throws {
         let data = try await exportData("""
             Plain [first](https://example.com/plain) then a link [around $x^2$ the formula](https://example.com/around), \
@@ -953,7 +953,7 @@ final class PrintedLinksTests: XCTestCase {
     /// (micromatch's options table): the cells are centred beside each
     /// other, so the longer cell's first lines hold that text once, and its
     /// link must not land on the other cell's plain word — a table cell is
-    /// not looked for again in the page's lines (rev-f2 2026-12-06: the
+    /// not looked for again in the page's lines (the
     /// annotation sat on row noglobstar's "extglobs").
     func testALinkedCellIsNotPlacedOnTheLongerCellThatStartsWithItsText() async throws {
         let markdown = #"""
@@ -1004,7 +1004,7 @@ final class PrintedLinksTests: XCTestCase {
     /// text lines and each formula a view (`PrintableTextWithFormulas`): its
     /// units are those runs, so every reference lands on its note's line and
     /// the links inside the notes, before and after the formula, keep their
-    /// annotations (F2 of the rev-pl review: all three jumped to the list's
+    /// annotations (else all three jumped to the list's
     /// top, no note link was annotated). A list over two pages: a note on
     /// the second page is jumped to there.
     func testNotesWithADisplayFormulaKeepTheirPlaces() async throws {
@@ -1082,8 +1082,8 @@ final class PrintedLinksTests: XCTestCase {
 
     /// A quote's or an alert's list lines print with their markers — "•",
     /// counted numbers, "☐" (`printedQuotedBody`), never the source's: each
-    /// link of them is annotated over its own words on its own line (F1 of
-    /// the rev-pl review: `- [mail](…)` was looked for as "-mail" and found
+    /// link of them is annotated over its own words on its own line (else
+    /// `- [mail](…)` was looked for as "-mail" and found
     /// in "e-mail" on the next line; `- [docs](…)`, a lazily counted
     /// `1. [two](…)` and `- [ ] [task](…)` got none).
     func testListLinesInAQuoteOrAnAlertAreTheirOwn() async throws {
@@ -1147,7 +1147,7 @@ final class PrintedLinksTests: XCTestCase {
 
     /// A link on the line after a hard break — in a paragraph, a quote and a
     /// table cell (`<br>`) — gets its own rect on its own line, and the one
-    /// before the break keeps its (release 947cadb: a hard break is one drawn
+    /// before the break keeps its (a hard break is one drawn
     /// break).
     func testALinkAfterAHardBreakHasItsOwnRect() async throws {
         let pdf = try await export("""
@@ -1178,7 +1178,7 @@ final class PrintedLinksTests: XCTestCase {
     /// whose words the code holds too is placed on its OWN words, the box
     /// before it or after it, in a quote, an alert and under a quoted item.
     /// A link on the line after a quoted rule, and one in the paragraph
-    /// after a rule, are placed on their words. Before (the merge a76afa3):
+    /// after a rule, are placed on their words. Earlier:
     /// the box drew text no unit listed, so "docs" was found twice for one
     /// unit and the link got no annotation.
     func testALinkBesideAQuotesCodeIsOnItsOwnWords() async throws {
@@ -1220,7 +1220,7 @@ final class PrintedLinksTests: XCTestCase {
     /// both sides are folded (`comparable`: NFKC, then
     /// Equivalent_Unified_Ideograph), so a sentence of such characters, a
     /// table cell, Chinese, a Korean and a kana-only control all keep their
-    /// links (rev-pl round two: 0 of 1 before).
+    /// links (0 of 1 before).
     func testCJKLinksAreFoundThroughTheirRadicals() async throws {
         let pdf = try await export("""
             大文日人民一山子女月火水木金土行の[リンク](https://example.com/ja)です。
@@ -1269,7 +1269,7 @@ final class PrintedLinksTests: XCTestCase {
     /// the title's ("[Note](…)") is the second "Note" by reading order, not
     /// "Note" twice; a text read across a table's rows (a header's last
     /// "docs" and the next row's first) is no `Text` (`oneText`), so the
-    /// cell's own "docs docs" is the one place left (rev-pl round two: both
+    /// cell's own "docs docs" is the one place left (both
     /// 0 of 1).
     func testRepeatsThatPositionsDecideAreAnnotated() async throws {
         let alert = try await export("> [!NOTE]\n> [Note](https://example.com/note)")
@@ -1291,7 +1291,7 @@ final class PrintedLinksTests: XCTestCase {
 
     /// A text that repeats a unit thousands of times pays one step per
     /// occurrence, its freedom checked in a logarithmic step — never the
-    /// unit's length per occurrence (rev-pl round two: 200 units "x" … "x"×200
+    /// unit's length per occurrence (200 units "x" … "x"×200
     /// over 20 000 "x" took 403 M steps).
     func testARepetitiveTextPaysPerOccurrence() {
         func cost(units sizes: ClosedRange<Int>, text length: Int) -> (work: Int, bound: Int) {
@@ -1311,7 +1311,7 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertLessThanOrEqual(result.work, result.bound, "per occurrence, not per scalar of it")
     }
 
-    // MARK: - Headings in list items (T5b) on paper
+    // MARK: - Headings in list items on paper
 
     /// A list item can BE a heading (`- ## Title`, `1. # Title`: a heading
     /// row, `MarkdownBlock.itemHeading`, its marker at the heading's size),
@@ -1535,7 +1535,7 @@ final class PrintedLinksTests: XCTestCase {
     /// last heading that opens a section, and Contents indents it at least
     /// one step under that heading (`outlineLevel`).
     ///
-    /// Where they read differently (recorded for the owner, NOT decided
+    /// Where they read differently (recorded, NOT decided
     /// here): Contents is a flat list indented by `outlineLevel`, the PDF a
     /// tree. (1) Two item headings in a row, the second deeper (`- ### a`
     /// then `  - #### b` under `## S`): Contents indents b under a, so b

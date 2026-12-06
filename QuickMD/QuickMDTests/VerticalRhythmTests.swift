@@ -1218,7 +1218,7 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(try quoteShape("1. Step\n   ```\n   cmd\n   ```\n"), ["t:1. Step", "c:cmd"])
         XCTAssertEqual(try quoteShape("```\n  keep\n```\n"), ["c:  keep"])
         // Four spaces at the top level: no fence but indented code, fence
-        // lines included (board 3, 1.17; GitHub: `<pre><code>` with them).
+        // lines included (1.17; GitHub: `<pre><code>` with them).
         XCTAssertEqual(try quoteShape("    ~~~\n    a\n\n    b\n    ~~~\n"), ["c:~~~\na\n\nb\n~~~"])
         // Search counts, and copy reads, what is drawn.
         let blocks = try XCTUnwrap(parseReturning("1. Step\n\n    ```\n    let needle = 1\n    ```\n"))
@@ -2367,7 +2367,7 @@ final class VerticalRhythmTests: XCTestCase {
 
     // MARK: - Print / PDF
 
-    /// H2 of the T3h review: a slice of a table broken between rows names
+    /// A slice of a table broken between rows names
     /// the rows it draws, with the header band when it starts the table or
     /// repeats it, the rules it holds and the corners it rounds — and its
     /// view is exactly the slice (and its head) tall.
@@ -2409,7 +2409,7 @@ final class VerticalRhythmTests: XCTestCase {
                      "a slice that ends inside a row")
     }
 
-    /// H4 of the T3h review: with rows of fractional heights a slice ends AT
+    /// With rows of fractional heights a slice ends AT
     /// the cut and the next starts exactly the overlap above it — the rule
     /// under the repeated header is never lost — and every slice is a run of
     /// whole rows (`tableSlice` names it).
@@ -2443,8 +2443,8 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(covered, rows.count)
     }
 
-    /// A themed export prints a quote as the window draws it (review of
-    /// T3b, F2): no box, so it is read by its text, exactly as on screen —
+    /// A themed export prints a quote as the window draws it:
+    /// no box, so it is read by its text, exactly as on screen —
     /// its edges are the screen quote's, a paragraph's plus the quote's
     /// padding. The standard look keeps print's box and its box edge.
     func testAQuoteDrawnAsInTheWindowIsReadByItsTextInPrint() throws {
@@ -2467,7 +2467,7 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(window.edges.inkBelow, screen.edges.inkBelow, accuracy: tolerance)
     }
 
-    /// D1 (T3b delta review): a quote drawn as in the window starts its bar
+    /// A quote drawn as in the window starts its bar
     /// at the x of its list item's text in print — where the item's code
     /// block starts — at levels 1-3; at the margin the window's indent. The
     /// boxed quote (the default export) is not drawn by this rule.
@@ -2575,8 +2575,8 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(slices.map(\.height), [100, 50, 600, 40, 700, 10])
     }
 
-    /// The page generator paginates block by block (`PrintRhythm.Paginator`,
-    /// J of the 1.17 cost review) and draws every page before the one the
+    /// The page generator paginates block by block (`PrintRhythm.Paginator`)
+    /// and draws every page before the one the
     /// last block ended on at once: such a page never changes, whatever
     /// comes after — the heading runs that move (`moveToNewPage`), blocks
     /// taller than a page cut between lines, tables cut between rows under a
@@ -2652,7 +2652,7 @@ final class VerticalRhythmTests: XCTestCase {
 
     /// A heading run that keeps with the next block ends at the page it is
     /// on (`headingRun`: `last.page == page`), and that check keeps a drawn
-    /// page final (rev-t8 on J): a block of 300, two headings of 400 and a
+    /// page final: a block of 300, two headings of 400 and a
     /// block of 400 — the first heading fits under the block on page 0, the
     /// second starts page 1, the block page 2. A run across the page break
     /// would be moved whole: the first heading would leave page 0, which
@@ -2725,7 +2725,7 @@ final class VerticalRhythmTests: XCTestCase {
 
 
     /// A block of text taller than a page starts in the room left below
-    /// what its page holds (V4): its first slice ends at the last CLEAN line
+    /// what its page holds: its first slice ends at the last CLEAN line
     /// cut in that room when at least `minimumStartHere` fits — it is cut
     /// anyway, so it starts where the reader is (a heading and one line of
     /// intro left the rest of page 1 empty, the listing starting on page 2).
@@ -2779,7 +2779,7 @@ final class VerticalRhythmTests: XCTestCase {
         }
     }
 
-    // MARK: - A table taller than a page breaks between rows (v1.17, T3h)
+    // MARK: - A table taller than a page breaks between rows (v1.17)
     //
     // Before 1.17 a table taller than a page was cut at a fixed y like any
     // block: a row was sliced in two, its lower half at the top of the next
@@ -2902,7 +2902,7 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(placedWithHeads(full).prefix(3), ["0@0:0", "1@1:0", "2@1:15"])
     }
 
-    /// F of the rev-t8 review: a row is taller than a page exactly when a
+    /// A row is taller than a page exactly when a
     /// page that continues its table cannot hold it under the repeated
     /// header with the rule above it and the one under it — the room
     /// `paginate` gives it: a row of that height prints whole on one page
@@ -2936,7 +2936,7 @@ final class VerticalRhythmTests: XCTestCase {
         }
     }
 
-    /// L of the rev-t8 delta review: the first row always sits under the
+    /// The first row always sits under the
     /// whole header band — repeated or not — so it is taller than a page
     /// when taller than the page less that band and two rules, even under a
     /// header of half a page, which is not repeated (measured against the
@@ -2964,7 +2964,7 @@ final class VerticalRhythmTests: XCTestCase {
                        "the first page ends at the first row's cut")
     }
 
-    /// G of the rev-t8 review: a slice that starts inside a row (between
+    /// A slice that starts inside a row (between
     /// two of its lines) is drawn under the header, the rule under it and
     /// the row's air (`rowContinuationHead`), its room that much shorter; a
     /// slice that starts at a row cut under the header alone, as before. The
@@ -2999,25 +2999,25 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertGreaterThan(atRowCut, 0, "the row after the tall one starts at its row cut")
     }
 
-    /// K's bound, a RECORDED LIMIT (rev-t8's leftover, the lead's decision
-    /// 2026-11-29): a table's row cut between its lines ends a page at the
+    /// The clean-cut bound, a RECORDED LIMIT:
+    /// a table's row cut between its lines ends a page at the
     /// last CLEAN line cut within `minimumStartHere` of the room's end
     /// (`prefersCleanLineCuts`), so a row of 19 pages whose clean cuts come
     /// every 2nd, 4th or 5th line takes 21-22 pages where the last cut that
     /// fits would take 20 — each page ending up to 72 pt higher. Never
     /// paginated twice to win them back: a clean cut is worth at most 72 pt
     /// of a page, a row up to 6 000 pt loses nothing, no real document
-    /// does. Pinned so that it stays a bound (the reviewer's input: header
+    /// does. Pinned so that it stays a bound (the failing input: header
     /// 30, rows 20 / tall / 20, a line cut every 17 pt): no page of the row
     /// ends more than `minimumStartHere` above the last line cut that fits
     /// its room, and the pages are at most the last cut's count x page /
     /// (page - `minimumStartHere`), rounded up. Clean cuts every 6th and 8th
     /// line (102 and 136 pt apart, more than the 72) keep a loosened limit
-    /// from passing; there only the pages that continue the row are K's —
-    /// the row's first page is V4's (`tallRowStart`: it runs into the row
+    /// from passing; there only the pages that continue the row are the bound's —
+    /// the row's first page is the tall-row start's (`tallRowStart`: it runs into the row
     /// to its last clean cut, or ends at the row cut), and with clean cuts
     /// 136 pt apart it ends 102 pt above the last cut (596 against 698),
-    /// where it ended at the row cut (52) before V4.
+    /// where it ended at the row cut (52) before `tallRowStart`.
     func testACleanCutCostsARowsPageAtMostMinimumStartHere() throws {
         let pageHeight: CGFloat = 712, header: CGFloat = 30, rule: CGFloat = 1
         var outcomes: [String] = []
@@ -3069,7 +3069,7 @@ final class VerticalRhythmTests: XCTestCase {
                                   "8/3000: 5 vs 5", "8/6000: 10 vs 10", "8/13000: 21 vs 20"])
     }
 
-    /// V4 for rows: a row taller than a page starts in the room left below
+    /// As for blocks, so for rows: a row taller than a page starts in the room left below
     /// the rows before it, when a clean line cut at least
     /// `minimumStartHere` into it fits — no page holds only the header and a
     /// short row above an empty foot. Less of it, or no clean cut: the slice
@@ -3129,12 +3129,12 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(slices.last.map { $0.offset + $0.height }, 174)
     }
 
-    // MARK: A printed segment's clip (P2, P4)
+    // MARK: A printed segment's clip
 
     /// Ink in a grey bitmap: the bounds, in points, of the pixels darker
     /// than mid grey (a glyph's body, not its antialiased edge), read from
     /// the raw bytes (`colorAt` and a colour conversion per pixel made the
-    /// test take 59 s; P4 of the rev-t9 review). The bitmap's first row is
+    /// test take 59 s). The bitmap's first row is
     /// the top; `origin` is the point its top left pixel stands for.
     private static func ink(in bitmap: CGContext, scale: CGFloat, origin: CGPoint) -> CGRect? {
         guard let data = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
@@ -3220,7 +3220,7 @@ final class VerticalRhythmTests: XCTestCase {
         return ink(in: bitmap, scale: scale, origin: .zero)
     }
 
-    /// P2 of the T3f review (in 1.16 too): print drew each block clipped to
+    /// A fault in 1.16 too: print drew each block clipped to
     /// its frame, and SwiftUI `Text` gives some fonts a line shorter than
     /// their glyphs, so a printed heading lost the bottom of its g and y (and
     /// the top of an accent over a capital). The ink of a printed H1 —
@@ -3256,14 +3256,14 @@ final class VerticalRhythmTests: XCTestCase {
     }
 
     /// How far bare text's printed ink may reach above and below its frame:
-    /// the rule of P3 of the rev-t9 review, pinned as a number (real fonts
+    /// a rule pinned as a number (real fonts
     /// need at most 6 pt: Hiragino's Å over an H1).
     private static let inkAllowance: CGFloat = 8
 
     /// The print clip by itself, with a synthetic view whose ink is exact: a
     /// black bar 600 × 100 pt in a 532 × 20 frame — 34 pt past the column on
-    /// each side, 40 pt past the frame above and below (P4 of the rev-t9
-    /// review; the control no longer rests on a font this OS happens to draw
+    /// each side, 40 pt past the frame above and below (the
+    /// control no longer rests on a font this OS happens to draw
     /// past its line). Per kind of block:
     /// - bare text printed whole — heading, paragraph, list item, rule — is freed
     ///   above and below its frame by the allowance (P3) and no further,
@@ -3309,7 +3309,7 @@ final class VerticalRhythmTests: XCTestCase {
         check("picture", "![alt](a.png)", freed: false)
         check("rule", "***", freed: true)
         // First on a page and last on a page: the allowance reaches into the
-        // margins (the lead's reading (b) of P3): an accent over a capital at
+        // margins: an accent over a capital at
         // a page's top and a descender on its last line keep their ink. At
         // the foot the lowest ink is the column's bottom + 8 = 32 pt above
         // the page's edge; the page number (feat/pdf-outline-pages) sits
@@ -3329,7 +3329,7 @@ final class VerticalRhythmTests: XCTestCase {
         check("paragraph first slice", "A paragraph.", freed: true, slice: (offset: 0, height: 12))
     }
 
-    /// P3 of the rev-t9 review: bare text printed whole was clipped to the
+    /// Before the fix bare text printed whole was clipped to the
     /// PAGE, so stacked combining marks printed up to the page's edge, over
     /// the block above, over a table's header, and at a page's foot into the
     /// margin where page numbers go. Its clip is its frame and 8 pt above
@@ -3365,7 +3365,7 @@ final class VerticalRhythmTests: XCTestCase {
         }
     }
 
-    /// The lead's pin (2) for P3: a Polish H1 first on a page keeps the ink
+    /// A Polish H1 first on a page keeps the ink
     /// of its accents above the top margin's line — the clip reaches into
     /// the margin (frame + `PrintRhythm.textInkAllowance`), it does not stop
     /// at the content area. Its printed ink is the screen's, for the system

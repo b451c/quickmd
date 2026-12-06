@@ -3,7 +3,7 @@ import AppKit
 import PDFKit
 
 /// Headings inside list items and ATX headings written one to three columns
-/// in (1.17, T5b). Until 1.17 an ATX heading was read only at the margin:
+/// in (1.17). Until 1.17 an ATX heading was read only at the margin:
 /// `  ## h` at the top level and `- a⏎⏎  ## h` inside an item were drawn as
 /// the literal text "## h". CommonMark (and GitHub) read an ATX heading up
 /// to three columns past the content column of the item that owns the line
@@ -55,11 +55,11 @@ final class HeadingsInItemsTests: XCTestCase {
         return style.headIndent
     }
 
-    // MARK: - At the top level (O8)
+    // MARK: - At the top level
 
     /// `<h2>top two</h2>`, `<h1>top three</h1>`, `<h2>h</h2>` (closing
     /// hashes dropped): one to three columns in, an ATX line is a heading.
-    /// Four columns: after a blank line code (D44), after text more of that
+    /// Four columns: after a blank line code, after text more of that
     /// text (`<p>para<br>## h</p>`).
     func testAnATXHeadingMayStandUpToThreeColumnsIn() {
         XCTAssertEqual(headings(" # one"), [Heading(level: 1, title: "one", owned: false)])
@@ -285,7 +285,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(headings("- a\n---"), [])
     }
 
-    /// rev-t5a 1: an underline makes a heading row only of an item's
+    /// An underline makes a heading row only of an item's
     /// PARAGRAPH text — never of an item line whose text is a block, as the
     /// top level reads such a line in its own branch before an underline is
     /// asked. `<ul><li><hr>b</li></ul>` (a comment, then a rule, then `b`),
@@ -311,7 +311,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(quoted).last, "    see [x]")
         // Indented code after the marker (five columns or more) is no
         // paragraph either: `<ol><li><pre><code>code</code></pre><hr></li></ol>`
-        // (markdown-it-py; rev-p4: a heading row "code"). Its text as 1.16
+        // (markdown-it-py; else a heading row "code"). Its text as 1.16
         // drew it, then the item's rule.
         for markdown in ["1.     code\n   ---", "-     code\n  ===", "1.     code\n   ---\n   b"] {
             XCTAssertEqual(headings(markdown), [], markdown)
@@ -320,13 +320,13 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(parse("1.     code\n   ---")), ["1.     code", "    " + String(repeating: "─", count: 32)])
     }
 
-    /// rev-t5a 1, its last part: an item line whose text is a DEFINITION —
+    /// An item line whose text is a DEFINITION —
     /// a link's (`- [r]: https://e.com`) or a footnote's (`- [^1]: n`) — is
     /// no paragraph either, so an underline under it makes no heading row.
     /// The item holds the definition and then the underline as text, and a
     /// definition right after that is the underline's lazy text
     /// (markdown-it-py `<ul><li>=== [s]: https://e.com</li></ul>`, GitHub).
-    /// Since rev-p5 a LINK's definition on the marker line is defined in
+    /// Since 1.17 a LINK's definition on the marker line is defined in
     /// both passes and not drawn (`markerLinkDefinition`): `[x][r]` is a
     /// link, `[y][s]` stays unresolved. A footnote's is the item's text, as
     /// in 1.16: drawn, nothing defined.
@@ -348,16 +348,16 @@ final class HeadingsInItemsTests: XCTestCase {
         }
     }
 
-    /// rev-p5 5: a TASK item whose text is underlined (`- [ ] x⏎  ===`,
+    /// A TASK item whose text is underlined (`- [ ] x⏎  ===`,
     /// `- [x] done⏎  ---`) is a heading row that draws its box, then the
-    /// title — the text after the box: "☐ x". Until rev-p5 the row drew
+    /// title — the text after the box: "☐ x". Before 1.17 the row drew
     /// "☐ [ ] x", and Contents, the anchor and the PDF outline read
-    /// "[ ] x" (GitHub: `<h1>[ ] x</h1>` with no box; the lead's call: the
+    /// "[ ] x" (GitHub: `<h1>[ ] x</h1>` with no box; here the
     /// box stays). The heading's source line is the item line, so the
     /// section around it copies the source as it is. The ATX form
     /// (`- [ ] # x`) is the task's text, as on GitHub.
     func testATaskItemsHeadingRowDrawsItsBoxThenTheTitle() throws {
-        // A box takes no title (rev-p6): `- [ ] ⏎  ===` is the h1 "[ ]" under
+        // A box takes no title: `- [ ] ⏎  ===` is the h1 "[ ]" under
         // a bullet, as `- [ ]⏎  ===` (markdown-it-py `<li><h1>[ ]</h1></li>`),
         // never a box over an empty title (Contents, anchor and outline "").
         for (markdown, level, drawn, title) in [("- [ ] x\n  ===", 1, "☐ x", "x"),
@@ -399,7 +399,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(try converted(parse("- [ ] # x"), 0).string, "☐ # x")
     }
 
-    /// The same rows in a quote (1.17 headings round 6): a quoted task item
+    /// The same rows in a quote (1.17): a quoted task item
     /// whose paragraph is underlined draws its box once, then the title,
     /// and a box with no title after it is the h1 "[ ]" under a bullet —
     /// as the page twin draws each (the control). Until then the quote's
@@ -421,13 +421,13 @@ final class HeadingsInItemsTests: XCTestCase {
         }
     }
 
-    /// rev-p6 3 (the lead's decision): a task's heading row draws the
+    /// A task's heading row draws the
     /// task's box — tagged for the line rule (`TaskBoxAttribute`), in the
     /// checkbox colour when checked, as a task item line's (`renderItemLine`)
     /// — and a checked task's title struck through in the secondary colour,
     /// as a checked task's text. The title stays the heading's: its size and
     /// weight, its Contents entry and outline title. An open task's title is
-    /// the plain heading's, attribute for attribute. Until rev-p6 the box was
+    /// the plain heading's, attribute for attribute. Before 1.17 the box was
     /// in the text colour, untagged, and a checked title drawn as an open
     /// one. Every view takes this one string (`renderHeading`): the measurer
     /// hands the view its conversion, which lays out with the line rule as
@@ -534,7 +534,7 @@ final class HeadingsInItemsTests: XCTestCase {
         }
     }
 
-    /// rev-t5a 2: a fence ON an item's marker line opens the code block the
+    /// A fence ON an item's marker line opens the code block the
     /// item holds (`<ol><li><pre>…# clone the repo…</pre></li><li>next</li></ol>`):
     /// drawn as `1.⏎   ```bash` is — the marker alone on its row, the code at
     /// the item's text, the list counting on. Nothing inside is read as a
@@ -583,7 +583,7 @@ final class HeadingsInItemsTests: XCTestCase {
     /// item holds (`<ol><li><table>…</table><ol start="2"><li>b</li></ol></li></ol>`,
     /// markdown-it-py), read as `1.⏎   | a | b |⏎   |---|---|` is: the marker
     /// alone on its row, then the table with the item's cells, and what the
-    /// item holds after it nests (`markerTable`). rev-p4 re-check: the
+    /// item holds after it nests (`markerTable`). Before 1.17 the
     /// header took the whole line, so the marker was lost (a cell "1." in
     /// the table) and `2. b` under it was a list at the margin; the release
     /// drew it so too. A line that is paragraph text (`x⏎2. | a | b |`) and
@@ -623,7 +623,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(parse("x\n2. | a | b |\n|---|---|")), ["x", nil])
         XCTAssertEqual(tables(parse("1.     | a | b |\n   |---|---|")).count, 1)
         XCTAssertEqual(shown(parse("1.     | a | b |\n   |---|---|")), [nil])
-        // A task item's line is never a header row (rev-p5): it is the
+        // A task item's line is never a header row: it is the
         // task's text, its box drawn (markdown-it-py `<li>[ ] | a | b |
         // |---|---|</li>`; GitHub draws a table under a bare bullet).
         for (markdown, drawn) in [("- [ ] | a | b |\n  |---|---|", ["☐ | a | b | |---|---|"]),
@@ -684,7 +684,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(code(parse("```\nx\n\n# not a heading\n- not an item")), [":x\n\n# not a heading\n- not an item"])
     }
 
-    /// rev-t5a on f67c4fb, 1: where an item's open fence ends is ONE
+    /// Where an item's open fence ends is ONE
     /// decision. The pre-pass ends it at a line left of the item's text and
     /// reads that line afresh — a definition there is taken out of the lines
     /// the block loop reads, so the loop ends the fence where a taken line
@@ -706,15 +706,15 @@ final class HeadingsInItemsTests: XCTestCase {
         // As in release.
         XCTAssertEqual(code(parse("```\nx\n[r]: https://example.com\ny\n\n[z][r]")),
                        [":x\n[r]: https://example.com\ny\n\n[z][r]"])
-        // A quote's fence is its code block since 1.17 (D49), and the
-        // definition without `>` ends the quote in both passes (R1): the
+        // A quote's fence is its code block since 1.17, and the
+        // definition without `>` ends the quote in both passes: the
         // code "x", then a new quote "y" (CommonMark); the definition is
-        // still taken. (The release, and this branch until R1, drew one
+        // still taken. (The release drew one
         // quote, the definition's neighbours its code: "x\ny".)
         XCTAssertEqual(shown(parse("> ```\n> x\n[r]: https://example.com\n> y\n\n[z][r]")), ["x", "y", "z"])
     }
 
-    /// rev-t5a on f67c4fb, 2 — the lead's decision, a deliberate difference
+    /// A deliberate difference
     /// from GitHub: a bare CLOSING fence left of the item's text (same
     /// character, at least as long, nothing after it, within three columns
     /// of its own container) still closes the item's fence, as release
@@ -749,7 +749,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertTrue(shown(parse("1. a\n   ```\n   x\n```\n1. b")).contains("2. b"))
     }
 
-    /// rev-hi 1: a fence four or more columns in — in a nested item
+    /// A fence four or more columns in — in a nested item
     /// (`  - b⏎    ```` is its normal indent), a `10.` item, a `1.␣␣` item —
     /// opens in the definitions pre-pass as in the block loop, measured from
     /// the item that owns the line: `<ol start="10"><li>a<pre><code>x</code></pre></li></ol><p>y</p><p><a>z</a></p>`;
@@ -776,7 +776,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertFalse(note.contains(where: \.isFootnoteList))
     }
 
-    /// rev-hi 1, its cost: the pre-pass reads a nested item's fence as the
+    /// The cost of that: the pre-pass reads a nested item's fence as the
     /// fence it is, so no line of it is asked for a definition — the count
     /// of definition scans does not grow with the fence's length (a 20 000-
     /// line fence parsed 4 times slower nested than at the top level).
@@ -790,20 +790,20 @@ final class HeadingsInItemsTests: XCTestCase {
             return MarkdownBlockParser.definitionLineScans.count - before
         }
         XCTAssertEqual(scans(100), scans(1_000))
-        // The count moves for the lines outside the fence (rev-hi round two,
-        // 3): the definition after the list, among them, is asked and taken.
+        // The count moves for the lines outside the fence:
+        // the definition after the list, among them, is asked and taken.
         XCTAssertGreaterThan(scans(100), 0)
         let blocks = parse("- a\n  - b\n\n    ```\n    [x]: y\n    ```\n\n[r]: https://e.com\n\nend [r]")
         XCTAssertNotNil(try converted(blocks, blocks.count - 1).attribute(.link, at: 4, effectiveRange: nil))
     }
 
-    /// rev-hi round two, 1: a table in an item reports to the pre-pass's
+    /// A table in an item reports to the pre-pass's
     /// nesting as the block loop's table branch reports it to its own — a
     /// block on its header row, its separator and body rows its own lines
     /// (`tableEnd`, ONE reading for both) — so the unindented line under it
     /// ends the item in both passes and the fence after it is a top-level
     /// one, closed by its closer: code "code⏎top text⏎more code", the
-    /// heading, the paragraph, as release 947cadb reads it. The pre-pass
+    /// heading, the paragraph. The pre-pass
     /// read the table's lines as paragraph text: the item stayed open, the
     /// fence ended at "top text" and its closer opened a fence that took the
     /// rest of the document.
@@ -816,7 +816,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(shown(blocks).last, "body")
     }
 
-    /// rev-hi round two, 1, the class (constraint 21): every block branch
+    /// The class (constraint 21): every block branch
     /// of the block loop reports to its nesting, and the definitions
     /// pre-pass, whose nesting decides where an item's fence ends
     /// (`fences`), reports the same lines in the same way. Over this file's
@@ -826,8 +826,8 @@ final class HeadingsInItemsTests: XCTestCase {
     /// blocks and rules, `quotePieces`), the open items of the two nestings
     /// are the same at every
     /// source line (`MarkdownBlockParser.NestingTrace`), with no exception:
-    /// a definition among a definition list's lines too (rev-hi rounds
-    /// three and four, `testTheRoundTwoExceptionAgreesAndDrawsAsRelease`).
+    /// a definition among a definition list's lines too
+    /// (`testTheRoundTwoExceptionAgreesAndDrawsAsRelease`).
     func testBothPassesOwnEveryLineAlike() {
         var checked = 0
         var quoteLines = 0
@@ -860,12 +860,12 @@ final class HeadingsInItemsTests: XCTestCase {
         return (shownBlocks, blocks.contains(where: \.isFootnoteList))
     }
 
-    /// The round-two exception (round three's S1): a definition among a
+    /// An exception the nestings once made: a definition among a
     /// definition list's lines in an item, then a line left of the item.
-    /// The two nestings agree, and it draws as 5ae457c: the list ends at
+    /// The two nestings agree, and it draws so: the list ends at
     /// the blank line (the comment, the next line the loop gets, is left
     /// of the item and closes it), a top-level fence its closer closes, and
-    /// the reference after it cites the note (constraint 22). Round two's
+    /// the reference after it cites the note (constraint 22). An earlier
     /// pre-pass took the fence for item a's, ended it at "top", read the
     /// closer as an opener running to the end, counted the reference as
     /// code and dropped the note.
@@ -881,8 +881,8 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(try converted(blocks, cited).string, "z¹")
     }
 
-    /// rev-hi round three, b and c: the same list, then an indented line at
-    /// the top level, drawn as 5ae457c draws them — code (a definition in
+    /// The same list, then an indented line at
+    /// the top level, drawn so — code (a definition in
     /// it is code's text), an indented comment that is code with the
     /// definition under it taken out and `-->` text. The pre-pass skipped
     /// the indented-code check inside its own longer list and opened a
@@ -912,16 +912,16 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(linked.string, "z z¹")
         XCTAssertNotNil(linked.attribute(.link, at: 0, effectiveRange: nil))
 
-        // At the top level 5ae457c runs the list over the footnote and the
+        // At the top level the list runs over the footnote and the
         // comment: ": def" is its definition, not a paragraph.
         XCTAssertEqual(definitionBlocks("Term\n: def\n\n[^1]: note\n<!-- c -->\n: def\n\n    [r]: https://e.com\n\n"
                                         + "[z][r] z[^1]").shown.first, "Term\n    def\n\n\n    def")
     }
 
-    /// rev-hi round four, 1: a footnote definition among a definition
+    /// A footnote definition among a definition
     /// list's lines, followed by more of the list, is read as the block
-    /// loop reads it at 5ae457c — the list runs across the line taken out
-    /// (`DefinitionListReader`): ONE block, the note listed. Round three
+    /// loop reads it — the list runs across the line taken out
+    /// (`DefinitionListReader`): ONE block, the note listed. An earlier reader
     /// cut the list at the footnote and split a glossary with a note per
     /// entry into a block per entry.
     func testAFootnoteAmongADefinitionListsLinesKeepsTheListWhole() {
@@ -944,7 +944,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertTrue(definitionBlocks("Term\n: def[^1]\n[^1]: n\n\n: d2").noteListed)
     }
 
-    /// The shapes 5ae457c and round three already drew alike stay so: the
+    /// The shapes already drawn alike stay so: the
     /// link definition after a blank line, the note after the whole list,
     /// no blank line before the next term (the note takes it as its text),
     /// the note last, a quote, a note between blank lines (two lists).
@@ -963,15 +963,15 @@ final class HeadingsInItemsTests: XCTestCase {
     }
 
     /// Where whether a line is taken out could hang on whether the list
-    /// goes on over it, the reader decides as 5ae457c's pre-pass did,
+    /// goes on over it, the reader decides as the old pre-pass did,
     /// reading the list's lines as text — so no answer depends on the
     /// list's end — and the list then runs over what the loop gets:
     /// - after a blank line in an item, "x" is indented code for that
     ///   reading and the footnote more of it, kept: the loop reads both as
-    ///   terms of "d2" (one block, as 5ae457c);
+    ///   terms of "d2" (one block);
     /// - "x[^2]" is code there too, the footnote at the item's text is
     ///   taken out with its text: the loop reads "x[^2]" as the term of
-    ///   "d2", which now cites the note it draws (5ae457c counted the code);
+    ///   "d2", which now cites the note it draws (the old reading counted the code);
     /// - a footnote under a definition, four columns in, is taken out (a
     ///   lazy line for that reading): the note is listed and cited;
     /// - under the list's blank line the same line is indented code, as on
@@ -989,7 +989,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(code(example), [":[^1]: example"])
     }
 
-    /// rev-hi round four, 2: the lines of definition lists are read a
+    /// The lines of definition lists are read a
     /// bounded number of times each (`definitionListReads`: both passes'
     /// scans and the reader), however the list goes on — a glossary with a
     /// note per entry, and with a second term group after each note. Round
@@ -1011,7 +1011,7 @@ final class HeadingsInItemsTests: XCTestCase {
         }
     }
 
-    /// rev-hi round two, 2: the block loop reads the record of a fence the
+    /// The block loop reads the record of a fence the
     /// pre-pass read once (`fences`), whatever the fence's length, and then
     /// compares one line number per line; a search over the source lines
     /// per code line cost long fences 8-11 %. Counted by work.
@@ -1044,7 +1044,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(headings("- a\n\n  t\nlazy\n  ===\n  more\n- b"), [Heading(level: 1, title: "t\nlazy", owned: true)])
     }
 
-    /// rev-hi 2: where an item's fence ends is literally ONE decision — the
+    /// Where an item's fence ends is literally ONE decision — the
     /// pre-pass records the line before which it ended it, and the block
     /// loop's reader stops there, also where a footnote's end put a blank
     /// line in the lines it reads (a `---` or text after the definition):
@@ -1055,7 +1055,7 @@ final class HeadingsInItemsTests: XCTestCase {
         }
     }
 
-    /// rev-hi 3 (pre-existing): a footnote in an item with a lazy line,
+    /// A pre-existing fault: a footnote in an item with a lazy line,
     /// then the item's fence. The block loop's replay of the taken lines
     /// closed the item, so its reader took the fence for a top-level one
     /// that ran to the document's end; it follows the pre-pass's end now:
@@ -1072,7 +1072,7 @@ final class HeadingsInItemsTests: XCTestCase {
     }
 
     /// `<h2></h2>`, `<ul><li><h2></h2></li></ul>`, `<h1></h1>`: hashes
-    /// alone on the line are an empty heading (rev-t5a, finding a); a
+    /// alone on the line are an empty heading; a
     /// hashtag (`#hashtag`, no space) and seven hashes stay text.
     func testHashesAloneAreAnEmptyHeading() throws {
         XCTAssertEqual(headings("##"), [Heading(level: 2, title: "", owned: false)])
@@ -1099,7 +1099,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertFalse(texts.contains { $0.contains("https://") }, "\(texts)")
     }
 
-    /// rev-t5a (c): the definitions pre-pass ends a paragraph at its Setext
+    /// The definitions pre-pass ends a paragraph at its Setext
     /// underline where the block loop does — an item's heading row, a
     /// heading in an item's later paragraph, a top-level heading — so an
     /// indented line under the heading is code in both passes:
@@ -1137,7 +1137,7 @@ final class HeadingsInItemsTests: XCTestCase {
 
     /// Print draws the row's characters: marker and title — drawn when asked
     /// (`renderHeading`, the one call every view of a heading makes), from
-    /// what the block keeps of the row (rev-t5a 5: never the drawn string).
+    /// what the block keeps of the row (never the drawn string).
     func testPrintDrawsTheHeadingRowsMarker() throws {
         let blocks = MarkdownBlockParser(colorScheme: .light).parse("1. # Title\n2. next")
         guard case .heading(let level, let title, _) = blocks[0].content else {
@@ -1170,7 +1170,7 @@ final class HeadingsInItemsTests: XCTestCase {
         XCTAssertEqual(sections.count, 2, "\(sections)")
     }
 
-    /// rev-t5a 3: an owned heading is a LEAF of the outline under the
+    /// An owned heading is a LEAF of the outline under the
     /// section that holds its list, never a parent: Contents lists `Step`
     /// one level under `Top` (indented and sized as that level) and `Next`
     /// under `Top` as well, not under `Step`. Deeper than that it keeps its
@@ -1203,7 +1203,7 @@ final class HeadingsInItemsTests: XCTestCase {
     }
 
     /// A plain item's heading row holds no mark of the line rule
-    /// (`TaskBoxLine.marks`; a task's row holds its box since rev-p6 and
+    /// (`TaskBoxLine.marks`; a task's row holds its box since 1.17 and
     /// takes the rule in every stack: the test above), so every stack lays
     /// it out without the rule — and with it, it would be exactly as tall:
     /// the measured row is the drawn one in a task list too.
@@ -1629,7 +1629,7 @@ final class HeadingsInItemsTests: XCTestCase {
         }
     }
 
-    // MARK: - Hard breaks (release's one drawn break, T5p)
+    // MARK: - Hard breaks (release's one drawn break)
 
     /// What block `index` draws, line by line (`DrawnLines`: the role of a
     /// break, never its characters).
@@ -1677,12 +1677,12 @@ final class HeadingsInItemsTests: XCTestCase {
 /// indent (a lazy line).
 private enum NestingMix {
     static let fixtures = [
-        // fix/parser-small review: a non-1 item inside an item's own text is
+        // A non-1 item inside an item's own text is
         // that text (both passes, the definitions under it too), and aligned
         // notes under items and a definition.
         "1. a\n   2. b\n   [x]: http://u\n   3. c\n\n[x]\n\n- a\n  2. b\n  [^n]: note\n\nz[^n]\n\n> 1. a\n>    2.\tb\n>\n>    c\n>    2.\td",
         "x[^a][^b]\n\n- i\n  - j\n\n    [^a]: A\n    [^b]: B\n\nTerm\n: def\n    [^c]: C\n    [^d]: D\n\ny[^c][^d]",
-        // rev-p4: an item holding a block, not a paragraph, nests a non-1
+        // An item holding a block, not a paragraph, nests a non-1
         // item (and what follows it) in both passes.
         "1. > q\n   2. b\n   [x]: http://u\n\n[x]\n\n- ***\n  2. b\n  [^n]: note\n\nz[^n]\n\n1.     code\n   2. b\n\n"
             + "1. <!-- c -->\n   2. b\n   [y]: http://v\n\n[y]\n\n> 1. > q\n>    2. b\n>    [^m]: m\n\nw[^m]",
@@ -1725,7 +1725,7 @@ private enum NestingMix {
         "- a\n  Term\n  <div>\n  : def\n<!-- c\nx -->\n  ```\n  x\ntop\n  ```",
         "- a\n  Term\n  : def\n[^1]:\n  : d2\n  ```\n  x\ntop\n  ```\n\nz[^1]",
         // A definition among a definition list's lines, then a line left of
-        // the item (rev-hi round three).
+        // the item.
         "- a\n  Term\n  : def\n\n  [^1]: note\n<!-- c -->\n  : def\n  ```\n  code\ntop\n  ```\n\n# After\n\nz[^1]",
         "- a\n  Term\n  : def\n\n  [^1]: note\n<!-- c -->\n  : def\n\n    [r]: https://e.com\n\n[z][r] z[^1]",
         "- a\n  Term\n  : def\n\n  [^1]: note\n<!-- c -->\n  : def\n\n    <!-- hidden\n  [r]: https://e.com\n  -->\n\n"
@@ -1757,7 +1757,7 @@ private enum NestingMix {
         "- a\n  > b  \n  > ```\n  > x  \n  > ```\n  > c\\\n  > d<br>\n  > ***\nlazy\n  ```\n  e\ntop\n  ```",
         "> ~~~\n> ```\n> ~~~\n> ```\n- x\n  ~~~\n  y\ntop\n  ~~~",
         "- a\n  > ```\n  > x\nlazy\n  > y\n- b",
-        // A definition without `>` in a quote's fence ends the quote (R1).
+        // A definition without `>` in a quote's fence ends the quote.
         "> ```\n> x\n[r]: http://lz\n> [s]: http://s\n> y\n> ```\n\n[r] [s]",
         "- i\n  > ```\n  > x\n[r]: http://lz\n  > y\n- j",
         "- o\n  - i\n    > ```\n    > x\n  [r]: http://lz\n    > y\n  - j",
@@ -1775,7 +1775,7 @@ private enum NestingMix {
         "- i\n  > a\n      [^n]: N\n  > b\n- j\n\nc[^n]",
         "a\n    [^n]: N\nb\n- x\n  y\n      [^m]: M\n  z",
         ">     [^n]: N\n> - a\n>\n>       [r]: https://e.com\n>   b\n- c\n\nd[^n][x][r]",
-        // A quoted item's fence ends where its item does (R3).
+        // A quoted item's fence ends where its item does.
         "> - a\n>   ```\n>   x\n> b\n- c\n  > - d\n  >   ```\n  > e\n  - f",
     ]
 
@@ -1806,7 +1806,7 @@ private enum NestingMix {
         ["- a", "  Term", "  : def", "", "  T2", "  [^1]: n", "^<!-- c -->", "  : d2"],
         ["Term", ": def", "", "[^1]: n", ": d2"], ["Term", ": def", "", "[x]: /u", "T2", ": d2"],
         ["- a", "  Term", "  : def", "", "      x", "      [^1]: n", "  : d2"], ["Term", ": def", "    [^1]: note"],
-        // A glossary with a note per entry (rev-hi round four).
+        // A glossary with a note per entry.
         ["Term", ": def[^1]", "[^1]: n", "", "Term2", ": def2"], ["Term", ": def[^1]", "    [^1]: n", "", "T2", ": d2"],
         ["- a", "  Term", "  : d1[^1]", "  : d2", "  [^1]: n", "", "  Term2", "  : d3"],
         ["Term", ": def[^1]", "  more", "[^1]: n", "", ": d2"],

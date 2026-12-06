@@ -224,7 +224,7 @@ final class MermaidTemplateTests: XCTestCase {
     }
 
     /// The inline diagram's page reaches its coordinator through a weak
-    /// forwarder (T10: WebKit keeps the page's controller, and with a direct
+    /// forwarder (WebKit keeps the page's controller, and with a direct
     /// handler the closed document, after the web view is gone): the reports
     /// arrive as they did.
     func testAReportReachesItsHostThroughTheWeakForwarder() {
@@ -235,7 +235,7 @@ final class MermaidTemplateTests: XCTestCase {
     }
 
     /// Print's offscreen page renders one diagram after another and names
-    /// each render in its reports (T3f); the inline hosts and the zoom viewer
+    /// each render in its reports; the inline hosts and the zoom viewer
     /// pass no token and get exactly the report they always got.
     func testAReportNamesItsRenderOnlyWhenAskedTo() {
         let page = load(width: 532)
@@ -425,7 +425,7 @@ final class MermaidTemplateTests: XCTestCase {
         XCTAssertTrue(run.freed, "still alive: \(run.alive)")
     }
 
-    /// The 1.17 window run (W1): a valid diagram far wider than the column
+    /// A valid diagram far wider than the column
     /// is drawn at the column's width, however flat that makes it — as the
     /// screen draws it (`BlockLayout.Mermaid.acceptedHeight`: no floor since
     /// 1.14.4). Until now the print path ignored a report under 10 pt, so
@@ -444,7 +444,7 @@ final class MermaidTemplateTests: XCTestCase {
         XCTAssertTrue(run.freed, "still alive: \(run.alive)")
     }
 
-    /// T3f: every diagram of the job on ONE page, loaded once — each picture
+    /// Every diagram of the job on ONE page, loaded once — each picture
     /// its own diagram (a tall one is taller than a wide one, in the order
     /// asked: a picture of the diagram before would have its shape), and a
     /// broken diagram in between fails without spoiling the next.

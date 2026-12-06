@@ -79,7 +79,7 @@ final class ImageRowTests: XCTestCase {
     }
 
     /// An inline `<br>` between pictures is the row's line break, as a hard
-    /// break is (1.17, T5n B3): GitHub draws `[![CI](…)](u)<br>[![Docs](…)](v)`
+    /// break is (1.17): GitHub draws `[![CI](…)](u)<br>[![Docs](…)](v)`
     /// as two linked pictures one under the other. Every spelling, spaces
     /// around it; a tag ending a line and the next line's picture are ONE
     /// break; two tags one break (as between `<img>` tags); a tag that is
@@ -91,7 +91,7 @@ final class ImageRowTests: XCTestCase {
             XCTAssertEqual(shape("![a](a.png)\(tag)![b](b.png)"), ["row:a|b"], tag)
         }
         XCTAssertEqual(shape("![a](a.png)<br>\n![b](b.png)"), ["row:a|b"])
-        // A closing `</br>` is a break as well (B5), between `<img>` tags too.
+        // A closing `</br>` is a break as well, between `<img>` tags too.
         XCTAssertEqual(shape("![a](a.png)</br>![b](b.png)"), ["row:a|b"])
         XCTAssertEqual(shape("<img src=\"a.png\" alt=\"a\"></br><img src=\"b.png\" alt=\"b\">"), ["row:a|b"])
         XCTAssertEqual(shape("![a](a.png)<br>\n<img src=\"b.png\" alt=\"b\">"), ["row:a|b"])
@@ -103,7 +103,7 @@ final class ImageRowTests: XCTestCase {
         }
     }
 
-    /// ONE rule for a `<br>` tag after a picture (B6): between two pictures
+    /// ONE rule for a `<br>` tag after a picture: between two pictures
     /// of a line or ending an image line — after an `<img>` tag or a
     /// Markdown picture alike — it is the row's line break (before: a space
     /// after an `<img>` line). A tag after the last picture draws nothing.
@@ -253,7 +253,7 @@ final class ImageRowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(small, 200, "the counter saw this thread's parse")
         // At most twice per pass (once per attempt): the definitions pre-pass
         // reads a paragraph of pictures as the block loop does, with its own
-        // skip (constraint 21, rev-hi round two).
+        // skip (constraint 21).
         XCTAssertLessThanOrEqual(small, 4 * 201, "each line scanned at most twice per pass (once per attempt)")
         XCTAssertLessThanOrEqual(large, 2 * small + 8, "200: \(small) scans, 400: \(large)")
         // And the parse is the pre-1.15 paragraph of linked placeholders.

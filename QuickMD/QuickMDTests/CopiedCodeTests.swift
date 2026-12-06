@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 
-/// What the code block's copy button puts on the clipboard (T5o, 1.17):
+/// What the code block's copy button puts on the clipboard (1.17):
 /// a shell session's commands without their `$ ` prompts, everything else
 /// as it is. Select + ⌘C and Copy Markdown keep the source text; they never
 /// ask `CopiedCode`.
@@ -13,7 +13,7 @@ final class CopiedCodeTests: XCTestCase {
 
     // MARK: - Sessions with prompts
 
-    /// The README cases of board 3 (ReaImGui "Compile and install",
+    /// The README cases (ReaImGui "Compile and install",
     /// indented code without a language): pasted as they were, every
     /// command failed with "$: command not found".
     func testTheReadmeCommandsLoseTheirPrompts() {

@@ -19,7 +19,7 @@ import AppKit
 /// mode=gfm`, 2026-11-26, generic sample text); the relevant HTML is quoted
 /// at each case.
 ///
-/// Negative controls (run on the base, release/1.17 c7e1c46, 2026-11-26):
+/// Negative controls (run on the base before the change, 2026-11-26):
 /// the seven tests of empty items, dash headings and nested markers fail
 /// there — empty items drew "-" / "1." as paragraph text, a tab after a
 /// bullet was text, `foo⏎--` was the text "foo --", `- - x` drew "• - x".
@@ -27,14 +27,14 @@ import AppKit
 /// pass there (a kept behaviour, a cost that was linear before too); the
 /// two reader tests need the reader and do not compile there.
 ///
-/// Round 2 of the review (run on 2ab9dd9, 2026-11-26): the eight tests it
-/// added and the changed pins of
+/// Run on the code before the later fixes (2026-11-26): eight later
+/// tests and the changed pins of
 /// `testAMarkerAtTheStartOfAnItemsTextIsANestedList` fail there, and so
-/// does the oracle (a tab after a marker was drawn raw). Round 3 (run on
-/// a7a28e1, log kept with the review): `testAnItemOwningManyParagraphsIsReadOnce`
+/// does the oracle (a tab after a marker was drawn raw). On the code
+/// before the next fix: `testAnItemOwningManyParagraphsIsReadOnce`
 /// (ratio 36), `testANumberedItemOutsideTheParagraphsItemIsTheNextItem`
 /// and the Source Edit tint case of `testAnUnderlineIndentedFourColumnsIsText`
-/// fail there; the quote lines of the numbered-item test fail on c83d91d.
+/// fail there; the quote lines of the numbered-item test fail before theirs.
 final class ListMarkerTests: XCTestCase {
 
     private let theme = MarkdownTheme.cached(for: .light)
@@ -450,7 +450,7 @@ final class ListMarkerTests: XCTestCase {
 
     /// An empty item can interrupt no paragraph it is INSIDE: under an
     /// item's later paragraph, a marker short of that item's content column
-    /// is outside it and the next item (round 2: it was the paragraph's
+    /// is outside it and the next item (it was the paragraph's
     /// text, "para 1.").
     func testAnEmptyItemOutsideTheParagraphsItemIsTheNextItem() throws {
         // <ul><li><p>a</p><p>para</p></li></ul><ol><li></li></ol>
@@ -467,7 +467,7 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try rows("text\n1."), ["text 1."])
     }
 
-    /// The same for an item numbered other than 1 (round 3): it may not
+    /// The same for an item numbered other than 1: it may not
     /// interrupt a paragraph it is inside, but at the margin under an
     /// item's later paragraph it is outside that item, so it is the next
     /// item — of the same list, which counts on, or of a new one, which
@@ -494,7 +494,7 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quoteLines("> 1. a\n>\n>    b\n> 2. x"), ["1. a", "", "b", "2. x"])
         // <blockquote><ul>…</ul><ol start="2"><li>x</li></ol></blockquote>
         XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 2. x"), ["- a", "", "b", "2. x"])
-        // An empty item too (round 2 fixed it only outside quotes):
+        // An empty item too (once fixed only outside quotes):
         // <blockquote><ul>…</ul><ol><li></li></ol></blockquote>
         XCTAssertEqual(try quoteLines("> - a\n>\n>   b\n> 1."), ["- a", "", "b", "1."])
         // <blockquote><ol><li><p>a</p><p>b<br>2. x</p></li></ol></blockquote>
@@ -537,7 +537,7 @@ final class ListMarkerTests: XCTestCase {
     /// alike, in a quote too. What belongs to the item is unchanged (the
     /// content column counts those columns): a later paragraph at it is the
     /// item's and now stands under the first line's text. Five or more
-    /// columns are the content's own indentation (indented code, D44; GitHub
+    /// columns are the content's own indentation (indented code; GitHub
     /// `-⇥⇥x` is an item holding the code "  x"): drawn as before, a tab as
     /// the spaces it stands for, never a raw tab.
     func testOneToFourColumnsAfterAMarkerDrawAsOneSpace() throws {
@@ -653,7 +653,7 @@ final class ListMarkerTests: XCTestCase {
 
     /// An underline counts only inside the item the paragraph is in: under
     /// an item's later paragraph, a line at the margin is outside it — `-`
-    /// is the next item, `--` and `===` lazy text, `---` a rule (round 2:
+    /// is the next item, `--` and `===` lazy text, `---` a rule (earlier,
     /// each made the paragraph a heading at the margin).
     func testAnUnderlineCountsOnlyInsideTheParagraphsItem() throws {
         // <ul><li><p>a</p><p>b</p></li><li></li><li><p>c</p></li></ul>
@@ -680,7 +680,7 @@ final class ListMarkerTests: XCTestCase {
     /// may start a nested list (CommonMark: it would interrupt the
     /// paragraph; markdown-it-py `<li>a 2. b</li>`): `1. a⏎   2. b` is the
     /// item "a 2. b", as `a⏎2. b` is a paragraph and an item's later
-    /// paragraph already read it; until the fix/parser-small review a nested
+    /// paragraph already read it; earlier a nested
     /// item "2. b". Left of the item's text it is the next item; a bullet
     /// and `1.` still nest; an empty item stays text.
     func testAnItemsOwnParagraphIsInterruptedOnlyByABulletOrOne() throws {
@@ -702,12 +702,12 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try rows("1. a\n   2. b\n\n       x"), ["1. a 2. b", "C>:x"])
     }
 
-    /// rev-p5 4d: a link definition that is an item's FIRST content — on
+    /// A link definition that is an item's FIRST content — on
     /// the marker line, its destination there or on the next line — is
     /// defined, in both passes, and not drawn: the item stays, empty, or
     /// with the text its paragraph goes on with (markdown-it-py
-    /// `<li></li>`, `<li>more text</li>`, `<li>===</li>`; GitHub). Until
-    /// rev-p5 it was the item's text and `[x]` stayed unresolved. An item
+    /// `<li></li>`, `<li>more text</li>`, `<li>===</li>`; GitHub). Earlier
+    /// it was the item's text and `[x]` stayed unresolved. An item
     /// with a definition may interrupt a paragraph as any item with text
     /// (`a⏎- [x]: u` is no heading), one that may not stays the paragraph's
     /// text; a footnote's definition there and a line with more after its
@@ -726,7 +726,7 @@ final class ListMarkerTests: XCTestCase {
             ("1. [x]: http://u\n   ===\n\n[x]", ["1. ===", "x"]),
             ("- - [x]: http://u\n\n[x]", ["• •", "x"]),
             // A hard break ends the definition, not a line of the item's
-            // text: no break is drawn (rev-p6 A). Two spaces after the
+            // text: no break is drawn. Two spaces after the
             // destination or the title, on the marker line or the next…
             ("- [x]: http://u  \n  more\n\n[x]", ["• more", "x"]),
             ("- [x]: http://u \"t\"  \n  more\n\n[x]", ["• more", "x"]),
@@ -734,7 +734,7 @@ final class ListMarkerTests: XCTestCase {
             ("1. [x]:\n   http://u  \n   more\n\n[x]", ["1. more", "x"]),
             ("- a\n  - [x]: http://u  \n    more\n\n[x]", ["• a | • more", "x"]),
             ("- [x]: http://u  \n- b\n\n[x]", ["• | • b", "x"]),
-            // …and a backslash, which is the destination's (rev-p6 B: the
+            // …and a backslash, which is the destination's (else the
             // definition was drawn, "• x: http://u⏎more", while x was defined).
             ("- [x]: http://u\\\n  more\n\n[x]", ["• more", "x"]),
             ("1. [x]: http://u\\\n   more\n\n[x]", ["1. more", "x"]),
@@ -744,7 +744,7 @@ final class ListMarkerTests: XCTestCase {
             ("- [x]: http://u\n<br>\nmore\n\n[x]", ["• \u{2028}more", "x"]),
             ("- [x]: http://u\n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
             // Both: the definition's own break goes, the `<br>` line's stays
-            // (markdown-it-py `<li><br>more</li>`; rev-p7: two breaks, with
+            // (markdown-it-py `<li><br>more</li>`; else two breaks, with
             // the backslash the definition drawn while x was defined) — two
             // spaces and a backslash, plain, nested, unindented, ordered…
             ("- [x]: http://u  \n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
@@ -761,7 +761,7 @@ final class ListMarkerTests: XCTestCase {
             ("- [x]: http://u  \n  <br> more\n\n[x]", ["• \u{2028}more", "x"]),
             // …and two spaces after a literal backslash (an odd run of them):
             // the space the fold keeps between that backslash and its `<br>`
-            // goes with the definition too (rev-p8: "• ⏎⏎more").
+            // goes with the definition too ("• ⏎⏎more").
             ("- [x]: http://u\\  \n  <br>\n  more\n\n[x]", ["• \u{2028}more", "x"]),
             ("- [x]: http://u\\  \n  <br><br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
             ("- [x]: http://u\\  \n  <br>\n  <br>\n  more\n\n[x]", ["• \u{2028}\u{2028}more", "x"]),
@@ -770,7 +770,7 @@ final class ListMarkerTests: XCTestCase {
             ("- [x]: http://u\\  \n  more\n\n[x]", ["• more", "x"]),
             // Inside an HTML block that runs on (`<div>` to the blank line)
             // the definition is the block's text in both passes, as its plain
-            // twin's: drawn, x undefined (rev-p6; markdown-it-py and GitHub
+            // twin's: drawn, x undefined (markdown-it-py and GitHub
             // keep both raw). After a blank line it is taken again.
             ("<div>\n- [x]: http://u\n</div>\n\n[x]", ["• [x]: http://u", "[x]"]),
             ("<div>\n[x]: http://u\n</div>\n\n[x]", ["[x]: http://u", "[x]"]),
@@ -802,8 +802,8 @@ final class ListMarkerTests: XCTestCase {
     /// (`MarkdownBlockParser.itemTextEndsBlock`, asked by the join, the list
     /// nesting in both passes and a quote's reading), so `2. b` under it is
     /// a nested list from 2 (markdown-it-py; GitHub; the release) — QuickMD
-    /// draws that block as the item's text; a link's definition since rev-p5
-    /// as nothing (it is defined: `markerLinkDefinition`), the item empty. rev-p4: since the rule above
+    /// draws that block as the item's text; a link's definition since 1.17
+    /// as nothing (it is defined: `markerLinkDefinition`), the item empty. With the rule above alone
     /// every such item joined `2. b` into its text ("1. > q 2. b"). A task's
     /// text, a picture, a formula and an HTML tag go on into the next line
     /// (markdown-it-py's `<li>` holds "… 2. b"): joined, as since the rule.
@@ -819,8 +819,8 @@ final class ListMarkerTests: XCTestCase {
             ("1. [^n]: note\n   2. b", ["1. [^n]: note | 2. b"]),
             ("1. <!-- c -->\n   2. b", ["1. | 2. b"]),
             ("1. > q\n   more\n   2. b", ["1. > q more | 2. b"]),
-            // An HTML block of kinds 1 and 3-5 closed on its line (rev-p4
-            // re-check: joined since the rule), a closer of another kind-1
+            // An HTML block of kinds 1 and 3-5 closed on its line
+            // (joined with the rule alone), a closer of another kind-1
             // tag included (CommonMark), and a link definition whose
             // destination is on the next line, lazy or not (markdown-it-py).
             ("1. <pre>x</pre>\n   2. b", ["1. <pre>x</pre> | 2. b"]),
@@ -846,13 +846,13 @@ final class ListMarkerTests: XCTestCase {
             ("1. <prex>x</pre>\n   2. b", ["1. <prex>x</pre> 2. b"]),
             ("1. [x]:\n   2. b", ["1. [x]: 2. b"]),
             ("1. [x]:\n   http://u t\n   2. b", ["1. [x]: http://u t 2. b"]),
-            // A blank label defines nothing (rev-p5): its text is the
+            // A blank label defines nothing: its text is the
             // paragraph (markdown-it-py `<li>[ ]: http://u 2. b</li>`).
             ("1. [ ]:\n   http://u\n   2. b", ["1. [ ]: http://u 2. b"]),
             ("1. [ ]: http://u\n   2. b", ["1. [ ]: http://u 2. b"]),
             ("- [  ]:\n  http://u\n  2. b", ["• [  ]: http://u 2. b"]),
             // `<!` opens an HTML block only before an upper-case letter
-            // (cmark-gfm, rev-p5; CommonMark 0.30 takes any letter).
+            // (cmark-gfm; CommonMark 0.30 takes any letter).
             ("1. <!x>\n   2. b", ["1. <!x> 2. b"]),
             ("1. <!doctype html>\n   2. b", ["1. <!doctype html> 2. b"]),
         ]
@@ -990,7 +990,7 @@ final class ListMarkerTests: XCTestCase {
     /// the paragraph's text — `c⏎␣␣␣␣```⏎d` is one paragraph (GitHub
     /// `<p>c\n```\nd</p>`), and two such lines are a code span over the
     /// text between, as on GitHub — and without paragraph text it is
-    /// indented code showing its backticks (D44). The container is the
+    /// indented code showing its backticks. The container is the
     /// margin, an item's content column, a quote's or an alert's body (an
     /// item of the body: its text), a footnote's content, and lazily after
     /// a quote's text the margin. Up to three columns past it the fence
@@ -1060,7 +1060,7 @@ final class ListMarkerTests: XCTestCase {
     /// on the source line, and a tab right after a `>` pays that marker's
     /// optional space with one of them (CommonMark): `>⇥***` is `>␣␣␣***`,
     /// two columns into the body — a rule line, where the tab read from the
-    /// body's margin made four and the line text (review: `> a⏎>⇥***` was
+    /// body's margin made four and the line text (`> a⏎>⇥***` was
     /// joined into "a ***" and `> - a⏎>⇥␣␣***` into the item's text; release
     /// and GitHub draw a rule). So in a nested quote, after an indented `>`,
     /// with a second tab, for a fence and for an item: each line as its
@@ -1089,7 +1089,7 @@ final class ListMarkerTests: XCTestCase {
     /// A quote's code keeps its own tabs: only the tab a `>` takes its
     /// optional space from stands for spaces (the columns it has left), as
     /// CommonMark reads it; every other tab of a code line is the code's
-    /// (review: `> ⇥cc main.c` in a quoted Makefile was kept as "␣␣cc main.c",
+    /// (`> ⇥cc main.c` in a quoted Makefile was kept as "␣␣cc main.c",
     /// and the recipe no longer worked; GitHub keeps the tab) — in the quote's
     /// text, as the copy button would copy it. `>␣␣⇥z` in code is "␣⇥z". A
     /// tab inside quoted text, or in an item's continuation, stays too; the
@@ -1118,7 +1118,7 @@ final class ListMarkerTests: XCTestCase {
     /// A lazy line (no `>`, or fewer than its quote's) goes on with the
     /// quote's paragraph whatever it looks like, and its columns count from
     /// where it stands, never from the quote's item: `> - a⏎␣␣␣␣***` is the
-    /// item's text "a ***" (GitHub `<li>a\n***</li>`; review: the body read
+    /// item's text "a ***" (GitHub `<li>a\n***</li>`; earlier the body read
     /// the line under its item, two columns past its text, and drew a rule
     /// there). The same under fewer markers (`>␣␣␣␣***` four columns into
     /// the outer quote: text, CommonMark). A rule line WITH its markers
@@ -1135,7 +1135,7 @@ final class ListMarkerTests: XCTestCase {
 
     /// The definitions pre-pass reads a lazy line of a quote's paragraph as
     /// the quote branch does: the paragraph goes on, so a definition right
-    /// after it is that paragraph's text, never taken (review: `> -
+    /// after it is that paragraph's text, never taken (`> -
     /// a⏎␣␣␣␣***⏎> [r]: …` drew "a ***" and the definition line, but the
     /// pre-pass read the lazy line as indented code that ended the quote and
     /// took `[r]:`; GitHub: "a *** [r]: https://example.com", `[y][r]` as
@@ -1155,7 +1155,7 @@ final class ListMarkerTests: XCTestCase {
         XCTAssertEqual(try quotedBody("> - a\n    ~~~~ js\n>   b"), "• a ~~~~ js b")
     }
 
-    /// What the quote's indent checks cost (review: the body's items read
+    /// What the quote's indent checks cost (the body's items read
     /// in more passes made a 200 000-line quote parse in 2.75 s, not
     /// 1.70 s): a quote's items are read (`ListNesting.read`) only where an
     /// indent needs them — a group's readers from its first line that may
@@ -1184,7 +1184,7 @@ final class ListMarkerTests: XCTestCase {
     }
 
     /// An underline indented four or more columns past the paragraph's
-    /// content is its text (`<p>foo<br>--</p>`; round 2: 1.17 made it a
+    /// content is its text (`<p>foo<br>--</p>`; an early 1.17 build made it a
     /// heading, as 1.16 did with `===`), three or more dashes too
     /// (`<p>foo<br>---</p>`: such a line is no rule either,
     /// `testALineFourColumnsPastItsContainerIsNoRule`; 1.16 drew a heading).
@@ -1213,7 +1213,7 @@ final class ListMarkerTests: XCTestCase {
                                      in: text)
         XCTAssertEqual(spans.map { text.substring(with: $0.range) }, ["foo\n    --\nbar\n--"])
         // …and what the parser reads under an item's later paragraph: the
-        // underline 3 columns past the item's content (round 3: the tint
+        // underline 3 columns past the item's content (the tint
         // stopped at "  b").
         let inItem = "- a\n\n  b\n     --\nnext" as NSString
         let blocks = parse(inItem as String)
@@ -1224,7 +1224,7 @@ final class ListMarkerTests: XCTestCase {
     }
 
     /// After an empty item a paragraph starts afresh, so an underline makes
-    /// it a heading (`<ul><li></li></ul><h2>b</h2>`; round 2: "b -").
+    /// it a heading (`<ul><li></li></ul><h2>b</h2>`; else "b -").
     func testAParagraphAfterAnEmptyItemMayBeAHeading() throws {
         XCTAssertEqual(try rows("-\nb\n-"), ["•", "H2:b"])
         XCTAssertEqual(try rows("1.\nfoo\n--"), ["1.", "H2:foo"])
@@ -1234,7 +1234,7 @@ final class ListMarkerTests: XCTestCase {
     }
 
     /// Under a definition with terms above it, one or two dashes leave the
-    /// definition list as 1.16 drew it (round 2: the terms and definition
+    /// definition list as 1.16 drew it (the terms and definition
     /// became one heading). Three dashes are a heading, as in 1.16.
     func testADefinitionListKeepsOneOrTwoDashesUnderIt() throws {
         XCTAssertEqual(try rows("Term\n: def\n--"), ["Term | def", "--"])
@@ -1324,7 +1324,7 @@ final class ListMarkerTests: XCTestCase {
 
     /// A block indented to the OUTER item of a nested-marker line is that
     /// item's: at its text, after the first marker only, and it keeps the
-    /// outer list counting (round 2: it sat at the inner item's text).
+    /// outer list counting (it sat at the inner item's text).
     /// An owner is an item line AND its marker's depth on it
     /// (`ListNesting.Owner`).
     func testABlockOfTheOuterItemOfANestedLineSitsAtItsText() throws {
@@ -1375,7 +1375,7 @@ final class ListMarkerTests: XCTestCase {
     }
 
     /// The items on the lines below a nested-marker line sit exactly under
-    /// its inner marker, and their text under its text (round 2: 1.4 to
+    /// its inner marker, and their text under its text (1.4 to
     /// 8.1 pt off) — measured in the string the measurer hands the view
     /// (`MeasuredBlocks.converted`), so view and measurer agree. The
     /// characters stay "• • a": the gap is a kern on the space before the
@@ -1445,8 +1445,8 @@ final class ListMarkerTests: XCTestCase {
     }
 
     /// An item line as long as the document, owning as many paragraphs: its
-    /// markers are read once per owner, not once per owned paragraph (round
-    /// 3: 0.5 s on 1.16, 9.4 s at a7a28e1 for 1 000 paragraphs under 20 000
+    /// markers are read once per owner, not once per owned paragraph
+    /// (0.5 s on 1.16, 9.4 s on an early 1.17 build for 1 000 paragraphs under 20 000
     /// `- `). And many owners, outer and inner items of nested lines, each
     /// with paragraphs and a code block: one layout each.
     func testAnItemOwningManyParagraphsIsReadOnce() {
@@ -2011,7 +2011,7 @@ final class RightToLeftListItemTests: XCTestCase {
     /// full stop at its RIGHT end and its words left to right. Items and
     /// notes, both orders, both kinds of break; a line with no strong letter
     /// reads as the line before it. One embedding from the first line's
-    /// letter to the paragraph's end (rev-r1 on 06efca0) turned an English
+    /// letter to the paragraph's end turned an English
     /// line after a Hebrew one (".hello world") and left a Hebrew line after
     /// an English one left to right (its full stop at the right).
     func testEveryLineAfterAHardBreakReadsInItsOwnDirection() throws {
@@ -2068,7 +2068,7 @@ final class RightToLeftListItemTests: XCTestCase {
     /// One item of many hard-break parts costs linear time in the window
     /// (the renderer's `embedRightToLeft`) and in print (`PrintedText.pieces`):
     /// the breaks are found in one pass and every part's direction in one
-    /// walk over the runs (rev-r2 on 7f26df7: a search and a walk from the
+    /// walk over the runs (earlier, a search and a walk from the
     /// text's start per part, 2 000 rich parts parsed in 6.6 s instead of
     /// 0.49 s). Rich parts (a code span, bold, a link: several runs each)
     /// and plain ones; Hebrew and English parts alternate, so print isolates
@@ -2108,7 +2108,7 @@ final class RightToLeftListItemTests: XCTestCase {
     }
 
     /// The hard-break splitters never trap (`TextDirection.hardBreakParts`,
-    /// `PrintedText.lineParts`; rev-r3 on a4e1ea0: a range that starts
+    /// `PrintedText.lineParts`; else a range that starts
     /// inside a character — a run may start on a combining mark — made an
     /// index past the range's end, "Range requires lowerBound <= upperBound";
     /// no caller passes one, a later one must not crash the app). Such a
@@ -2208,8 +2208,8 @@ final class RightToLeftListItemTests: XCTestCase {
         }
         // A paragraph, a quote, a heading, a table cell and a line after a
         // hard break, of the natural direction and led by the source: the
-        // source is neutral for their direction, as a typeset formula is (the
-        // lead's decision of 2026-12-04, `leadingSourcesAreNeutral`): the
+        // source is neutral for their direction, as a typeset formula is
+        // (`leadingSourcesAreNeutral`): the
         // words decide, so the line reads right to left — the source at the
         // right end, the Hebrew words on its left, the full stop left of
         // them, the source itself still left to right. Led by the source and
@@ -2255,11 +2255,11 @@ final class RightToLeftListItemTests: XCTestCase {
     /// its right-to-left text embedded (`TextDirection.embedRightToLeft`) —
     /// never takes the right-to-left mark a natural paragraph led by a
     /// formula's source takes: `leadingSourcesAreNeutral` reads the
-    /// paragraph's style where TextKit does, at its first character. rev-r3
-    /// on a4e1ea0: it read the source's own run, which carries no paragraph
+    /// paragraph's style where TextKit does, at its first character. Earlier
+    /// it read the source's own run, which carries no paragraph
     /// style, so every item, numbered item and note took the mark —
     /// "- ١٢٣ $\foo{a}$ `שלום` hello" drew "• \foo{a} ١٢٣ םולש hello", not
-    /// 7f26df7's "• ١٢٣ \foo{a} םולש hello". Both spacings (a set leading
+    /// "• ١٢٣ \foo{a} םולש hello". Both spacings (a set leading
     /// puts the line's style on the source's run). Where the order is given,
     /// the window's left to right, from the layout: the digits, the source,
     /// the code span, the English word (print follows it:
@@ -2297,7 +2297,7 @@ final class RightToLeftListItemTests: XCTestCase {
 
     /// Find reads across the characters the window holds for its layout
     /// only (`layoutOnlyMark`, `ReadText`): "שלום \foo" finds the source on
-    /// the line after a hard break in a Hebrew item (rev-r2 on 7f26df7: no
+    /// the line after a hard break in a Hebrew item (else no
     /// match, the left-to-right mark stood between the two), as does a
     /// query across two adjacent sources; counted once
     /// (`DocumentSearch.computeMatches`, the "n of m"), highlighted on both
@@ -2458,7 +2458,7 @@ final class RightToLeftListItemTests: XCTestCase {
     /// script, both spacings, 100 % and 125 %. The view draws the
     /// measurer's own string (`converted`), embedding and all, so this
     /// cannot catch a direction the two would read differently — there is
-    /// one string (rev-r1: it passes by construction there). What it pins:
+    /// one string (it passes by construction there). What it pins:
     /// the measurer's TextKit stack and a text view lay that string out to
     /// the same height — a writing direction changes no line's height or
     /// break in either.

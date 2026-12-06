@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 import PDFKit
 
-/// Lists inside quotes and alerts (1.17, T5m). Until 1.17 a quote's or an
+/// Lists inside quotes and alerts (1.17). Until 1.17 a quote's or an
 /// alert's body was inline text line by line (`renderQuotedBody` →
 /// `renderInline`), so `> - [ ] a task` showed the literal "- [ ]", and the
 /// typed numbers, as in 1.16.0. A list line there is now drawn as a list
@@ -78,7 +78,7 @@ final class QuoteListTests: XCTestCase {
                              (attributes[.kern] as? CGFloat).map { String(format: "k%.3f", $0) } ?? "",
                              attributes[.strikethroughStyle] == nil ? "" : "strike"].joined(separator: "|"))
             }
-            // A fixed line box (a quote's paragraph break, D57) is part of what is drawn.
+            // A fixed line box (a quote's paragraph break) is part of what is drawn.
             let box = style.map { $0.maximumLineHeight > 0 ? String(format: " box %.2f", $0.maximumLineHeight) : "" } ?? ""
             result.append("\(line ?? "") @ \(style.map { String(format: "%.3f/%.3f", $0.firstLineHeadIndent, $0.headIndent) } ?? "-")\(box) \(runs.joined(separator: " "))")
         }
@@ -87,7 +87,7 @@ final class QuoteListTests: XCTestCase {
 
     // MARK: - Drawn as outside
 
-    /// The fixture of the window run (scratchpad e2e `t5s-all.md`):
+    /// The input of a window check:
     /// `<blockquote><ul class="contains-task-list"><li …><input … disabled> a task …</li>…<li>a plain item …</li></ul></blockquote>`.
     /// Each line is the list line outside a quote: box or bullet, the text
     /// at the same x, a done task struck through in its roles' colours.
@@ -237,7 +237,7 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(signature(quote)[6], signature(try quoteBody("> x\n>\n> after"))[2],
                        "a paragraph at the margin is the quote's own text")
         // After a hard break inside the item: `<li>a<br>next</li>`, the
-        // item's next line at its text, as outside (T5p: one paragraph).
+        // item's next line at its text, as outside (one paragraph).
         for hard in ["\\", "  "] {
             let broken = try quoteBody("> - a\(hard)\n> next")
             DrawnLines.assertBreaks(DrawnLines.of(broken), ["• a", "next"],
@@ -319,7 +319,7 @@ final class QuoteListTests: XCTestCase {
     /// — but a fenced block, a rule line and a heading, which 1.17 draws as
     /// code, as a rule (`testARuleInAQuoteIsDrawnAsARule`) and as a heading
     /// (`HeadingsInQuotesTests`), and a blank line, whose space has the
-    /// paragraph break's line box since D57 (one unit: 14 pt at 100 %).
+    /// paragraph break's line box since 1.17 (one unit: 14 pt at 100 %).
     func testAQuoteWithoutAListLineIsUnchanged() throws {
         for markdown in ["> plain text\n> on two lines\n>\n> #not a heading\n>\n> --- x",
                          "> **bold** and `code`  \n> after a hard break", "> [!WARNING]\n> careful\n>\n> really",
@@ -345,7 +345,7 @@ final class QuoteListTests: XCTestCase {
         for (index, line) in shownLines.enumerated() {
             switch line {
             case .blank:
-                // Since D57 the paragraph break's own line box, one unit
+                // Since 1.17 the paragraph break's own line box, one unit
                 // (14 pt here): still a space.
                 var blank = AttributedString(" ")
                 let style = NSMutableParagraphStyle()
@@ -381,7 +381,7 @@ final class QuoteListTests: XCTestCase {
     /// here) — a quote's and an alert's list lines print their bullets, boxes
     /// and counted numbers, as the screen draws them, blanks and display
     /// formulas keep their places — a blank line beside a formula prints as
-    /// nothing, its air the formula's (D59: the quote's paragraph break,
+    /// nothing, its air the formula's (the quote's paragraph break,
     /// none under another formula or at the body's end). Search finds what
     /// is shown: the bullet and the counted number, never the typed markers.
     func testPrintAndSearchReadTheDrawnLines() throws {
@@ -422,10 +422,10 @@ final class QuoteListTests: XCTestCase {
     /// A `<br>` (a line break inside the text, U+2028), a `<br>` line
     /// standing alone, list lines and two-space hard breaks in ONE quote:
     /// each keeps its own reading. The `<br>` parts are drawn as without the
-    /// list (a line of space for the standing tag, B8's rule in a quote),
+    /// list (a line of space for the standing tag, the page's rule in a quote),
     /// the list as outside a quote with its `<br>` and hard break (the line
     /// after a break at the item's text), a hard break drawn as its `<br>`
-    /// twin (T5p); print writes the item's `<br>` lead as the document's
+    /// twin; print writes the item's `<br>` lead as the document's
     /// list does (`printedLines`).
     func testABreakTagAListAndAHardBreakInOneQuote() throws {
         let body = ["Intro one<br>two", "", "<br>", "", "- item one<br>more", "- [x] task  ", "  after the break",
@@ -488,7 +488,7 @@ final class QuoteListTests: XCTestCase {
                     return nil
                 }
                 // Each printed line's own lines (a hard break is a line
-                // break inside its item's line, T5p).
+                // break inside its item's line).
                 XCTAssertEqual(printed.map { String($0.characters).components(separatedBy: .newlines)
                                    .map { $0.trimmingCharacters(in: .whitespaces) } },
                                [["Steps:"], ["☑ done"], ["☐ open", "after the break"], ["1. one"], ["2. two"]], tag)
@@ -528,8 +528,8 @@ final class QuoteListTests: XCTestCase {
         XCTAssertGreaterThan(ink.height, 6 * 14, "the items wrap")
     }
 
-    /// The gap above a list in a quote is the quote's own (owner's decision,
-    /// 2026-11-27: no rhythm change): right under a paragraph line the list
+    /// The gap above a list in a quote is the quote's own (no rhythm
+    /// change): right under a paragraph line the list
     /// follows on the next line with no gap, as a second line of the
     /// paragraph would (`> para\⏎> b`); a blank `>` line between them gives
     /// exactly the gap between two paragraphs of a quote (`> para⏎>⏎> b`) —
@@ -722,8 +722,8 @@ final class QuoteListTests: XCTestCase {
     /// after it are the item's, and a `2. y` at the margin after that
     /// paragraph is a new list — GitHub:
     /// `<blockquote><ul><li><p>a</p><pre><code>x</code></pre><p>b</p></li></ul><ol start="2"><li>y</li></ol></blockquote>`.
-    /// Release 8521de0 alone drew "• a x b" and "2. y" (the fence was the
-    /// item's code span); the code-block branch alone (4495fee) joined the
+    /// The hard-break change alone drew "• a x b" and "2. y" (the fence was the
+    /// item's code span); the code-block change alone joined the
     /// lines after the block on their own, without the item, and drew
     /// "b 2. y" as one paragraph. A hard break on "b" draws nothing there
     /// (the next line starts a list); code that looks like a list changes
@@ -784,13 +784,13 @@ final class QuoteListTests: XCTestCase {
         }
     }
 
-    /// A fence in a quote's list item ends where its item does (R3): a line
+    /// A fence in a quote's list item ends where its item does: a line
     /// left of the item's text, with text of its own, ends the item, and
     /// the fence with it (CommonMark: no lazy line goes on with a fence) —
     /// the line is read as any other: text, a new item, a rule; a blank
     /// line in between is the code's. The top level reads the same lines so
-    /// (its code is the reference here). Release 8521de0: the fence was the
-    /// quote's text. The branch until this fix: the fence ran on, "b" a line
+    /// (its code is the reference here). The hard-break change alone: the fence was the
+    /// quote's text. The code-block change before this fix: the fence ran on, "b" a line
     /// of its code. A bare closing line left of the item still closes the
     /// fence, as at the top level (a recorded deviation from CommonMark,
     /// which would end the item there and open a new fence).
@@ -831,14 +831,14 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(bodies("> - a\n>   ```\n>   x\n> b\nlazy").first?.last, .text("b lazy"))
     }
 
-    /// A definition line WITHOUT `>` inside a quote's fence (R1): no lazy
+    /// A definition line WITHOUT `>` inside a quote's fence: no lazy
     /// line goes on with a fence, so the quote ends there and the line is
     /// a definition of its own (CommonMark); the `>` lines after it are a
     /// new quote. The pre-pass took the definition out and ended its quote;
     /// the block loop never saw the line and went on with the quote — the
     /// fence's code ran on into the second quote ("x", "y" one box, a
     /// footnote reference in it literal code, its note listed with no back
-    /// link). Release 8521de0 merged the two quotes the same way (as text).
+    /// link). The hard-break change alone merged the two quotes the same way (as text).
     /// A link definition never ends a quote's open paragraph: there it is
     /// lazy text, `[r]` undefined (CommonMark: a definition cannot
     /// interrupt a paragraph) — unchanged. A footnote definition does end
@@ -862,7 +862,7 @@ final class QuoteListTests: XCTestCase {
                                "\(markdown.debugDescription): the note has its back link, \(shownBlocks)")
             }
         }
-        // B as the review gave it: two notes, both cited, in order.
+        // Two notes, both cited, in order.
         let b = "> ```\n> x\n[r]: http://lz\n> y[^b]\n\na[^a]\n\n[^a]: A\n[^b]: B"
         let notes = try XCTUnwrap(try shown(b).last?.string)
         XCTAssertTrue(notes.contains("1. B") && notes.contains("2. A"), notes)
@@ -875,13 +875,13 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(bodies("> a\n[^n]: N\n> b\n\nc[^n]"), [[.text("a")], [.text("b")]])
     }
 
-    /// A quote a definition without `>` ended (R1) is followed by a quote
+    /// A quote a definition without `>` ended is followed by a quote
     /// of its OWN — a new block, never a row of the first one
     /// (`joinsPrevious`), so it is drawn with the gap two quotes have and
     /// copied as two: exactly the document that parts the quotes with a
     /// blank line and puts the definition at its end. In a quote, an alert,
     /// a nested quote, a quote in an item and a quote whose fence the
-    /// definition stands in. Until this fix (cc69ca0 alone): the second
+    /// definition stands in. Before this fix: the second
     /// quote was the next row of the first's run, gap 0, its bar joined to
     /// the first's (one quote to the eye), copied as one.
     func testAQuoteADefinitionEndedIsAQuoteOfItsOwn() throws {
@@ -921,7 +921,7 @@ final class QuoteListTests: XCTestCase {
     /// The body kept the raw tab and counted it from its own margin (four
     /// columns), so the item's text stood two columns too far and a fence
     /// at its real text column was no fence of the item's: `> -⇥a⏎>␣␣```⏎
-    /// >␣␣x⏎> b` drew the code "x", "b" (release 8521de0 too). The top
+    /// >␣␣x⏎> b` drew the code "x", "b". The top
     /// level reads the same lines, the `> ` replaced by two spaces (the
     /// same source columns), alike.
     func testATabAfterAQuotedListMarkerCountsFromTheSourceLine() throws {
@@ -963,7 +963,7 @@ final class QuoteListTests: XCTestCase {
     /// Only a line read as a list item where it stands has the tabs after
     /// its marker expanded (`QuoteTip.readsAsItem`): `> foo⏎> 2.⇥bar` is
     /// paragraph text — `2.` may not interrupt a paragraph (CommonMark) — and
-    /// keeps its tab, "foo 2.⇥bar", as before f585b4e (which drew "foo 2.
+    /// keeps its tab, "foo 2.⇥bar", as before (an early 1.17 build drew "foo 2.
     /// ␣␣␣␣bar"). A bullet or `1.` after text, a line under an item's
     /// paragraph, a line with no paragraph open (an alert's first body line
     /// too) and `2.` after a deeper quote (it ends that quote, as CommonMark
@@ -993,7 +993,7 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(lines(try quoteBody("> foo\n> 2.\tbar")), ["foo 2.\tbar"])
         XCTAssertEqual(try stored("> [!NOTE]\n> 2.\tbar"), "2.    bar")
         // Inside an item's paragraph — a later one, or its own — `2.` is
-        // that paragraph's text too, its tab kept (fix/parser-small review:
+        // that paragraph's text too, its tab kept (else
         // the later one's was expanded, the own one's an item).
         XCTAssertTrue(try stored("> 1. a\n>\n>    foo\n>    2.\tbar").hasSuffix("2.\tbar"))
         XCTAssertTrue(try stored("> 1. a\n>    2.\tb").hasSuffix("2.\tb"))
@@ -1010,7 +1010,7 @@ final class QuoteListTests: XCTestCase {
     /// line is the item's and a `2. y` after it a new list, whether the
     /// formula comes before, after or under an item, and beside a fenced
     /// block. GitHub: `<li><p>a</p><p>b</p></li></ul><ol start="2"><li>y`
-    /// beside the formula. Release 8521de0 and the branch alone joined such
+    /// beside the formula. Each change alone joined such
     /// a body paragraph by paragraph (or part by part), each without the
     /// body's items, and drew "b 2. y" as one paragraph; without the
     /// formula they drew the list, as now.
@@ -1040,7 +1040,7 @@ final class QuoteListTests: XCTestCase {
                 ("> - a\n>   ```\n>   x\n>   ```\n>   b\n> 2. y\n>\n> $$z$$", ["• a", "x", "b", "2. y", "", "$$z$$"],
                  "> - a\n>   ```\n>   x\n>   ```\n>   b\n> 2. y"),
                 // A formula line after the item's text is a formula, as the
-                // page draws it (1.17 review; until then the paragraph's
+                // page draws it (earlier the paragraph's
                 // inline formula, GitHub's reading).
                 ("> - a\n>\n>   b\n>   $$x$$\n> 2. y", ["• a", "", "b", "$$x$$", "2. y"], nil),
             ] as [(String, [String], String?)] {
@@ -1387,7 +1387,7 @@ final class QuoteListTests: XCTestCase {
         // the code question is answered from the line before each candidate
         // (`QuoteBodyItems.indentedCodeColumns`), and the reading stops past
         // the last one (`readingQuoteBody`), so the body's items are read for
-        // a handful of lines, not for every line, parsed and drawn (rev-h1:
+        // a handful of lines, not for every line, parsed and drawn (else
         // such a quote's parse cost a fifth more, its lines read twice).
         let savedItems = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
         defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedItems }
@@ -1429,12 +1429,12 @@ final class QuoteListTests: XCTestCase {
     /// line is judged by the one before it, `mayEndParagraph`, and
     /// `QuoteBodyItems` reads the items only from the first line that may be
     /// one) promise the answers of reading every body whole. They broke it
-    /// (rev-h3: `$$`, a nested `>` and `[^` were missing from
+    /// (`$$`, a nested `>` and `[^` were missing from
     /// `mayEndParagraph`, so `>     a⏎> $$x$$⏎>     b` drew "b" after the
     /// formula as text, not as code). A counter cannot see that: every body
     /// of a generated set is parsed, converted and measured both ways, and
     /// its blocks, strings and heights must be equal. Nor can it see a
-    /// reading that is the same both ways and wrong (rev-h4: `> $$⏎>     x^2⏎>
+    /// reading that is the same both ways and wrong (`> $$⏎>     x^2⏎>
     /// $$` drew text, a code box and text, bounded and whole alike, where
     /// the page draws a formula): every generated body holding `$$` is
     /// compared with a second reference too, the page's parse of the same
@@ -1457,7 +1457,7 @@ final class QuoteListTests: XCTestCase {
                     + String(format: "%.2f ", measured.table.heights[index]) + string
             }
         }
-        // rev-h3's four inputs, then bodies of the shapes that close a
+        // Four failing inputs, then bodies of the shapes that close a
         // paragraph or open code, in random order.
         var cases = [">     a\n> $$x$$\n>     b", ">     a\n> $$\n> x\n> $$\n>     b",
                      ">     a\n>   - sub\n>  > n\n>     ---", ">       icode\n>  > n\n>     ***",
@@ -1490,10 +1490,10 @@ final class QuoteListTests: XCTestCase {
         }
         let unlikePage = twins.filter { !QuoteBodyTwin.drawsAsThePage($0, theme: theme) }
         XCTAssertEqual(unlikePage, [], "\(unlikePage.count) of \(twins.count) bodies with `$$` unlike the page")
-        // Headings and lines of space too, beside the page (rev-h5: `> <br>⏎>
+        // Headings and lines of space too, beside the page (`> <br>⏎>
         // ===` drew an empty heading, `> <br>⏎> $$$$` an empty line and
         // `> - a⏎> $$x$$⏎> b⏎> ---` a rule, where the page draws the text
-        // "===", nothing and a heading "b"): rev-h5's inputs, then bodies of
+        // "===", nothing and a heading "b"): those inputs, then bodies of
         // the shapes that make, end or fold a heading or stand as space,
         // `> <br>`, `> ===` and `===` among them — no indented line after
         // them (`unlike`: the page's paragraph goes on there, the quote's
@@ -1839,7 +1839,7 @@ final class QuoteListTests: XCTestCase {
     }
 
     /// On paper a quote's fenced block IS a printed code block without its
-    /// label, moved to `indent` (the lead's call: never larger than code
+    /// label, moved to `indent` (never larger than code
     /// outside a quote): drawn side by side, the two are the same pixels —
     /// font, line height, ink, padding and box — the quoted one starting
     /// at `indent`, nothing of it before. By role: no size or font named.
@@ -1984,12 +1984,12 @@ final class QuoteListTests: XCTestCase {
     }
 
     /// The item after a quoted rule is an item: each shown line of the
-    /// body is ONE row of its list (`QuotedBodyLists`). The merge of the
-    /// rule branch with the release (a76afa3) read a rule's row twice, so
+    /// body is ONE row of its list (`QuotedBodyLists`). An earlier
+    /// build read a rule's row twice, so
     /// every line after a rule in a body with an item took the role of the
     /// line before it: `> - a⏎>   ***⏎> - c` drew "    - c", the item's
     /// paragraph text. GitHub: `<ul><li><p>a</p><hr></li><li><p>c</p></li></ul>`.
-    /// The rule branch alone (4495fee) and the release (no quoted rules)
+    /// The quoted-rule change alone and the release (no quoted rules)
     /// drew "• c". With a hard break in the item, in an alert, and with the
     /// rule at the margin.
     func testAnItemAfterAQuotedRuleIsAnItem() throws {
@@ -2054,7 +2054,7 @@ final class QuoteListTests: XCTestCase {
     /// the line is a rule at the body's margin — GitHub `> - a⏎> ---` →
     /// `<blockquote><ul><li>a</li></ul><hr></blockquote>`, and so after an
     /// ordered item, a lazy line of the item, in an alert (a Setext
-    /// underline is never an item's lazy line; review of c6e109c). Not
+    /// underline is never an item's lazy line). Not
     /// right under a line of text (after a blank line, a heading, at the
     /// body's start) the dashes are a rule.
     func testASetextUnderlineInAQuoteMakesAHeading() throws {
@@ -2126,8 +2126,8 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(MarkdownRenderer.paragraphColumnBodiesReadForTesting, 1, "a footnote's text: once")
     }
 
-    /// Which lines are rules is the body's reading's (release 86be69d,
-    /// `readingQuoteBody`): a rule shape four or more columns past its
+    /// Which lines are rules is the body's reading's
+    /// (`readingQuoteBody`): a rule shape four or more columns past its
     /// container is text, never a rule line here — past the body's margin
     /// (`> c⏎>     ***` is "c ***", GitHub `<p>c\n***</p>`), past a quoted
     /// item's text — and a lazy rule line after a quoted item is the item's
@@ -2339,8 +2339,8 @@ final class QuoteListTests: XCTestCase {
 /// quote (one line per joined paragraph, list markers as written).
 enum QuoteBodyTwin {
     /// Shapes whose quote and page readings differ with no formula in the
-    /// body, each a known difference outside the formula reading (1.17
-    /// review): a fence on a quoted item's marker line (`> - ```` `: the
+    /// body, each a known difference outside the formula reading
+    /// (1.17): a fence on a quoted item's marker line (`> - ```` `: the
     /// quote's text, the page's item and code), a quoted line one column in
     /// before a nested quote's marker (`>  > n`, queued), a Setext underline
     /// and a footnote definition each followed by an indented line, a table

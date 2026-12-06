@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 
-/// `ExportOptions` (v1.17, T3b): ONE value says how Print and Export as PDF
+/// `ExportOptions` (v1.17): ONE value says how Print and Export as PDF
 /// look. Print and the default export keep the light print look of 1.0–1.16
 /// (`standard`); an export in the document's theme draws every colour from
 /// the theme's roles (`themed`), renders its blocks on the theme's side and
@@ -31,13 +31,13 @@ import AppKit
 /// `testADarkExportRendersItsDiagramsInMermaidsDarkTheme`; the page fill back
 /// to white → `testThePageFillCoversTheMediaBoxInThePagesColour`; `unbind`
 /// not resetting `theme` → `testTheExportContextGivesTheWindowsThemeUntilUnbound`.
-/// Review of T3b (the wiring in MarkdownExport.swift): a page begun without
+/// The wiring in MarkdownExport.swift: a page begun without
 /// `beginPage`, Print's preparation given a theme, a pass rendering its block
 /// without `printedBlock` → `testThePrintPathTakesItsDecisionsFromTheOptions`;
 /// `beginPage` without the fill → `testThePageFillCoversTheMediaBoxInThePagesColour`;
 /// `printedBlock` without the scheme → `testBothPassesRenderABlockOnTheExportsSide`;
 /// `forPrint` themed → `PrintPreparationTests.testEveryPreparationOfAPrintIsTheStandardLook`.
-/// F2 (a themed quote as the window draws it): the rhythm not told how the
+/// A themed quote as the window draws it: the rhythm not told how the
 /// quote is drawn → `testThePrintPathTakesItsDecisionsFromTheOptions`; a
 /// themed palette with the box → `testEveryRoleOfAThemedExportIsTheThemesOwn`;
 /// the window quote's edges as a box →
@@ -118,7 +118,7 @@ final class ExportOptionsTests: XCTestCase {
     }
 
     /// The print look of 1.0–1.16: what each printable view wrote before
-    /// 1.17 (MarkdownExport.swift at 2d4f31a), value for value.
+    /// 1.17 (MarkdownExport.swift), value for value.
     private func standardValue(_ role: PrintPalette.Role, printTheme: MarkdownTheme) -> Color {
         switch role {
         case .page: return .white
@@ -321,7 +321,7 @@ final class ExportOptionsTests: XCTestCase {
 
     /// Both passes of the page generator — measuring and drawing — take a
     /// block through `printedBlock`: at the column's width, on the export's
-    /// side (review of T3b: a drawing pass without the scheme drew an
+    /// side (a drawing pass without the scheme drew an
     /// Auto-dark export's system colours light, and no test saw it).
     func testBothPassesRenderABlockOnTheExportsSide() throws {
         func rendered(_ options: ExportOptions) throws -> (size: CGSize, colour: [CGFloat]) {
@@ -408,7 +408,7 @@ final class ExportOptionsTests: XCTestCase {
             + "- [x] done\n\n[^1]: A note.\n"
         let options = ExportOptions.documentTheme(dracula)
         let prepared = await PrintPreparation.prepare(documentText: text, options: options) { _ in DiagramPictures.Collected() }
-        // As paper shows it: the footnote list without its back links (T2d).
+        // As paper shows it: the footnote list without its back links.
         XCTAssertEqual(dump(prepared.blocks),
                        dump(PrintPreparation.printable(MarkdownBlockParser(theme: dracula, fontScale: 1).parse(text))))
         XCTAssertNotEqual(dump(prepared.blocks), dump(MarkdownBlockParser(colorScheme: .light).parse(text)),
@@ -621,7 +621,7 @@ final class ExportOptionsTests: XCTestCase {
     }
 
     /// The page generator and Print take their decisions from the options
-    /// (review of T3b: dropping the page fill, building Print from the
+    /// (dropping the page fill, building Print from the
     /// window's theme or leaving the colour scheme out of one pass each
     /// passed every test). MarkdownExport.swift is not compiled here, so its
     /// call sites are read: each decision is REQUIRED where it belongs and
@@ -637,7 +637,7 @@ final class ExportOptionsTests: XCTestCase {
         }
         // Both passes: every printable block through `printedBlock` — the
         // measuring pass, the drawing pass, a page of a long table's rows,
-        // a slice inside a tall row (R3: its rows only, its header band),
+        // a slice inside a tall row (its rows only, its header band),
         // and for a table row taller than a page its line cuts (the row
         // drawn alone, or a key-value table drawn whole).
         XCTAssertEqual(count(#"MarkdownPrintableBlockView\("#, in: code), 6,
@@ -664,7 +664,7 @@ final class ExportOptionsTests: XCTestCase {
                        "Export as PDF's look comes from its panel's choices (ExportPanelTests)")
         XCTAssertEqual(count(#"ExportOptions\.(standard|documentTheme|forPrint)\("#, in: code), 0,
                        "the export file builds no look of its own")
-        // The outline, the page numbers and the title (T3c review, C1): each
+        // The outline, the page numbers and the title: each
         // read from the options, where the options say.
         XCTAssertEqual(count(#"let outline = options\.outline\s*\?\s*PDFOutlinePlan\.plan\("#, in: code), 1,
                        "the outline planned when the options ask for it")
@@ -752,7 +752,7 @@ final class ExportOptionsTests: XCTestCase {
                        + "(`drawsDisplayFormula`)")
         XCTAssertEqual(count(#"let ground = ground \?\? palette\.formulaPage"#), 1, "text: the page by default")
         // Every display formula — a `$$` block, a quote's, an alert's, a
-        // note's (v1.17, T5c) — through the palette's one call
+        // note's (v1.17) — through the palette's one call
         // (`PrintPalette.displayFormula`: its ink or a note's text ink
         // resolved on the palette's side, the ground or the page).
         XCTAssertEqual(count(#"palette\.displayFormula\(latex, fontSize: fontSize, ink: ink\.map \{ palette\.nsColor\(\$0\) \},\s*ground: ground, column: column\)"#),

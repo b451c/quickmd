@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 
-/// Places and Go ▸ Back / Forward (`NavigationPlaces.swift`, v1.17 T2a/T2b):
+/// Places and Go ▸ Back / Forward (`NavigationPlaces.swift`, v1.17):
 /// the one rule that finds a place again (`AnchorResolver`, shared with the
 /// list's anchor restore), the history of one tab's jumps
 /// (`NavigationHistory`: push, back, forward, cut, cap, the same-block rule,
@@ -18,7 +18,7 @@ import SwiftUI
 /// - the offset kept in points after the block's height changed (zoom,
 ///   width) → `testAfterAZoomBackLandsOnTheSameLineOfATallBlock`;
 /// - an offset in the space above a block scaled by the block's height
-///   (217adbe's rule) → `testInTheSpaceAboveABlockBackKeepsItsShareOfThatSpace`;
+///   (an earlier rule) → `testInTheSpaceAboveABlockBackKeepsItsShareOfThatSpace`;
 /// - that space's share not scaled at all → the same test (the zoom part);
 /// - a share put in points of the estimate at a report (or a landing that
 ///   hands points instead of the share) →
@@ -44,7 +44,7 @@ import SwiftUI
 /// - Back left on under the picture preview →
 ///   `testBackAndForwardAreOffWhileThePreviewCoversTheDocument`;
 /// - the place provider held strongly, or a closure carrying the view's
-///   `documentRow` into the handle (cac1107) →
+///   `documentRow` into the handle →
 ///   `testTheDocumentsStateGoesWhenItsWindowGoes`.
 ///
 /// What only the window shows (no view is in the test target): the menu and
@@ -383,8 +383,8 @@ final class NavigationPlacesTests: XCTestCase {
 
     /// A place in the space ABOVE a block (a negative offset) is a share of
     /// that space, which comes from the pair of blocks and the zoom
-    /// (constraint 18), never from the width or the block's height (review
-    /// R6). The window narrows and a one-line paragraph wraps to four lines:
+    /// (constraint 18), never from the width or the block's height.
+    /// The window narrows and a one-line paragraph wraps to four lines:
     /// Back still lands 20 pt into the 24.5 pt space above it — scaled by the
     /// block it would land 80 pt up, inside the block before.
     func testInTheSpaceAboveABlockBackKeepsItsShareOfThatSpace() {
@@ -447,7 +447,7 @@ final class NavigationPlacesTests: XCTestCase {
 
     /// A place inside a picture or a diagram whose height is still an
     /// ESTIMATE (an image not loaded yet is a placeholder) stays "this share
-    /// of this block" until the block reports its real height (review C6):
+    /// of this block" until the block reports its real height:
     /// placed against the estimate, kept by the anchor, put against the
     /// real height at the block's own first report, and spent then. Before,
     /// the share became points of the estimate: a reader left 3/4 down an

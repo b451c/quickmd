@@ -400,7 +400,7 @@ final class DocumentSelectionTests: XCTestCase {
         }
     }
 
-    // MARK: - A wrapped code chip covers its own glyphs only (T5g)
+    // MARK: - A wrapped code chip covers its own glyphs only
 
     /// A test colour for the chips, so a chip pixel cannot be mistaken for
     /// anything else the view draws.
@@ -456,7 +456,7 @@ final class DocumentSelectionTests: XCTestCase {
     /// Mac with its lid closed on a 1× display). AppKit aligns a one-line
     /// background run to that grid when it lays out; we align it where it is
     /// drawn, to the bitmap's grid. Drawn at 2× on a machine of 1× screens
-    /// the two differ by a column at a chip's side (rev-s5 2026-12-04, the
+    /// the two differ by a column at a chip's side (the
     /// views in a window on a 1× screen: 136, 272 and 208 bytes).
     private func drawnAtItsBacking(_ view: NSView) -> NSBitmapImageRep {
         drawn(view, backing: Int(view.convertToBacking(NSSize(width: 1, height: 1)).width))
@@ -608,7 +608,7 @@ final class DocumentSelectionTests: XCTestCase {
         }
     }
 
-    // MARK: - A wrapped search match covers its own glyphs only (S1)
+    // MARK: - A wrapped search match covers its own glyphs only
 
     private static let phrase = "jumps over the lazy dog while the band plays on"
 
@@ -633,7 +633,7 @@ final class DocumentSelectionTests: XCTestCase {
 
     /// The find bar's highlight of a match that wraps (also the focused
     /// match's orange) covers the match's glyphs on each line, in every text
-    /// kind, never the column up to its edges (S1: the T5g rule).
+    /// kind, never the column up to its edges (the rule of a wrapped code chip).
     func testAWrappedSearchMatchCoversItsGlyphsOnly() throws {
         let theme = MarkdownTheme.cached(for: .light)
         let renderer = MarkdownRenderer(theme: theme)
@@ -682,7 +682,7 @@ final class DocumentSelectionTests: XCTestCase {
     /// where the match lies its highlight is the fill (AppKit draws it
     /// instead of the chip), so the match covers its own glyphs on each line
     /// and the chip's rest covers the chip's glyphs; neither runs to the
-    /// column's edges. (Until S1 a highlight was drawn with AppKit's rects,
+    /// column's edges. (Without this rule a highlight was drawn with AppKit's rects,
     /// in a chip too.)
     func testASearchMatchInOrAcrossAWrappedChipCoversItsGlyphsOnly() throws {
         let markdown = "Some plain words `inside a code chip that runs on and on` and words after it."
@@ -714,7 +714,7 @@ final class DocumentSelectionTests: XCTestCase {
         }
     }
 
-    /// A match across a `<br>` (B7: the break counts as the query's space)
+    /// A match across a `<br>` (the break counts as the query's space)
     /// is highlighted under its words on both lines: never from the first
     /// line's last word to the column's right edge, which is where AppKit
     /// puts the line break's own rect (as it does for a selected line end).
@@ -2168,7 +2168,7 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// into it. AppKit filled a chip out to every row its edges cut into: in
     /// Compact, where one line's box meets the next one's, a chip on the line
     /// below a selection's last line (or above its first) filled the
-    /// selection's edge row in the chip's colour (rev-s3: 34 configurations).
+    /// selection's edge row in the chip's colour (34 configurations).
     /// Items of a Compact list and lines of a paragraph broken by `<br>`, one
     /// line selected at a time, 1× and 2×, the fraction in the drawing
     /// transform.
@@ -2225,7 +2225,7 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// hole goes out to the whole device column, as AppKit fills the chip
     /// (`fillOutsideSelection`); left where it lay, the clip cut that column
     /// in part, and a column of the chip's colour showed at each end of every
-    /// selected chip (rev-s3: x 110 and 158 at 1×, 221 and 317 at 2×). Chips
+    /// selected chip (x 110 and 158 at 1×, 221 and 317 at 2×). Chips
     /// in the middle of a line, at a line's end and start (around a `<br>`),
     /// at the text's end (the selection ends with it), in a right-to-left
     /// paragraph (a code run and a Hebrew one); under Select All, and under a
@@ -2305,10 +2305,10 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// selection — whatever the chip's NEXT line is: `onFillSides` compares a
     /// hole only with the fill's lines on the hole's rows. It compared with
     /// every line, and where the next line's fill ended within a device pixel
-    /// of the selection's edge, the edge moved onto it (rev-s5 2026-12-04:
+    /// of the selection's edge, the edge moved onto it (the failing input:
     /// "wwww some words `aaaa … hhhhiiiiiiiii` tail" at 400 pt, 2×, selected
-    /// from character 18: column 289 showed the selection). Searched as the
-    /// reviewer's probe searched (the words before the chip, its length) for
+    /// from character 18: column 289 showed the selection). Searched as a
+    /// probe searches (the words before the chip, its length) for
     /// such a selection edge at 1× and 2× — less than a pixel to the RIGHT of
     /// the next line's side: moved left onto it, the hole takes the column
     /// the edge cut (moved right, it takes none it did not cover; nothing
@@ -2378,7 +2378,7 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// one ends on the column the right one starts on
     /// (`onDevicePixelGrid(_:beside:)`), so no column of the page shows
     /// between them and none is filled by both. Each run's width rounded on
-    /// its own left a column of the page (rev-s5 2026-12-04: a match and
+    /// its own left a column of the page (a match and
     /// the wrapped rest of its chip, x 314 at 1×; one-line runs in the
     /// release) or covered one twice (a translucent match over a chip). A
     /// chip and a match right after it, the focused match and the next one
@@ -2387,15 +2387,15 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// nowhere), a match inside a chip, a match inside a wrapped chip whose
     /// rest runs on to the next line, a match between the two rects of a
     /// chip split by direction (the chip's left rect meets the match's LAST
-    /// letter: by the characters' order it met nothing, rev-s6 2026-12-04);
+    /// letter: by the characters' order it met nothing);
     /// words of five widths before them (the meeting point at different
     /// fractions of a pixel), both find colours, 1× and 2×, the view off the
     /// grid. A line wrapped inside a chip split by direction, after "קוד ",
     /// Find "קוד": TextKit draws the line's last space at the paragraph's
     /// level, right of the match's ק (rule L1; by the typesetter's levels
-    /// it stood left of the word and ק met nothing, rev-s7 2026-12-04). A
+    /// it stood left of the word and ק met nothing). A
     /// direction mark or a zero-width space between a chip and a match
-    /// draws nothing: the match meets the chip behind it (rev-s7). A wrapped
+    /// draws nothing: the match meets the chip behind it. A wrapped
     /// line all right to left in a left-to-right paragraph, "מילה `קוד עוד `":
     /// its last space (the chip's) is drawn right of the match's מ, though
     /// every glyph was typeset at one level (by the characters' order, and
@@ -2403,20 +2403,20 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// place and is filled: the fill meets its neighbours there, left to
     /// right and right to left; a chip that ends in a U+200C meets the match
     /// after it; a joiner (U+200D, U+200C), U+034F or a combining mark between
-    /// a chip and a match holds no place: they meet (rev-s8 2026-12-05: the
-    /// tab and the chip's U+200C lost their neighbour in 0ad3fc4, the rest
+    /// a chip and a match holds no place: they meet (the
+    /// tab and the chip's U+200C lost their neighbour, the rest
     /// never had one). An unfilled tab between a chip and a match in a
     /// right-to-left paragraph is drawn 0 wide: they meet across it (the
     /// release did not). A default-ignorable character TextKit draws with an
     /// advance of its own (U+3164, U+FFA0) holds a place: a chip that starts
     /// or ends with one meets the match beside it; a combining mark that has
     /// no glyph property (the Devanagari i-matra, Thai U+0E34) holds none
-    /// (rev-s9 2026-12-05: a page column between them; the i-matra case as
-    /// in the release, its twin with U+093E fixed in round 5). A lone Hangul
+    /// (a page column between them; the i-matra case as
+    /// in the release, its twin with U+093E fixed too). A lone Hangul
     /// vowel or final, which TextKit marks non-base, holds a place, also
     /// right after a joiner, as U+3164 does there; a match on a Khmer
     /// subscript letter is filled over its whole cluster, and the chip
-    /// beside the cluster's base meets it (rev-s10 2026-12-05). Where two
+    /// beside the cluster's base meets it. Where two
     /// fills meet is found by POSITION: every fill's line rects, two of them
     /// touching on a line. No ink is drawn.
     @MainActor
@@ -2433,10 +2433,10 @@ final class SelectionAcrossCutTests: XCTestCase {
         // unprefixed one is). The text after the tab starts at a tab stop, so the fraction of a pixel they meet
         // on comes from the offset: four of them. The match is the right fill (drawn last, an overlap shows).
         let tabDrawnWithNoWidth = [("שלום abc\t`def` סוף", "abc"), ("שלום עולם\t`קוד` סוף", "עולם")]
-        // Default-ignorable yet drawn with an advance of its own: holds a place (rev-s9). At four zooms: where
+        // Default-ignorable yet drawn with an advance of its own: holds a place. At four zooms: where
         // the fills meet falls on another fraction of a pixel at each (the offset moves the drawing up and down
         // only), and the right-to-left one (a right-to-left paragraph only unprefixed) parted at 0.9 and 1.25.
-        // A lone Hangul vowel or final is marked non-base, yet drawn on its own (rev-s10): a vowel, a final and an
+        // A lone Hangul vowel or final is marked non-base, yet drawn on its own: a vowel, a final and an
         // archaic final from another font (U+11F9, 13 pt), after a match and (right to left) before one. Not one
         // of the extended blocks (U+A960–A97F, U+D7B0–D7FF): TextKit marks those as plain glyphs (properties 0,
         // measured 2026-12-06), so the non-base rule never meets them. The word joiner at the end makes the
@@ -2449,7 +2449,7 @@ final class SelectionAcrossCutTests: XCTestCase {
                               ("שלום `קוד\u{1161}`עולם סוף", "עולם"),
                               ("abc e\u{200D}`\u{3164}code` xyz", "e"), ("abc e\u{200D}`\u{1161}code` xyz", "e")]
         // Find matches lam-alef's alef (a null glyph in the lam's rect, a sequence of its own): two such matches
-        // meet, and so does the chip beside the lam (rev-s11 2026-12-06, as in the release). At four zooms too:
+        // meet, and so does the chip beside the lam (as in the release). At four zooms too:
         // in the right-to-left paragraph the chip's meeting parted off zoom 1 only (0.7, 1x).
         let lamAlef = [("كلوا حلالا طيبا", "\u{0627}"), ("قل لا`code` الآن", "\u{0627}")]
         let cases: [(markdown: String, term: String?, wrapAfter: String?)] = [
@@ -2470,11 +2470,11 @@ final class SelectionAcrossCutTests: XCTestCase {
             ("`chip`\u{200D}match then words", "match", nil), ("`chip`\u{200C}match then words", "match", nil),
             ("`chip`\u{034F}match then words", "match", nil), ("`chiq`\u{0301}match then words", "match", nil),
             ("abc `abc קוד`\u{200D}עולם xyz", "עולם", nil), ("abc `abc קוד`\u{0301}עולם xyz", "עולם", nil),
-            // A mark with no glyph property (the i-matra, Thai U+0E34) holds no place; the twin's has one (rev-s9).
+            // A mark with no glyph property (the i-matra, Thai U+0E34) holds no place; the twin's has one.
             ("abc \u{0915}\u{093F}`code` xyz", "\u{0915}", nil), ("abc \u{0915}\u{093E}`code` xyz", "\u{0915}", nil),
             ("`chip\u{0E01}`\u{0E34}match then words", "match", nil),
             // Find matches the subscript letter of a Khmer cluster, and its fill covers the whole cluster, base
-            // and all: the chip beside the base meets it (rev-s10, as in the release), and so do two such matches.
+            // and all: the chip beside the base meets it (as in the release), and so do two such matches.
             // The chip after the cluster met it before the rule too: a guard that the rule leaves that side alone.
             ("abc `code`\u{1780}\u{17D2}\u{1780} xyz", "\u{1780}", nil), ("abc \u{1780}\u{17D2}\u{1780}`code` xyz", "\u{1780}", nil),
             ("\u{1780}\u{17D2}\u{1780}\u{1780}\u{17D2}\u{1780} words", "\u{1780}", nil),
@@ -2660,7 +2660,7 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// Plain text drawn first; the text then drawn is not plain, and its
     /// fills meet across the unfilled tab a right-to-left paragraph draws
     /// 0 wide, and across a joiner. Without the storage compared, both keep
-    /// the plain flag — whatever the allocator does (rev-s10: an identity
+    /// the plain flag — whatever the allocator does (an identity
     /// check by address could be failed only when a freed storage's address
     /// came back).
     func testAStorageThatTakesAnothersPlaceIsLookedAtAgain() throws {
@@ -2716,8 +2716,8 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// The place rule looks a composed character sequence up once, not once
     /// per character of it (`holdsAPlace`): the lookup scans to both ends of
     /// the sequence, and a run of K joiners or marks after a letter is ONE
-    /// sequence, so asking about each of them cost K × K (rev-s10
-    /// 2026-12-05: 8 000 U+200D beside a chip, 2.6 s per draw; 41 ms in the
+    /// sequence, so asking about each of them cost K × K
+    /// (8 000 U+200D beside a chip, 2.6 s per draw; 41 ms in the
     /// release). Both places that ask about every glyph they pass: the walk
     /// from a fill to its neighbours (`glyphRectsOfFillsBeside`) and a
     /// line's drawn order with a glyph Unicode's rule L1 resets
@@ -2765,13 +2765,13 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// The typesetter's levels are from before rule L1 and TextKit draws a
     /// line's trailing white space at the paragraph's level: L1 first
     /// (`levelsAsDrawn`), then L2 — every line of wrapped paragraphs at four
-    /// widths, a line wrapped after "קוד " inside a chip among them (rev-s7
-    /// 2026-12-04: only line 0 at 400 was looked at, and L2 alone put that
+    /// widths, a line wrapped after "קוד " inside a chip among them (at one
+    /// line and width a test missed that L2 alone put that
     /// space left of the word TextKit draws it right of). A tab holds a
     /// place: a wrapped line of right-to-left words and a tab, the tab after
     /// them or before them, reads its paragraph's direction from where the
     /// tab is drawn. A soft hyphen where the line wraps is drawn as a hyphen
-    /// inside its run, not at the paragraph's side (rev-s8 2026-12-05).
+    /// inside its run, not at the paragraph's side.
     @MainActor
     func testALinesDrawnOrderIsTheOrderTextKitDrawsItsGlyphsIn() throws {
         typealias Manager = DocumentSelectionLayoutManager
@@ -2947,7 +2947,7 @@ final class SelectionAcrossCutTests: XCTestCase {
     /// A rect of no width fills nothing, beside a fill too: a right-to-left
     /// line that ends inside a chip — "שלום עולם `abc def` סוף", Find
     /// "abc", wrapped after "abc " — draws the chip's space 0 wide at the
-    /// line's left end, where the match starts (rev-s7's m8 sweep: 205 such
+    /// line's left end, where the match starts (a sweep: 205 such
     /// pairs in eight contexts each, the 1640 "zero width"). Snapped against
     /// the fills beside it, it stays 0 wide.
     @MainActor
