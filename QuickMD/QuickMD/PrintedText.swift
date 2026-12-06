@@ -1130,12 +1130,6 @@ struct PrintedLines: View {
         content = .lines(lines, width: width)
     }
 
-    /// The lines, when the paragraph prints line by line (tests).
-    var printedLines: [Line]? {
-        if case .lines(let lines, _) = content { return lines }
-        return nil
-    }
-
     var body: some View {
         switch content {
         case .text(let text, let box) where box == .none:
@@ -1193,6 +1187,16 @@ struct PrintedLines: View {
     /// and run backgrounds draw the same at any scale (measured).
     static let linePlacementScale: CGFloat = 4
 }
+
+#if DEBUG
+extension PrintedLines {
+    /// The lines, when the paragraph prints line by line (tests).
+    var printedLines: [Line]? {
+        if case .lines(let lines, _) = content { return lines }
+        return nil
+    }
+}
+#endif
 
 // MARK: - A paragraph printed line by line (1.17)
 //

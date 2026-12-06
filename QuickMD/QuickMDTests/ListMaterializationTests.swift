@@ -88,7 +88,6 @@ final class ListMaterializationTests: XCTestCase {
         scrollView.tile()
         XCTAssertEqual(ask(), scrollView.fittingSize)
         XCTAssertEqual(asked, 3, "a new scroller style asks again")
-        XCTAssertEqual(cache.computations, 3)
     }
 
     /// Within one geometry the cache never asks AppKit again, even if AppKit

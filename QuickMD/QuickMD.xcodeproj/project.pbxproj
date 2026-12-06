@@ -233,7 +233,6 @@
 		A1B2C3D401000D57 /* MarkdownExport.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000C /* MarkdownExport.swift */; };
 		A1B2C3D401000D58 /* MermaidPDFRenderer.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000061 /* MermaidPDFRenderer.swift */; };
 		A1B2C3D401000D59 /* SandboxAccessManager.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000017 /* SandboxAccessManager.swift */; };
-		A1B2C3D401000D5A /* MathBlockView.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000018 /* MathBlockView.swift */; };
 		A1B2C3D401000D5B /* PrintedTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D5B /* PrintedTextTests.swift */; };
 		A1B2C3D401000D48 /* ExportOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D48 /* ExportOptions.swift */; };
 		A1B2C3D401000D49 /* ExportOptions.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D48 /* ExportOptions.swift */; };
@@ -1236,7 +1235,6 @@
 				A1B2C3D401000D57 /* MarkdownExport.swift in Sources (Tests) */,
 				A1B2C3D401000D58 /* MermaidPDFRenderer.swift in Sources (Tests) */,
 				A1B2C3D401000D59 /* SandboxAccessManager.swift in Sources (Tests) */,
-				A1B2C3D401000D5A /* MathBlockView.swift in Sources (Tests) */,
 				A1B2C3D401000D5B /* PrintedTextTests.swift in Sources */,
 				A1B2C3D401000D4A /* ExportOptionsTests.swift in Sources */,
 				A1B2C3D401000D4D /* PrintPagesTests.swift in Sources */,
