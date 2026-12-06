@@ -3082,6 +3082,13 @@ final class PrintedLinePitchTests: XCTestCase {
         let options = ExportOptions.standard(fonts: .system)
         let renderer = MarkdownRenderer(theme: options.theme)
         let font = DocumentFonts.system.appKit(size: Self.bodySize)
+        // The system font lends the rule's dash and Hebrew (macOS 27); one that holds them itself lends nothing.
+        for character in ["\u{2500}", "\u{05E9}"] {
+            var units = Array(character.utf16), glyphs = [CGGlyph](repeating: 0, count: units.count)
+            if CTFontGetGlyphsForCharacters(font as CTFont, &units, &glyphs, units.count) {
+                throw XCTSkip("the system font holds \(character) itself")
+            }
+        }
         let quotes = [("a line and a rule", "zeta\n   ***"), ("an item and a rule", "- eta\n  ***"),
                       ("a rule between lines", "nu\n\n* * *\n\nxi"),
                       ("a rule between items", "- an item in an alert\n  ___\n- another item")]

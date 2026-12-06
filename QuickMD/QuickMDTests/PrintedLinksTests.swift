@@ -949,6 +949,32 @@ final class PrintedLinksTests: XCTestCase {
                        ["trim"])
     }
 
+    /// A linked cell whose whole text starts a longer cell of another row
+    /// (micromatch's options table): the cells are centred beside each
+    /// other, so the longer cell's first lines hold that text once, and its
+    /// link must not land on the other cell's plain word — a table cell is
+    /// not looked for again in the page's lines (rev-f2 2026-12-06: the
+    /// annotation sat on row noglobstar's "extglobs").
+    func testALinkedCellIsNotPlacedOnTheLongerCellThatStartsWithItsText() async throws {
+        let markdown = #"""
+            | **Option** | **Type** | **Default value** | **Description** |
+            | --- | --- | --- | --- |
+            | `noext` | `boolean` | `false` | Alias for `noextglob` |
+            | `noextglob` | `boolean` | `false` | Disable support for matching with [extglobs](https://example.com/#extglobs) (like `+(a\|b)`) |
+            | `noglobstar` | `boolean` | `false` | Disable support for matching with extglobs (like `+(a\|b)`) or with globstars, braces, brackets, negations and every other special pattern the library knows, so that a pattern is matched literally |
+            | `nonegate` | `boolean` | `false` | Disable support for negating with leading `!` |
+            """#
+        let pdf = try await export(markdown)
+        // The plain word: the lower of the two (row noglobstar is under row noextglob).
+        let words = places(of: "extglobs", in: pdf)
+        XCTAssertEqual(words.count, 2, "both cells' words printed")
+        let plain = try XCTUnwrap(words.min { $0.rect.midY < $1.rect.midY })
+        for link in links(in: pdf) where link.url?.absoluteString == "https://example.com/#extglobs" {
+            XCTAssertFalse(link.page == plain.page && link.rect.intersects(plain.rect),
+                           "the link is on the other row's plain word: \(link.rect)")
+        }
+    }
+
     /// Notes that hold formulas are lines PDFKit reads as columns too: the
     /// footnote list is found in its lines by their places, and each of 40
     /// references lands on its own note's line (they all landed on the
