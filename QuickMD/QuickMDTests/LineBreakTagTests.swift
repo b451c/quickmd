@@ -1552,17 +1552,20 @@ final class CodeSpanLineEndTests: XCTestCase {
     /// Linear in the document: a quote's body is read with the parser's
     /// definitions and notes, built once (`ReferenceLinks.inlined
     /// (walkDefinitions:)`), never per quote — n cited notes and 4n quotes
-    /// holding a link, CPU cost at n and 8n (until 1.17 round 3 each quote
-    /// built a set of every note: notes x quotes).
+    /// holding a link, CPU cost at n and 16n (until 1.17 round 3 each quote
+    /// built a set of every note: notes x quotes). Factor 16, not 8: the
+    /// notes and quotes themselves cost so much more than that set at a
+    /// size a test can parse that at 8n the quadratic part only lifted the
+    /// ratio from 8 to 13 (Debug); at 16n linear is ~17, the set ~37.
     func testAQuoteReadsTheNotesOnce() {
         let parser = MarkdownBlockParser(theme: theme)
-        let parsed = CostScaling.compare(small: 100, limit: 16) { count in
+        let parsed = CostScaling.compare(small: 100, factor: 16, limit: 24) { count in
             let notes = (0..<count).map { "[^f\($0)]" }.joined()
                 + "\n\n" + (0..<count).map { "[^f\($0)]: n\n" }.joined()
             let markdown = notes + String(repeating: "\n> see [l](u) here\n", count: 4 * count)
             return { _ = parser.parse(markdown) }
         }
-        XCTAssertLessThan(parsed.ratio, 16, "notes x quotes: \(parsed)")
+        XCTAssertLessThan(parsed.ratio, 24, "notes x quotes: \(parsed)")
     }
 
     /// Each heading's drawn title (`renderHeading`, as every view draws it).
