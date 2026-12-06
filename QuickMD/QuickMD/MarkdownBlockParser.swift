@@ -2674,12 +2674,17 @@ struct MarkdownBlockParser: Sendable {
     /// definition (`1. [^n]: note`, which is no link's: its text as before)
     /// and for five or more spaces after the marker (indented code). The
     /// marker read first: a line that is no item costs a look at its first
-    /// bytes.
+    /// bytes. Then the rare pair `]:` (a label's end, in every definition
+    /// the pre-pass reads from an item) is looked for in the text: every
+    /// item of a list of links (`- [a](u)`) was read by both definition
+    /// patterns, +0.19 s to open test-large-doc.md (fix/parser-small).
     static func markerLinkDefinition(_ line: String) -> (marker: String, text: String)? {
         guard let innermost = MarkdownRenderer.itemMarkers(line).last, !innermost.isEmpty,
               innermost.textStart == innermost.contentStart else { return nil }
         let text = line.utf8[innermost.textStart...]
-        guard text.first == UInt8(ascii: "["), text.dropFirst().first != UInt8(ascii: "^") else { return nil }
+        guard text.first == UInt8(ascii: "["), text.dropFirst().first != UInt8(ascii: "^"),
+              zip(text, text.dropFirst()).contains(where: { $0 == UInt8(ascii: "]") && $1 == UInt8(ascii: ":") })
+        else { return nil }
         return (String(line[..<innermost.textStart]), String(line[innermost.textStart...]))
     }
 
