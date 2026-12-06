@@ -706,7 +706,11 @@ public struct MTMathListBuilder {
             } else if char == "}" {
                 // \ means a command
                 assert(!oneCharOnly, "This should have been handled before")
-                assert(stop == nil, "This should have been handled before")
+                // `stop` may be "]" here: a `}` met while a radical's degree
+                // waits for its `]` (`{\sqrt[\color{red}]{y}}`: the colour's
+                // missing argument took the `]`) is the input's mismatched
+                // brace, an error below, as a Release build always made it;
+                // a Debug build trapped on an assert here (QuickMD, v1.17).
                 // Special case: } terminates implicit table (envName == nil) created by \\
                 // This happens when \\ is used inside braces: \substack{a \\ b}
                 if self.currentEnv != nil && self.currentEnv!.envName == nil {
