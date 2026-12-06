@@ -449,11 +449,24 @@ enum TableTextBuilder {
     /// stays bold, italic and monospaced runs keep their face. A family
     /// without a semibold face (a Settings font) falls back to its bold.
     /// Attributes only — the characters (search, copy) are unchanged.
+    /// A formula in link text keeps the look of its regular link font, as in
+    /// a body cell, and takes only its line's thickness from the raised
+    /// words (`FittingMathAttachment.LinkUnderline.lineFont`); the page
+    /// chooses its look from the same regular face (`HeaderWeightAttribute`,
+    /// `printableCell`). Taken from the raised face, a header Σ's line would
+    /// go tight onto its lower limit, and the thicker line would grow up
+    /// into the formula.
     static func raiseToHeaderWeight(_ cell: NSMutableAttributedString) {
-        cell.enumerateAttribute(.font, in: NSRange(location: 0, length: cell.length)) { value, range, _ in
+        let whole = NSRange(location: 0, length: cell.length)
+        cell.enumerateAttribute(.font, in: whole) { value, range, _ in
             guard let font = value as? NSFont else { return }
             let raised = headerWeightFont(font)
             if raised !== font { cell.addAttribute(.font, value: raised, range: range) }
+        }
+        cell.enumerateAttribute(.attachment, in: whole) { value, range, _ in
+            guard let formula = value as? FittingMathAttachment, let font = formula.linkUnderline?.font else { return }
+            let raised = headerWeightFont(font)
+            if raised !== font { cell.addAttribute(.attachment, value: formula.withLineFont(raised), range: range) }
         }
     }
 
@@ -510,6 +523,7 @@ enum TableTextBuilder {
                 if raised !== font {
                     piece[AttributeScopes.AppKitAttributes.FontAttribute.self] = raised
                     piece.font = Font(raised as CTFont)
+                    piece[HeaderWeightAttribute.self] = font.fontName
                 }
             }
             raisedCell.append(piece)
@@ -817,4 +831,15 @@ extension TableTextBuilder {
         if maxY - minY < 1 { minY = device.midY.rounded(.down); maxY = minY + 1 }
         return context.convertToUserSpace(CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
     }
+}
+
+/// On a printed header cell's run raised to header weight
+/// (`TableTextBuilder.printableCell`): the PostScript name of the face it
+/// had before, the regular link font a formula there takes its underline's
+/// look from (`PrintedFormula.LinkUnderline`), as the window does
+/// (`FittingMathAttachment.LinkUnderline.lineFont`); the raised face gives
+/// only the line's thickness. Print only: `Text` ignores it.
+enum HeaderWeightAttribute: AttributedStringKey {
+    typealias Value = String
+    static let name = "QuickMDHeaderWeightRegularFace"
 }
