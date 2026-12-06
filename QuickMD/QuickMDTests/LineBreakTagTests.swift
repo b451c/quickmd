@@ -1349,15 +1349,17 @@ final class CodeSpanLineEndTests: XCTestCase {
     }
 
     /// A quote's body whose reference link is inlined (`ReferenceLinks
-    /// .inlined`) is written back one line per drawn line, each with the
-    /// source line it starts on (`bodySourceLines`): a line end inside a
-    /// code span starts none (the line after the span's break was given
-    /// the line before it).
+    /// .inlined`) is written back as the lines it was joined from, each
+    /// with its own source line (`bodySourceLines`): a line end inside a
+    /// code span is a line end again, which the renderer's join reads as
+    /// the span's, so the drawn text is the same (before the headings
+    /// round's write-back it joined its line, and the line after the
+    /// span's break was given the line before it).
     func testAnInlinedQuoteKeepsEachLinesSourceLine() throws {
         let block = try XCTUnwrap(parse("> [r][d] `a\\\n> b`\\\n> c\n\n[d]: https://example.com").first)
         guard case .blockquote(let content, _) = block.content else { return XCTFail("a quote: \(block.id)") }
-        XCTAssertEqual(content.components(separatedBy: "\n").count, 2, content)
-        XCTAssertEqual(block.bodySourceLines, [0, 2], content)
+        XCTAssertEqual(content.components(separatedBy: "\n").count, 3, content)
+        XCTAssertEqual(block.bodySourceLines, [0, 1, 2], content)
         XCTAssertEqual(texts("> [r][d] `a\\\n> b`\\\n> c\n\n[d]: https://example.com"), ["r a\\ b\(br)c"])
     }
 

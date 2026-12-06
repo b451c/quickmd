@@ -162,6 +162,13 @@ struct ListNesting {
     /// on, cleared where one starts otherwise.
     private(set) var paragraphIsHTML = false
 
+    /// The line `text` read last is an HTML block that ends on its own line
+    /// (`MarkdownBlockParser.endsHTMLBlockOnItsLine`: `<pre>x</pre>`): a
+    /// block of its own, so no paragraph is open after it. The block loop
+    /// ends its text row with that line and the definitions pre-pass ends
+    /// its run there, so the next line starts afresh in both.
+    private(set) var endedHTMLBlockOnItsLine = false
+
     /// A line short of the open item paragraph's text column goes on with
     /// that paragraph as a lazy line (CommonMark), so an HTML line there is
     /// read as one under paragraph text — `</pre>` and a lone `<span>`
@@ -171,7 +178,13 @@ struct ListNesting {
     /// is read as a paragraph's first line, as the block loop starts one
     /// there (`- a⏎<span>⏎  ===` is "a", then the text "<span> ===").
     /// rev-h6 round 5: `> - a⏎> </pre>⏎>   ===` lost the item's heading
-    /// "a </pre>" (markdown-it's too).
+    /// "a </pre>" (markdown-it's too). Every nesting of a quote's body sets
+    /// it — the join's, `QuoteBodyItems` (its indented code) and the body's
+    /// lists — and `read` then reads such a line as that paragraph's too:
+    /// until 1.17 headings round 6 the code reader took `</pre>` in `> 1.
+    /// one⏎>\t</pre>⏎>     ===` for a block, so the underline was code where
+    /// the join drew the heading "one </pre>", and `> text⏎> <span>⏎>     x`
+    /// drew "x" as code (the page's twin: the text "text <span> x").
     var lazyLinesGoOn = false
 
     /// The item the item line `text` read last is drawn nested under — the
@@ -230,12 +243,24 @@ struct ListNesting {
         emptyItem = nil
         itemParent = nil
         itemDepth = nil
+        endedHTMLBlockOnItsLine = false
         if isRule {
             close(deeperThan: indent)
             paragraphOpen = false
             return nil
         }
         let markers = readMarkers()
+        // An HTML block that ends on its line (`<pre>x</pre>`): it ends the
+        // open paragraph (kind 1 interrupts one, also where no block loop
+        // ended it first: the quote join), is no paragraph's text, and no
+        // paragraph is open after it. In the item its indent reaches — an
+        // empty item's first content too (`-⏎  <pre>x</pre>`).
+        if markers.isEmpty,
+           MarkdownBlockParser.endsHTMLBlockOnItsLine(line, contentColumn: contentColumn(owning: line)) {
+            let owner = block(startingAt: line)
+            endedHTMLBlockOnItsLine = true
+            return owner
+        }
         if markers.isEmpty, let awaiting, indent >= awaiting.contentColumn {
             // The empty item's first text: its own paragraph.
             paragraphOpen = true
@@ -448,8 +473,12 @@ struct ListNesting {
             // takes for text.
             return block(startingAt: line)
         } else if MarkdownRenderer.isListItem(line)
-                    || (MarkdownBlockParser.startsNoBlock(line, contentColumn: contentColumn(owning: line))
+                    || (MarkdownBlockParser.startsNoBlock(line, contentColumn: contentColumn(owning: line),
+                                                          underParagraph: lazyLinesGoOn && paragraphOpen)
                         && !MarkdownBlockParser.markerLine(line).hasPrefix(">")) {
+            // A quote's body (`lazyLinesGoOn`): a line opening an HTML block
+            // that may not interrupt the open paragraph (kind 7: `</pre>`,
+            // `<span>`) is more of it, as the join reads it, lazy or not.
             return text(line, sourceLine: sourceLine)
         } else {
             return block(startingAt: line)
