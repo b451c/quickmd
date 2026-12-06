@@ -1007,6 +1007,15 @@ final class HeadingsInQuotesTests: XCTestCase {
             XCTAssertEqual(last.links, ["/u"], markdown.debugDescription)
         }
         XCTAssertEqual(pageKinds("<pre>x</pre>\n: def"), ["text:<pre>x</pre>", "text:: def"])
+        // Its run of text ends with it in the footnote pass too, as the
+        // block loop's row does: a backtick in it opens no code span that
+        // runs on into the next paragraph and hides a reference there. The
+        // control: one paragraph, where the span does hide it.
+        for markdown in ["<pre>a`b</pre>\n[^1]`", "text\n<pre>a`b</pre>\n[^1]`", "- a\n  <pre>a`b</pre>\n  [^1]`",
+                         "> <pre>a`b</pre>\n> [^1]`"] {
+            XCTAssertTrue(parse(markdown + "\n\n[^1]: y").contains(where: \.isFootnoteList), markdown.debugDescription)
+        }
+        XCTAssertFalse(parse("a`b\n[^1]`\n\n[^1]: y").contains(where: \.isFootnoteList))
         // An item's own text: the item's text, as `- <hr>⏎  ===` (above).
         XCTAssertEqual(pageKinds("- <pre>x</pre>\n  ==="), ["text:• <pre>x</pre> ==="])
         XCTAssertEqual(kinds("> - <pre>x</pre>\n>   ==="), [["text:- <pre>x</pre> ==="]])
