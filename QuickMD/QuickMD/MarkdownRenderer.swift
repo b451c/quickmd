@@ -544,11 +544,18 @@ struct MarkdownRenderer: Sendable {
     /// ===` is more of the item's text). Each such line is a line of its own
     /// and ends the paragraph. Nil (a footnote's text, a paragraph outside a
     /// quote): no heading is read here.
+    ///
+    /// `lineJoined`: told, in order, each place a line goes on with the
+    /// joined line before it — the entry, the UTF-8 offset in it of the
+    /// joint (a soft break's space, or `hardBreakJoin`) and the index of the
+    /// line after it — so a reader can write a changed entry back as the
+    /// lines it was made of (`ReferenceLinks.inlined`).
     static func joinSoftBreaksIndexed(_ lines: [String], quoteBody: Bool,
                                       bodyFences: (opens: [Bool], closes: [Bool])? = nil,
                                       fencesAreBlocks: Bool = false,
                                       standIns: [Bool]? = nil,
                                       headingLine: ((Int) -> Void)? = nil,
+                                      lineJoined: ((_ entry: Int, _ offset: Int, _ line: Int) -> Void)? = nil,
                                       tookHardBreak: ((Int) -> Void)?)
         -> [(line: String, first: Int)] {
         var joined: [(line: String, first: Int)] = []
@@ -728,6 +735,17 @@ struct MarkdownRenderer: Sendable {
                 inParagraph = false
                 continue
             }
+            // A quote's or an alert's line that is an HTML block ending on
+            // that line (`<pre>x</pre>`, `ListNesting.text`): a line of its
+            // own — the paragraph above ends before it (an empty item's first
+            // content stays on its marker's line) — and nothing goes on with
+            // it, so no underline under it or two lines on takes its tag into
+            // a heading, as on the page (1.17 review).
+            let endsHTMLBlock = quoteBody && nesting.endedHTMLBlockOnItsLine
+            if endsHTMLBlock, !(awaitingText.map { MarkdownBlockParser.indentColumns(line) >= $0 } ?? false) {
+                openParagraph = false
+                inParagraph = false
+            }
 
             let hardBreak = endsWithHardBreak(line)
             var text = line
@@ -743,11 +761,17 @@ struct MarkdownRenderer: Sendable {
                     joined[joined.count - 1].line.removeLast()
                 }
             }
+            /// The line goes on with the joined line before it after `joint`
+            /// (a soft break's space, `hardBreakJoin`), told to `lineJoined`.
+            func appendJoined(_ joint: String, _ rest: String) {
+                lineJoined?(joined.count - 1, joined[joined.count - 1].line.utf8.count, index)
+                joined[joined.count - 1].line += joint + rest
+            }
 
             if kind == .paragraph, let column = awaitingText, MarkdownBlockParser.indentColumns(line) >= column {
                 // The empty item's first text: on the marker's line, the
                 // item's own paragraph from here on.
-                joined[joined.count - 1].line += " " + continuationText(text)
+                appendJoined(" ", continuationText(text))
                 inPlainParagraph = false
                 itemColumn = column
                 paragraphItemLine = nil
@@ -774,15 +798,14 @@ struct MarkdownRenderer: Sendable {
                 if isText {
                     if openParagraph {
                         joinedParagraphLine(line)
-                        joined[joined.count - 1].line += " " + continuationText(text)
+                        appendJoined(" ", continuationText(text))
                     } else if inParagraph {
                         joinedParagraphLine(line)
                         // After a hard break: the next line of the SAME
                         // paragraph, still text, its leading white space
                         // dropped (`paragraphLine`).
                         continueAfterBreak()
-                        joined[joined.count - 1].line += Self.hardBreakJoin
-                            + paragraphLine(text, first: false, quoteBody: quoteBody)
+                        appendJoined(Self.hardBreakJoin, paragraphLine(text, first: false, quoteBody: quoteBody))
                         tookHardBreak?(index - 1)
                     } else {
                         joined.append((paragraphLine(text, first: false, quoteBody: quoteBody), index))
@@ -812,7 +835,7 @@ struct MarkdownRenderer: Sendable {
                 }
             } else if openParagraph {
                 joinedParagraphLine(line)
-                joined[joined.count - 1].line += " " + continuationText(text)
+                appendJoined(" ", continuationText(text))
             } else if inParagraph {
                 joinedParagraphLine(line)
                 // A line after a hard break is more of the SAME paragraph: an
@@ -823,17 +846,17 @@ struct MarkdownRenderer: Sendable {
                 // start a row with it, which `renderLine` reads (`␣␣␣␣# x`
                 // is no heading there).
                 continueAfterBreak()
-                joined[joined.count - 1].line += Self.hardBreakJoin
-                    + paragraphLine(text, first: false, quoteBody: quoteBody)
+                appendJoined(Self.hardBreakJoin, paragraphLine(text, first: false, quoteBody: quoteBody))
                 tookHardBreak?(index - 1)
             } else {
                 // A paragraph's leading white space is not its text.
                 joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
                 inPlainParagraph = true
             }
-            inParagraph = true
-            openParagraph = !hardBreak
-            backslashBreak = endsInBackslashBreak
+            inParagraph = !endsHTMLBlock
+            openParagraph = !hardBreak && !endsHTMLBlock
+            backslashBreak = endsInBackslashBreak && !endsHTMLBlock
+            if endsHTMLBlock { inPlainParagraph = false }
         }
 
         return joined
@@ -1944,7 +1967,7 @@ struct MarkdownRenderer: Sendable {
             // as the definitions pre-pass reads a document. (`itemDepth` and
             // `itemParent` describe the line just read when it is an item
             // line — the only lines they are looked up for.)
-            var nesting = ListNesting()
+            var nesting = MarkdownBlockParser.QuoteBodyItems.bodyNesting()
             var owners = [ListNesting.Owner?](repeating: nil, count: body.raw.count)
             var depths = [Int?](repeating: nil, count: body.raw.count)
             var parents = [ListNesting.Owner?](repeating: nil, count: body.raw.count)
@@ -2529,10 +2552,31 @@ struct MarkdownRenderer: Sendable {
     /// never "a <br> b" (1.17 review).
     private static func setextHeading(level: Int, source: String, lines: ArraySlice<String>) -> QuotedBodyLine {
         var lines = Array(lines)
+        var source = source
         // The first line is an item's text (no tag line, whatever it holds).
         var itemText = false
         if let first = lines.first, let innermost = itemMarkers(first).last {
-            lines[0] = String(first[innermost.contentStart...])
+            // A task's title starts after its box, which the row draws from
+            // `source` (`> - [ ] x⏎>   ===` is "☐ x", as the page's `- [ ] x⏎  ===`;
+            // until 1.17 headings round 6 the quote drew "☐ [ ] x"), only when a
+            // title is left: `> - [ ] ⏎>   ===` is the h1 "[ ]" under a bullet, as
+            // the page's (`MarkdownBlockParser`'s item Setext branch, rev-p6),
+            // its row drawn from the item line without the white space that
+            // made the box. The box is the joined line's, as the row draws it
+            // (`> - [ ]⏎>   b⏎>   ===` draws one: its line joins "- [ ] b"), and
+            // its three characters start the item line's text.
+            let box = taskTextStart(source)
+            let afterBox = box.map { _ in
+                first[innermost.contentStart...].dropFirst(3).drop { $0 == " " || $0 == "\t" }
+            }
+            if let afterBox, !(isBlankLine(afterBox) && lines.dropFirst().allSatisfy({ isBlankLine($0) })) {
+                lines[0] = String(afterBox)
+            } else {
+                lines[0] = String(first[innermost.contentStart...])
+                if box != nil {
+                    while source.last == " " || source.last == "\t" { source.removeLast() }
+                }
+            }
             itemText = true
             if isBlankLine(lines[0]), lines.count > 1 {
                 lines.removeFirst()

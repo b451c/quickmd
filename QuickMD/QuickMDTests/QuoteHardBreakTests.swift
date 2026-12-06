@@ -975,12 +975,46 @@ final class HeadingsInQuotesTests: XCTestCase {
             XCTAssertEqual(pageKinds(markdown), expected, markdown.debugDescription)
         }
         XCTAssertEqual(pageKinds("<details>\ntext\n===").last, "h1:text")
-        // A kind-1 block closed on its own line ends there: the underline
-        // two lines on is a heading's, on the page and in a quote, as in
-        // markdown-it (which draws the block apart from the heading "text").
-        for markdown in ["<pre>x</pre>\ntext\n===", "> <pre>x</pre>\n> text\n> ==="] {
-            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.level), [1], markdown.debugDescription)
+        // A kind-1 block closed on its own line (`<pre>x</pre>`) is a block
+        // of its own, one line long (`endsHTMLBlockOnItsLine`): it ends the
+        // paragraph above it, it is no paragraph's text, and the next line
+        // starts afresh — on the page and in a quote alike (markdown-it:
+        // `<pre>x</pre>⏎===` is the block and the text "===", `<pre>x</pre>⏎
+        // text⏎===` the block and the heading "text"). Until 1.17 headings
+        // round 6 the page drew the heading "<pre>x</pre>" (or "… tail"), and
+        // "<pre>x</pre>⏎text" for the last; the quote joined the block into
+        // its text.
+        let oneLine: [(String, [String], [String])] = [
+            ("<pre>x</pre>\n===", ["text:<pre>x</pre>", "text:==="], []),
+            ("<pre>x</pre> tail\n===", ["text:<pre>x</pre> tail", "text:==="], []),
+            ("text\n<pre>x</pre> tail\n===", ["text:text", "text:<pre>x</pre> tail", "text:==="], []),
+            ("<pre>x</pre>\ntext\n===", ["text:<pre>x</pre>", "h1:text"], ["text"]),
+            ("<script>x</script>\ntext\n---", ["text:<script>x</script>", "h2:text"], ["text"]),
+        ]
+        for (page, expected, titles) in oneLine {
+            let quote = "> " + page.replacingOccurrences(of: "\n", with: "\n> ")
+            XCTAssertEqual(pageKinds(page), expected, page.debugDescription)
+            XCTAssertEqual(kinds(quote), [expected], quote.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(page)).map(\.title), titles, page.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(quote)).map(\.title), titles, quote.debugDescription)
         }
+        // A definition may follow it, in both passes, and a `: ` line after
+        // it has no term (no paragraph is open after it).
+        for markdown in ["<pre>x</pre>\n[r]: /u\n\n[a][r]", "> <pre>x</pre>\n> [r]: /u\n\n[a][r]",
+                         "text\n<pre>x</pre>\n[r]: /u\n\n[a][r]"] {
+            let last = try XCTUnwrap(lastText(markdown), markdown.debugDescription)
+            XCTAssertEqual(last.text, "a", markdown.debugDescription)
+            XCTAssertEqual(last.links, ["/u"], markdown.debugDescription)
+        }
+        XCTAssertEqual(pageKinds("<pre>x</pre>\n: def"), ["text:<pre>x</pre>", "text:: def"])
+        // An item's own text: the item's text, as `- <hr>⏎  ===` (above).
+        XCTAssertEqual(pageKinds("- <pre>x</pre>\n  ==="), ["text:• <pre>x</pre> ==="])
+        XCTAssertEqual(kinds("> - <pre>x</pre>\n>   ==="), [["text:- <pre>x</pre> ==="]])
+        // The line after it starts afresh: four columns in it is code.
+        XCTAssertEqual(kinds("> <pre>x</pre>\n>     code"), [["text:<pre>x</pre>", "code:code"]])
+        XCTAssertEqual(pageKinds("<pre>x</pre>\n    code").count, 2)
+        // Not closed on its line: the block runs on, its text (above).
+        XCTAssertEqual(kinds("> <pre>x\n> </pre>\n> ==="), [["text:<pre>x </pre> ==="]])
 
         let quoted: [(String, [[String]])] = [
             ("> text\n> <hr>\n> ===", [["text:text <hr> ==="]]),
@@ -1082,6 +1116,117 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(defined.links, ["/u"])
     }
 
+    /// A closing raw-text tag (`</pre>`, `</script>`) opens no kind-1 block:
+    /// kind 1 starts only at an OPENING tag, so the line is one complete tag
+    /// (kind 7), which cannot interrupt a paragraph. The paragraph goes on
+    /// and an underline under it makes the heading "text </pre>" on the
+    /// page, in an item and in a quote alike (markdown-it `<h1>text\n
+    /// </pre></h1>`; 1.17 headings round 6, rev-h7: the page ended the
+    /// paragraph at `</pre>` — "text", then the text "</pre> ===" — 72 cases
+    /// of its matrix). Where no paragraph is open it is a block's first line,
+    /// as `<span>` is; the opening tag still interrupts (the control).
+    func testAClosingRawTextTagGoesOnWithTheParagraph() {
+        let headings: [(String, [String], String)] = [
+            ("text\n</pre>\n===", ["h1:text\n</pre>"], "text </pre>"),
+            ("text\n</pre>\n---", ["h2:text\n</pre>"], "text </pre>"),
+            ("text\n</script>\n===", ["h1:text\n</script>"], "text </script>"),
+            ("text\n</textarea>\n---", ["h2:text\n</textarea>"], "text </textarea>"),
+            ("- text\n  </pre>\n  ===", ["h1:text\n</pre>"], "text </pre>"),
+            ("1. one\n\t</pre>\n    ===", ["h1:one\n</pre>"], "one </pre>"),
+        ]
+        for (markdown, expected, title) in headings {
+            XCTAssertEqual(pageKinds(markdown), expected, markdown.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [title], markdown.debugDescription)
+        }
+        let quoted: [(String, String)] = [
+            ("> text\n> </pre>\n> ===", "text </pre>"),
+            ("> text\n> </script>\n> ---", "text </script>"),
+            ("> - text\n>   </pre>\n>   ===", "text </pre>"),
+            // The `</pre>` line is lazy here (two columns short of "one"), the
+            // underline the item's: the code reader keeps the paragraph open
+            // too (`ListNesting.lazyLinesGoOn` in `read`), where it took the
+            // tag for a block and the underline for code.
+            ("> 1. one\n>\t</pre>\n>     ===", "one </pre>"),
+            ("> 1. one\n> </span>\n>     ===", "one </span>"),
+        ]
+        for (markdown, title) in quoted {
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [title], markdown.debugDescription)
+            XCTAssertEqual(kinds(markdown).first?.count, 1, "\(markdown.debugDescription): \(kinds(markdown))")
+        }
+        // The class: a kind-7 line under paragraph text, then a line four
+        // columns in, is more of the paragraph in a quote as on the page.
+        for body in ["text\n<span>\n    x", "text\n</pre>\n    x", "- a\n<span>\n    x"] {
+            let quote = "> " + body.replacingOccurrences(of: "\n", with: "\n> ")
+            XCTAssertEqual(kinds(quote).first?.filter { $0.hasPrefix("code:") }, [], quote.debugDescription)
+            XCTAssertEqual(kinds(quote).first?.count, 1, "\(quote.debugDescription): \(kinds(quote))")
+        }
+        // No paragraph open: a block's first line, its underline its text.
+        XCTAssertEqual(pageKinds("</pre>\n==="), ["text:</pre> ==="])
+        XCTAssertEqual(kinds("> </pre>\n> ==="), [["text:</pre> ==="]])
+        // The opening tag interrupts the paragraph (kind 1): no heading.
+        XCTAssertEqual(pageKinds("text\n<pre>\n==="), ["text:text", "text:<pre> ==="])
+        XCTAssertEqual(ToCEntry.entries(of: parse("> text\n> <pre>\n> ===")).map(\.title), [])
+    }
+
+    /// A reference definition anywhere in the document leaves what a
+    /// quoted line is alone. The quote's references are written in before
+    /// its body is read (`ReferenceLinks.inlined(quoteBody:)`), and a joined
+    /// group goes back with its soft breaks as line ends, so every reader of
+    /// the body sees the lines it sees without the definition (1.17 headings
+    /// round 6, rev-h7 SHOULD-FIX 3: the group went back as ONE line, so `>
+    /// <div>⏎> t[a][r]⏎> ---` with `[r]: /u` lost its heading — "<div> t[a]"
+    /// opened an HTML block — and drew a rule, `===` drew "<div> t¹ ===").
+    /// Pinned on the reviewer's inputs and on random bodies of the shapes
+    /// whose reading a joined line could change: a tag line, an alert's
+    /// first line, a table row, an item marker after a soft break, a hard
+    /// break, code, a lazy line. (A reference PICTURE is one only with its
+    /// definition, `![p][r]` text without: that line does change, as on
+    /// GitHub, so it is no shape here.)
+    func testADefinitionElsewhereLeavesAQuotedLineAlone() throws {
+        /// The body's lines by kind (headings with their level), and the
+        /// Contents levels: what a definition must not change.
+        func shape(_ markdown: String) -> [String] {
+            kinds(markdown).flatMap { $0.map { String($0.prefix { $0 != ":" }) } + ["|"] }
+                + ToCEntry.entries(of: parse(markdown)).map { "toc\($0.level)" }
+        }
+        // The heading of both lines either way (a reference written in, a
+        // note's label as its number, `numberedFootnoteMarker`); no rule.
+        let note = "[^\(MarkdownRenderer.numberedFootnoteMarker)1]"
+        let reviewed: [(String, String, String, String)] = [
+            ("> <div>\n> t[a][r]\n> ---", "[r]: /u", "<div> t[a][r]", "<div> t[a](</u>)"),
+            ("> <div>\n> t[^1]\n> ---", "[^1]: fn", "<div> t[^1]", "<div> t" + note),
+            ("> <div>\n> t[^1]\n> ===", "[^1]: fn", "<div> t[^1]", "<div> t" + note),
+        ]
+        for (quote, definition, title, definedTitle) in reviewed {
+            let defined = quote + "\n\n" + definition
+            XCTAssertEqual(shape(defined), shape(quote), defined.debugDescription)
+            XCTAssertEqual(kinds(quote).first?.count, 1, "\(quote.debugDescription): \(kinds(quote))")
+            XCTAssertEqual(ToCEntry.entries(of: parse(quote)).map(\.title), [title], quote.debugDescription)
+            XCTAssertEqual(ToCEntry.entries(of: parse(defined)).map(\.title), [definedTitle], defined.debugDescription)
+        }
+        let shapes = ["> <div>", "> </div>", "> <span>", "> <pre>x</pre>", "> t[a][r]", "> t[^1]", "> [a][r] t",
+                      "> ---", "> ===", "> text", "> - item [a][r]", "> 2. two", "> 1. one [^1]", ">   - sub",
+                      "> | a | [a][r] |", "> |---|", ">", "> b[a][r]  ", "> c[^1]\\", ">     code [a][r]",
+                      "lazy [a][r]", "> > deep [a][r]", "> # h [a][r]", "> <br>", ">    ===", "> ***"]
+        var state: UInt64 = 0x5155_4F54_4544_4546
+        func next(below count: Int) -> Int {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return Int((z ^ (z >> 31)) % UInt64(count))
+        }
+        var differing: [String] = []
+        for _ in 0..<1_500 {
+            var lines = (0..<(2 + next(below: 6))).map { _ in shapes[next(below: shapes.count)] }
+            if !lines[0].hasPrefix(">") { lines[0] = "> " + lines[0] }
+            if next(below: 4) == 0 { lines.insert("> [!NOTE]", at: 0) }
+            let quote = lines.joined(separator: "\n")
+            if shape(quote + "\n\n[r]: /u\n[^1]: fn") != shape(quote) { differing.append(quote) }
+        }
+        XCTAssertEqual(differing, [], "\(differing.count) bodies read otherwise with a definition")
+    }
+
     /// A paragraph after a quoted list item and a display formula is the
     /// body's own (the formula's `$$` line starts a block, as the page's
     /// `ListNesting.read` takes it), so an underline under it makes it a
@@ -1171,6 +1316,44 @@ final class HeadingsInQuotesTests: XCTestCase {
             let last = try XCTUnwrap(lastText(markdown), quote)
             XCTAssertEqual(last.text, "a", quote.debugDescription)
             XCTAssertEqual(last.links, ["/u"], quote.debugDescription)
+            XCTAssertEqual(kinds(markdown).first?.first, "text:$$", quote.debugDescription)
+        }
+    }
+
+    /// A FOOTNOTE definition inside a quoted `$$` block that a later line of
+    /// its group closes is the formula's text too, as a link definition is
+    /// (above) and as the page's `$$⏎[^1]: y⏎$$` is the formula "[^1]: y":
+    /// no note is listed and `x[^1]` stays as written. A footnote definition
+    /// may interrupt a paragraph, so the pre-pass asks about the block's own
+    /// paragraph lines too, not only after a blank line (1.17 headings round
+    /// 6, the footnote sibling of F2: the note was taken, "x¹" linked to it,
+    /// and the quote drawn empty). Without a closer in the group it is a
+    /// note, as on the page.
+    func testAFootnoteDefinitionInAQuotedFormulaIsTheFormulas() throws {
+        // The page's twin: the control.
+        let page = parse("x[^1]\n\n$$\n[^1]: y\n$$")
+        XCTAssertFalse(page.contains(where: \.isFootnoteList))
+        let closed = ["> $$\n> [^1]: y\n> $$", "> $$\n>\n> [^1]: y\n> $$", "> [!NOTE]\n> $$\n> [^1]: y\n> $$",
+                      "> $$\n> x\n> [^1]: y\n> $$", "> $$\n> [^1]: y $$"]
+        for quote in closed {
+            let markdown = "x[^1]\n\n" + quote
+            let blocks = parse(markdown)
+            guard case .text(let first)? = blocks.first?.content else { XCTFail(quote.debugDescription); continue }
+            XCTAssertEqual(String(first.characters), "x[^1]", quote.debugDescription)
+            XCTAssertFalse(blocks.contains(where: \.isFootnoteList), quote.debugDescription)
+            let body = try XCTUnwrap(kinds(markdown).first, quote)
+            XCTAssertEqual(body.filter { $0.hasPrefix("math:") }.count, 1, "\(quote.debugDescription): \(body)")
+            XCTAssertEqual(body.filter { $0.hasPrefix("text:") }, [], "\(quote.debugDescription): \(body)")
+            XCTAssertTrue(body.first { $0.hasPrefix("math:") }?.contains("[^1]: y") == true, "\(body)")
+            XCTAssertTrue(QuoteBodyTwin.drawsAsThePage(quote, theme: theme, headings: true), quote.debugDescription)
+        }
+        // No closer in the group: a note, the `$$` drawn as text.
+        for quote in ["> $$\n> [^1]: y", "> [!NOTE]\n> $$\n> [^1]: y", "> $$\n> [^1]: y\n\n> $$"] {
+            let markdown = "x[^1]\n\n" + quote
+            let blocks = parse(markdown)
+            guard case .text(let first)? = blocks.first?.content else { XCTFail(quote.debugDescription); continue }
+            XCTAssertNotEqual(String(first.characters), "x[^1]", quote.debugDescription)
+            XCTAssertTrue(blocks.contains(where: \.isFootnoteList), quote.debugDescription)
             XCTAssertEqual(kinds(markdown).first?.first, "text:$$", quote.debugDescription)
         }
     }
