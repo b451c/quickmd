@@ -1549,8 +1549,9 @@ final class PrintedFormulaTests: XCTestCase {
     /// over it counted as touching it): planned with nothing below, then
     /// with an ascender's box whose top meets that line: the release's line
     /// (on the whole point under the formula's box) where it lies over the
-    /// own line, off the formula's ink, taken for the root at some height;
-    /// the own line's row where the two share it; then with a box reaching
+    /// own line, off the formula's ink, taken for the root at some height,
+    /// and also where a letter rising into the own line's row only cuts
+    /// that line in two; the own line's row where the two share it; then with a box reaching
     /// up to the release's line too: the own line's row (the next line only
     /// cuts pieces, rule C).
     @MainActor
@@ -1601,6 +1602,9 @@ final class PrintedFormulaTests: XCTestCase {
                     XCTAssertFalse(try printedInk(typeset, in: rect).meets(release.insetBy(dx: 0, dy: 0.25)),
                                    "\(label): the release's line off the formula's ink: \(release)")
                     taken[latex, default: 0] += 1
+                    // A letter of the next line rising into the own line's row only: that line cut in two around it.
+                    let letter = CGRect(x: rect.midX - 0.5, y: own.minY - 7, width: 1, height: 7.5)
+                    XCTAssertEqual(plan([letter]).rects, [release], "\(label): cut around a letter below: the release's line")
                 } else {
                     XCTAssertTrue(!landed.rects.isEmpty && landed.rects.allSatisfy { abs($0.minY - own.minY) < 0.01 },
                                   "\(label): the release's line in the own line's row: that row stays: \(landed.rects)")
