@@ -1678,6 +1678,7 @@ final class PrintedFormulaTests: XCTestCase {
         let unit = BlockLayout.Spacing.bodySize / CGFloat(FittingMathAttachment.EmInk.unitsPerEm)
         var checked = 0
         var compared = 0
+        var lineHighBoxes = 0
         for family in families {
             let options = ExportOptions.standard(fonts: DocumentFonts(body: family))
             for latex in [#"\binom{n}{k}"#, #"\sum_i"#] {
@@ -1691,8 +1692,18 @@ final class PrintedFormulaTests: XCTestCase {
                 let formula = try XCTUnwrap(placeholders(page).first, label)
                 let string = (text.string ?? "") as NSString
                 let below = string.range(of: "below")
-                let boxes = (below.location..<NSMaxRange(below)).map { text.characterBounds(at: $0) }
-                    .filter { !$0.isEmpty && $0.maxX > formula.minX && $0.minX < formula.maxX }
+                let word: [CGRect] = (below.location..<NSMaxRange(below)).map { text.characterBounds(at: $0) }
+                    .filter { !$0.isEmpty }
+                // The next line's ink is placed by PDFKit's character boxes, which must be the glyphs' own
+                // (as high as each letter's ink: macOS 27). Where PDFKit makes them a line high instead (one
+                // foot and one height for every letter, at least the face's size: macOS 15 on CI, 15.5 pt for
+                // Times New Roman at 12, their top above the formula's foot) they place no ink: not looked at.
+                if let first = word.first, first.height >= BlockLayout.Spacing.bodySize,
+                   word.allSatisfy({ abs($0.minY - first.minY) < 0.01 && abs($0.height - first.height) < 0.01 }) {
+                    lineHighBoxes += 1
+                    continue
+                }
+                let boxes = word.filter { $0.maxX > formula.minX && $0.minX < formula.maxX }
                 let top = try XCTUnwrap(boxes.map(\.maxY).max(), "\(label): the next line under the formula")
                 // The formula's columns from under the next line's tops to its box: the line is the lowest
                 // row inked across nine tenths of them; then the rows down to the next ink.
@@ -1708,9 +1719,7 @@ final class PrintedFormulaTests: XCTestCase {
                     if inked * 10 >= raster.width * 9 { line = y; next = nil } else if line != nil, next == nil, inked > 0 { next = y }
                 }
                 let lineRow = try XCTUnwrap(line, "\(label): a line across the formula above the next line")
-                // No ink of the next line down to a point under its glyph boxes' tops (a face whose boxes
-                // stand higher above its ink than that): nothing the line could lie on, air enough.
-                let nextRow: Int? = next
+                let nextRow = try XCTUnwrap(next, "\(label): the next line's ink under it")
                 // The same page unlinked: no ink in the line's inner rows (a point is 8 rows; its edge rows left
                 // out). A symbol face whose unlinked words take another width moves the formula: not compared.
                 let plainData = try await export("A link $\(latex)$ here and\\\nwords below here", options)
@@ -1748,21 +1757,21 @@ final class PrintedFormulaTests: XCTestCase {
                     compared += 1
                 }
                 guard landed.contains(where: \.releaseTouchesNothing) else { checked += 1; continue }
-                // PDFKit's character boxes stand in for the glyph boxes only where the next line's ink
-                // comes within a point of their tops: for a face whose boxes it makes a line high (Apple SD
-                // Gothic Neo on macOS 15: 16.8 pt for a 12 pt face) the line may lie inside them, in air.
-                guard let nextRow else { checked += 1; continue }
                 XCTAssertGreaterThan(nextRow - lineRow, 1,
                                      "\(label): a pixel of air between the line and the next line's ink")
                 let lineY: CGFloat = region.maxY - CGFloat(lineRow) / 8
                 XCTAssertGreaterThan(lineY, top + unit,
                                      "\(label): the line above the next line's glyph boxes by an ink unit (to a pixel); "
                                      + "line at \(lineY), boxes' top \(top), formula \(formula), boxes \(boxes), "
-                                     + "next ink row \(String(describing: nextRow)) of \(raster.height), landed \(landed)")
+                                     + "next ink row \(nextRow) of \(raster.height), landed \(landed)")
                 checked += 1
             }
         }
-        guard checked > 0 else { throw XCTSkip("no installed face sets the next line close under a linked formula") }
+        guard checked > 0 else {
+            throw XCTSkip(lineHighBoxes > 0
+                ? "PDFKit's character boxes are a line high on this system (\(lineHighBoxes) pages): they do not place the next line's ink"
+                : "no installed face sets the next line close under a linked formula")
+        }
         XCTAssertGreaterThan(compared, 0, "a page compared with its unlinked twin")
     }
 
