@@ -54,6 +54,8 @@ QuickMD requests **Outgoing Network Connections** permission for the following l
 
 4. **Help Links:** The Help menu contains links to the QuickMD GitHub repository and qmd.app. Clicking these opens your browser; no data is transmitted by QuickMD.
 
+**Printing:** When you print, macOS may ask whether QuickMD may find devices on your local network. That is the system looking for printers; QuickMD itself does not use the local network.
+
 **QuickMD does NOT:**
 - Track which images you view
 - Log network requests

@@ -49,16 +49,17 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - **Open in External Editor (`⌘E`)** — for longer writing sessions: hands the file to your editor (auto-detected, configurable in Settings). VS Code, BBEdit, TextMate and Nova open at the line you are reading
 
 ### Complete Markdown Support
-- Headings (ATX `#` and setext), bold, italic, strikethrough, horizontal rules
-- Lists — nested, ordered, task lists (`- [ ]` / `- [x]`), definition lists (`Term` + `: definition`); code blocks and further paragraphs inside list items
+- Headings (ATX `#` and setext; also inside list items, quotes and alerts), bold, italic, strikethrough, horizontal rules
+- Lists — nested, ordered, task lists (`- [ ]` / `- [x]`), definition lists (`Term` + `: definition`); code blocks and further paragraphs inside list items; lists, task items, code blocks and rules inside quotes and alerts
 - Tables with column alignment (headerless `| | |` tables too)
-- Code blocks with lightweight syntax highlighting (keywords, strings, comments, numbers, types) and a copy button
+- Code blocks with lightweight syntax highlighting (keywords, strings, comments, numbers, types) and a copy button; a terminal session is copied as its commands, without prompts and output
 - **GitHub-flavored alerts** — `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]` as native callouts in GitHub's palette
-- **LaTeX math** — display (`$$...$$`) and inline (`$...$`) with TeX-quality rendering, also in tables, quotes, alerts and headings
+- **LaTeX math** — display (`$$...$$`) and inline (`$...$`) with TeX-quality rendering, also in tables, quotes, alerts, headings and footnotes; `align`, `cases`, colours and more, and a formula too wide for the window breaks into lines
 - **Mermaid diagrams** — flowcharts, sequence, pie, class diagrams and more; click any diagram or image for a window-filling preview with pinch-to-zoom
 - **Inline SVG** — fenced ```svg blocks and `.svg` image links render natively (no web view), scale with the text and print as vectors
 - Images — local files, remote URLs, embedded `data:` images, reference-style `![alt][ref]`, and HTML `<img>` tags with `width` (the logo/screenshot idiom of GitHub READMEs, `<p align="center">` wrappers included); a line of badges is a row of pictures, and an image that is a link opens it
-- Links (inline, reference-style, autolinks), footnotes (`[^id]`, numbered as cited), nested blockquotes; `#heading` links jump within the document, using GitHub's heading ids
+- Links (inline, reference-style, autolinks), footnotes (`[^id]`, numbered as cited, linked both ways), nested blockquotes; `#heading` links jump within the document, using GitHub's heading ids
+- **Collapsible `<details>` sections**; HTML comments are hidden; `<br>` breaks the line
 - YAML front matter as a table of its fields (title, tags, dates); anything more complex stays a code block
 - CommonMark soft breaks; Windows (CRLF) and legacy line endings; UTF-16 and Latin-1 files
 
@@ -67,17 +68,21 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - Find in document (`⌘F`) with match count and per-word navigation
 - Word-level highlighting across all block types (text, code, tables, blockquotes)
 - Table of Contents sidebar (`⌘⇧T`) — auto-generated from headings; right-click it to list every level or stop at H2, H3 or H4
+- **Fold sections** — a chevron beside a heading hides everything under it; Fold All / Unfold All (`⌥⇧⌘←` / `⌥⇧⌘→`)
+- **Back and Forward** (`⌘[` / `⌘]`) — after a jump from the Table of Contents, a heading link or a footnote, go back to where you were reading
+- A document reopens where you stopped reading
 - **Open Folder** (`⇧⌘O`) — the Documents sidebar lists the Markdown files of a folder, subfolders included, above your recent documents; a click opens the file in a tab
 - Reading mode (`⌘⇧R`) — hides both sidebars and the hover buttons and centres the text in a comfortable column (720 pt at 100 %, growing with zoom); `Esc` brings everything back
 - **Select across the whole document** — drag through paragraphs, headings, lists, quotes, code and tables (a word, a cell or a range of cells), it scrolls for you, Shift-click to extend, `⌘A` / `⌘C` to copy clean text (table cells as tab-separated values, math as LaTeX). Every copy shows how many characters and words were copied; optional auto-copy of selections in Settings → General
 - Copy entire document (`⌘⇧C`) or individual sections (hover heading → copy icon)
 - Documents open as tabs of one window, or each in its own window (Settings → General)
-- Export to PDF (`⌘⇧E`) — **vector text** (selectable, searchable) with **rendered Mermaid diagrams** — and Print (`⌘P`)
+- Export to PDF (`⌘⇧E`) — **vector text** (selectable, searchable) with **rendered Mermaid diagrams**, an outline of the headings, working links, optional page numbers and, if you like, the theme you read in — and Print (`⌘P`)
 
 ### Custom Themes & Fonts
 - 7 built-in themes: Auto, Solarized Light/Dark, Dracula, GitHub, Gruvbox Dark, Nord
 - **User themes from disk** — drop a JSON file into `~/Library/Application Support/QuickMD/Themes/` (GitHub and Homebrew builds; the Mac App Store build keeps the same folder inside its container, `~/Library/Containers/pl.falami.studio.QuickMD/Data/`), or use the **Import Theme…** button in Settings. Live reload, no restart. See [docs/themes/](docs/themes/) for the schema and examples.
 - **Custom font families** — pick any installed font for body text and another for code in Settings → Fonts (JetBrains Mono for code, a serif for reading…). Applies to the document, print and PDF. Themes can set their own with `bodyFontFamily` / `codeFontFamily`.
+- **Spacing** — Comfortable or Compact lines and list items (Settings → Fonts)
 - Settings panel (`⌘,`) with color and font previews
 - Dark mode follows the system, or pick a fixed theme; theme and fonts persist across restarts
 
@@ -185,6 +190,8 @@ Now all your Markdown files will open instantly with QuickMD!
 | `⌘G` / `⇧⌘G` | Next / previous match |
 | `⌘A` / `⌘C` | Select the whole document / copy the selection |
 | `⌘⇧C` | Copy Markdown source |
+| `⌘[` / `⌘]` | Back / Forward after a jump |
+| `⌥⇧⌘←` / `⌥⇧⌘→` | Fold / unfold all sections |
 | `⌘⇧T` | Toggle Table of Contents |
 | `⌘⇧D` | Toggle Recent Documents sidebar |
 | `⌘⇧R` | Reading mode (distraction-free) |

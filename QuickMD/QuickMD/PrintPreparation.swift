@@ -7,9 +7,8 @@ import AppKit
 // a `PrintableDocument`, and the only way to get one is `PrintPreparation.prepare`.
 // Until 1.17 Print called a generator overload that parsed the text itself and
 // passed no diagram pictures, so every Mermaid diagram printed as its source
-// while Export drew it. MarkdownExport.swift and MermaidPDFRenderer.swift are
-// not in the test target (by design), so the decisions live here, compiled
-// into both targets, and the diagram renderer is handed in.
+// while Export drew it. The decisions live here and the diagram renderer is
+// handed in, so a test prepares a document without a web view.
 
 /// What the page generator receives: the document parsed for print, a
 /// picture for every Mermaid diagram that rendered, and the options both were
