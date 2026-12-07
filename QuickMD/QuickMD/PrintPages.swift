@@ -4,9 +4,9 @@ import AppKit
 //
 // Export as PDF writes an outline (the bookmarks sidebar of Preview and
 // Acrobat) from the export's own headings, and can number its pages. Both are
-// decided here, compiled into the tests; the page generator
-// (`PDFExportManager.generateMultiPagePDF`, MarkdownExport.swift, outside the
-// suite by design) only calls them. Nothing here moves a block: the outline
+// decided here; the page generator
+// (`PDFExportManager.generateMultiPagePDF`, MarkdownExport.swift) only calls
+// them. Nothing here moves a block: the outline
 // reads where `PrintRhythm.paginate` put the headings, the numbers are drawn
 // in the bottom margin after the page's blocks.
 

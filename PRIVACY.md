@@ -50,9 +50,11 @@ QuickMD requests **Outgoing Network Connections** permission for the following l
 
 2. **Check for Updates (GitHub / Homebrew version only):** When you choose "Check for Updates...", QuickMD asks GitHub's public API (api.github.com) for the latest release number. Nothing about you or your files is sent. The Mac App Store version gets updates through the App Store instead.
 
-3. **Support Links:** The app contains support buttons that open your browser to Buy Me a Coffee (buymeacoffee.com/bsroczynskh) or Ko-fi (ko-fi.com/quickmd). No data is transmitted - this simply opens a web page.
+3. **Support Links (GitHub / Homebrew version only):** The app contains support buttons that open your browser to Buy Me a Coffee (buymeacoffee.com/bsroczynskh) or Ko-fi (ko-fi.com/quickmd). No data is transmitted - this simply opens a web page.
 
-4. **Help Links:** The Help menu contains links to the QuickMD GitHub repository and qmd.app. Clicking these opens your browser; no data is transmitted by QuickMD.
+4. **Help Links:** The Help menu contains links to the QuickMD GitHub repository and, in the GitHub / Homebrew version, to qmd.app. Clicking these opens your browser; no data is transmitted by QuickMD.
+
+**Printing:** When you print, macOS may ask whether QuickMD may find devices on your local network. That is the system looking for printers; QuickMD itself does not use the local network.
 
 **QuickMD does NOT:**
 - Track which images you view
