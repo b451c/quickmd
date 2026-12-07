@@ -5,6 +5,67 @@ All notable changes to QuickMD will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.17.0] - 2026-12-07
+
+Fold sections, go Back and Forward, reopen where you stopped reading, a richer PDF export, a spacing setting, and many documents shown and printed more faithfully.
+
+### Added
+- **Fold sections:** a chevron beside a heading hides or shows everything under it. View ▸ Fold All Sections (⌥⇧⌘←) and Unfold All Sections (⌥⇧⌘→). A search hit, a Contents click or a link into a folded section opens it; Print, PDF and Copy Markdown always include every section.
+- **`<details>` sections collapse and expand, and HTML comments are hidden.** A click on the triangle or the summary shows or hides what is inside; Print and PDF show every section open. Thanks to @shmuelzon (#66).
+- **Go ▸ Back (⌘[) and Forward (⌘]):** after a click in Contents, on a link to a heading or on a footnote, Back returns to exactly where you were reading.
+- **A document reopens where you stopped reading,** for the 200 documents you read most recently. Clear Menu and "Clear list" forget these places.
+- **Footnotes link both ways:** click a footnote number to jump to its note, and the ↩ at its end to come back.
+- **Export as PDF:**
+  - "Use the current theme" exports dark and custom themes as they look in the window. Off by default; Print stays light.
+  - The PDF has an outline (bookmarks) built from the headings, and "Page numbers" numbers the pages.
+  - Links work: web and mail links open, links to a heading and footnote numbers jump to their place.
+- **Code blocks in Print and PDF have the window's syntax colours.**
+- **Spacing setting:** Settings ▸ Fonts ▸ Spacing: Comfortable (more space between lines and list items) or Compact (the look of earlier versions). Thanks to @neithern for the suggestion (#67).
+- **Headings inside list items, quotes and alerts** (`- ## Note`, `> ## Title`, a quoted line underlined with `===`) are drawn as headings and listed in Contents.
+- **Lists, task items, code blocks and horizontal rules inside quotes and alerts** are drawn as such instead of as their raw characters.
+- **Formulas: more of LaTeX.** `align`, `equation`, `gathered`, `multline`, `dcases`, `\boxed`, `\underbrace`, `\overset`, `\xrightarrow`, `\dfrac`, `\tfrac` and others are typeset, and colours (`\color`, `\textcolor`, `\colorbox`) are drawn.
+- **A display formula too wide for the window** is broken into lines at its `=` or operators instead of being cut off or shrunk beyond reading.
+- A display formula (`$$…$$`) inside a footnote is drawn as a formula; VoiceOver reads a display formula as an image labelled with its LaTeX.
+- **The copy button of a code block copies a terminal session's commands** without their `$ ` prompts and output lines.
+- **Help ▸ Acknowledgements** lists what ships inside QuickMD with its licences.
+
+### Changed
+- **Spacing: Comfortable is the new default.** Lines are a little taller and list items have space between them. Settings ▸ Fonts ▸ Spacing ▸ Compact brings back the spacing of 1.16. Print and PDF always use Compact.
+- **A code block without a language is drawn plain** (no guessed colours), as are blocks marked `text`, `plain`, `output` or `log`. A block that names its language keeps its colours.
+- **Text indented by four spaces or a tab after a blank line is a code block,** as in CommonMark (older READMEs write commands this way).
+- **Nested lists are indented by how deep they are,** not by how many spaces they are written with.
+- **Theme colours that could not be read on their background are adjusted** just far enough to read, in the built-in themes and in custom ones; the hue stays.
+- **Formulas follow TeX more closely:** spacing around operators and after commas, fractions that no longer touch their bar, `\vec` clear of short letters, the degree of a root on its sign.
+- **Formulas in Print and PDF are sharp vector drawings** instead of pictures.
+- **Print and Export prepare Mermaid diagrams much faster,** and tell you when a diagram had to be printed as code.
+- Showing a sidebar in a narrow window makes the window wider, so the text keeps its readable width.
+
+### Fixed
+- **Print and PDF no longer lose text:** wrapped table cells print every line, and wrapped lines in quotes, alerts and code blocks are no longer printed white or grey.
+- **File ▸ Print draws Mermaid diagrams** (it printed their source).
+- A printed list item that wraps continues under its own text, not at the margin.
+- Long tables in Print and PDF break between rows and repeat their header row; a block taller than a page is cut between lines, never through one.
+- With a chosen body font, Print and PDF keep the window's line height; printed headings keep descenders and accents with fonts such as Hiragino Sans.
+- **`<br>` breaks the line** in every kind of text, table cells included. A hard line break (two spaces or a backslash) behaves the same everywhere: in quotes and alerts, in search, in copied text.
+- **Under a list item,** quotes, alerts, tables, pictures, formulas, diagrams and rules start at the item's text (they started at the margin), and a paragraph or code block written after a nested list stays in its item.
+- Empty list items draw their marker; a list marker right after another (`- - x`) is a nested list; a paragraph written with one to three leading spaces is drawn at the margin.
+- **Right-to-left list items and footnotes** (Hebrew, Arabic) keep their marker and read right to left after it, the same in the window and on paper.
+- A long footnote lines up under its own text; footnotes keep emphasis, bold and code.
+- A `$$` line inside a quoted paragraph is a display formula; a table in a quote is never taken for a heading; a line end inside a code span stays code.
+- A link definition whose title or address is on the next line is read whole; an HTML block right under a paragraph starts on its own.
+- A wrapped inline code span paints its background behind its own text only; task items are no longer taller than plain items.
+- Emphasis is drawn slanted with body fonts that have no italic style (Hiragino Sans, PingFang SC).
+- Code comments are coloured correctly after JavaScript regular expressions, in shell heredocs and for `#` in SQL and Makefiles.
+- Selections, code spans and search highlights meet without hairlines, also beside accents, ligatures and right-to-left text.
+- **Characters typed directly in a formula are drawn:** `12×4=48` showed as `124=48`; ≤, ≥, →, Greek letters and letters with accents (x̂, v⃗) too.
+- The underline of a formula used as link text keeps clear of the formula's own strokes, in the window and in print.
+- **A crash:** a formula with an empty colour group inside `\left…\right` (for example `\left(\color{red}{}\right)`) closed QuickMD.
+- Very short formulas (`$\ldots$`, `$.$`) are drawn; a formula nested thousands of levels deep shows its source instead of freezing QuickMD.
+- Documents with many formulas resize much faster.
+- **Clear Menu and "Clear list" stay cleared** after a relaunch, and a document removed from the sidebar list stays removed.
+- **A closed document gives its memory back.**
+- App Store build: a saved Open Folder whose access went stale is remembered again when you choose the folder.
+
 ## [1.16.0] - 2026-11-17
 
 Open a folder and read its Markdown files from the sidebar; numbered lists count up from their first number.

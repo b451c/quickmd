@@ -102,10 +102,26 @@ enum ReferenceLinks {
     /// read through `MarkdownRenderer.joinSoftBreaks` — a paragraph's lines
     /// are ONE logical line there, so a code span or a link may span lines.
     /// Each soft-break group is scanned as that joined line; a group the scan
-    /// leaves alone keeps its original lines, a changed one becomes its joined
-    /// line (plus "  " when it ended in a hard break), which the renderer's
-    /// join reproduces exactly. Otherwise (a table cell: one line, no soft
-    /// breaks) every line is scanned as is.
+    /// leaves alone keeps its original lines, a changed one is written back
+    /// as the lines it was joined from (`writtenBack`: each soft break a line
+    /// end, each hard break `  ⏎`, every line its own indentation), which
+    /// the renderer's join makes the same joined line of. Otherwise (a table cell: one
+    /// line, no soft breaks) every line is scanned as is. A task item's box
+    /// (`- [x] done`) is not scanned: the box is decided on the line before
+    /// its references, as the document's items decide it
+    /// (`MarkdownRenderer.taskTextStart`), so `[x]: url` never turns a
+    /// quote's box into a link. A display formula's lines — read on these
+    /// raw lines as the renderer reads them
+    /// (`MarkdownRenderer.displayFormulaLines`, `quotedBodyLines`) — are kept
+    /// as written: a formula cites nothing and links nothing, in a quote as
+    /// at the top level (v1.17; until then `x[^b]` in one became the
+    /// number marker inside the LaTeX). So are a fenced block's lines (1.17:
+    /// code, `QuotedBodyLine.code`). A formula is no line of the groups
+    /// (`standIns`, as the renderer joins around it): a paragraph's text
+    /// before or after it is a group of its own, scanned (else, with
+    /// a formula drawn as the page draws it, beside text, the text after it
+    /// was kept unscanned, `> $$x$$⏎y[^b]` drew a bare `[^b]` for a listed
+    /// note, and text scanned with the formula would have joined it).
     ///
     /// Footnote references (`[^note]`) become `[^<marker>N]`
     /// (`MarkdownRenderer.numberedFootnoteMarker` + the number): Markdown has
@@ -113,24 +129,161 @@ enum ReferenceLinks {
     /// draws that form as the same superscript a paragraph's `[^note]` gets.
     static func inlined(_ text: String, definitions: [String: String], footnoteIds: [String] = [],
                         quoteBody: Bool = false) -> String {
+        var noLines: [Int]?
+        let walkDefinitions = quoteBody
+            ? InlineDrawnWalk.Definitions(references: definitions, footnotes: footnoteIds) : .none
+        return inlined(text, definitions: definitions, footnoteIds: footnoteIds, quoteBody: quoteBody,
+                       walkDefinitions: walkDefinitions, lineSources: &noLines)
+    }
+
+    /// `inlined`, carrying one entry per line of `text` (`lineSources`, its
+    /// source lines: `MarkdownBlock.bodySourceLines`) to the lines it
+    /// returns: each line written back takes the entry of the line it stands
+    /// for (lines a joint inside a rewritten run made one: the first's).
+    /// Nil: nothing to carry. `walkDefinitions`: `definitions` and
+    /// `footnoteIds` as the walk reads them (`MarkdownRenderer
+    /// .inlineDefinitions`), used by a quote's body: the parser passes its
+    /// renderer's, built once per parse (built here for each
+    /// body, a quote would cost every note's id, notes x quotes).
+    static func inlined(_ text: String, definitions: [String: String], footnoteIds: [String] = [],
+                        quoteBody: Bool = false, walkDefinitions: InlineDrawnWalk.Definitions,
+                        lineSources: inout [Int]?) -> String {
         guard !definitions.isEmpty || !footnoteIds.isEmpty, text.contains("[") else { return text }
         let sources = Sources(definitions: definitions, footnoteIds: footnoteIds)
         let lines = text.components(separatedBy: "\n")
         guard quoteBody else {
             return lines.map { inlinedLine($0, sources: sources) }.joined(separator: "\n")
         }
-        let groups = MarkdownRenderer.joinSoftBreaksIndexed(lines)
+        let inSources = lineSources.flatMap { $0.count == lines.count ? $0 : nil }
+        var outSources: [Int] = []
+        let formulaLines = MarkdownRenderer.displayFormulaLines(lines)
+        // Where each group's lines meet in its joined line (`lineJoined`): a
+        // hard break the join took is `hardBreakJoin` there, a line ending
+        // in one inside a code span takes none (`joinReadingCodeSpans`) and
+        // keeps its trailing characters before the joint's space, so each
+        // line is written back as the join read it. The body is read here
+        // before its references are written in, so a span is closed where
+        // the renderer drawing the inlined body closes it with these
+        // definitions and notes (a label or note holding a backtick is one
+        // unit to it).
+        var joints: [Int: [(offset: Int, line: Int)]] = [:]
+        let groups = MarkdownRenderer.joinSoftBreaksIndexed(
+            lines, quoteBody: true, fencesAreBlocks: true,
+            standIns: formulaLines.isEmpty ? nil : lines.indices.map { formulaLines.contains($0) },
+            definitions: walkDefinitions,
+            lineJoined: { joints[$0, default: []].append(($1, $2)) }, tookHardBreak: nil)
+        // A fenced block's lines are code (`QuotedBodyLine.code`, 1.17): no
+        // reference in them is resolved, as in a code block. The join reads
+        // the body as the renderer does, its fences blocks
+        // (`fencesAreBlocks`): a block's group starts at its opening line and
+        // holds its lines up to the next group, after its closing line.
+        let fences = MarkdownBlockParser.quoteBodyFences(lines)
         var out: [String] = []
+        /// Lines `range` as written (a formula's, a fenced block's).
+        func keep(_ range: Range<Int>) {
+            out.append(contentsOf: lines[range])
+            if let inSources { outSources.append(contentsOf: inSources[range]) }
+        }
+        var written = 0
         for (index, group) in groups.enumerated() {
-            let end = index + 1 < groups.count ? groups[index + 1].first : lines.count
-            let rewritten = inlinedLine(group.line, sources: sources)
-            if rewritten == group.line {
-                out.append(contentsOf: lines[group.first..<end])
+            // A formula's lines before the group: no group holds them.
+            keep(written..<max(written, group.first))
+            var end = index + 1 < groups.count ? groups[index + 1].first : lines.count
+            if !formulaLines.isEmpty, let formula = (group.first..<end).first(where: { formulaLines.contains($0) }) {
+                end = max(formula, group.first + 1)
+            }
+            written = end
+            if formulaLines.contains(group.first) || fences.opens[group.first] || fences.inside[group.first] {
+                keep(group.first..<end)
+                continue
+            }
+            // The group's first line keeps its indentation in the body, which
+            // the quote's nesting reads (an item's paragraph is the item's by
+            // it); the join drops a paragraph's (`paragraphLine`) and the
+            // renderer's join drops it again.
+            let lead = lines[group.first].prefix { $0 == " " || $0 == "\t" }
+            let line = group.line.hasPrefix(lead) ? group.line : String(lead) + group.line
+            // The runs written otherwise, as UTF-8 offsets in `line` and in
+            // the rewritten line (`inlinedLine(edited:)`).
+            var edits: [(from: Int, to: Int, outFrom: Int, outTo: Int)] = []
+            let rewritten: String
+            if let text = MarkdownRenderer.taskTextStart(line) {
+                let box = line[..<text].utf8.count
+                rewritten = String(line[..<text]) + inlinedLine(String(line[text...]), sources: sources) {
+                    edits.append(($0 + box, $1 + box, $2 + box, $3 + box))
+                }
             } else {
-                out.append(rewritten + (MarkdownRenderer.endsWithHardBreak(lines[end - 1]) ? "  " : ""))
+                rewritten = inlinedLine(line, sources: sources) { edits.append(($0, $1, $2, $3)) }
+            }
+            if rewritten == line {
+                out.append(contentsOf: lines[group.first..<end])
+                if let inSources { outSources.append(contentsOf: inSources[group.first..<end]) }
+                continue
+            }
+            for (text, source) in writtenBack(rewritten, joints: joints[index] ?? [],
+                                              shift: line.utf8.count - group.line.utf8.count, edits: edits,
+                                              lines: lines, first: group.first, end: end) {
+                out.append(text)
+                if let inSources {
+                    let count = text.utf8.reduce(1) { $1 == UInt8(ascii: "\n") ? $0 + 1 : $0 }
+                    outSources.append(contentsOf: repeatElement(inSources[source], count: count))
+                }
             }
         }
+        keep(written..<max(written, lines.count))
+        lineSources = inSources.map { _ in outSources }
         return out.joined(separator: "\n")
+    }
+
+    /// The changed joined line `rewritten` of the group of `lines` from
+    /// `first` to `end` written back as the lines it was joined from, each
+    /// with the index of the line it stands for. Each joint (`joints`:
+    /// offsets in the joined line, `shift` bytes before the line the edits
+    /// were made on) is a line end again: a soft break's space a bare one, a
+    /// hard break (`hardBreakJoin`) "  " and one; the line after it keeps
+    /// its own indentation. So every reader of the body's LINES
+    /// (`takesHTMLLine`, the HTML block start of `makesHTMLBlockText`, the
+    /// Setext guard, the quote's items) reads the same lines with a
+    /// definition in the document as without one — else `> <div>⏎>
+    /// t[a][r]⏎> ---` was the heading "<div> t[a][r]" without `[r]: /u` and
+    /// the text "<div> ta" and a rule with it ("<div> t…" is no lone wrapper
+    /// line). The renderer's join makes the rewritten line of them again. A
+    /// joint inside a run written otherwise (`edits`: a label over two
+    /// lines, `[t][r⏎s]`) goes with the run, its lines become one; a hard
+    /// break left inside such a run (a picture's alt) ends its line as
+    /// before. The group's last line keeps its hard break.
+    private static func writtenBack(_ rewritten: String, joints: [(offset: Int, line: Int)], shift: Int,
+                                    edits: [(from: Int, to: Int, outFrom: Int, outTo: Int)],
+                                    lines: [String], first: Int, end: Int) -> [(text: String, source: Int)] {
+        let bytes = Array(rewritten.utf8)
+        var written: [(text: String, source: Int)] = []
+        var indentation = ""
+        var source = first
+        var start = 0
+        var delta = 0
+        var edit = 0
+        func hardBreaksKept(_ text: String) -> String {
+            text.replacingOccurrences(of: MarkdownRenderer.hardBreakJoin, with: "  " + MarkdownRenderer.hardBreakJoin)
+        }
+        for joint in joints where joint.line < end {
+            let at = joint.offset + shift
+            while edit < edits.count, edits[edit].to <= at {
+                delta += (edits[edit].outTo - edits[edit].outFrom) - (edits[edit].to - edits[edit].from)
+                edit += 1
+            }
+            if edit < edits.count, edits[edit].from <= at { continue }
+            let cut = at + delta
+            guard cut >= start, cut < bytes.count,
+                  bytes[cut] == UInt8(ascii: " ") || bytes[cut] == UInt8(ascii: "\n") else { continue }
+            let text = indentation + hardBreaksKept(String(decoding: bytes[start..<cut], as: UTF8.self))
+            written.append((text + (bytes[cut] == UInt8(ascii: "\n") ? "  " : ""), source))
+            indentation = String(lines[joint.line].prefix { $0 == " " || $0 == "\t" })
+            source = joint.line
+            start = cut + 1
+        }
+        let last = indentation + hardBreaksKept(String(decoding: bytes[start...], as: UTF8.self))
+        written.append((last + (MarkdownRenderer.endsWithHardBreak(lines[end - 1]) ? "  " : ""), source))
+        return written
     }
 
     /// A heading's title with every resolvable reference inlined. Headings
@@ -153,13 +306,19 @@ enum ReferenceLinks {
     /// (`InlineMathSegmenter.Cursor`): `$[a][r]$` stays LaTeX, `$x[^a]$`
     /// gets no number marker. `lineBreaksAreSpaces`: a Setext title, whose
     /// breaks the heading shows as spaces.
-    private static func inlinedLine(_ line: String, sources: Sources, lineBreaksAreSpaces: Bool = false) -> String {
+    ///
+    /// `edited`: told, in order, each run of `line` written otherwise (a
+    /// reference's tail, a note's label, a reference picture) as UTF-8
+    /// offsets — where it starts and ends in `line`, and in the result.
+    /// Everything between two runs is copied as written.
+    private static func inlinedLine(_ line: String, sources: Sources, lineBreaksAreSpaces: Bool = false,
+                                    edited: ((_ from: Int, _ to: Int, _ outFrom: Int, _ outTo: Int) -> Void)? = nil)
+        -> String {
         let definitions = sources.definitions
         guard line.contains("[") else { return line }
         var text = line
         text.makeContiguousUTF8()
         let utf8 = text.utf8
-        let pairs = InlineSyntaxScanner.PairTable(text)
         let codeSpans = InlineSyntaxScanner.CodeSpanTable(text)
         let closingBrackets = InlineSyntaxScanner.NextClosingBracket(text)
         let autolinks = MarkdownRenderer.AutolinkScan()
@@ -169,6 +328,16 @@ enum ReferenceLinks {
         var brackets = InlineSyntaxScanner.LinkBrackets<Void>()
         var formulas = InlineMathSegmenter.Cursor(text, codeSpans: codeSpans,
                                                   lineBreaksAreSpaces: lineBreaksAreSpaces)
+        let pairs = InlineSyntaxScanner.PairTable(text, formulas: formulas.formulas)
+        // The renderer's comment rule: once a `<!--` finds no `-->`, none can.
+        var commentCloserMissing = false
+        /// `text[from..<to]` written as `written` (`edited`).
+        func note(edit from: String.Index, to: String.Index, out written: String) {
+            let outFrom = out.utf8.count
+            out += written
+            edited?(utf8.distance(from: utf8.startIndex, to: from), utf8.distance(from: utf8.startIndex, to: to),
+                    outFrom, out.utf8.count)
+        }
 
         while let first = remaining.first {
             if !formulas.formulas.isEmpty,
@@ -188,12 +357,22 @@ enum ReferenceLinks {
                     continue
                 }
             }
-            // Code spans and autolinks hide brackets, as in the renderer.
+            // Code spans, inline comments and autolinks hide brackets, as in
+            // the renderer (a comment is copied as written: the renderer
+            // draws it as nothing): `A <!-- [ --> b][r]` opens no `[`.
             if first == "`" {
                 let end = codeSpans.span(at: remaining).end
                 out += remaining[..<end]
                 remaining = text[end...]
                 continue
+            }
+            if first == "<", !commentCloserMissing, HTMLBlockSyntax.opensComment(remaining) {
+                if let rest = HTMLBlockSyntax.skippingInlineComment(remaining) {
+                    out += remaining[..<rest.startIndex]
+                    remaining = rest
+                    continue
+                }
+                commentCloserMissing = true
             }
             if first == "<", let autolink = InlineSyntaxScanner.angleAutolink(atStartOf: remaining) {
                 out += remaining[..<autolink.end]
@@ -208,7 +387,7 @@ enum ReferenceLinks {
             }
             // `tryParseFootnoteRef` runs before links.
             if remaining.hasPrefix("[^"), let (numbered, rest) = footnote(remaining, sources: sources, closing: closingBrackets) {
-                out += numbered
+                note(edit: remaining.startIndex, to: rest.startIndex, out: numbered)
                 remaining = rest
                 continue
             }
@@ -220,7 +399,8 @@ enum ReferenceLinks {
                 }
                 if let image = InlineSyntaxScanner.image(atStartOf: remaining, references: definitions,
                                                          pairs: pairs) {
-                    out += "![\(image.alt)](\(inlineDestination(image.url)))"
+                    note(edit: remaining.startIndex, to: image.end,
+                         out: "![\(image.alt)](\(inlineDestination(image.url)))")
                     remaining = remaining[image.end...]
                     continue
                 }
@@ -244,7 +424,7 @@ enum ReferenceLinks {
                         out += text[remaining.startIndex..<end]  // the `](…)` as written
                         remaining = text[end...]
                     case .reference(let url, let end):
-                        out += "](\(inlineDestination(url)))"
+                        note(edit: remaining.startIndex, to: end, out: "](\(inlineDestination(url)))")
                         remaining = text[end...]
                     }
                     continue

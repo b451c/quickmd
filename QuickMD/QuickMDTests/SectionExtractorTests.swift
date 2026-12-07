@@ -7,7 +7,11 @@ import XCTest
 final class SectionExtractorTests: XCTestCase {
 
     private func headings(of markdown: String) -> [ToCEntry] {
-        ToCEntry.entries(of: MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light)).parse(markdown))
+        ToCEntry.entries(of: parsed(markdown))
+    }
+
+    private func parsed(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light)).parse(markdown)
     }
 
     func testSectionEndsAtNextSameLevelHeading() {
@@ -19,7 +23,7 @@ final class SectionExtractorTests: XCTestCase {
         content two
         """
         let toc = headings(of: md)
-        let section = SectionExtractor.extractSection(from: md, entry: toc[0], headings: toc)
+        let section = SectionExtractor.extractSection(from: md, entry: toc[0], blocks: parsed(md))
         XCTAssertEqual(section, "## First\ncontent one")
     }
 
@@ -32,7 +36,7 @@ final class SectionExtractorTests: XCTestCase {
         # Next
         """
         let toc = headings(of: md)
-        let section = SectionExtractor.extractSection(from: md, entry: toc[0], headings: toc)
+        let section = SectionExtractor.extractSection(from: md, entry: toc[0], blocks: parsed(md))
         XCTAssertEqual(section, "# Top\nintro\n## Sub\nsub content")
     }
 
@@ -43,7 +47,7 @@ final class SectionExtractorTests: XCTestCase {
         line two
         """
         let toc = headings(of: md)
-        let section = SectionExtractor.extractSection(from: md, entry: toc[0], headings: toc)
+        let section = SectionExtractor.extractSection(from: md, entry: toc[0], blocks: parsed(md))
         XCTAssertEqual(section, "## Only\nline one\nline two")
     }
 
@@ -65,7 +69,7 @@ final class SectionExtractorTests: XCTestCase {
         """
         let toc = headings(of: md)
         XCTAssertEqual(toc.map(\.title), ["A", "B", "C"])
-        let section = SectionExtractor.extractSection(from: md, entry: toc[1], headings: toc)
+        let section = SectionExtractor.extractSection(from: md, entry: toc[1], blocks: parsed(md))
         XCTAssertEqual(section, "## B\ncontent B")
     }
 
@@ -81,14 +85,14 @@ final class SectionExtractorTests: XCTestCase {
         """
         let toc = headings(of: md)
         XCTAssertEqual(toc.count, 2)
-        let section = SectionExtractor.extractSection(from: md, entry: toc[0], headings: toc)
+        let section = SectionExtractor.extractSection(from: md, entry: toc[0], blocks: parsed(md))
         XCTAssertEqual(section, "Title\n=====\nintro")
     }
 
     func testTrailingBlankLinesAreTrimmed() {
         let md = "## H\ncontent\n\n\n\n## Next"
         let toc = headings(of: md)
-        let section = SectionExtractor.extractSection(from: md, entry: toc[0], headings: toc)
+        let section = SectionExtractor.extractSection(from: md, entry: toc[0], blocks: parsed(md))
         XCTAssertEqual(section, "## H\ncontent")
     }
 
@@ -96,7 +100,7 @@ final class SectionExtractorTests: XCTestCase {
         let md = "## H\ncontent"
         let toc = headings(of: md)
         let stranger = ToCEntry(id: "heading-999", level: 2, title: "X", sourceLine: 0)
-        XCTAssertNil(SectionExtractor.extractSection(from: md, entry: stranger, headings: toc))
+        XCTAssertNil(SectionExtractor.extractSection(from: md, entry: stranger, blocks: parsed(md)))
     }
 
     // MARK: - Contents depth (#42)
@@ -247,9 +251,9 @@ final class SectionExtractorTests: XCTestCase {
         let entries = headings(of: md)
         XCTAssertEqual(entries.map(\.title), ["Alpha Beta", "AlphaBeta", "Alpha Beta", "Para one line two",
                                               "One Two Three", "**Bold end**"])
-        XCTAssertEqual(SectionExtractor.extractSection(from: md, entry: entries[0], headings: entries),
+        XCTAssertEqual(SectionExtractor.extractSection(from: md, entry: entries[0], blocks: parsed(md)),
                        "Alpha\nBeta\n===")
-        XCTAssertEqual(SectionExtractor.extractSection(from: md, entry: entries[4], headings: entries),
+        XCTAssertEqual(SectionExtractor.extractSection(from: md, entry: entries[4], blocks: parsed(md)),
                        "One  \nTwo\\\nThree\n---")
     }
 
@@ -331,7 +335,8 @@ final class SectionExtractorTests: XCTestCase {
         XCTAssertEqual(shown, ["Link text", "Coll", "Short", "Link text", "Note\u{00B9} here",
                                "Bold and [c][r]", "A & B"])
         XCTAssertEqual(rendered.map { heading in heading.runs.compactMap { $0.link?.absoluteString } }, [
-            ["https://e.x/r"], ["https://e.x/c"], ["https://e.x/s"], ["https://e.x/r"], [],
+            ["https://e.x/r"], ["https://e.x/c"], ["https://e.x/s"], ["https://e.x/r"],
+            [FootnoteLinks.noteURL(1).absoluteString],   // the reference links to its note (v1.17)
             ["https://e.x/r"], ["https://e.x/r"],
         ])
 
@@ -341,7 +346,7 @@ final class SectionExtractorTests: XCTestCase {
         ])
         XCTAssertEqual(headings(of: md).map { $0.shownTitle(renderer: renderer) }, shown)
         XCTAssertEqual(SectionExtractor.extractSection(from: md, entry: headings(of: md)[0],
-                                                       headings: headings(of: md)), "# [Link text][r]",
+                                                       blocks: parsed(md)), "# [Link text][r]",
                        "copy is the source")
     }
 

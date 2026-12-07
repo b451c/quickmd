@@ -94,9 +94,10 @@ enum SourceTint {
             let boundary = blocks[(index + 1)...].first(where: { $0.sourceLine > first })?.sourceLine ?? lineCount
             let limit = min(boundary, lineCount) - 1
             var last: Int
-            if case .heading = block.content {
-                last = setextUnderline(from: first, through: limit, in: text, lineStarts: lineStarts,
-                                       contentEnd: contentEnd) ?? first
+            if case .heading(_, let title, _) = block.content {
+                let titleLines = title.split(separator: "\n", omittingEmptySubsequences: false).count
+                last = setextUnderline(from: first, through: limit, titleLines: titleLines, in: text,
+                                       lineStarts: lineStarts, contentEnd: contentEnd) ?? first
             } else {
                 last = limit
                 while last > first, isBlank(last) { last -= 1 }
@@ -134,23 +135,36 @@ enum SourceTint {
     /// The underline of the heading starting on `first` when it is a Setext
     /// one — its title may run over several lines (the whole paragraph
     /// above the underline, CommonMark) — or nil for an ATX heading, whose
-    /// one line is all of it. The first underline line before `limit`.
-    private static func setextUnderline(from first: Int, through limit: Int, in text: NSString,
+    /// one line is all of it. The parser keeps one title line per source
+    /// line (`setextTitle`), so the underline is the line after
+    /// `titleLines` of them: what the parser read, whichever item the
+    /// paragraph was in (`- a⏎⏎  b⏎     --` underlines at 5 columns, past
+    /// its item's content at 2). Otherwise the first underline line before
+    /// `limit`, by the rule at the top level.
+    private static func setextUnderline(from first: Int, through limit: Int, titleLines: Int, in text: NSString,
                                         lineStarts: [Int], contentEnd: (Int) -> Int) -> Int? {
         func line(_ index: Int) -> String {
             let start = lineStarts[index]
             return text.substring(with: NSRange(location: start, length: max(0, contentEnd(index) - start)))
         }
+        // An ATX heading by the parser's rule, wherever the parser read it:
+        // one to three columns in (`  ## h`), at an item's text, or as an
+        // item's heading row (`- ## h`) — the line the parser says starts a
+        // heading, so its own indentation counts as the column.
         let opening = line(first)
-        guard MarkdownBlockParser.headerRegex.firstMatch(in: opening, range: NSRange(opening.startIndex...,
-                                                                                    in: opening)) == nil,
+        guard MarkdownBlockParser.atxHeading(opening, contentColumn: MarkdownBlockParser.indentColumns(opening)) == nil,
+              MarkdownBlockParser.itemHeading(opening) == nil,
               first < limit else { return nil }
-        for index in (first + 1)...limit {
-            let marker = MarkdownBlockParser.markerLine(line(index))
-            if marker.range(of: MarkdownTheme.setextH1Pattern, options: .regularExpression) != nil
-                || marker.range(of: MarkdownTheme.setextH2Pattern, options: .regularExpression) != nil {
-                return index
-            }
+        let underline = first + titleLines
+        if underline <= limit, MarkdownBlockParser.SetextUnderline(line(underline)) != nil {
+            return underline
+        }
+        // The parser's underline rule (`SetextUnderline.underlines`), read
+        // at the top level: `foo⏎    --⏎bar⏎--` is one heading whose title
+        // holds the indented `--`.
+        for index in (first + 1)...limit
+        where MarkdownBlockParser.SetextUnderline(line(index))?.underlines(ownerColumn: 0) == true {
+            return index
         }
         return nil
     }

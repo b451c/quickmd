@@ -71,6 +71,30 @@ struct VirtualBlockList: NSViewRepresentable {
         /// ⌘G to another match of the SAME block: a block taller than the
         /// content area brings that match to the centre; one that fits stays.
         case match
+        /// The content top this far below the block's top — a place the
+        /// reader was at (Go ▸ Back / Forward, `NavigationPlace`), put back
+        /// exactly as the list's own anchor restore puts it (`place`).
+        case offset(CGFloat)
+        /// The content top this share of the block's height below its top
+        /// (a place inside the block: Go ▸ Back / Forward, a reopen), put
+        /// against the list's own height of the block; while that height is
+        /// an estimate the anchor keeps the share and places it again when
+        /// the block reports its real height (`PlaceShare`).
+        case share(CGFloat)
+        /// A footnote link's line inside the block (v1.17): a note of
+        /// the one footnote list at the top, the reference it came from in
+        /// the middle (`FootnoteAim.contentTop`). Aimed at once when the
+        /// block's view is on display, else when the jump to the block has
+        /// landed (`PendingMatchAim`, as a search match).
+        case footnote(FootnoteAim)
+
+        /// A place's target as a scroll anchor.
+        init(_ target: PlaceTarget) {
+            switch target {
+            case .offset(let offset): self = .offset(offset)
+            case .share(let share): self = .share(share)
+            }
+        }
     }
 
     /// One programmatic scroll. `token` is the trigger: the coordinator acts when
@@ -125,6 +149,12 @@ struct VirtualBlockList: NSViewRepresentable {
     let table: BlockHeightTable
     /// Bumped by `MarkdownView` on every parse. THE signal that `blocks` are new.
     let contentVersion: Int
+    /// Bumped by `MarkdownView` when a `<details>` was toggled or revealed
+    /// (`DocumentContainers.version`): the rows may be others of the same
+    /// parse (then the list reinstalls, carrying anchor and selection by
+    /// block id), or the same rows drawn anew (the summary's control turns:
+    /// a refresh, like a search change) — `BlockListUpdate`.
+    var rowStateVersion: Int = 0
     let searchText: String
     let focusedBlockId: String?
     let focusedOccInBlock: Int?
@@ -170,8 +200,20 @@ struct VirtualBlockList: NSViewRepresentable {
     /// ⌘E's reading-position handle (v1.11 E-D1). The coordinator installs a
     /// provider that is evaluated only when asked — no per-scroll publishing.
     var readingPosition: DocumentReadingPosition?
+    /// The parse's row of the block `blockId`, which this list shows as its
+    /// row `listRow` (the list leaves folded sections and closed `<details>`
+    /// out; -1 when the block is not in the parse) — what a place names
+    /// (`readingPosition.place()`). Asked only when a place is.
+    var documentRow: (_ blockId: String, _ listRow: Int) -> Int = { _, row in row }
     /// Answers "how wide is the column's room" on demand (`DocumentColumn`).
     var column: DocumentColumn?
+    /// Draws a footnote landing's brief mark (v1.17); the document view
+    /// owns it and cancels it at close.
+    var landingMark: FootnoteLandingMarkPresenter?
+    /// A footnote jump has landed, having moved the content top by that
+    /// much: one that moved the reader nothing is put back out of the
+    /// history (`NavigationHistory.footnoteJumpLanded`).
+    var onFootnoteLanded: (FootnoteAim, CGFloat) -> Void = { _, _ in }
 
     typealias Metrics = BlockLayout.Document
 
@@ -234,27 +276,7 @@ struct VirtualBlockList: NSViewRepresentable {
         tableView.addTableColumn(column)
 
         let scrollView = BlockScrollView()
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
-        // Deliberately NOT autohiding: with the system set to "Show scroll bars:
-        // Always" a scroller that appears and disappears changes the clip width,
-        // which would change the measured heights, which changes the content
-        // height — a loop with the same shape as the one this design removes.
-        scrollView.autohidesScrollers = false
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        // The 24 pt (48 in reading mode) that used to be `.padding(.vertical:)`
-        // on the stack. As content insets they scroll with the document exactly
-        // as before, but AppKit — not us — owns the arithmetic (see
-        // `contentTopY`). `LayoutStyle.edgeInset` is the value; the coordinator
-        // re-applies it when the style changes.
-        scrollView.automaticallyAdjustsContentInsets = false
-        let edgeInset = layoutStyle.edgeInset
-        scrollView.contentInsets = NSEdgeInsets(top: edgeInset, left: 0,
-                                               bottom: edgeInset, right: 0)
-        scrollView.contentView.drawsBackground = false
-        scrollView.contentView.postsBoundsChangedNotifications = true
-        scrollView.contentView.postsFrameChangedNotifications = true
+        DocumentScrollView.configure(scrollView, edgeInset: layoutStyle.edgeInset, relay: scrollView.scrollerRelay)
         scrollView.documentView = tableView
         // Width follows the clip view (the table's own height is AppKit's job).
         tableView.autoresizingMask = [.width]
@@ -263,12 +285,22 @@ struct VirtualBlockList: NSViewRepresentable {
         return scrollView
     }
 
+    /// The list's size for SwiftUI, from AppKit's fitting size of the scroll
+    /// view's own geometry — never from an Auto Layout pass over every row
+    /// view in the table, which SwiftUI otherwise repeats each time a row view
+    /// enters or leaves it (`ListFitting`).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        ListFitting.size(proposedWidth: proposal.width, proposedHeight: proposal.height,
+                         fitting: context.coordinator.fittingSize(of: nsView))
+    }
+
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         let coordinator = context.coordinator
         // Closures first: an install or a refresh below builds root views from
         // them, and they must be the ones from THIS body evaluation.
         coordinator.content = content
         coordinator.onHeightReport = onHeightReport
+        coordinator.documentRow = documentRow
         coordinator.setContentWidth = { width in contentWidth = width }
         coordinator.selection.selectableText = selectableText
         coordinator.selection.selectableTable = selectableTable
@@ -281,7 +313,12 @@ struct VirtualBlockList: NSViewRepresentable {
         // has the property set at all.
         if nsView.isAccessibilityHidden() != isCovered { nsView.setAccessibilityHidden(isCovered) }
         readingPosition?.provider = { [weak coordinator] in coordinator?.readingEditorLine() }
+        // The coordinator itself, held weakly: never a closure that carries
+        // this view's inputs (`DocumentReadingPosition.placeProvider`).
+        readingPosition?.placeProvider = coordinator
         column?.innerWidth = { [weak coordinator] in coordinator?.columnInnerWidth() ?? 0 }
+        coordinator.landingMark = landingMark
+        coordinator.onFootnoteLanded = onFootnoteLanded
         readingPosition?.selectionProvider = { [weak coordinator] in
             guard let coordinator,
                   let hint = coordinator.selection.sourceEditHint(
@@ -304,21 +341,35 @@ struct VirtualBlockList: NSViewRepresentable {
         // A half-measured document is never shown: keep the previous model until
         // a consistent (blocks, table) pair arrives (D4).
         if table.count == blocks.count {
-            if coordinator.contentVersion != contentVersion
-                || coordinator.blocks.count != blocks.count
-                || coordinator.table.contentWidth != table.contentWidth {
+            let installed = coordinator.blocks
+            let update = BlockListUpdate.decide(
+                contentChanged: coordinator.contentVersion != contentVersion,
+                widthChanged: coordinator.table.contentWidth != table.contentWidth,
+                countChanged: installed.count != blocks.count,
+                rowStateChanged: coordinator.rowStateVersion != rowStateVersion,
+                drawingChanged: coordinator.searchText != searchText
+                    || coordinator.focusedBlockId != focusedBlockId
+                    || coordinator.focusedOccInBlock != focusedOccInBlock,
+                // Only after a toggle, and only when the count stayed.
+                sameRowIds: { installed.elementsEqual(blocks) { $0.id == $1.id } })
+            switch update {
+            case .install(let rows):
                 // S7: the model is replaced wholesale, never merged. The parent's
-                // table is authoritative at a version/width change; between them
-                // the coordinator's own copy is (it holds the height reports).
-                coordinator.install(blocks: blocks, table: table, contentVersion: contentVersion)
-            } else if coordinator.searchText != searchText
-                        || coordinator.focusedBlockId != focusedBlockId
-                        || coordinator.focusedOccInBlock != focusedOccInBlock {
-                // D11 — same rows, new highlighting: hand the materialized cells
+                // table is authoritative at a version/width/rows change; between
+                // them the coordinator's own copy is (it holds the height reports).
+                coordinator.install(blocks: blocks, table: table, contentVersion: contentVersion, rows: rows)
+            case .refresh:
+                // Same rows, new highlighting (or a toggle that showed or
+                // hid nothing: its control turns): hand the materialized cells
                 // a fresh root view. SwiftUI diffs it and `.id(block.id)` keeps
                 // each block's state (loaded images, rendered diagrams).
                 coordinator.refreshMaterializedRootViews()
+            case .none:
+                break
             }
+            // Taken only with a consistent pair: a toggle that arrived while the
+            // table was still being measured is compared when it lands.
+            coordinator.rowStateVersion = rowStateVersion
         }
         coordinator.searchText = searchText
         coordinator.focusedBlockId = focusedBlockId
@@ -337,7 +388,7 @@ struct VirtualBlockList: NSViewRepresentable {
     ///
     /// Main-thread only: every entry point is either an `NSViewRepresentable`
     /// callback, an AppKit notification or a SwiftUI preference change.
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, PlaceProvider {
 
         // MARK: Installed model
 
@@ -387,6 +438,19 @@ struct VirtualBlockList: NSViewRepresentable {
         /// A search jump into a block taller than the content area whose match
         /// could not be located yet (`aimAtPendingMatch`).
         private var matchAim = PendingMatchAim()
+        /// A footnote landing's mark: due when the jump lands, gone with the
+        /// reader's scroll, the next jump or a new table (v1.17).
+        private var landingMarks = FootnoteLandingMarkState()
+        /// What draws it (the document view's, `VirtualBlockList.landingMark`).
+        var landingMark: FootnoteLandingMarkPresenter?
+        /// The content top when the footnote jump now on its way was asked
+        /// for: how far it moved the reader is told when it lands
+        /// (`onFootnoteLanded`; one that moved nothing is no jump).
+        private var footnoteJumpStartTop: CGFloat?
+        /// The clip's moves: a landing mark goes when the view is no longer
+        /// where the list put it (`clipMovedUnderLandingMark`).
+        private var boundsObserver: NSObjectProtocol?
+        var onFootnoteLanded: (FootnoteAim, CGFloat) -> Void = { _, _ in }
         /// Scroller drags and trackpad scrolls (`PendingMatchAim.readerScrolled`).
         private var liveScrollObserver: NSObjectProtocol?
         #if DEBUG
@@ -409,14 +473,21 @@ struct VirtualBlockList: NSViewRepresentable {
             /// (`RowGeometry.anchorPlacement`) or AppKit clamped the scroll at
             /// an end of the document.
             var placed: CGFloat
+            /// A share of the block's height still to be put against its
+            /// real height (`Anchor.share` on a block whose height is an
+            /// estimate); nil once it is real, and for every other anchor.
+            var share: CGFloat? = nil
         }
 
         // MARK: Inputs refreshed per update
 
         var content: (MarkdownBlock) -> AnyView = { _ in AnyView(EmptyView()) }
         var onHeightReport: (String, Int, CGFloat) -> Void = { _, _, _ in }
+        /// `VirtualBlockList.documentRow` (a place names the parse's row).
+        var documentRow: (String, Int) -> Int = { _, row in row }
         var setContentWidth: (CGFloat) -> Void = { _ in }
         var searchText: String = ""
+        var rowStateVersion = 0
         var focusedBlockId: String?
         var focusedOccInBlock: Int?
         var lastScrollToken: Int = .min
@@ -452,10 +523,19 @@ struct VirtualBlockList: NSViewRepresentable {
         /// measured, leaving a permanently blank document.
         private var isWired = false
 
+        /// AppKit's fitting size of the scroll view, asked again only when its
+        /// own geometry changes (`ListFitting`).
+        private var fitting = ListFitting.Cache()
+
+        func fittingSize(of scrollView: NSScrollView) -> CGSize {
+            fitting.fittingSize(for: ListFitting.Geometry(scrollView)) { scrollView.fittingSize }
+        }
+
         deinit {
             widthWork?.cancel()
             if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
             if let liveScrollObserver { NotificationCenter.default.removeObserver(liveScrollObserver) }
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
             #if DEBUG
             debugObservers.forEach { NotificationCenter.default.removeObserver($0) }
             #endif
@@ -472,6 +552,10 @@ struct VirtualBlockList: NSViewRepresentable {
                 self?.clipFrameChanged(afterLiveResize: true)
             }
             scrollView.onReaderScroll = { [weak self] in self?.readerScrolled() }
+            scrollView.scrollerRelay.onAction = { [weak self] in self?.readerScrolled() }
+            // A scroller wired after `configure` is caught here (a no-op when
+            // the relay already holds its place).
+            scrollView.scrollerRelay.attach(to: scrollView.verticalScroller)
             scrollView.onScrollWheel = { [weak self] event in self?.scrollWheel(event) }
             liveScrollObserver = NotificationCenter.default.addObserver(
                 forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: nil
@@ -482,6 +566,7 @@ struct VirtualBlockList: NSViewRepresentable {
                 // the scroller: new input.
                 if NSApp.currentEvent?.type == .scrollWheel {
                     self?.matchAim.readerScrolled()
+                    self?.clearLandingMark()
                 } else {
                     self?.readerScrolled()
                 }
@@ -491,6 +576,12 @@ struct VirtualBlockList: NSViewRepresentable {
                 object: scrollView.contentView, queue: nil
             ) { [weak self] _ in
                 self?.clipFrameChanged(afterLiveResize: false)
+            }
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView, queue: nil
+            ) { [weak self] _ in
+                self?.clipMovedUnderLandingMark()
             }
             #if DEBUG
             observeClipMoves(scrollView)
@@ -564,13 +655,19 @@ struct VirtualBlockList: NSViewRepresentable {
         /// is in the space above the block.
         private struct CapturedAnchor {
             let row: Int
+            /// The row's block: what a toggle's install finds it by
+            /// (`BlockListUpdate.Rows.otherRows`; ids are stable within a parse).
+            let blockId: String
             let offsetFromBlockTop: CGFloat
             let sourceLine: Int
             let signature: String
         }
 
+        /// `rows` says how the new rows relate to the installed ones
+        /// (`BlockListUpdate`): it decides what the selection keeps and how
+        /// the reader's place is found again.
         func install(blocks newBlocks: [MarkdownBlock], table newTable: BlockHeightTable,
-                     contentVersion newVersion: Int) {
+                     contentVersion newVersion: Int, rows: BlockListUpdate.Rows) {
             guard let tableView else { return }
             #if DEBUG
             let signpostID = listSignpost.makeSignpostID()
@@ -580,32 +677,56 @@ struct VirtualBlockList: NSViewRepresentable {
             #endif
 
             let anchor = captureAnchor()
+            let previousBlocks = blocks
             let previousCount = blocks.count
+            var newRowForBlockId: [String: Int] = [:]
+            newRowForBlockId.reserveCapacity(newBlocks.count)
+            for (index, block) in newBlocks.enumerated() { newRowForBlockId[block.id] = index }
+            // A toggle or a fold that hides the reader's block hands the anchor
+            // to the row hiding it, kept where it is on screen when it was:
+            // read both block spans while the previous layout is still
+            // installed (`BlockListUpdate.restoredAnchor`).
+            var previousSpans: [Int: ClosedRange<CGFloat>] = [:]
+            if let anchor, rows == .otherRows, newRowForBlockId[anchor.blockId] == nil,
+               let carried = BlockListUpdate.carriedAnchor(
+                   fromRow: anchor.row, previousId: { $0 >= 0 && $0 < previousCount ? previousBlocks[$0].id : nil },
+                   newRow: { newRowForBlockId[$0] }),
+               carried.previousRow < tableView.numberOfRows, anchor.row < tableView.numberOfRows {
+                for row in [anchor.row, carried.previousRow] {
+                    let top = blockTopY(row)
+                    previousSpans[row] = top...max(top, tableView.rect(ofRow: row).maxY)
+                }
+            }
+            let previousLayout = previousSpans.isEmpty ? nil : BlockListUpdate.PreviousLayout(
+                blockSpan: { previousSpans[$0] }, topInset: scrollView?.contentInsets.top ?? 0)
             self.anchor = nil
             glide.settle()
             isSwitchingLayout = false
             matchAim.drop()
+            landingMarks.dropped()
+            landingMark?.cancel()
+            footnoteJumpStartTop = nil
             reportedBlocks = []
 
             blocks = newBlocks
             table = newTable
             contentVersion = newVersion
             generation += 1
-            rowForBlockId = [:]
-            rowForBlockId.reserveCapacity(newBlocks.count)
-            for (index, block) in newBlocks.enumerated() { rowForBlockId[block.id] = index }
+            rowForBlockId = newRowForBlockId
             // Before `reloadData`, which configures cells (atomic-row tints)
-            // from it. Clears the selection on a new content version and keeps
-            // it across width-only reinstalls (S-D11).
+            // from it. Clears the selection on a new content version, keeps it
+            // across width-only reinstalls and carries it by block id
+            // across a toggle.
             selection.install(blocks: newBlocks, rowForBlockId: rowForBlockId,
-                              contentVersion: newVersion)
+                              contentVersion: newVersion, rows: rows)
 
             // `reloadData()` re-queries `heightOfRow` for every row (verified on
             // macOS 15 for both an unchanged and a changed row count), so no
             // separate `noteHeightOfRows` pass is needed here.
             tableView.reloadData()
             if let anchor {
-                restore(anchor, previousCount: previousCount)
+                restore(anchor, previousCount: previousCount, previousBlocks: previousBlocks, rows: rows,
+                        previous: previousLayout)
             } else if previousCount == 0 {
                 // First content in this list. The top content inset only becomes
                 // visible space once the clip view is scrolled to its minimum,
@@ -688,7 +809,7 @@ struct VirtualBlockList: NSViewRepresentable {
 
             let top = contentTopY()
             if preferringLastAnchor, let anchor, let row = anchoredRow(contentTop: top) {
-                return CapturedAnchor(row: row, offsetFromBlockTop: anchor.offset,
+                return CapturedAnchor(row: row, blockId: blocks[row].id, offsetFromBlockTop: anchor.offset,
                                       sourceLine: blocks[row].sourceLine,
                                       signature: blocks[row].anchorSignature)
             }
@@ -711,7 +832,7 @@ struct VirtualBlockList: NSViewRepresentable {
                 #endif
             }
             guard row >= 0, row < blocks.count else { return nil }
-            return CapturedAnchor(row: row,
+            return CapturedAnchor(row: row, blockId: blocks[row].id,
                                   offsetFromBlockTop: RowGeometry.anchorOffset(
                                       contentTop: top, rowRect: tableView.rect(ofRow: row),
                                       spacingAbove: table.spacing(row)),
@@ -728,47 +849,85 @@ struct VirtualBlockList: NSViewRepresentable {
                                                blocks: blocks)
         }
 
-        private func restore(_ anchor: CapturedAnchor, previousCount: Int) {
+        /// The reader's place for Go ▸ Back / Forward: the scroll
+        /// anchor, with its row named in the PARSE's rows (`documentRow`; a
+        /// block this parse does not have keeps the list's row as the hint —
+        /// the content still names it). Nil exactly when `captureAnchor` is.
+        /// The anchor the list last set wins while it holds, as for a
+        /// restore: a jump made during a jump's glide leaves from the glide's
+        /// target, and a place put back by Back reads back identically.
+        /// Asked on demand only (`DocumentReadingPosition.place`).
+        func currentPlace() -> NavigationPlace? {
+            guard let anchor = captureAnchor() else { return nil }
+            let row = documentRow(anchor.blockId, anchor.row)
+            // The block's height as this list lays it out (the parent's
+            // table holds the same number for the parse's row): what an
+            // offset inside the block is a fraction of. The space above it
+            // in THIS list (its pair of shown rows): what an offset above the
+            // block is a share of.
+            let height = anchor.row < table.heights.count ? table.heights[anchor.row] : 0
+            return NavigationPlace(sourceLine: anchor.sourceLine, signature: anchor.signature,
+                                   rowHint: row >= 0 ? row : anchor.row, offset: anchor.offsetFromBlockTop,
+                                   blockHeight: height, gapAbove: table.spacing(anchor.row))
+        }
+
+        /// `previousBlocks` / `rows`: the rows the anchor was captured in and
+        /// how the new ones relate to them (`install`); a style switch
+        /// restores into the same rows.
+        private func restore(_ anchor: CapturedAnchor, previousCount: Int,
+                             previousBlocks: [MarkdownBlock] = [], rows: BlockListUpdate.Rows = .sameRows,
+                             previous: BlockListUpdate.PreviousLayout? = nil) {
             guard let tableView, !blocks.isEmpty else { return }
-            var row = anchor.row
             #if DEBUG
-            var matchedBy = "index"
+            var contentMatch = "signature"
             #endif
-            if previousCount != blocks.count || row >= blocks.count {
-                // The document changed shape (auto-reload inserted or removed
-                // blocks), so the row index means nothing on its own.
-                //
-                // `sourceLine` alone is not enough either: inserting a few lines
-                // above the viewport shifts every following line, so "the first
-                // block starting at or after the old line" lands on the block
-                // BEFORE the one we were on (observed as a one-block drift on
-                // auto-reload). What the reader was looking at is the block's
-                // CONTENT, so that is the identity we match on, and `sourceLine`
-                // is only the fallback for a block that was itself edited.
-                if let matched = nearestSignatureMatch(anchor.signature, near: anchor.row) {
-                    row = matched
+            // The decision is `BlockListUpdate.restoredAnchor` (tested): a
+            // toggle (`.otherRows`) follows the block — the reader stays
+            // exactly where they were, the rows above a toggled summary do
+            // not move, and a block now hidden hands over to the summary
+            // that hides it — never the index.
+            let restored = BlockListUpdate.restoredAnchor(
+                row: anchor.row, offset: anchor.offsetFromBlockTop, rows: rows,
+                previousCount: previousCount, newCount: blocks.count,
+                previousId: { $0 >= 0 && $0 < previousBlocks.count ? previousBlocks[$0].id : nil },
+                newRow: { self.rowForBlockId[$0] },
+                previous: previous,
+                byContent: {
+                    // The document changed shape (auto-reload inserted or
+                    // removed blocks), so the row index means nothing on its own.
+                    //
+                    // `sourceLine` alone is not enough either: inserting a few
+                    // lines above the viewport shifts every following line, so
+                    // "the first block starting at or after the old line" lands
+                    // on the block BEFORE the one we were on (observed as a
+                    // one-block drift on auto-reload). What the reader was
+                    // looking at is the block's CONTENT, so that is the identity
+                    // we match on, and `sourceLine` is only the fallback for a
+                    // block that was itself edited. The rule is `AnchorResolver`'s,
+                    // shared with Go ▸ Back / Forward; with no answer (the
+                    // document now ends before that line) the last row.
+                    let found = AnchorResolver.resolve(rowHint: anchor.row, signature: anchor.signature,
+                                                       sourceLine: anchor.sourceLine, in: self.blocks)
                     #if DEBUG
-                    matchedBy = "signature"
+                    if found?.match != .hint, found?.match != .signature { contentMatch = "sourceLine" }
                     #endif
-                } else {
-                    row = blocks.firstIndex { $0.sourceLine >= anchor.sourceLine } ?? (blocks.count - 1)
-                    #if DEBUG
-                    matchedBy = "sourceLine"
-                    #endif
-                }
-            }
+                    return found?.row ?? (self.blocks.count - 1)
+                })
+            let row = restored.row
+            let offset = restored.offset
             guard row >= 0, row < tableView.numberOfRows else { return }
             #if DEBUG
-            listLog.debug("restoreAnchor: by \(matchedBy, privacy: .public), row \(anchor.row) → \(row), offset=\(anchor.offsetFromBlockTop, format: .fixed(precision: 1))")
+            let matchedBy = restored.match == .content ? contentMatch : String(describing: restored.match)
+            listLog.debug("restoreAnchor: by \(matchedBy, privacy: .public), row \(anchor.row) → \(row), offset=\(offset, format: .fixed(precision: 1))")
             #endif
-            place(row: row, offset: anchor.offsetFromBlockTop, animated: false)
+            place(row: row, offset: offset, animated: false)
         }
 
         /// Puts the reader `offset` below row `row`'s block top in the CURRENT
         /// layout — or inside the block, while its estimated height cannot hold
         /// that offset (`RowGeometry.anchorPlacement`) — and makes that the
         /// list's `anchor`. Animated = a jump: `isJumping` until it lands.
-        private func place(row: Int, offset: CGFloat, animated: Bool) {
+        private func place(row: Int, offset: CGFloat, animated: Bool, share: CGFloat? = nil) {
             guard let tableView, let scrollView, row >= 0, row < blocks.count,
                   row < tableView.numberOfRows else { return }
             let rect = tableView.rect(ofRow: row)
@@ -777,8 +936,7 @@ struct VirtualBlockList: NSViewRepresentable {
             let placement = RowGeometry.anchorPlacement(
                 offset: offset, blockHeight: RowGeometry.contentRect(rowRect: rect, spacingAbove: spacing).height,
                 topInset: scrollView.contentInsets.top,
-                heightIsEstimate: row < table.kinds.count && table.kinds[row] == .reported
-                    && !reportedBlocks.contains(blocks[row].id))
+                heightIsEstimate: heightIsEstimate(row))
             var completion: (() -> Void)?
             if animated {
                 let token = glide.start()
@@ -788,15 +946,23 @@ struct VirtualBlockList: NSViewRepresentable {
                     listLog.debug("glide landed at top \(self.contentTopY(), format: .fixed(precision: 1))")
                     #endif
                     self.aimAtPendingMatch()
+                    self.jumpSettled()
                 }
             } else {
                 glide.settle()
             }
             let reached = setContentTop(blockTop + placement, animated: animated, completion: completion)
-            anchor = ReaderAnchor(blockId: blocks[row].id, offset: offset, placed: reached - blockTop)
+            anchor = ReaderAnchor(blockId: blocks[row].id, offset: offset, placed: reached - blockTop, share: share)
             #if DEBUG
             listLog.debug("place: row \(row) offset=\(offset, format: .fixed(precision: 1)) placed=\(reached - blockTop, format: .fixed(precision: 1))\(animated ? " (jump)" : "", privacy: .public)")
             #endif
+        }
+
+        /// Row `row`'s block height is an estimate its view has not
+        /// corrected yet (a `.reported` row that never reported).
+        private func heightIsEstimate(_ row: Int) -> Bool {
+            row < table.kinds.count && table.kinds[row] == .reported && row < blocks.count
+                && !reportedBlocks.contains(blocks[row].id)
         }
 
         /// The reader scrolled with input that starts now (scroller, scroll
@@ -808,7 +974,52 @@ struct VirtualBlockList: NSViewRepresentable {
         /// live-scroll notification).
         private func readerScrolled() {
             matchAim.readerScrolled()
+            clearLandingMark()
             if glide.readerScrolled() { stopGlide() }
+        }
+
+        /// A footnote landing's mark goes at once — due or shown — when the
+        /// reader scrolls (the aim's rule: whatever moves the document).
+        private func clearLandingMark() {
+            landingMarks.readerScrolled()
+            landingMark?.cancel()
+        }
+
+        /// The clip moved: with a landing mark on screen, a view no longer
+        /// where the list put it (`FootnoteLandingMarkState.viewStays`) was
+        /// moved by the reader — by any means — and the mark goes. The
+        /// list's own glide is not looked at until it ends.
+        private func clipMovedUnderLandingMark() {
+            guard landingMarks.shown != nil, !isJumping else { return }
+            if !landingMarks.viewStays(at: contentTopY()) { landingMark?.cancel() }
+        }
+
+        /// A jump has landed — no glide running, nothing left to aim at: a
+        /// footnote jump's mark goes on now, on what the text view of its
+        /// block shows (`FootnoteLandingMark.range`), so its time starts
+        /// where the reader looks; and how far it moved them goes to the
+        /// history (`onFootnoteLanded`: one that moved nothing is no jump).
+        private func jumpSettled() {
+            guard matchAim.blockId == nil, !isJumping, let target = landingMarks.landed() else { return }
+            let top = contentTopY()
+            // Not where this list put it: the reader moved the view while
+            // the jump was on its way. No mark; the jump is one (it moved
+            // them).
+            let readerMoved = !landingMarks.viewStays(at: top)
+            let movedBy = readerMoved ? .infinity : footnoteJumpStartTop.map { abs(top - $0) } ?? .infinity
+            footnoteJumpStartTop = nil
+            // A turn later: this can run inside the SwiftUI update that
+            // handed over the request (nothing to glide), where the history
+            // must not change.
+            DispatchQueue.main.async { [weak self] in self?.onFootnoteLanded(target.aim, movedBy) }
+            guard !readerMoved, let tableView, let landingMark,
+                  let textView = selection.displayedTextView(for: target.blockId, in: tableView),
+                  let storage = textView.textStorage,
+                  let range = FootnoteLandingMark.range(for: target.aim, in: storage) else {
+                landingMarks.gone()
+                return
+            }
+            landingMark.show(range, in: textView) { [weak self] in self?.landingMarks.gone() }
         }
 
         /// A wheel / trackpad event, BEFORE AppKit scrolls by it: the aim
@@ -818,6 +1029,7 @@ struct VirtualBlockList: NSViewRepresentable {
         private func scrollWheel(_ event: NSEvent) {
             if PendingMatchAim.isReaderScroll(event.phase, event.momentumPhase, event.scrollingDeltaY) {
                 matchAim.readerScrolled()
+                clearLandingMark()
             }
             #if DEBUG
             let wasGliding = glide.isRunning
@@ -852,30 +1064,6 @@ struct VirtualBlockList: NSViewRepresentable {
             return RowGeometry.isAt(anchorOffset: anchor.placed, contentTop: contentTop,
                                     rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row))
                 ? row : nil
-        }
-
-        /// The row whose content fingerprint equals `signature`, closest to
-        /// `row`.
-        ///
-        /// Nearest rather than first: a document can legitimately repeat a block
-        /// (two identical `---` rules, the same one-word paragraph twice), and
-        /// after an edit the block we were on is still within a handful of rows
-        /// of where it was. One linear pass per reload, and it stops as soon as
-        /// no later row can be closer.
-        private func nearestSignatureMatch(_ signature: String, near row: Int) -> Int? {
-            var best: Int?
-            var bestDistance = Int.max
-            for (index, block) in blocks.enumerated() {
-                // Past the anchor, distance only grows: nothing left can win.
-                if index > row, index - row >= bestDistance { break }
-                guard block.anchorSignature == signature else { continue }
-                let distance = abs(index - row)
-                if distance < bestDistance {
-                    best = index
-                    bestDistance = distance
-                }
-            }
-            return best
         }
 
         // MARK: - Height reports (D3 "reported" rows)
@@ -955,7 +1143,12 @@ struct VirtualBlockList: NSViewRepresentable {
                     // may have moved under it), or into the block that just
                     // reported.
                     if let anchorRow, let anchor = self.anchor {
-                        self.place(row: anchorRow, offset: anchor.offset, animated: self.isJumping)
+                        // A share still waiting for this block's real height
+                        // is put against it now (`PlaceShare`).
+                        let next = PlaceShare.afterReport(offset: anchor.offset, share: anchor.share,
+                                                          reportedRowIsAnchor: row == anchorRow,
+                                                          height: self.table.heights[anchorRow])
+                        self.place(row: anchorRow, offset: next.offset, animated: self.isJumping, share: next.share)
                     }
                 case .shift:
                     let reached = self.setContentTop(top + delta, animated: false)
@@ -978,19 +1171,38 @@ struct VirtualBlockList: NSViewRepresentable {
         // MARK: - Programmatic scrolling (D6)
 
         func scroll(to request: ScrollRequest) {
+            // Every jump takes a landing mark away; a footnote jump asks for
+            // its own, shown when it lands (`jumpSettled`).
+            var markTarget: FootnoteLandingMarkState.Target?
+            if case .footnote(let aim) = request.anchor, aim.marksLanding {
+                markTarget = .init(blockId: request.blockId, aim: aim)
+            }
+            landingMarks.requested(markTarget)
+            landingMark?.cancel()
+            footnoteJumpStartTop = nil
             guard let tableView, let scrollView,
                   let row = rowForBlockId[request.blockId],
                   row < tableView.numberOfRows else { return }
+            if markTarget != nil { footnoteJumpStartTop = contentTopY() }
             // The jump target is the reader's anchor from here on: a block above
             // it that reports its real height while the scroll is in flight, or
             // after it landed, moves the content top with it (`reportHeight`).
-            let target: CGFloat
+            // As an offset below the block's top, what `place` takes — a place's
+            // offset is handed over as is, never through a document y and back
+            // (that would round, and Back would not read back exactly).
+            let offset: CGFloat
+            var share: CGFloat?
             var needsMatch = false
             switch request.anchor {
             case .top:
                 // The block's top, below the space above it: the content inset
                 // is then the gap above it, as above the document's first block.
-                target = blockTopY(row)
+                offset = 0
+            case .offset(let placeOffset):
+                offset = placeOffset
+            case .share(let placeShare):
+                offset = PlaceShare.offset(placeShare, inBlockOfHeight: row < table.heights.count ? table.heights[row] : 0)
+                share = PlaceShare.kept(placeShare, heightIsEstimate: heightIsEstimate(row))
             case .center, .match:
                 // The BLOCK's middle (not its row's, which includes the space
                 // above it) at the centre of the CONTENT area (between the
@@ -1005,18 +1217,77 @@ struct VirtualBlockList: NSViewRepresentable {
                                                             matchMidY: focusedMatchMidY(row: row),
                                                             withinBlock: request.anchor == .match)
                 else { return }
-                target = search.target
+                offset = search.target - blockTopY(row)
                 needsMatch = search.needsMatch
+            case .footnote(let aim):
+                // The line when the block's view can say where it is; else
+                // the block (a note: the share of the list before it) is
+                // visited for an instant to read the line there
+                // (`footnoteLineByVisiting`), so the jump glides ONCE,
+                // straight to it. Failing that, the block first and the line
+                // once the jump has landed.
+                let insets = scrollView.contentInsets
+                let contentHeight = scrollView.contentView.bounds.height - insets.top - insets.bottom
+                var line = footnoteLine(row: row, aim: aim)
+                var noteShare: CGFloat?
+                if line == nil, case .note(let number) = aim, row < blocks.count,
+                   case .text(let list) = blocks[row].content {
+                    noteShare = FootnoteLinks.noteShare(number, in: list)
+                } else if line == nil, case .heading(let index) = aim, row < blocks.count {
+                    // A quote's heading: the share of its body before it.
+                    noteShare = QuotedHeadings.of(blocks[row]).first { $0.index == index }?.share
+                }
+                var landing = aim.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
+                                             visibleHeight: contentHeight, line: line, noteShare: noteShare)
+                if line == nil, landing.needsAim {
+                    line = footnoteLineByVisiting(row: row, aim: aim, at: landing.target)
+                    if let line {
+                        landing = aim.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
+                                                 visibleHeight: contentHeight, line: line)
+                    }
+                }
+                offset = landing.target - blockTopY(row)
+                needsMatch = landing.needsAim
             }
             #if DEBUG
-            listLog.debug("scrollRequest: \(request.blockId, privacy: .public) row \(row) anchor=\(String(describing: request.anchor), privacy: .public) target=\(target, format: .fixed(precision: 1))")
+            listLog.debug("scrollRequest: \(request.blockId, privacy: .public) row \(row) anchor=\(String(describing: request.anchor), privacy: .public) target=\(self.blockTopY(row) + offset, format: .fixed(precision: 1))")
             #endif
-            place(row: row, offset: target - blockTopY(row), animated: request.animated)
-            matchAim.jumped(to: request.blockId, needsMatch: needsMatch)
+            place(row: row, offset: offset, animated: request.animated, share: share)
+            if case .footnote(let aim) = request.anchor, needsMatch {
+                matchAim.jumped(to: request.blockId, aimingAt: aim)
+            } else {
+                matchAim.jumped(to: request.blockId, needsMatch: needsMatch)
+            }
             if needsMatch, !isJumping {
                 // No glide to wait for (not animated, or already there).
-                DispatchQueue.main.async { [weak self] in self?.aimAtPendingMatch() }
+                DispatchQueue.main.async { [weak self] in
+                    self?.aimAtPendingMatch()
+                    self?.jumpSettled()
+                }
+            } else if markTarget != nil, !isJumping {
+                // A footnote jump that landed at once.
+                DispatchQueue.main.async { [weak self] in self?.jumpSettled() }
             }
+        }
+
+        /// The footnote line in `row` whose view is not on display: the list
+        /// goes to `contentTop` for an instant — in this turn, so no frame is
+        /// drawn there — lays the rows out (the row's view is built and its
+        /// text laid out), reads the line and comes back, the reader's anchor
+        /// untouched. The jump then glides once, straight to the line: no
+        /// second aim after it lands, no correction the reader sees, and the
+        /// same landing from wherever it starts (a click, Forward). Nil when
+        /// the view was not built by that layout pass.
+        private func footnoteLineByVisiting(row: Int, aim: FootnoteAim, at contentTop: CGFloat) -> NSRect? {
+            guard let tableView else { return nil }
+            let start = contentTopY()
+            let keptAnchor = anchor
+            _ = setContentTop(contentTop, animated: false)
+            tableView.layoutSubtreeIfNeeded()
+            let line = footnoteLine(row: row, aim: aim)
+            _ = setContentTop(start, animated: false)
+            anchor = keptAnchor
+            return line
         }
 
         /// The focused match's middle (document y) in `row`, from its text view
@@ -1030,11 +1301,42 @@ struct VirtualBlockList: NSViewRepresentable {
             return textView.convert(rect, to: tableView).midY
         }
 
+        /// The line a footnote link aims at in `row` (v1.17), in the
+        /// list's coordinates: note N's first line in the footnote list, or
+        /// the first reference to note N, found in the string the block's
+        /// text view laid out (`FootnoteLinks.noteStart` / `referenceRange`)
+        /// — nil while that view is not on display, or the line is not in it.
+        private func footnoteLine(row: Int, aim: FootnoteAim) -> NSRect? {
+            guard let tableView, row < blocks.count,
+                  let textView = selection.displayedTextView(for: blocks[row].id, in: tableView),
+                  let storage = textView.textStorage, let layoutManager = textView.layoutManager else { return nil }
+            let index: Int?
+            switch aim {
+            case .note(let number): index = FootnoteLinks.noteStart(number, in: storage)
+            case .reference(let number): index = FootnoteLinks.referenceRange(to: number, in: storage)?.location
+            case .heading(let number):
+                // Its text, not the air above it (`QuotedHeadings.landingLine`).
+                guard let start = QuotedHeadings.start(of: number, in: storage),
+                      let line = QuotedHeadings.landingLine(at: start, in: layoutManager, storage: storage)
+                else { return nil }
+                let origin = textView.textContainerOrigin
+                return textView.convert(line.offsetBy(dx: origin.x, dy: origin.y), to: tableView)
+            }
+            guard let index, index < storage.length else { return nil }
+            let glyph = layoutManager.glyphIndexForCharacter(at: index)
+            guard glyph < layoutManager.numberOfGlyphs else { return nil }
+            layoutManager.ensureLayout(forGlyphRange: NSRange(location: glyph, length: 1))
+            let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let origin = textView.textContainerOrigin
+            return textView.convert(line.offsetBy(dx: origin.x, dy: origin.y), to: tableView)
+        }
+
         /// A search jump into a block taller than the content area landed on
         /// the block, whose view was not on display to ask where the match is:
         /// now it is — glide on to the match. The row's cells are built by
         /// the next layout pass; one is forced, and failing that it is asked
-        /// again on the next turns of the run loop.
+        /// again on the next turns of the run loop. A footnote link's jump
+        /// (v1.17) is aimed the same way, at its line.
         private func aimAtPendingMatch(retries: Int = 2) {
             guard let blockId = matchAim.blockId else { return }
             // Not if the reader has scrolled on meanwhile (their scroll drops
@@ -1042,26 +1344,37 @@ struct VirtualBlockList: NSViewRepresentable {
             guard let tableView, let scrollView, let row = rowForBlockId[blockId],
                   anchoredRow(contentTop: contentTopY()) == row else {
                 matchAim.drop()
+                landingMarks.dropped()   // it did not land where it aimed
                 return
             }
-            var matchMidY = focusedMatchMidY(row: row)
-            if matchMidY == nil {
-                tableView.layoutSubtreeIfNeeded()
-                matchMidY = focusedMatchMidY(row: row)
+            let insets = scrollView.contentInsets
+            let contentHeight = scrollView.contentView.bounds.height - insets.top - insets.bottom
+            let footnote = matchAim.footnote
+            func aimedTop() -> CGFloat? {
+                guard let footnote else { return focusedMatchMidY(row: row).map { $0 - contentHeight / 2 } }
+                guard let line = footnoteLine(row: row, aim: footnote) else { return nil }
+                return footnote.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
+                                           visibleHeight: contentHeight, line: line).target
             }
-            guard let matchMidY else {
+            var target = aimedTop()
+            if target == nil {
+                tableView.layoutSubtreeIfNeeded()
+                target = aimedTop()
+            }
+            guard let target else {
                 if retries > 0 {
                     DispatchQueue.main.async { [weak self] in self?.aimAtPendingMatch(retries: retries - 1) }
                 } else {
                     matchAim.drop()
+                    jumpSettled()   // the block is there; a mark if its view can draw one
                 }
                 return
             }
             matchAim.drop()
-            let insets = scrollView.contentInsets
-            let contentHeight = scrollView.contentView.bounds.height - insets.top - insets.bottom
-            let target = matchMidY - contentHeight / 2
-            guard abs(target - contentTopY()) > 0.5 else { return }
+            guard abs(target - contentTopY()) > 0.5 else {
+                jumpSettled()   // already there: a footnote's mark goes on now
+                return
+            }
             place(row: row, offset: target - blockTopY(row), animated: true)
         }
 
@@ -1102,6 +1415,7 @@ struct VirtualBlockList: NSViewRepresentable {
             listLog.debug("setContentTop: documentY=\(documentY, format: .fixed(precision: 1)) tableOrigin=\(tableView.frame.origin.y, format: .fixed(precision: 1)) tableH=\(tableView.frame.height, format: .fixed(precision: 1)) clipOrigin=\(clipView.bounds.origin.y, format: .fixed(precision: 1)) clipH=\(clipView.bounds.height, format: .fixed(precision: 1)) insetTop=\(scrollView.contentInsets.top, format: .fixed(precision: 1)) rawY=\(rawY, format: .fixed(precision: 1)) constrained=\(constrained.y, format: .fixed(precision: 1)) animated=\(animated)")
             #endif
             let reached = constrained.y - tableView.frame.origin.y + scrollView.contentInsets.top
+            landingMarks.listMoved(to: reached)
             guard abs(constrained.y - clipView.bounds.origin.y) > 0.01
                     || abs(constrained.x - clipView.bounds.origin.x) > 0.01 else {
                 completion?()
@@ -1453,6 +1767,9 @@ struct VirtualBlockList: NSViewRepresentable {
         private func configureSelectionTint(_ cell: BlockHostingCell, row: Int) {
             cell.selectionTintColumnCap = cellColumnCap
             cell.spacingAbove = table.spacing(row)
+            cell.selectionTintLeadingInset = row >= 0 && row < blocks.count
+                ? BlockLayout.ListInset.leading(listIndent: blocks[row].listIndent, contentWidth: table.contentWidth)
+                : 0
             cell.isSelectionTinted = selection.wantsTint(row: row)
         }
 
@@ -1564,9 +1881,13 @@ private struct RowHeightReporter: ViewModifier {
 
 // MARK: - Scroll view
 
-/// Only reason for the subclass: an immediate, non-debounced content-width
-/// report when a window resize finishes, so the re-measure lands within a frame
-/// or two of the user letting go instead of waiting out the debounce.
+/// The document's scroll view: it tells the coordinator what the reader does
+/// to the document — the end of a window resize (an immediate, non-debounced
+/// content-width report, so the re-measure lands within a frame or two of the
+/// user letting go instead of waiting out the debounce), every wheel /
+/// trackpad event before it scrolls, a scroll key or an edge drag-select
+/// (`onReaderScroll`), a move of the vertical scroller (`scrollerRelay`) —
+/// and hands clicks in the content insets to the selection controller.
 final class BlockScrollView: NSScrollView {
     var onEndLiveResize: (() -> Void)?
     /// The reader scrolled: a scroll key or a drag-select at the edge
@@ -1575,6 +1896,18 @@ final class BlockScrollView: NSScrollView {
     /// Every wheel / trackpad event, before it scrolls (the coordinator's
     /// `scrollWheel(_:)` decides what it means for an aim and a glide).
     var onScrollWheel: ((NSEvent) -> Void)?
+    /// The vertical scroller moved the document: a drag, a click in its
+    /// track or a value set through accessibility (the coordinator sets
+    /// `onAction`).
+    let scrollerRelay = ReaderScrollerRelay()
+
+    /// A scroller whose target / action AppKit sets (or puts back) only at a
+    /// layout is caught here; an identity compare when the relay already
+    /// holds its place.
+    override func tile() {
+        super.tile()
+        scrollerRelay.attach(to: verticalScroller)
+    }
 
     override func scrollWheel(with event: NSEvent) {
         onScrollWheel?(event)
@@ -1874,6 +2207,13 @@ final class BlockHostingCell: NSTableCellView {
         didSet { if spacingAbove != oldValue { needsLayout = true } }
     }
 
+    /// How far the block is moved in under the list item that owns it
+    /// (`BlockLayout.ListInset`, what `MarkdownView.blockView` pads it by):
+    /// the tint starts where the block does, not at the column's margin.
+    var selectionTintLeadingInset: CGFloat = 0 {
+        didSet { if selectionTintLeadingInset != oldValue { needsLayout = true } }
+    }
+
     init(rootView: AnyView) {
         hostingView = NSHostingView(rootView: rootView)
         super.init(frame: .zero)
@@ -1900,8 +2240,9 @@ final class BlockHostingCell: NSTableCellView {
             var block = RowGeometry.contentRect(rowRect: NSRect(origin: .zero, size: bounds.size),
                                                 spacingAbove: spacingAbove)
             if !isFlipped { block.origin.y = 0 }
-            tintView.frame = NSRect(x: (bounds.width - width) / 2, y: block.minY,
-                                    width: width, height: block.height)
+            let inset = min(selectionTintLeadingInset, width)
+            tintView.frame = NSRect(x: (bounds.width - width) / 2 + inset, y: block.minY,
+                                    width: width - inset, height: block.height)
         }
     }
 
@@ -2098,20 +2439,44 @@ final class SelectionController: NSObject {
     /// clears the selection, because its offsets point into the OLD strings.
     /// A width-only reinstall (resize, reading mode, sidebars) keeps it: same
     /// blocks, same strings, the offsets are still valid — only the wrap moved.
+    /// A toggled `<details>` (`rows == .otherRows`: same parse, other rows)
+    /// carries it to the blocks' new rows when every row it touches is still
+    /// shown, and clears it when part of it was hidden
+    /// (`DocumentSelection.carried`).
     func install(blocks newBlocks: [MarkdownBlock], rowForBlockId newRows: [String: Int],
-                 contentVersion newVersion: Int) {
-        let sameContent = newVersion == contentVersion && newBlocks.count == blocks.count
+                 contentVersion newVersion: Int, rows: BlockListUpdate.Rows) {
+        let previousBlocks = blocks
+        let sameParse = newVersion == contentVersion
         blocks = newBlocks
         rowForBlockId = newRows
         contentVersion = newVersion
-        guard !sameContent else { return }
-        lengthCache = [:]
-        guard selection != nil else { return }
-        selection = nil
-        // Text views only: the cells' tints are reconfigured by the
-        // `reloadData` that follows (the table's row geometry is still the old
-        // one at this point, so it is not asked about rows here).
-        refreshTextViews()
+        // The decision is `DocumentSelection.afterInstall` (tested).
+        switch DocumentSelection.afterInstall(
+            selection, sameParse: sameParse, rows: rows, sameCount: previousBlocks.count == newBlocks.count,
+            previousId: { $0 >= 0 && $0 < previousBlocks.count ? previousBlocks[$0].id : nil },
+            newRow: { newRows[$0] }) {
+        case .unchanged:
+            return
+        case .replaced(let next):
+            // Row numbers (or the strings) changed: lengths are per row.
+            lengthCache = [:]
+            guard selection != nil else { return }
+            selection = next
+            // Text views only: the cells' tints are reconfigured by the
+            // `reloadData` that follows (the table's row geometry is still the
+            // old one at this point, so it is not asked about rows here).
+            refreshTextViews()
+        }
+    }
+
+    /// A press on a row's own control that starts no selection (the
+    /// `<details>` triangle, `DisclosureHitArea`): the document still takes
+    /// the keyboard, as after any press in it — ⌘C and the arrow
+    /// keys then act on the document, not on the search field the reader
+    /// came from.
+    func takeFocusForClick() {
+        guard let tableView, let window = tableView.window, window.firstResponder !== tableView else { return }
+        window.makeFirstResponder(tableView)
     }
 
     // MARK: - Registry (S-D5)
@@ -2136,6 +2501,17 @@ final class SelectionController: NSObject {
         guard let selection, let blockId = view.selectionBlockId,
               let row = rowForBlockId[blockId] else { return nil }
         return selection.range(inRow: row, rowLength: view.selectionTextLength)
+    }
+
+    /// Where the selection runs through a cut at `view`'s edges
+    /// (`SelectionRows.joins`): the line at the cut is highlighted as the
+    /// uncut text's.
+    func selectionJoins(for view: SelfSizingTextView) -> SelectionJoins {
+        guard let selection, let blockId = view.selectionBlockId,
+              let row = rowForBlockId[blockId] else { return [] }
+        return SelectionRows.joins(of: selection, row: row, blocks: blocks) { other in
+            other == row ? view.selectionTextLength : rowLength(other)
+        }
     }
 
     /// Whether `row`'s cell shows the AppKit tint: the selection covers it and
@@ -2167,6 +2543,7 @@ final class SelectionController: NSObject {
     private func refreshTextViews() {
         for view in registry.allViews {
             view.selectionCoveredRange = coveredRange(for: view)
+            view.selectionJoins = selectionJoins(for: view)
         }
     }
 
@@ -2523,7 +2900,7 @@ final class SelectionController: NSObject {
         guard let tableView, let window = tableView.window else { return }
         // S-D4: a click anywhere makes the table the first responder, so ⌘C
         // works after clicking a gap (it used to be disabled there).
-        if window.firstResponder !== tableView { window.makeFirstResponder(tableView) }
+        takeFocusForClick()
         if event.modifierFlags.contains(.control) {
             NSMenu.popUpContextMenu(contextMenu(for: event), with: event, for: tableView)
             return

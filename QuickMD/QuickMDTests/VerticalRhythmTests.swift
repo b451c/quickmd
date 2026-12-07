@@ -162,8 +162,11 @@ final class VerticalRhythmTests: XCTestCase {
         let blocks = parse("Paragraph text.\n1984. A year\n1985) Another")
         XCTAssertEqual(plain(blocks[0]), "Paragraph text. 1984. A year 1985) Another")
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "text. 1984. A year 1985)").matchBlockIds.count, 1)
-        // After a hard break: a line of its own, still text.
-        XCTAssertEqual(plain(parse("Paragraph text.  \n1984. A year")[0]), "Paragraph text.\n1984. A year")
+        // After a hard break: a line of its own, still text (the
+        // paragraph's next line, no item).
+        let afterBreak = parse("Paragraph text.  \n1984. A year")
+        XCTAssertEqual(afterBreak.count, 1)
+        DrawnLines.assertBreaks(DrawnLines.of(afterBreak.first), ["Paragraph text.", "1984. A year"])
         // A list that starts a row is still a list, whatever its number or
         // delimiter (drawn `n.`, as GitHub draws both).
         XCTAssertEqual(parse("Text.\n\n3. third\n4. fourth").count, 2)
@@ -444,8 +447,12 @@ final class VerticalRhythmTests: XCTestCase {
     /// the cut hung under "8. " and items 9–12 below it under "12. " — two
     /// text edges in one list. The widest marker is the LIST's.
     func testAnOrderedListCutIntoRowsKeepsOneTextEdge() throws {
-        let items = (1...12).map { n in
-            "\(n). item \(n)\n   - sub a\n   - sub b\n   - sub c"
+        // Each sub-list at its item's content column ("10. " is 4 wide): at
+        // three columns under `10.` it would not be the item's (GitHub ends
+        // the list there; the level is the nesting depth since 1.17).
+        let items = (1...12).map { n -> String in
+            let pad = String(repeating: " ", count: "\(n). ".count)
+            return "\(n). item \(n)\n\(pad)- sub a\n\(pad)- sub b\n\(pad)- sub c"
         }
         let blocks = parse(items.joined(separator: "\n"))
         XCTAssertEqual(blocks.count, 2)
@@ -870,7 +877,8 @@ final class VerticalRhythmTests: XCTestCase {
             switch block.content {
             case .blockquote(let content, let level): return "q\(level):\(content)"
             case .alert(let kind, let content): return "alert:\(kind.rawValue):\(content)"
-            case .text(let attributed): return "t:" + String(attributed.characters)
+            // The footnote list as copied: no back links (v1.17, `FootnoteLinksTests`).
+            case .text(let attributed): return "t:" + String(FootnoteLinks.removingBackLinks(attributed).characters)
             case .codeBlock(let code, _): return "c:\(code)"
             case .heading(_, let title, _): return "h:" + MarkdownRenderer.shownHeadingTitle(title)
             case .image: return "img"
@@ -893,7 +901,11 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(try quoteShape("> a\nb\n"), ["q1:a\nb"])
         XCTAssertEqual(try quoteShape("> line one\nline two\nline three\n\nAfter\n"),
                        ["q1:line one\nline two\nline three", "t:After"])
-        XCTAssertEqual(try quoteShape("> a\n===\n"), ["q1:a\n==="])
+        // A lazy `===` goes on with the paragraph line above it in the body
+        // (1.17: a quote's underline makes a heading, a lazy one never does;
+        // joined, not escaped, so no backslash shows in a code span), drawn
+        // "a ===".
+        XCTAssertEqual(try quoteShape("> a\n===\n"), ["q1:a ==="])
         XCTAssertEqual(try quoteShape("> a\n    b\n"), ["q1:a\n    b"])
         XCTAssertEqual(try quoteShape("> a\n<span>x</span>\n").first, "q1:a\n<span>x</span>")
         XCTAssertEqual(try quoteShape("> a\nb\n> c\n"), ["q1:a\nb\nc"])
@@ -940,8 +952,8 @@ final class VerticalRhythmTests: XCTestCase {
     func testALazyLineIsNeverReadAsStructure() throws {
         XCTAssertEqual(try quoteShape("> a\n| x | y |\n|---|---|\n| 1 | 2 |\n"),
                        ["q1:a\n| x | y |\n|---|---|\n| 1 | 2 |"])
-        XCTAssertEqual(try quoteShape("> a\nb\n===\nc\n"), ["q1:a\nb\n===\nc"])
-        XCTAssertEqual(try quoteShape("> > a\n> ===\n> c\n"), ["q2:a\n===\nc"])
+        XCTAssertEqual(try quoteShape("> a\nb\n===\nc\n"), ["q1:a\nb ===\nc"])
+        XCTAssertEqual(try quoteShape("> > a\n> ===\n> c\n"), ["q2:a ===\nc"])
         XCTAssertEqual(try quoteShape("> > a\n> | x |\n> |---|\n> c\n"), ["q2:a\n| x |\n|---|\nc"])
         // Marked lines still are structure: a marked table, then an
         // unmarked row, ends the quote (GitHub too).
@@ -1205,7 +1217,9 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(try quoteShape("  ```\n code\n   code2\nflush\n  ```\n"), ["c:code\n code2\nflush"])
         XCTAssertEqual(try quoteShape("1. Step\n   ```\n   cmd\n   ```\n"), ["t:1. Step", "c:cmd"])
         XCTAssertEqual(try quoteShape("```\n  keep\n```\n"), ["c:  keep"])
-        XCTAssertEqual(try quoteShape("    ~~~\n    a\n\n    b\n    ~~~\n"), ["c:a\n\nb"])
+        // Four spaces at the top level: no fence but indented code, fence
+        // lines included (1.17; GitHub: `<pre><code>` with them).
+        XCTAssertEqual(try quoteShape("    ~~~\n    a\n\n    b\n    ~~~\n"), ["c:~~~\na\n\nb\n~~~"])
         // Search counts, and copy reads, what is drawn.
         let blocks = try XCTUnwrap(parseReturning("1. Step\n\n    ```\n    let needle = 1\n    ```\n"))
         XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "    let").matchBlockIds, [])
@@ -1272,7 +1286,7 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(try quoteShape("- a\nb\n---\n").count, 2)
         XCTAssertEqual(try quoteShape("Para\n- item\nb\n===\n"), ["t:Para", "t:• item b ==="])
         XCTAssertEqual(try quoteShape("1984. A year\nline\n===\n"), ["t:1984. A year line ==="])
-        XCTAssertEqual(try quoteShape("> a\nb\n===\n"), ["q1:a\nb\n==="])
+        XCTAssertEqual(try quoteShape("> a\nb\n===\n"), ["q1:a\nb ==="])
 
         // The tint spans the paragraph and its underline; Section copy
         // starts at its first line; the anchor is the whole title's.
@@ -1281,7 +1295,7 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(spans.filter { $0.kind == .heading }.map { ns.substring(with: $0.range) },
                        ["Para one\nline two\n---"])
         let entries = ToCEntry.entries(of: blocks)
-        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entries[0], headings: entries),
+        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entries[0], blocks: blocks),
                        "Para one\nline two\n---\n\nAfter")
         // GitHub's id drops the line break (gfm/h1_words.html).
         let anchors = HeadingAnchors.headings(of: blocks, renderer: MarkdownRenderer(theme: .cached(for: .light)))
@@ -2353,6 +2367,147 @@ final class VerticalRhythmTests: XCTestCase {
 
     // MARK: - Print / PDF
 
+    /// A slice of a table broken between rows names
+    /// the rows it draws, with the header band when it starts the table or
+    /// repeats it, the rules it holds and the corners it rounds — and its
+    /// view is exactly the slice (and its head) tall.
+    func testATableSliceNamesItsRows() throws {
+        let header: CGFloat = 30, rule: CGFloat = 1, rows: [CGFloat] = [20, 25, 20, 22]
+        // Bottoms: 51, 77, 98, 121; cuts (under each rule): 52, 78, 99.
+        func view(_ slice: PrintRhythm.TableSlice) -> CGFloat {
+            let bands = slice.rows.map { rows[$0] }.reduce(0, +) + CGFloat(slice.rows.count - 1) * rule
+            return (slice.showsHeader ? header + rule : 0) + (slice.leadingRule ? rule : 0) + bands
+                + (slice.trailingRule ? rule : 0)
+        }
+        let first = try XCTUnwrap(PrintRhythm.tableSlice(offset: 0, height: 78, head: 0, header: header, rows: rows,
+                                                         rule: rule))
+        XCTAssertEqual(first, .init(rows: 0..<2, showsHeader: true, leadingRule: false, trailingRule: true,
+                                    roundsTop: true, roundsBottom: false))
+        XCTAssertEqual(view(first), 78, accuracy: 0.001)
+        let middle = try XCTUnwrap(PrintRhythm.tableSlice(offset: 77, height: 22, head: header, header: header,
+                                                          rows: rows, rule: rule))
+        XCTAssertEqual(middle, .init(rows: 2..<3, showsHeader: true, leadingRule: false, trailingRule: true,
+                                     roundsTop: false, roundsBottom: false))
+        XCTAssertEqual(view(middle), header + 22, accuracy: 0.001, "head + slice")
+        let last = try XCTUnwrap(PrintRhythm.tableSlice(offset: 98, height: 23, head: header, header: header,
+                                                        rows: rows, rule: rule))
+        XCTAssertEqual(last, .init(rows: 3..<4, showsHeader: true, leadingRule: false, trailingRule: false,
+                                   roundsTop: false, roundsBottom: true))
+        XCTAssertEqual(view(last), header + 23, accuracy: 0.001)
+        let unrepeated = try XCTUnwrap(PrintRhythm.tableSlice(offset: 77, height: 44, head: 0, header: header,
+                                                              rows: rows, rule: rule))
+        XCTAssertEqual(unrepeated, .init(rows: 2..<4, showsHeader: false, leadingRule: true, trailingRule: false,
+                                         roundsTop: false, roundsBottom: true), "a header too tall to repeat")
+        XCTAssertEqual(view(unrepeated), 44, accuracy: 0.001)
+        let whole = try XCTUnwrap(PrintRhythm.tableSlice(offset: 0, height: 121, head: 0, header: nil,
+                                                         rows: [30, 50, 39], rule: rule))
+        XCTAssertEqual(whole.rows, 0..<3)
+        XCTAssertFalse(whole.showsHeader)
+        XCTAssertNil(PrintRhythm.tableSlice(offset: 60, height: 18, head: header, header: header, rows: rows, rule: rule),
+                     "a slice that starts inside a row (one taller than a page): drawn clipped, as before")
+        XCTAssertNil(PrintRhythm.tableSlice(offset: 0, height: 60, head: 0, header: header, rows: rows, rule: rule),
+                     "a slice that ends inside a row")
+    }
+
+    /// With rows of fractional heights a slice ends AT
+    /// the cut and the next starts exactly the overlap above it — the rule
+    /// under the repeated header is never lost — and every slice is a run of
+    /// whole rows (`tableSlice` names it).
+    func testFractionalRowsResumeExactlyAtTheirCut() throws {
+        // Heights where `offset + (cut - offset)` is not `cut` in floating
+        // point (found by search): the table starts low on page 1 (its first
+        // slice ends at 53.47), and the old resume lost the rule after the
+        // next slice. A cut minus less than its half is not exact.
+        let rule: CGFloat = 1, header: CGFloat = 30.1
+        let rows = (0..<150).map { 21.37 + CGFloat($0 % 5) * 0.1 }
+        let total = header + rule + rows.reduce(0, +) + CGFloat(rows.count - 1) * rule
+        let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+        let above = PrintRhythm.Block(height: 624, spacingAbove: 0, keepsWithNext: false)
+        let table = PrintRhythm.Block(height: total, spacingAbove: 10, keepsWithNext: false, cuts: breaks.cuts,
+                                      cutOverlap: breaks.cutOverlap, repeatedHead: breaks.repeatedHead)
+        let slices = PrintRhythm.paginate([above, table], pageHeight: 712).filter { $0.block == 1 }
+        XCTAssertGreaterThan(slices.count, 2)
+        XCTAssertEqual(slices.first?.page, 0, "the table starts under the block above")
+        var covered = 0
+        for (index, slice) in slices.enumerated() {
+            if index > 0 {
+                XCTAssertTrue(breaks.cuts.contains { $0 - rule == slice.offset },
+                              "slice \(index) starts exactly the overlap above a cut: \(slice.offset)")
+            }
+            let named = try XCTUnwrap(PrintRhythm.tableSlice(offset: slice.offset, height: slice.height,
+                                                             head: slice.head, header: header, rows: rows, rule: rule),
+                                      "slice \(index) is whole rows")
+            XCTAssertEqual(named.rows.lowerBound, covered, "every row once, in order")
+            covered = named.rows.upperBound
+        }
+        XCTAssertEqual(covered, rows.count)
+    }
+
+    /// A themed export prints a quote as the window draws it:
+    /// no box, so it is read by its text, exactly as on screen —
+    /// its edges are the screen quote's, a paragraph's plus the quote's
+    /// padding. The standard look keeps print's box and its box edge.
+    func testAQuoteDrawnAsInTheWindowIsReadByItsTextInPrint() throws {
+        let blocks = parse("Text before.\n\n> A quote of one line.\n\nText after.")
+        let index = try XCTUnwrap(blocks.firstIndex { if case .blockquote = $0.content { true } else { false } })
+        let renderer = MarkdownRenderer(theme: theme)
+        let boxed = PrintRhythm.row(for: blocks[index], renderer: renderer, width: 532)
+        XCTAssertEqual(boxed.edges, .box(top: 0, bottom: 0), "print's box: its edge")
+        let window = PrintRhythm.row(for: blocks[index], renderer: renderer, width: 532, quoteBox: false)
+        XCTAssertEqual(window.role, .box)
+        let paragraph = PrintRhythm.row(for: parse("A quote of one line.")[0], renderer: renderer, width: 532)
+        let pad = BlockLayout.Quote.verticalPadding
+        XCTAssertEqual(window.edges.inkAbove, paragraph.edges.inkAbove + pad, accuracy: 0.01)
+        XCTAssertEqual(window.edges.inkBelow, paragraph.edges.inkBelow + pad, accuracy: 0.01)
+        XCTAssertEqual(window.edges.boxAbove, pad)
+        XCTAssertEqual(window.edges.boxBelow, pad)
+        // As the screen reads its quote (`BlockHeightMeasurer.boxRhythm`).
+        let screen = measure(blocks, width: 532).rhythm[index]
+        XCTAssertEqual(window.edges.inkAbove, screen.edges.inkAbove, accuracy: tolerance)
+        XCTAssertEqual(window.edges.inkBelow, screen.edges.inkBelow, accuracy: tolerance)
+    }
+
+    /// A quote drawn as in the window starts its bar
+    /// at the x of its list item's text in print — where the item's code
+    /// block starts — at levels 1-3; at the margin the window's indent. The
+    /// boxed quote (the default export) is not drawn by this rule.
+    func testAPrintedQuoteBarStartsAtItsItemsText() throws {
+        for level in 1...3 {
+            let indent = String(repeating: "   ", count: level - 1)
+            var markdown = ""
+            for depth in 0..<level {
+                markdown += String(repeating: "   ", count: depth) + "- Item at level \(depth + 1)\n\n"
+            }
+            markdown += "\(indent)   > A quote under the item.\n\n\(indent)   ```\n\(indent)   code\n\(indent)   ```\n"
+            let blocks = parse(markdown)
+            let quote = try XCTUnwrap(blocks.first { if case .blockquote = $0.content { true } else { false } },
+                                      "level \(level)")
+            let code = try XCTUnwrap(blocks.first { if case .codeBlock = $0.content { true } else { false } },
+                                     "level \(level)")
+            XCTAssertGreaterThan(quote.listIndent, 0, "level \(level): the quote belongs to the item")
+            let quoteIndent = MarkdownRenderer.printedListIndent(quote.listIndent)
+            let bar = quoteIndent + BlockLayout.Quote.printedLeadingInset(printedListIndent: quoteIndent)
+            XCTAssertEqual(bar, MarkdownRenderer.printedListIndent(code.listIndent), accuracy: 0.01,
+                           "level \(level): the bar at the item's text, where its code starts")
+        }
+        XCTAssertEqual(BlockLayout.Quote.printedLeadingInset(printedListIndent: 0), BlockLayout.Quote.leadingInset,
+                       "at the margin: the window's indent")
+    }
+
+    /// The quote's printed indent reaches the view, its body width and the
+    /// rhythm row (MarkdownExport.swift is not compiled here: read).
+    func testThePrintedQuoteIndentIsTheOneRule() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD")
+        let export = try String(contentsOf: app.appendingPathComponent("MarkdownExport.swift"), encoding: .utf8)
+        let rhythm = try String(contentsOf: app.appendingPathComponent("VerticalRhythm.swift"), encoding: .utf8)
+        XCTAssertEqual(export.components(separatedBy: "printedLeadingInset(printedListIndent: listIndent)").count - 1, 2,
+                       "the view's padding and its body width")
+        XCTAssertFalse(export.contains("leadingInset(listInset:"), "never the screen's rule on a printed indent")
+        XCTAssertTrue(rhythm.contains("BlockLayout.Quote.printedLeadingInset(\n"), "the rhythm row's width")
+        XCTAssertFalse(rhythm.contains("BlockLayout.Quote.leadingInset("), "never the screen's rule in print")
+    }
+
     func testPrintGapsMatchTheScreen() {
         let markdown = """
         ---
@@ -2420,6 +2575,113 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(slices.map(\.height), [100, 50, 600, 40, 700, 10])
     }
 
+    /// The page generator paginates block by block (`PrintRhythm.Paginator`)
+    /// and draws every page before the one the
+    /// last block ended on at once: such a page never changes, whatever
+    /// comes after — the heading runs that move (`moveToNewPage`), blocks
+    /// taller than a page cut between lines, tables cut between rows under a
+    /// repeated header, rows taller than a page. For every prefix of a
+    /// thousand mixed blocks (a fixed seed): the slices it made final are
+    /// the whole document's, and the whole document's slices are
+    /// `paginate`'s.
+    func testAPageBeforeTheLastBlocksPageNeverChanges() {
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        let pageHeight: CGFloat = 700
+        var blocks: [PrintRhythm.Block] = []
+        for _ in 0..<1000 {
+            switch next(10) {
+            case 0, 1:
+                blocks.append(PrintRhythm.Block(height: CGFloat(20 + next(20)), spacingAbove: CGFloat(10 + next(30)),
+                                                keepsWithNext: true))
+            case 2:
+                // Text taller than a page, cut between its lines (some narrow).
+                let height = CGFloat(800 + next(1400))
+                var block = PrintRhythm.Block(height: height, spacingAbove: CGFloat(next(30)), keepsWithNext: false)
+                block.lineCuts = stride(from: CGFloat(17), to: height, by: 17).map {
+                    PrintRhythm.LineCut(end: $0, start: $0 + (next(4) == 0 ? 0 : 2), isClean: next(4) != 0)
+                }
+                blocks.append(block)
+            case 3:
+                // A table cut between rows, its header repeated; now and then
+                // a row taller than a page, cut between its lines.
+                let rows = (0..<(5 + next(40))).map { _ in CGFloat(next(12) == 0 ? 900 + next(300) : 20 + next(60)) }
+                let head: CGFloat = 30, rule: CGFloat = 1
+                let height = PrintRhythm.tableHeight(header: head, rows: rows, rule: rule)
+                var block = PrintRhythm.Block(height: height, spacingAbove: CGFloat(next(30)), keepsWithNext: false)
+                if let breaks = PrintRhythm.tableBreaks(header: head, rows: rows, rule: rule, total: height) {
+                    block.cuts = breaks.cuts
+                    block.cutOverlap = breaks.cutOverlap
+                    block.repeatedHead = breaks.repeatedHead
+                }
+                var top = head + rule
+                for row in rows {
+                    if row > pageHeight {
+                        block.lineCuts += stride(from: top + 17, to: top + row, by: 17).map {
+                            PrintRhythm.LineCut(end: $0, start: $0 + 1, isClean: next(3) != 0)
+                        }
+                    }
+                    top += row + rule
+                }
+                block.prefersCleanLineCuts = true
+                block.rowContinuationHead = rule + 4
+                blocks.append(block)
+            default:
+                blocks.append(PrintRhythm.Block(height: CGFloat(15 + next(400)), spacingAbove: CGFloat(next(40)),
+                                                keepsWithNext: false))
+            }
+        }
+        let whole = PrintRhythm.paginate(blocks, pageHeight: pageHeight)
+        var paginator = PrintRhythm.Paginator(pageHeight: pageHeight)
+        var checked = 0
+        for block in blocks {
+            paginator.add(block)
+            let final = paginator.slices.filter { $0.page < paginator.page }
+            XCTAssertEqual(final, Array(whole.prefix(final.count)), "after block \(paginator.blocks.count - 1)")
+            XCTAssertTrue(paginator.slices.dropFirst(final.count).allSatisfy { $0.page == paginator.page })
+            checked += final.count
+        }
+        XCTAssertEqual(paginator.slices, whole)
+        XCTAssertGreaterThan(whole.last?.page ?? 0, 300, "hundreds of pages")
+        XCTAssertGreaterThan(whole.filter { $0.head > 0 }.count, 20, "continued tables")
+        XCTAssertGreaterThan(checked, 100_000)
+    }
+
+    /// A heading run that keeps with the next block ends at the page it is
+    /// on (`headingRun`: `last.page == page`), and that check keeps a drawn
+    /// page final: a block of 300, two headings of 400 and a
+    /// block of 400 — the first heading fits under the block on page 0, the
+    /// second starts page 1, the block page 2. A run across the page break
+    /// would be moved whole: the first heading would leave page 0, which
+    /// the one-pass export has already drawn (printed twice), and the block
+    /// would land at 820 on a page of 712. After every block: the pages
+    /// before the paginator's page are what they were, and no slice leaves
+    /// its page.
+    func testAHeadingRunNeverReachesBackToADrawnPage() {
+        let pageHeight: CGFloat = 712
+        let blocks = [PrintRhythm.Block(height: 300, spacingAbove: 0, keepsWithNext: false),
+                      PrintRhythm.Block(height: 400, spacingAbove: 10, keepsWithNext: true),
+                      PrintRhythm.Block(height: 400, spacingAbove: 10, keepsWithNext: true),
+                      PrintRhythm.Block(height: 400, spacingAbove: 10, keepsWithNext: false)]
+        var paginator = PrintRhythm.Paginator(pageHeight: pageHeight)
+        var drawn: [PrintRhythm.Slice] = []
+        for block in blocks {
+            paginator.add(block)
+            XCTAssertEqual(Array(paginator.slices.prefix(drawn.count)), drawn,
+                           "after block \(paginator.blocks.count - 1): a drawn page changed")
+            drawn = paginator.slices.filter { $0.page < paginator.page }
+            for slice in paginator.slices {
+                XCTAssertLessThanOrEqual(slice.y + slice.head + slice.height, pageHeight,
+                                         "block \(slice.block) leaves page \(slice.page)")
+            }
+        }
+        XCTAssertEqual(placed(paginator.slices), ["0@0:0", "1@0:310", "2@1:0", "3@2:0"])
+        XCTAssertEqual(PrintRhythm.paginate(blocks, pageHeight: pageHeight), paginator.slices)
+    }
+
     /// Orbit.md on Letter: `## Configuration` ended page 1 and its table
     /// started page 2.
     func testAHeadingMovesWithTheBlockThatStartsTheNextPage() {
@@ -2461,4 +2723,675 @@ final class VerticalRhythmTests: XCTestCase {
         XCTAssertEqual(full.filter { $0.block == 2 }.map(\.height).reduce(0, +), 1500)
     }
 
+
+    /// A block of text taller than a page starts in the room left below
+    /// what its page holds: its first slice ends at the last CLEAN line
+    /// cut in that room when at least `minimumStartHere` fits — it is cut
+    /// anyway, so it starts where the reader is (a heading and one line of
+    /// intro left the rest of page 1 empty, the listing starting on page 2).
+    /// Less room, no clean cut there, or no line cuts at all: the next page,
+    /// as before. Never a page more than starting the next page.
+    func testATallBlockOfTextStartsInTheRoomLeft() {
+        func text(_ height: CGFloat, spacing: CGFloat = 20, clean: Bool = true) -> PrintRhythm.Block {
+            var block = PrintRhythm.Block(height: height, spacingAbove: spacing, keepsWithNext: false)
+            block.lineCuts = stride(from: CGFloat(17), to: height, by: 17).map {
+                PrintRhythm.LineCut(end: $0, start: $0 + (clean ? 1 : 0), isClean: clean)
+            }
+            return block
+        }
+        let intro = PrintRhythm.Block(height: 300, spacingAbove: 0, keepsWithNext: false)
+        let here = PrintRhythm.paginate([intro, text(1500)], pageHeight: 700)
+        // Room 380 below the intro and its 20: the last clean cut in it is 374.
+        XCTAssertEqual(placed(here).prefix(2), ["0@0:0", "1@0:320"])
+        XCTAssertEqual(here[1].height, 374)
+        XCTAssertEqual(here[2].offset, 375, "the next slice from the cut's start")
+        XCTAssertEqual(here.filter { $0.block == 1 }.map(\.page), [0, 1, 2], "three pages, not four")
+        // Under 72 pt of room (a 610 block leaves 70): the next page.
+        let late = PrintRhythm.paginate([PrintRhythm.Block(height: 610, spacingAbove: 0, keepsWithNext: false),
+                                         text(1500)], pageHeight: 700)
+        XCTAssertEqual(placed(late).prefix(2), ["0@0:0", "1@1:0"])
+        // Room 85: the last clean cut in it, 85, is past 72: it starts there.
+        let five = PrintRhythm.paginate([PrintRhythm.Block(height: 598, spacingAbove: 0, keepsWithNext: false),
+                                         text(1500, spacing: 17)], pageHeight: 700)
+        XCTAssertEqual(placed(five).prefix(2), ["0@0:0", "1@0:615"])
+        XCTAssertEqual(five[1].height, 85)
+        // Room 80: the last clean cut in it is 68, under 72: the next page.
+        let four = PrintRhythm.paginate([PrintRhythm.Block(height: 603, spacingAbove: 0, keepsWithNext: false),
+                                         text(1500, spacing: 17)], pageHeight: 700)
+        XCTAssertEqual(placed(four).prefix(2), ["0@0:0", "1@1:0"])
+        // Only cuts that are not clean (a font whose lines touch): the next page.
+        let touching = PrintRhythm.paginate([intro, text(1500, clean: false)], pageHeight: 700)
+        XCTAssertEqual(placed(touching).prefix(2), ["0@0:0", "1@1:0"])
+        // No line cuts at all (no place to end but the room's end, through a
+        // line): the next page.
+        let bare = PrintRhythm.paginate([intro, PrintRhythm.Block(height: 1500, spacingAbove: 20, keepsWithNext: false)],
+                                        pageHeight: 700)
+        XCTAssertEqual(placed(bare).prefix(2), ["0@0:0", "1@1:0"])
+        // The page count never grows: every slice after the first as before.
+        for height in stride(from: CGFloat(720), through: 3000, by: 97) {
+            for introHeight in stride(from: CGFloat(20), through: 680, by: 33) {
+                let blocks = [PrintRhythm.Block(height: introHeight, spacingAbove: 0, keepsWithNext: false),
+                              text(height)]
+                let pages = Set(PrintRhythm.paginate(blocks, pageHeight: 700).map(\.page)).count
+                let separate = 1 + Set(PrintRhythm.paginate([text(height)], pageHeight: 700).map(\.page)).count
+                XCTAssertLessThanOrEqual(pages, separate, "\(introHeight) + \(height)")
+            }
+        }
+    }
+
+    // MARK: - A table taller than a page breaks between rows (v1.17)
+    //
+    // Before 1.17 a table taller than a page was cut at a fixed y like any
+    // block: a row was sliced in two, its lower half at the top of the next
+    // page with no header. Negative controls (each made by hand once, each
+    // fails a test here): slicing at the room's end whatever the cuts →
+    // `testATableSliceEndsOnlyUnderARowsRule`; resuming AT the cut (the rule
+    // not drawn again) → `testATableSliceEndsOnlyUnderARowsRule`; no head on
+    // a continued slice → `testATableSliceEndsOnlyUnderARowsRule`; a table
+    // always starting a new page, or starting with less than
+    // `minimumFirstSlice` → `testATableStartsBelowWhatItsPageHolds`;
+    // the bands not checked against the table →
+    // `testTableBreaksAreTheRowBoundariesAndTheHeaderBand`; a head repeated
+    // whatever its height → `testAHeaderTakingHalfThePageIsNotRepeated`.
+
+    /// `block@page:y`, `+offset` for a later slice, `^head` for a repeated head.
+    private func placedWithHeads(_ slices: [PrintRhythm.Slice]) -> [String] {
+        slices.map {
+            "\($0.block)@\($0.page):\(Int($0.y))" + ($0.offset > 0 ? "+\(Int($0.offset))" : "")
+                + ($0.head > 0 ? "^\(Int($0.head))" : "")
+        }
+    }
+
+    /// A table block as the generator builds it: by default a header band
+    /// 30 high, rows of 20, 20, 50 and 20, rules of 1.
+    private func tableBlock(height: CGFloat = 144, spacingAbove: CGFloat = 0, header: CGFloat? = 30,
+                            rows: [CGFloat] = [20, 20, 50, 20]) -> PrintRhythm.Block {
+        let breaks = PrintRhythm.tableBreaks(header: header, rows: rows, rule: 1, total: height)!
+        var block = PrintRhythm.Block(height: height, spacingAbove: spacingAbove, keepsWithNext: false)
+        block.cuts = breaks.cuts
+        block.cutOverlap = breaks.cutOverlap
+        block.repeatedHead = breaks.repeatedHead
+        return block
+    }
+
+    func testTableBreaksAreTheRowBoundariesAndTheHeaderBand() {
+        // header 0..<30, rule, row 31..<51, rule, row 52..<72, rule,
+        // row 73..<123, rule, row 124..<144: a cut right under each rule
+        // between two rows, none after the last row.
+        let grid = PrintRhythm.tableBreaks(header: 30, rows: [20, 20, 50, 20], rule: 1, total: 144)
+        XCTAssertEqual(grid?.cuts, [52, 73, 124])
+        XCTAssertEqual(grid?.cutOverlap, 1, "the rule closing a page's part opens the next page's")
+        XCTAssertEqual(grid?.repeatedHead, 30, "the header band, its rule comes with the next row")
+        let headerless = PrintRhythm.tableBreaks(header: nil, rows: [20, 20], rule: 1, total: 41)
+        XCTAssertEqual(headerless?.cuts, [21])
+        XCTAssertEqual(headerless?.repeatedHead, 0)
+        // Within half a point (the measurer's whole points) or not at all.
+        XCTAssertNotNil(PrintRhythm.tableBreaks(header: 30, rows: [20, 20, 50, 20], rule: 1, total: 144.4))
+        XCTAssertNil(PrintRhythm.tableBreaks(header: 30, rows: [20, 20, 50, 20], rule: 1, total: 150),
+                     "bands that do not add up to the table: cut as any block, never at a wrong place")
+        XCTAssertNil(PrintRhythm.tableBreaks(header: nil, rows: [20, 20], rule: 1, total: 60))
+    }
+
+    func testATableSliceEndsOnlyUnderARowsRule() {
+        let slices = PrintRhythm.paginate([tableBlock()], pageHeight: 100)
+        // Page 0: header, rows 1 and 2 (the 50 row does not fit), ending
+        // under the rule at 73. Page 1: the header again, then from the rule
+        // at 72 the 50 row, ending under its rule at 124. Page 2: the header,
+        // the rule at 123, the last row.
+        XCTAssertEqual(placedWithHeads(slices), ["0@0:0", "0@1:0+72^30", "0@2:0+123^30"])
+        XCTAssertEqual(slices.map(\.height), [73, 52, 21])
+        for slice in slices.dropLast() {
+            XCTAssertTrue([52, 73, 124].contains(slice.offset + slice.height),
+                          "a slice ends right under a row's rule, never inside a row")
+        }
+        XCTAssertEqual(slices.last.map { $0.offset + $0.height }, 144, "the table ends with its last slice")
+        for slice in slices { XCTAssertLessThanOrEqual(slice.head + slice.height, 100) }
+    }
+
+    func testARowTallerThanAPageIsCutAsAnyBlock() {
+        // Rows of 20, 150 and 20, no header: the 150 row cannot end on any
+        // page, so it starts a page of its own and is cut where the page ends.
+        let block = tableBlock(height: 192, header: nil, rows: [20, 150, 20])
+        let slices = PrintRhythm.paginate([block], pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(slices), ["0@0:0", "0@1:0+20", "0@2:0+120"])
+        XCTAssertEqual(slices.map(\.height), [21, 100, 72])
+    }
+
+    func testATableStartsBelowWhatItsPageHolds() {
+        // A paragraph of 30, then the table 10 below: room 60, the last cut
+        // in it is 52.
+        let slices = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 30, spacingAbove: 0, keepsWithNext: false), tableBlock(spacingAbove: 10)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(slices).prefix(2), ["0@0:0", "1@0:40"])
+        XCTAssertEqual(slices[1].height, 52)
+        // Too little room for the header and a row (or less than
+        // `minimumFirstSlice`): the table starts the next page.
+        let late = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 60, spacingAbove: 0, keepsWithNext: false), tableBlock(spacingAbove: 10)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(late), ["0@0:0", "1@1:0", "1@2:0+72^30", "1@3:0+123^30"])
+        // A header of 10 and a row of 10 end at 22: they would fit, but a
+        // first slice that short stays off the page, as after a heading.
+        let tiny = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 60, spacingAbove: 0, keepsWithNext: false),
+             tableBlock(height: 144, spacingAbove: 10, header: 10, rows: [10, 10, 100, 10])],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(tiny).prefix(2), ["0@0:0", "1@1:0"])
+        // A block without cut points still starts a page of its own.
+        let plain = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 30, spacingAbove: 0, keepsWithNext: false),
+             PrintRhythm.Block(height: 144, spacingAbove: 10, keepsWithNext: false)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(plain), ["0@0:0", "1@1:0", "1@2:0+100"])
+    }
+
+    func testAHeadingKeepsWithATablesFirstRows() {
+        // Room below the heading for the header and two rows: they stay.
+        let roomy = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 10, spacingAbove: 0, keepsWithNext: false),
+             PrintRhythm.Block(height: 10, spacingAbove: 5, keepsWithNext: true), tableBlock(spacingAbove: 5)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(roomy).prefix(3), ["0@0:0", "1@0:15", "2@0:30"])
+        XCTAssertEqual(roomy[2].height, 52)
+        // No cut point fits below the heading: the heading moves with the table.
+        let full = PrintRhythm.paginate(
+            [PrintRhythm.Block(height: 50, spacingAbove: 0, keepsWithNext: false),
+             PrintRhythm.Block(height: 10, spacingAbove: 5, keepsWithNext: true), tableBlock(spacingAbove: 5)],
+            pageHeight: 100)
+        XCTAssertEqual(placedWithHeads(full).prefix(3), ["0@0:0", "1@1:0", "2@1:15"])
+    }
+
+    /// A row is taller than a page exactly when a
+    /// page that continues its table cannot hold it under the repeated
+    /// header with the rule above it and the one under it — the room
+    /// `paginate` gives it: a row of that height prints whole on one page
+    /// with its closing rule; half a point more and it is cut between its
+    /// lines (before, a row up to a rule taller got no line cuts and its
+    /// page ended at the room's end, through the rule under it).
+    func testARowIsTallerThanAPageWhenAContinuedPageCannotHoldIt() throws {
+        let page: CGFloat = 712, header: CGFloat = 30, rule: CGFloat = 1
+        let room = page - header - 2 * rule
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [100, room, room + 0.5, page], head: header, rule: rule,
+                                                       pageHeight: page), [2, 3])
+        // A head that would take half the page is not repeated: more room
+        // (for every row but the first: L, below).
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [100, page - 2 * rule, page - 1], head: page / 2,
+                                                       rule: rule, pageHeight: page), [2])
+        for (rowHeight, fits) in [(room, true), (room + 0.5, false)] {
+            let rows: [CGFloat] = [300, 300, rowHeight, 100]
+            let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
+            let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+            var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false)
+            block.cuts = breaks.cuts
+            block.cutOverlap = breaks.cutOverlap
+            block.repeatedHead = breaks.repeatedHead
+            let rowTop = header + rule + 300 + rule + 300 + rule
+            let whole = PrintRhythm.paginate([block], pageHeight: page).contains {
+                $0.offset <= rowTop - rule + 0.001 && $0.offset + $0.height >= rowTop + rowHeight + rule - 0.001
+            }
+            XCTAssertEqual(whole, fits, "a row \(rowHeight) tall: whole on a page, its rules too")
+            XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: rows, head: header, rule: rule, pageHeight: page)
+                .contains(2), !fits, "a row \(rowHeight) tall: taller than a page")
+        }
+    }
+
+    /// The first row always sits under the
+    /// whole header band — repeated or not — so it is taller than a page
+    /// when taller than the page less that band and two rules, even under a
+    /// header of half a page, which is not repeated (measured against the
+    /// whole page, its page ended through its lines); a later row there has
+    /// the whole page. Paginate agrees: a first row of exactly that room
+    /// prints whole on the first page.
+    func testTheFirstRowIsTallerThanAPageUnderTheWholeHeader() throws {
+        let page: CGFloat = 712, rule: CGFloat = 1, header: CGFloat = 607
+        let firstRoom = page - header - 2 * rule
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [firstRoom, 300], head: header, rule: rule,
+                                                       pageHeight: page), [])
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [firstRoom + 0.5, 300], head: header, rule: rule,
+                                                       pageHeight: page), [0])
+        XCTAssertEqual(PrintRhythm.rowsTallerThanAPage(rows: [50, page - 2 * rule], head: header, rule: rule,
+                                                       pageHeight: page), [], "a later row: the whole page")
+        let rows: [CGFloat] = [firstRoom] + Array(repeating: 20, count: 40)
+        let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
+        let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+        var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false)
+        block.cuts = breaks.cuts
+        block.cutOverlap = breaks.cutOverlap
+        block.repeatedHead = breaks.repeatedHead
+        let first = try XCTUnwrap(PrintRhythm.paginate([block], pageHeight: page).first)
+        XCTAssertEqual(first.offset + first.height, header + rule + firstRoom + rule, accuracy: 0.001,
+                       "the first page ends at the first row's cut")
+    }
+
+    /// A slice that starts inside a row (between
+    /// two of its lines) is drawn under the header, the rule under it and
+    /// the row's air (`rowContinuationHead`), its room that much shorter; a
+    /// slice that starts at a row cut under the header alone, as before. The
+    /// header drawn above a continued row carries that air.
+    func testAPageThatContinuesARowHasTheRuleAndTheAirUnderItsHeader() throws {
+        let header: CGFloat = 30, rule: CGFloat = 1, rows: [CGFloat] = [20, 1500] + Array(repeating: 20, count: 60)
+        let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
+        let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+        var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false)
+        block.cuts = breaks.cuts
+        block.cutOverlap = breaks.cutOverlap
+        block.repeatedHead = breaks.repeatedHead
+        let tallTop = header + rule + 20 + rule
+        block.lineCuts = stride(from: tallTop + 21, to: tallTop + 1500, by: 17).map {
+            PrintRhythm.LineCut(end: $0, start: $0 + 1.5, isClean: true)
+        }
+        block.rowContinuationHead = rule + 4
+        let slices = PrintRhythm.paginate([block], pageHeight: 700)
+        let continued = slices.dropFirst()
+        XCTAssertGreaterThan(continued.count, 2)
+        var inside = 0, atRowCut = 0
+        for slice in continued {
+            let startsAtRowCut = breaks.cuts.contains { abs($0 - rule - slice.offset) <= 0.001 }
+            XCTAssertEqual(slice.head, startsAtRowCut ? header : header + rule + 4, "slice at \(slice.offset)")
+            XCTAssertLessThanOrEqual(slice.head + slice.height, 700, "its room")
+            let drawn = try XCTUnwrap(PrintRhythm.rowSlice(offset: slice.offset, height: slice.height, head: slice.head,
+                                                           header: header, rows: rows, rule: rule))
+            XCTAssertEqual(drawn.header?.air, startsAtRowCut ? 0 : 4, "slice at \(slice.offset)")
+            if startsAtRowCut { atRowCut += 1 } else { inside += 1 }
+        }
+        XCTAssertGreaterThan(inside, 0)
+        XCTAssertGreaterThan(atRowCut, 0, "the row after the tall one starts at its row cut")
+    }
+
+    /// The clean-cut bound, a RECORDED LIMIT:
+    /// a table's row cut between its lines ends a page at the
+    /// last CLEAN line cut within `minimumStartHere` of the room's end
+    /// (`prefersCleanLineCuts`), so a row of 19 pages whose clean cuts come
+    /// every 2nd, 4th or 5th line takes 21-22 pages where the last cut that
+    /// fits would take 20 — each page ending up to 72 pt higher. Never
+    /// paginated twice to win them back: a clean cut is worth at most 72 pt
+    /// of a page, a row up to 6 000 pt loses nothing, no real document
+    /// does. Pinned so that it stays a bound (the failing input: header
+    /// 30, rows 20 / tall / 20, a line cut every 17 pt): no page of the row
+    /// ends more than `minimumStartHere` above the last line cut that fits
+    /// its room, and the pages are at most the last cut's count x page /
+    /// (page - `minimumStartHere`), rounded up. Clean cuts every 6th and 8th
+    /// line (102 and 136 pt apart, more than the 72) keep a loosened limit
+    /// from passing; there only the pages that continue the row are the bound's —
+    /// the row's first page is the tall-row start's (`tallRowStart`: it runs into the row
+    /// to its last clean cut, or ends at the row cut), and with clean cuts
+    /// 136 pt apart it ends 102 pt above the last cut (596 against 698),
+    /// where it ended at the row cut (52) before `tallRowStart`.
+    func testACleanCutCostsARowsPageAtMostMinimumStartHere() throws {
+        let pageHeight: CGFloat = 712, header: CGFloat = 30, rule: CGFloat = 1
+        var outcomes: [String] = []
+        for every in [2, 3, 4, 5, 6, 8] {
+            for tall: CGFloat in [3000, 6000, 13000] {
+                let rows: [CGFloat] = [20, tall, 20]
+                let total = PrintRhythm.tableHeight(header: header, rows: rows, rule: rule)
+                let breaks = try XCTUnwrap(PrintRhythm.tableBreaks(header: header, rows: rows, rule: rule, total: total))
+                var block = PrintRhythm.Block(height: total, spacingAbove: 0, keepsWithNext: false)
+                block.cuts = breaks.cuts
+                block.cutOverlap = breaks.cutOverlap
+                block.repeatedHead = breaks.repeatedHead
+                block.prefersCleanLineCuts = true
+                block.rowContinuationHead = rule + 4
+                let top = header + rule + 20 + rule
+                block.lineCuts = stride(from: top + 17, to: top + tall - 4, by: 17).enumerated().map {
+                    PrintRhythm.LineCut(end: $0.element, start: $0.element, isClean: ($0.offset + 1) % every == 0)
+                }
+                var lastCut = block
+                lastCut.prefersCleanLineCuts = false
+                let slices = PrintRhythm.paginate([block], pageHeight: pageHeight)
+                let pages = (slices.last?.page ?? 0) + 1
+                let lastCutPages = (PrintRhythm.paginate([lastCut], pageHeight: pageHeight).last?.page ?? 0) + 1
+                let label = "clean every \(every), row \(Int(tall)) pt"
+                XCTAssertLessThanOrEqual(pages, Int((CGFloat(lastCutPages) * pageHeight
+                                                     / (pageHeight - PrintRhythm.minimumStartHere)).rounded(.up)), label)
+                var ends = 0
+                for slice in slices {
+                    let end = slice.offset + slice.height
+                    guard block.lineCuts.contains(where: { abs($0.end - end) <= 0.001 }),
+                          every <= 5 || slice.offset > 0 else { continue }
+                    let room = pageHeight - slice.y - slice.head
+                    let fits = try XCTUnwrap(block.lineCuts.last { $0.end > slice.offset && $0.end <= slice.offset + room })
+                    XCTAssertLessThanOrEqual(fits.end - end, PrintRhythm.minimumStartHere,
+                                             "\(label): the page \(slice.page) ends at \(end), the last cut fits at \(fits.end)")
+                    ends += 1
+                }
+                XCTAssertGreaterThanOrEqual(ends, lastCutPages - 2, "\(label): the row's pages end at its line cuts")
+                outcomes.append("\(every)/\(Int(tall)): \(pages) vs \(lastCutPages)")
+            }
+        }
+        // The limit itself, as recorded: rows up to 6 000 pt lose nothing,
+        // the 19-page row 1-2 pages with clean cuts every 2nd, 4th or 5th line.
+        XCTAssertEqual(outcomes, ["2/3000: 5 vs 5", "2/6000: 10 vs 10", "2/13000: 21 vs 20",
+                                  "3/3000: 5 vs 5", "3/6000: 10 vs 10", "3/13000: 20 vs 20",
+                                  "4/3000: 5 vs 5", "4/6000: 10 vs 10", "4/13000: 22 vs 20",
+                                  "5/3000: 5 vs 5", "5/6000: 10 vs 10", "5/13000: 21 vs 20",
+                                  "6/3000: 5 vs 5", "6/6000: 10 vs 10", "6/13000: 22 vs 20",
+                                  "8/3000: 5 vs 5", "8/6000: 10 vs 10", "8/13000: 21 vs 20"])
+    }
+
+    /// As for blocks, so for rows: a row taller than a page starts in the room left below
+    /// the rows before it, when a clean line cut at least
+    /// `minimumStartHere` into it fits — no page holds only the header and a
+    /// short row above an empty foot. Less of it, or no clean cut: the slice
+    /// ends at the row cut, as before. A tall first row starts with its
+    /// header below what the page holds. Never a page more.
+    func testARowTallerThanAPageStartsInTheRoomLeft() {
+        // Header 30, rows 20, 20, 300, 20 (cuts 52, 73, 374); the tall row
+        // 73..<373 has clean line cuts every 17 pt.
+        func table(clean: Bool = true, rows: [CGFloat] = [20, 20, 300, 20], spacing: CGFloat = 0) -> PrintRhythm.Block {
+            let height = 30 + 1 + rows.reduce(0, +) + CGFloat(rows.count - 1)
+            var block = tableBlock(height: height, spacingAbove: spacing, rows: rows)
+            let top = block.cuts.last { $0 < 100 } ?? 31
+            block.lineCuts = stride(from: top + 17, to: top + rows.max()! - 1, by: 17).map {
+                PrintRhythm.LineCut(end: $0, start: $0, isClean: clean)
+            }
+            return block
+        }
+        let here = PrintRhythm.paginate([table()], pageHeight: 200)
+        // Page 0: header, rows 1 and 2, and 119 of the tall row (the last
+        // clean cut up to 200): not the header and two rows over 127 empty.
+        XCTAssertEqual(here.first?.height, 192)
+        XCTAssertEqual(placedWithHeads(here).prefix(2), ["0@0:0", "0@1:0+192^30"])
+        // Less than 72 of the row fits (room 140: 67): the row cut, as before.
+        let short = PrintRhythm.paginate([table()], pageHeight: 140)
+        XCTAssertEqual(short.first?.height, 73)
+        // No clean cut in the row: the row cut.
+        XCTAssertEqual(PrintRhythm.paginate([table(clean: false)], pageHeight: 200).first?.height, 73)
+        // A tall first row: header and row start below a paragraph (room
+        // 170 of 200), where before the table moved to the next page.
+        let first = PrintRhythm.paginate([PrintRhythm.Block(height: 30, spacingAbove: 0, keepsWithNext: false),
+                                          table(rows: [300, 20, 20], spacing: 0)], pageHeight: 200)
+        XCTAssertEqual(placedWithHeads(first).prefix(2), ["0@0:0", "1@0:30"])
+        XCTAssertGreaterThanOrEqual(first[1].height - 31, 72)
+        // The page count never grows, swept over rooms and row heights (line
+        // cuts only in a row taller than a page's room, as the generator
+        // reads them; before: the same cuts, none clean — the row cut first).
+        for page in stride(from: CGFloat(150), through: 400, by: 13) {
+            for tall in stride(from: CGFloat(160), through: 900, by: 37) {
+                let rows: [CGFloat] = [20, 20, tall, 20, 20]
+                var now = table(rows: rows), before = table(clean: false, rows: rows)
+                if tall <= page - 31 {
+                    now.lineCuts = []
+                    before.lineCuts = []
+                }
+                let pages = Set(PrintRhythm.paginate([now], pageHeight: page).map(\.page)).count
+                let old = Set(PrintRhythm.paginate([before], pageHeight: page).map(\.page)).count
+                XCTAssertLessThanOrEqual(pages, old, "page \(page), row \(tall)")
+            }
+        }
+    }
+
+    func testAHeaderTakingHalfThePageIsNotRepeated() {
+        // A 60 header on a 100 page: repeating it would leave rows 40 at most.
+        let block = tableBlock(height: 174, header: 60, rows: [20, 20, 50, 20])
+        let slices = PrintRhythm.paginate([block], pageHeight: 100)
+        XCTAssertTrue(slices.allSatisfy { $0.head == 0 })
+        XCTAssertEqual(slices.last.map { $0.offset + $0.height }, 174)
+    }
+
+    // MARK: A printed segment's clip
+
+    /// Ink in a grey bitmap: the bounds, in points, of the pixels darker
+    /// than mid grey (a glyph's body, not its antialiased edge), read from
+    /// the raw bytes (`colorAt` and a colour conversion per pixel made the
+    /// test take 59 s). The bitmap's first row is
+    /// the top; `origin` is the point its top left pixel stands for.
+    private static func ink(in bitmap: CGContext, scale: CGFloat, origin: CGPoint) -> CGRect? {
+        guard let data = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        var top: Int?, bottom = 0, left = Int.max, right = 0
+        let width = bitmap.width, words = width / 8
+        for row in 0..<bitmap.height {
+            let line = data + row * bitmap.bytesPerRow
+            // Eight pixels at a time: a byte under 128 has its top bit clear
+            // (the test runs unoptimized). Only the row's own bytes: the
+            // padding after them is not the picture.
+            var inked = false
+            UnsafeRawPointer(line).withMemoryRebound(to: UInt64.self, capacity: words) { word in
+                for index in 0..<words where word[index] & 0x8080_8080_8080_8080 != 0x8080_8080_8080_8080 {
+                    inked = true
+                    break
+                }
+            }
+            if !inked { inked = (words * 8..<width).contains { line[$0] < 128 } }
+            guard inked, let first = (0..<width).first(where: { line[$0] < 128 }),
+                  let last = (0..<width).last(where: { line[$0] < 128 }) else { continue }
+            if top == nil { top = row }
+            bottom = row
+            left = min(left, first)
+            right = max(right, last)
+        }
+        guard let top else { return nil }
+        return CGRect(x: origin.x + CGFloat(left) / scale, y: origin.y + CGFloat(top) / scale,
+                      width: CGFloat(right - left + 1) / scale, height: CGFloat(bottom - top + 1) / scale)
+    }
+
+    /// A white grey bitmap of `size` points at `scale`.
+    private static func greyBitmap(_ size: CGSize, scale: CGFloat) -> CGContext {
+        let width = Int((size.width * scale).rounded(.up)), height = Int((size.height * scale).rounded(.up))
+        let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        bitmap.scaleBy(x: scale, y: scale)
+        return bitmap
+    }
+
+    /// What Print and Export draw for one segment (`PrintRhythm.drawSegment`
+    /// on a US Letter page, 40 pt margins, the 532 pt column): `view`
+    /// placed `yOffset` below the top margin, showing `slice` of it (nil:
+    /// the whole view). Rasterized at `scale` in ONE band of the page — its
+    /// full width, `band` pt above and below the segment — not the page.
+    /// `segment`: where the segment stands; `ink`: what it drew; both in
+    /// page points from the page's top left.
+    @MainActor
+    private static func printedSegment<V: View>(_ view: V, inkMayLeaveFrame: Bool, yOffset: CGFloat = 100,
+                                                slice: (offset: CGFloat, height: CGFloat)? = nil,
+                                                scale: CGFloat = 2, band: CGFloat = 40)
+        -> (segment: CGRect, ink: CGRect?)? {
+        var result: (segment: CGRect, ink: CGRect?)?
+        ImageRenderer(content: view).render { size, renderInContext in
+            let sliceHeight = slice?.height ?? size.height
+            let segment = CGRect(x: 40, y: 40 + yOffset, width: 532, height: sliceHeight)
+            let bitmap = greyBitmap(CGSize(width: 612, height: sliceHeight + 2 * band), scale: scale)
+            // The bitmap's top row is `band` above the segment (PDF space:
+            // origin at the page's bottom left).
+            let top = segment.minY - band
+            let bottomInPDF = 792 - top - CGFloat(bitmap.height) / scale
+            bitmap.translateBy(x: 0, y: -bottomInPDF)
+            PrintRhythm.drawSegment(in: bitmap, pageHeight: 792, margin: 40, contentWidth: 532, yOffset: yOffset,
+                                    viewHeight: size.height, sliceOffset: slice?.offset ?? 0,
+                                    sliceHeight: sliceHeight, inkMayLeaveFrame: inkMayLeaveFrame) {
+                renderInContext($0)
+            }
+            result = (segment, ink(in: bitmap, scale: scale, origin: CGPoint(x: 0, y: top)))
+        }
+        return result
+    }
+
+    /// `title` as the screen draws a heading (its AppKit attributes, one
+    /// text layout), with room all round, at `scale`: its ink.
+    private static func screenInk(_ title: AttributedString, scale: CGFloat) -> CGRect? {
+        guard let text = try? NSAttributedString(title, including: \.appKit) else { return nil }
+        let bitmap = greyBitmap(CGSize(width: 572, height: 120), scale: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)
+        text.draw(with: NSRect(x: 20, y: 30, width: 532, height: 60), options: [.usesLineFragmentOrigin])
+        NSGraphicsContext.restoreGraphicsState()
+        return ink(in: bitmap, scale: scale, origin: .zero)
+    }
+
+    /// A fault in 1.16 too: print drew each block clipped to
+    /// its frame, and SwiftUI `Text` gives some fonts a line shorter than
+    /// their glyphs, so a printed heading lost the bottom of its g and y (and
+    /// the top of an accent over a capital). The ink of a printed H1 —
+    /// accent, x-height, descenders — is the screen's at the same size, for
+    /// the system font and the Settings fonts this Mac has (a font that is
+    /// not installed is skipped: whether one reaches outside its line is the
+    /// OS's business, so the case is exercised by
+    /// `testThePrintClipFreesBareTextAndKeepsEverythingElseInItsFrame`).
+    @MainActor
+    func testAPrintedHeadingKeepsEveryGlyphOfItsFont() {
+        let scale: CGFloat = 4
+        let installed = Set(NSFontManager.shared.availableFontFamilies)
+        for family in [nil, "Hiragino Sans", "Georgia"] as [String?] {
+            if let family, !installed.contains(family) { continue }
+            // The export theme with that Settings body font (`exportTheme`).
+            let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family, code: nil))
+            let title = MarkdownRenderer(theme: theme).renderHeader("Ågyp", level: 1)
+            let block = MarkdownBlockParser(theme: theme, fontScale: 1).parse("# Ågyp\n")[0]
+            // As `MarkdownPrintableBlockView` prints a heading, in the column.
+            let view = Text(title).foregroundColor(.black)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white)
+                .frame(width: 532)
+                .fixedSize(horizontal: false, vertical: true)
+            guard let screen = Self.screenInk(title, scale: scale),
+                  let printed = Self.printedSegment(view, inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(block),
+                                                    scale: scale, band: 20)?.ink else {
+                return XCTFail("\(family ?? "system"): nothing drawn")
+            }
+            XCTAssertEqual(printed.height, screen.height, accuracy: 1 / scale,
+                           "\(family ?? "system"): the printed heading's ink rows are the screen's")
+        }
+    }
+
+    /// How far bare text's printed ink may reach above and below its frame:
+    /// a rule pinned as a number (real fonts
+    /// need at most 6 pt: Hiragino's Å over an H1).
+    private static let inkAllowance: CGFloat = 8
+
+    /// The print clip by itself, with a synthetic view whose ink is exact: a
+    /// black bar 600 × 100 pt in a 532 × 20 frame — 34 pt past the column on
+    /// each side, 40 pt past the frame above and below (the
+    /// control no longer rests on a font this OS happens to draw
+    /// past its line). Per kind of block:
+    /// - bare text printed whole — heading, paragraph, list item, rule — is freed
+    ///   above and below its frame by the allowance (P3) and no further,
+    ///   never past the column (`inkMayLeaveFrame`);
+    /// - a box (code, quote, alert, table, front matter, formula, picture)
+    ///   keeps its frame;
+    /// - a slice of bare text keeps its slice: that cut is the page break.
+    @MainActor
+    func testThePrintClipFreesBareTextAndKeepsEverythingElseInItsFrame() {
+        let bar = Color.black.frame(width: 600, height: 100).frame(width: 532, height: 20)
+        let column: ClosedRange<CGFloat> = 40...572
+        func check(_ name: String, _ markdown: String, freed: Bool, yOffset: CGFloat = 100,
+                   slice: (offset: CGFloat, height: CGFloat)? = nil) {
+            guard let block = MarkdownBlockParser(colorScheme: .light).parse(markdown).first else {
+                return XCTFail("\(name): no block")
+            }
+            XCTAssertEqual(PrintRhythm.inkMayLeaveFrame(block), freed, name)
+            guard let printed = Self.printedSegment(bar, inkMayLeaveFrame: PrintRhythm.inkMayLeaveFrame(block),
+                                                    yOffset: yOffset, slice: slice),
+                  let ink = printed.ink else { return XCTFail("\(name): nothing drawn") }
+            let segment = printed.segment
+            // In x: the column, always.
+            XCTAssertEqual(ink.minX, column.lowerBound, accuracy: 0.5, "\(name): left edge")
+            XCTAssertEqual(ink.maxX, column.upperBound, accuracy: 0.5, "\(name): right edge")
+            if freed && slice == nil {
+                // Freed, and only as far as the allowance (P3): the bar goes on 40 pt.
+                XCTAssertEqual(ink.minY, segment.minY - Self.inkAllowance, accuracy: 0.5, "\(name): freed above its frame")
+                XCTAssertEqual(ink.maxY, segment.maxY + Self.inkAllowance, accuracy: 0.5, "\(name): freed below its frame")
+            } else {
+                XCTAssertEqual(ink.minY, segment.minY, accuracy: 0.5, "\(name): top at the frame")
+                XCTAssertEqual(ink.maxY, segment.maxY, accuracy: 0.5, "\(name): bottom at the frame")
+            }
+        }
+        check("heading", "# Title", freed: true)
+        check("paragraph", "A paragraph.", freed: true)
+        check("list item", "- an item", freed: true)
+        check("code", "```swift\nlet x = 1\n```", freed: false)
+        check("quote", "> A quote.", freed: false)
+        check("alert", "> [!NOTE]\n> A note.", freed: false)
+        check("table", "| a |\n|---|\n| 1 |", freed: false)
+        check("front matter", "---\ntitle: Report\n---\n", freed: false)
+        check("formula", "$$\nx^2\n$$", freed: false)
+        check("picture", "![alt](a.png)", freed: false)
+        check("rule", "***", freed: true)
+        // First on a page and last on a page: the allowance reaches into the
+        // margins: an accent over a capital at
+        // a page's top and a descender on its last line keep their ink. At
+        // the foot the lowest ink is the column's bottom + 8 = 32 pt above
+        // the page's edge; the page number (feat/pdf-outline-pages) sits
+        // lower, centred in the 40 pt margin.
+        check("heading first on a page", "# Title", freed: true, yOffset: 0)
+        check("paragraph last on a page", "A paragraph.", freed: true, yOffset: 712 - 20)
+        // Never past the page's edges, even with a margin narrower than the
+        // allowance (PDF space: origin at the page's bottom left).
+        func clip(yOffset: CGFloat) -> CGRect {
+            PrintRhythm.segmentClip(pageHeight: 100, margin: 4, contentWidth: 92, yOffset: yOffset, viewHeight: 20,
+                                    sliceOffset: 0, sliceHeight: 20, inkMayLeaveFrame: true)
+        }
+        XCTAssertEqual(clip(yOffset: 0), CGRect(x: 4, y: 68, width: 92, height: 32), "at the page's top edge")
+        XCTAssertEqual(clip(yOffset: 72), CGRect(x: 4, y: 0, width: 92, height: 32), "at the page's bottom edge")
+        // A paragraph taller than a page prints in slices: each keeps its own.
+        check("paragraph slice", "A paragraph.", freed: true, slice: (offset: 4, height: 12))
+        check("paragraph first slice", "A paragraph.", freed: true, slice: (offset: 0, height: 12))
+    }
+
+    /// Before the fix bare text printed whole was clipped to the
+    /// PAGE, so stacked combining marks printed up to the page's edge, over
+    /// the block above, over a table's header, and at a page's foot into the
+    /// margin where page numbers go. Its clip is its frame and 8 pt above
+    /// and below (`PrintRhythm.textInkAllowance`; the column in x): a
+    /// paragraph of stacked marks, printed as Export prints it, draws no ink
+    /// further out — in the middle of a page, at the top of its column and
+    /// at its foot — while every glyph of a real font still prints
+    /// (`testAPrintedHeadingKeepsEveryGlyphOfItsFont`; the exact cut:
+    /// `testThePrintClipFreesBareTextAndKeepsEverythingElseInItsFrame`).
+    @MainActor
+    func testStackedMarksPrintNoFurtherThanTheInkAllowance() {
+        let above = (0x300...0x314).compactMap(Unicode.Scalar.init)
+        let below = (0x316...0x333).compactMap(Unicode.Scalar.init)
+        let stacked = "Z" + String(String.UnicodeScalarView(above + below))
+        let block = MarkdownBlockParser(colorScheme: .light).parse("Text \(stacked) and \(stacked) text.")[0]
+        guard case .text(let paragraph) = block.content else { return XCTFail("no paragraph") }
+        XCTAssertTrue(PrintRhythm.inkMayLeaveFrame(block))
+        // As `MarkdownPrintableBlockView` prints a paragraph without a
+        // formula (`PrintableMath.text`: its Text), in the column.
+        let view = Text(paragraph).foregroundColor(.black)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: 532)
+            .fixedSize(horizontal: false, vertical: true)
+        guard let middle = Self.printedSegment(view, inkMayLeaveFrame: true, yOffset: 300, band: 120) else {
+            return XCTFail("nothing drawn")
+        }
+        // The top of the column, the middle of the page, the column's foot.
+        for yOffset in [0, 300, 712 - middle.segment.height] {
+            guard let printed = Self.printedSegment(view, inkMayLeaveFrame: true, yOffset: yOffset, band: 120),
+                  let ink = printed.ink else { return XCTFail("\(yOffset): nothing drawn") }
+            XCTAssertGreaterThanOrEqual(ink.minY, printed.segment.minY - Self.inkAllowance - 0.5, "\(yOffset): above")
+            XCTAssertLessThanOrEqual(ink.maxY, printed.segment.maxY + Self.inkAllowance + 0.5, "\(yOffset): below")
+        }
+    }
+
+    /// A Polish H1 first on a page keeps the ink
+    /// of its accents above the top margin's line — the clip reaches into
+    /// the margin (frame + `PrintRhythm.textInkAllowance`), it does not stop
+    /// at the content area. Its printed ink is the screen's, for the system
+    /// font and each Settings font this Mac has (one that is not installed
+    /// is skipped; the exact cut at a page's top, font-free:
+    /// `testThePrintClipFreesBareTextAndKeepsEverythingElseInItsFrame`).
+    @MainActor
+    func testAPolishHeadingFirstOnAPageKeepsItsAccents() {
+        let scale: CGFloat = 4
+        let installed = Set(NSFontManager.shared.availableFontFamilies)
+        for family in [nil, "Hiragino Sans", "Georgia"] as [String?] {
+            if let family, !installed.contains(family) { continue }
+            let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family, code: nil))
+            let title = MarkdownRenderer(theme: theme).renderHeader("ŻŚĆ", level: 1)
+            let view = Text(title).foregroundColor(.black)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white)
+                .frame(width: 532)
+                .fixedSize(horizontal: false, vertical: true)
+            guard let screen = Self.screenInk(title, scale: scale),
+                  let printed = Self.printedSegment(view, inkMayLeaveFrame: true, yOffset: 0, scale: scale, band: 20),
+                  let ink = printed.ink else {
+                return XCTFail("\(family ?? "system"): nothing drawn")
+            }
+            XCTAssertEqual(ink.height, screen.height, accuracy: 1 / scale,
+                           "\(family ?? "system"): the heading's accents print whole at the top of a page")
+        }
+    }
 }

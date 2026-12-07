@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 // MARK: - Table of Contents Entry
 
@@ -12,21 +12,195 @@ struct ToCEntry: Identifiable, Sendable {
     /// As shown (`MarkdownRenderer.shownHeadingTitle`): one line.
     let title: String
     let sourceLine: Int
+    /// The heading opens a section (`MarkdownBlock.sectionLevel`): one a
+    /// list item owns (1.17) is listed, but has no section to copy, so
+    /// its row offers no copy button.
+    var opensSection = true
+    /// Where the entry stands in the outline (Contents' indent and size, the
+    /// depth setting): its level — for a heading a list item owns, at least
+    /// one below the section that holds its list (the last heading that
+    /// opens one, `entries(of:)`), so `# Top⏎1. # Step` lists `Step` under
+    /// `Top`, a leaf, and a heading after it nests as if it were not there
+    /// (the PDF outline makes it a leaf too, `PDFOutlinePlan`).
+    let outlineLevel: Int
+
+    init(id: String, level: Int, title: String, sourceLine: Int, opensSection: Bool = true,
+         outlineLevel: Int? = nil) {
+        self.id = id
+        self.level = level
+        self.title = title
+        self.sourceLine = sourceLine
+        self.opensSection = opensSection
+        self.outlineLevel = outlineLevel ?? level
+    }
 
     /// What the Contents sidebar lists: exactly the text the heading shows
     /// (`renderHeader`'s characters — markup gone, references decoded, a code
-    /// span's `&lt;` kept), the same text the heading's id is made from.
+    /// span's `&lt;` kept), the same text the heading's id is made from — on
+    /// one line: a `<br>` the heading breaks at reads as a space here
+    /// (`MarkdownRenderer.lineBreak`), as a Setext title's line break does.
     func shownTitle(renderer: MarkdownRenderer) -> String {
         String(renderer.renderHeader(title, level: level).characters)
+            .replacingOccurrences(of: MarkdownRenderer.lineBreak, with: " ")
     }
 
-    /// The headings of `blocks`, in document order.
+    /// The headings of `blocks`, in document order — a quote's or an
+    /// alert's among them (`QuotedHeadings`, 1.17): listed as a heading a
+    /// list item owns is, a leaf under the section that holds it, no
+    /// section of its own.
     static func entries(of blocks: [MarkdownBlock]) -> [ToCEntry] {
-        blocks.compactMap { block in
-            guard case .heading(let level, let title, let sourceLine) = block.content else { return nil }
-            return ToCEntry(id: block.id, level: level, title: MarkdownRenderer.shownHeadingTitle(title),
-                            sourceLine: sourceLine)
+        var sectionLevel = 0
+        var entries: [ToCEntry] = []
+        for block in blocks {
+            switch block.content {
+            case .heading(let level, let title, let sourceLine):
+                let opensSection = block.sectionLevel != nil
+                if opensSection { sectionLevel = level }
+                entries.append(ToCEntry(id: block.id, level: level, title: MarkdownRenderer.shownHeadingTitle(title),
+                                        sourceLine: sourceLine, opensSection: opensSection,
+                                        outlineLevel: opensSection ? level : min(max(level, sectionLevel + 1), 6)))
+            case .blockquote, .alert:
+                for heading in QuotedHeadings.of(block) {
+                    entries.append(ToCEntry(id: heading.id, level: heading.level,
+                                            title: MarkdownRenderer.shownHeadingTitle(heading.title),
+                                            sourceLine: heading.sourceLine, opensSection: false,
+                                            outlineLevel: min(max(heading.level, sectionLevel + 1), 6)))
+                }
+            default:
+                break
+            }
         }
+        return entries
+    }
+}
+
+// MARK: - Headings in quotes
+
+/// The headings of quotes' and alerts' bodies (1.17,
+/// `MarkdownRenderer.QuotedBodyLine.heading`): GitHub draws them and gives
+/// them ids, so they are listed in Contents and in the PDF outline and a
+/// link goes to them — but they open no section (fold, section copy and
+/// section ranges read `.heading` blocks only), as a heading a list item
+/// owns. Each is a line inside ONE row, the quote's: named by the quote's
+/// block id and its place among the body's headings (`id(block:index:)`),
+/// reached as a line inside its block (`FootnoteAim.heading`) and marked
+/// in the body's string (`QuotedHeadingAttribute`).
+enum QuotedHeadings {
+    struct Heading: Equatable {
+        /// `id(block:index:)`.
+        let id: String
+        /// Its place among the body's headings, from 0.
+        let index: Int
+        let level: Int
+        /// As a heading block's (`QuotedBodyLine.heading`).
+        let title: String
+        /// The document line its title starts on.
+        let sourceLine: Int
+        /// The share of the body's lines before it: where it is in its row
+        /// before the row's view can say (`FootnoteAim.contentTop`).
+        let share: CGFloat
+    }
+
+    /// The id of heading `index` of the quote or alert `block` (a block id
+    /// holds no `/`).
+    static func id(block: String, index: Int) -> String { "\(block)/heading-\(index)" }
+
+    /// The quote's block id and the heading's index of a quoted heading's
+    /// id; nil for any other id.
+    static func split(_ id: String) -> (block: String, index: Int)? {
+        guard let slash = id.lastIndex(of: "/") else { return nil }
+        let tail = id[id.index(after: slash)...]
+        guard tail.hasPrefix("heading-"), let index = Int(tail.dropFirst("heading-".count)) else { return nil }
+        return (String(id[..<slash]), index)
+    }
+
+    /// The headings of `block`'s body, in order; none for a block that is no
+    /// quote or alert, or whose body cannot hold one (`mayHoldHeading`: a
+    /// byte scan, so a quote without one is never read for them).
+    static func of(_ block: MarkdownBlock) -> [Heading] {
+        let content: String
+        var lead = 0
+        switch block.content {
+        case .blockquote(let body, _): content = body
+        case .alert(_, let body):
+            content = body
+            lead = 1   // the `[!NOTE]` line
+        default: return []
+        }
+        guard mayHoldHeading(content) else { return [] }
+        let body = MarkdownRenderer.quotedBodyLinesIndexed(content, definitions: .none)
+        var headings: [Heading] = []
+        for entry in body.lines {
+            guard case .heading(let level, let title, _) = entry.line else { continue }
+            // The parser's source line of the heading's (first) text line
+            // (`bodySourceLines`); the offset only for a block built without
+            // them (a test's), where body lines are source lines.
+            let sourceLine = block.bodySourceLines.flatMap { entry.first < $0.count ? $0[entry.first] : nil }
+                ?? block.sourceLine + lead + entry.first
+            headings.append(Heading(id: id(block: block.id, index: headings.count), index: headings.count,
+                                    level: level, title: title, sourceLine: sourceLine,
+                                    share: CGFloat(entry.first) / CGFloat(max(body.raw.count, 1))))
+        }
+        return headings
+    }
+
+    /// Where heading `index` starts in a quote's or an alert's string as its
+    /// text view holds it (`QuotedHeadingAttribute`); nil when it is not
+    /// there.
+    static func start(of index: Int, in text: NSAttributedString) -> Int? {
+        var found: Int?
+        text.enumerateAttribute(.quotedHeading, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            if value as? Int == index {
+                found = range.location
+                stop.pointee = true
+            }
+        }
+        return found
+    }
+
+    /// The rect a jump to the quoted heading that starts at character
+    /// `index` of a laid-out quote or alert aims at (`FootnoteAim.heading`),
+    /// in its text container's coordinates: the heading's line WITHOUT the
+    /// air above it (its paragraph's `paragraphSpacingBefore`, the pair's
+    /// gap, `spacingQuotedHeadings`), so its text lands at the content top
+    /// as a page heading's text does (the line fragment's top, its
+    /// air included, put an h2 under text 35 pt lower).
+    static func landingLine(at index: Int, in layoutManager: NSLayoutManager, storage: NSTextStorage) -> NSRect? {
+        guard index < storage.length else { return nil }
+        let glyph = layoutManager.glyphIndexForCharacter(at: index)
+        guard glyph < layoutManager.numberOfGlyphs else { return nil }
+        layoutManager.ensureLayout(forGlyphRange: NSRange(location: glyph, length: 1))
+        var line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let air = (storage.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?
+            .paragraphSpacingBefore ?? 0
+        line.origin.y += min(max(air, 0), line.height)
+        line.size.height -= min(max(air, 0), line.height)
+        return line
+    }
+
+    /// Whether `content` may hold a heading: a `#` somewhere, or a line of
+    /// nothing but `=` or `-` and white space (an underline's shape). One
+    /// pass over its bytes.
+    static func mayHoldHeading(_ content: String) -> Bool {
+        var onlyMarks = true
+        var hasMark = false
+        for byte in content.utf8 {
+            switch byte {
+            case UInt8(ascii: "#"):
+                return true
+            case UInt8(ascii: "\n"):
+                if onlyMarks && hasMark { return true }
+                onlyMarks = true
+                hasMark = false
+            case UInt8(ascii: "="), UInt8(ascii: "-"):
+                hasMark = true
+            case UInt8(ascii: " "), UInt8(ascii: "\t"):
+                break
+            default:
+                onlyMarks = false
+            }
+        }
+        return onlyMarks && hasMark
     }
 }
 
@@ -57,8 +231,10 @@ enum ToCDepth {
         } ?? all
     }
 
+    /// By where each entry stands in the outline (`ToCEntry.outlineLevel`):
+    /// a heading an item owns is as deep as it is listed.
     static func visible(_ headings: [ToCEntry], maxLevel: Int) -> [ToCEntry] {
-        maxLevel >= all ? headings : headings.filter { $0.level <= maxLevel }
+        maxLevel >= all ? headings : headings.filter { $0.outlineLevel <= maxLevel }
     }
 }
 
@@ -121,10 +297,22 @@ enum HeadingAnchors {
     /// (`MarkdownRenderer.headingAnchorText`).
     static func headings(of blocks: [MarkdownBlock],
                          renderer: MarkdownRenderer) -> [(id: String, text: String)] {
-        blocks.compactMap { block in
-            guard case .heading(_, let title, _) = block.content else { return nil }
-            return (block.id, renderer.headingAnchorText(title))
+        var headings: [(id: String, text: String)] = []
+        for block in blocks {
+            switch block.content {
+            case .heading(_, let title, _):
+                headings.append((block.id, renderer.headingAnchorText(title)))
+            case .blockquote, .alert:
+                // A quote's or an alert's headings, in place (1.17): GitHub
+                // counts them among the document's ids.
+                for heading in QuotedHeadings.of(block) {
+                    headings.append((heading.id, renderer.headingAnchorText(heading.title)))
+                }
+            default:
+                break
+            }
         }
+        return headings
     }
 
     /// The heading a link fragment points at: GitHub's id exactly, else the
@@ -172,38 +360,153 @@ enum HeadingAnchors {
     }
 }
 
+// MARK: - Section Bounds
+
+/// Where every section of a document starts and ends: ONE rule, read by
+/// section copy (`SectionExtractor`) and by folding (`HeadingFolds`), so
+/// the copy button and the chevron always mean the same section.
+///
+/// A section is a heading's (`MarkdownBlock.sectionLevel`: the parser's
+/// headings only — constraint "Section copy boundaries"; a list item's
+/// heading opens none and ends none) and runs to the first of:
+/// - the next heading at its level or higher IN ITS OWN CONTAINER — a
+///   heading inside a `<details>` that lies within the section does not end
+///   it, so a box inside a section is copied and folded whole;
+/// - the end of the heading's own container (`MarkdownBlock.container`):
+///   a heading inside a `<details>` never takes what follows the box;
+/// - the footnote list (rows only: it is drawn after everything, so a fold
+///   never takes it; its definitions stay wherever the text has them);
+/// - the end of the document.
+///
+/// One pass with a stack of the sections still open, after one pass that
+/// finds where each container's body ends: O(blocks + containers),
+/// whatever the nesting.
+enum SectionBounds {
+    struct Section: Equatable {
+        /// The heading's row in the parse.
+        let row: Int
+        /// The first row after the section.
+        let end: Int
+        /// The first source line after the section — the next heading's
+        /// line, or the line of the tag that closes the heading's container
+        /// (`HTMLContainer.closingLine`, so a copy never holds a stray
+        /// `</details>`); nil: to the end of the text.
+        let endLine: Int?
+        let blockId: String
+
+        /// The rows a fold hides — never the heading itself.
+        var body: Range<Int> { (row + 1)..<max(row + 1, end) }
+    }
+
+    static func sections(of blocks: [MarkdownBlock]) -> [Section] {
+        // Each container's body end (one past its last row, nested bodies
+        // included) and its closing line, by container id. A child's id is
+        // higher than its parent's, so one backward sweep carries the ends up.
+        var bodyEnd: [Int] = []
+        var parent: [Int?] = []
+        var closingLine: [Int?] = []
+        func make(_ id: Int) {
+            guard id >= bodyEnd.count else { return }
+            let missing = id + 1 - bodyEnd.count
+            bodyEnd += repeatElement(0, count: missing)
+            parent += repeatElement(nil, count: missing)
+            closingLine += repeatElement(nil, count: missing)
+        }
+        for row in blocks.indices {
+            if let opened = blocks[row].opensContainer, opened.id >= 0 {
+                make(opened.id)
+                parent[opened.id] = opened.parent
+                closingLine[opened.id] = opened.closingLine
+                bodyEnd[opened.id] = max(bodyEnd[opened.id], row + 1)
+            }
+            if let id = blocks[row].container, id >= 0 {
+                make(id)
+                bodyEnd[id] = max(bodyEnd[id], row + 1)
+            }
+        }
+        for id in bodyEnd.indices.reversed() {
+            if let up = parent[id], up >= 0, up < id { bodyEnd[up] = max(bodyEnd[up], bodyEnd[id]) }
+        }
+
+        struct Open {
+            let index: Int
+            let level: Int
+            let container: Int?
+            /// The row its container's body ends at (the document's end
+            /// outside any container).
+            let limit: Int
+            let closingLine: Int?
+        }
+        var open: [Open] = []
+        var heads: [(row: Int, id: String)] = []
+        var ends: [(row: Int, line: Int?)] = []
+        // The stack holds sections whose containers nest: the newest is in
+        // the innermost one, so the first to reach its limit is on top.
+        for row in blocks.indices {
+            while let top = open.last, top.limit <= row {
+                ends[top.index] = (top.limit, top.closingLine)
+                open.removeLast()
+            }
+            let block = blocks[row]
+            if block.isFootnoteList {
+                while let top = open.popLast() { ends[top.index] = (row, nil) }
+                continue
+            }
+            guard let level = block.sectionLevel else { continue }
+            let container = block.container.flatMap { $0 >= 0 && $0 < bodyEnd.count ? $0 : nil }
+            while let top = open.last, top.container == container, top.level >= level {
+                ends[top.index] = (row, block.sourceLine)
+                open.removeLast()
+            }
+            open.append(Open(index: heads.count, level: level, container: container,
+                             limit: container.map { bodyEnd[$0] } ?? blocks.count,
+                             closingLine: container.flatMap { closingLine[$0] }))
+            heads.append((row: row, id: block.id))
+            ends.append((blocks.count, nil))
+        }
+        while let top = open.popLast() { ends[top.index] = (min(top.limit, blocks.count), top.closingLine) }
+
+        var sections: [Section] = []
+        sections.reserveCapacity(heads.count)
+        for (index, head) in heads.enumerated() {
+            sections.append(Section(row: head.row, end: ends[index].row, endLine: ends[index].line, blockId: head.id))
+        }
+        return sections
+    }
+}
+
 // MARK: - Section Extractor
 
-/// Extracts the raw markdown of a section: from a heading line to the next
-/// heading of the same or higher level (exclusive), trimming trailing blanks.
+/// Extracts the raw markdown of a section: from its heading line to where
+/// `SectionBounds` ends it (the next heading of the same or a higher level
+/// in the same container, or the tag that closes the heading's container),
+/// trimming trailing blanks.
 ///
-/// Section boundaries come from the parser via `ToCEntry.sourceLine` — the
-/// parser is the single authority on what counts as a heading (it already
-/// skips `#` lines inside fenced code blocks and multi-line math). An earlier
-/// implementation re-scanned the raw text with its own heading regex and
-/// diverged from the parser on exactly those cases, copying the wrong section.
+/// Section boundaries come from the parser — the blocks' heading rows and
+/// `sourceLine`s, the containers' closing lines; the parser is the single
+/// authority on what counts as a heading (it already skips `#` lines inside
+/// fenced code blocks and multi-line math). An earlier implementation
+/// re-scanned the raw text with its own heading regex and diverged from the
+/// parser on exactly those cases, copying the wrong section.
 enum SectionExtractor {
 
-    static func extractSection(from text: String, entry: ToCEntry, headings: [ToCEntry]) -> String? {
-        guard let entryIndex = headings.firstIndex(where: { $0.id == entry.id }) else { return nil }
-
+    /// `blocks`: the parse `text` was read into (the one `entry` comes
+    /// from). Nil for a heading that opens no section.
+    static func extractSection(from text: String, entry: ToCEntry, blocks: [MarkdownBlock]) -> String? {
+        guard let section = SectionBounds.sections(of: blocks).first(where: { $0.blockId == entry.id }) else {
+            return nil
+        }
         let lines = text.components(separatedBy: "\n")
         let start = entry.sourceLine
         guard start >= 0 && start < lines.count else { return nil }
 
-        // The section ends right before the next heading at the same or a
-        // higher level; if none follows, it runs to the end of the document.
-        var end = lines.count
-        for next in headings[(entryIndex + 1)...] where next.level <= entry.level {
-            end = min(max(next.sourceLine, start), lines.count)
-            break
-        }
+        let end = min(max(section.endLine ?? lines.count, start), lines.count)
         guard end > start else { return nil }
 
-        var section = Array(lines[start..<end])
-        while let last = section.last, MarkdownRenderer.isBlankLine(last) {
-            section.removeLast()
+        var copied = Array(lines[start..<end])
+        while let last = copied.last, MarkdownRenderer.isBlankLine(last) {
+            copied.removeLast()
         }
-        return section.joined(separator: "\n")
+        return copied.joined(separator: "\n")
     }
 }

@@ -315,8 +315,9 @@ final class ParserTests: XCTestCase {
         guard case .text(let attr) = blocks[0].content else {
             return XCTFail("expected text block first")
         }
+        // The footnote reference is a link to its note (v1.17), then the link.
         let links = attr.runs.compactMap(\.link)
-        XCTAssertEqual(links.first?.absoluteString, "https://example.com")
+        XCTAssertEqual(links.map(\.absoluteString), [FootnoteLinks.noteURL(1).absoluteString, "https://example.com"])
     }
 
     // MARK: - Tables
@@ -337,6 +338,41 @@ final class ParserTests: XCTestCase {
         // Short row padded, long row trimmed — always exactly 3 columns
         XCTAssertEqual(rows.count, 2)
         XCTAssertTrue(rows.allSatisfy { $0.count == 3 })
+    }
+
+    /// DELIBERATE DEVIATION from GitHub: a
+    /// line with no pipe right after a table's last row, starting no block,
+    /// is a paragraph under the table. GitHub (GFM: a table ends only at a
+    /// blank line or a block start) makes it one more row, the whole line
+    /// in the first cell — `<tr><td><strong>Note:</strong> pick A.</td>
+    /// <td></td></tr>`, checked with `gh api markdown` on a synthetic copy.
+    /// 670 tables in 379 of 3 778 Markdown files on the owner's Mac are
+    /// written so, every one a note or prose under the table, never a row.
+    /// A line WITH a pipe still continues the table, and a blank line ends
+    /// it as before.
+    func testDeviationAPipelessLineAfterATableIsAParagraphNotARow() {
+        func rowsAndText(_ markdown: String) -> (rows: [[String]], text: [String]) {
+            var rows: [[String]] = [], text: [String] = []
+            for block in parse(markdown) {
+                switch block.content {
+                case .table(_, let body, _, _): rows += body
+                case .text(let attributed):
+                    text.append(String(attributed.characters).trimmingCharacters(in: .whitespacesAndNewlines))
+                default: break
+                }
+            }
+            return (rows, text)
+        }
+        let table = "| Provider | Fee |\n|---|---|\n| A | 5% |\n"
+        let tail = rowsAndText(table + "**Note:** pick A.")
+        XCTAssertEqual(tail.rows, [["A", "5%"]])
+        XCTAssertEqual(tail.text, ["Note: pick A."])
+        let piped = rowsAndText(table + "B | 3%")
+        XCTAssertEqual(piped.rows, [["A", "5%"], ["B", "3%"]])
+        XCTAssertEqual(piped.text, [])
+        let blank = rowsAndText(table + "\nAfter.")
+        XCTAssertEqual(blank.rows, [["A", "5%"]])
+        XCTAssertEqual(blank.text, ["After."])
     }
 
     /// GFM spec (tables extension, example 204): "The remainder of the table's
@@ -700,7 +736,9 @@ final class ParserTests: XCTestCase {
         let links = shown.runs.compactMap { run -> String? in
             run.link.map { "\(String(shown[run.range].characters))=\($0.absoluteString)" }
         }
-        XCTAssertEqual(links, ["q=https://e.x/a&b", "the guide=https://e.x/d&e", "q=https://e.x/a&b"])
+        XCTAssertEqual(links, ["q=https://e.x/a&b", "the guide=https://e.x/d&e",
+                               "\u{00B9}=\(FootnoteLinks.noteURL(1).absoluteString)",   // v1.17: a link to its note
+                               "q=https://e.x/a&b"])
         // First reference of the document: footnote 1 (GitHub `guide{b=1}`).
         XCTAssertTrue(String(shown.characters).contains("guide\u{00B9}."), String(shown.characters))
         XCTAssertFalse(quote.contains("\n\n\n"), "one paragraph break per blank run")
@@ -730,11 +768,14 @@ final class ParserTests: XCTestCase {
               case .text(let body) = blocks[2].content else { return XCTFail("blocks: \(blocks.map(\.content))") }
         let shownQuote = renderer.renderQuotedBody(quote)
         XCTAssertEqual(String(shownQuote.characters), "Text\u{00B9} and r and\u{00B2}.")
-        XCTAssertEqual(shownQuote.runs.compactMap { $0.link?.absoluteString }, ["https://e.x/r"])
+        XCTAssertEqual(shownQuote.runs.compactMap { $0.link?.absoluteString },
+                       [FootnoteLinks.noteURL(1), URL(string: "https://e.x/r")!, FootnoteLinks.noteURL(2)]
+                        .map(\.absoluteString), "each reference links to its note (v1.17)")
         XCTAssertEqual(String(renderer.renderQuotedBody(alert).characters), "Tip\u{00B2} r.")
         XCTAssertEqual(String(body.characters), "Body\u{00B2}\u{00B9}.")
         guard case .text(let notes) = blocks.last?.content else { return XCTFail("footnotes block") }
-        XCTAssertTrue(String(notes.characters).contains("1. Quoted note.\n2. Second."), String(notes.characters))
+        let listed = String(FootnoteLinks.removingBackLinks(notes).characters)   // as copied (v1.17)
+        XCTAssertTrue(listed.contains("1. Quoted note.\n2. Second."), listed)
     }
 
     /// R21a: footnote labels match like link labels (`ReferenceLabel`):
@@ -770,7 +811,7 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(String(paragraph.characters), "A\u{00B9} B\u{00B9} C\u{00B9} D\u{00B2} E\u{00B3}")
         XCTAssertEqual(String(renderer.renderQuotedBody(quote).characters), "Q\u{00B9} \u{00B2}")
         XCTAssertEqual(String(renderer.renderInline(rows[0][0]).characters), "T\u{00B9}")
-        let listed = String(notes.characters)
+        let listed = String(FootnoteLinks.removingBackLinks(notes).characters)   // as copied (v1.17)
         XCTAssertTrue(listed.hasSuffix("1. First.\n2. Dup one.\n3. Fold."), listed)
         XCTAssertFalse(listed.contains("Dup two"), listed)
     }
@@ -1503,7 +1544,10 @@ final class ParserTests: XCTestCase {
     func testHardBreakAfterTheDefinitionMarkerSurvives() {
         let blocks = parse("Term\n: first line  \nsecond line")
         XCTAssertEqual(blocks.count, 1, "\(blocks.map(\.id))")
-        XCTAssertEqual(textLines(blocks[0]), ["Term", "first line", "second line"])
+        let lines = DrawnLines.of(blocks.first)
+        XCTAssertEqual(lines.first?.text, "Term")
+        // The definition's next line, at its text.
+        DrawnLines.assertBreaks(Array(lines.dropFirst()), ["first line", "second line"])
     }
 
     func testEmojiShortcodeIsNotADefinitionList() {
@@ -1667,6 +1711,101 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(gapBlocks.count, 2, "\(gapBlocks.map(\.id))")
         XCTAssertEqual(gapBlocks[1].sourceLine, 81)
     }
+    // MARK: - Link definitions over lines (1.17)
+
+    /// The texts of `blocks` (text rows as drawn, other kinds by id).
+    private func drawn(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.map { block in
+            if case .text(let attributed) = block.content { return String(attributed.characters) }
+            return block.id
+        }
+    }
+
+    /// Every link of `blocks`' text rows: its text and its URL.
+    private func links(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.flatMap { block -> [String] in
+            guard case .text(let attributed) = block.content else { return [] }
+            return attributed.runs.compactMap { run in
+                run.link.map { String(attributed[run.range].characters) + "->" + $0.absoluteString }
+            }
+        }
+    }
+
+    /// A definition's title may stand on the next line, alone (CommonMark):
+    /// the definition takes it. It was left behind as text, and with top-level
+    /// indented code (1.17) an indented one became a code block. QuickMD does not use
+    /// titles; the line must only go. Expected values: `gh api markdown
+    /// -f mode=gfm`, 2026-11-27 (`<p>See <a href="http://y" title="title">`).
+    func testALinkDefinitionTakesItsTitleFromTheNextLine() {
+        for title in ["    \"title\"", "\"title\"", "'title'", "(see above)", "\"multi\nline\"", "\"a \\\" b\""] {
+            let blocks = parse("[x]: http://y\n\(title)\n\nSee [x].")
+            XCTAssertEqual(drawn(blocks), ["See x."], title)
+            XCTAssertEqual(links(blocks), ["x->http://y"], title)
+        }
+        // Under a list item: <ul><li>a</li></ul><p>See <a … title="title">
+        let item = parse("- a\n\n  [x]: http://y\n  \"title\"\n\nSee [x].")
+        XCTAssertEqual(drawn(item), ["• a", "See x."])
+        // Not a title — the definition is taken, the line stays text:
+        // <p>"title" more</p>, <p>(a (b) c)</p>, <p>"open</p><p>never closed"</p>,
+        // and a blank line before it.
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\"title\" more\n\nSee [x].")), ["\"title\" more", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n(a (b) c)\n\nSee [x].")), ["(a (b) c)", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n(a (b)\n\nSee [x].")), ["(a (b)", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\"open\n\nnever closed\"\n\nSee [x].")),
+                       ["\"open", "never closed\"", "See x."])
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\n\"title\"\n\nSee [x].")), ["\"title\"", "See x."])
+        // The title ends the definition: <p>more text</p>
+        XCTAssertEqual(drawn(parse("[x]: http://y\n\"t\"\nmore text\n\nSee [x].")), ["more text", "See x."])
+    }
+
+    /// A title or destination line is the definition's paragraph text, so
+    /// one at the margin under an item's definition is a lazy line: the
+    /// item goes on below it (GitHub: `<li><p>a</p><p>more</p></li>`, and
+    /// `    [y]: http://z` after it is the item's definition, not code).
+    func testALazyTitleOrDestinationLineKeepsItsItemOpen() {
+        let plain = drawn(parse("- a\n\n  more"))
+        XCTAssertEqual(drawn(parse("- a\n\n  [x]: http://y\n\"title\"\n\n  more")), plain)
+        XCTAssertEqual(drawn(parse("- a\n\n  [x]:\nhttp://y\n\n  more")), plain)
+        let after = parse("- a\n\n  [x]: http://y\n\"title\"\n\n    [y]: http://z\n\nSee [y].")
+        XCTAssertEqual(links(after), ["y->http://z"], "\(drawn(after))")
+    }
+
+    /// `[x]:` alone takes its destination from the next line, and then
+    /// maybe a title from the one after (CommonMark; GitHub: `<p>See <a
+    /// href="http://y">x</a>.</p>`). It was a paragraph `[x]: http://y`.
+    func testALinkDefinitionTakesItsDestinationFromTheNextLine() {
+        for markdown in ["[x]:\n    http://y", "[x]:\nhttp://y", "[x]:\n<http://y>\n\"t\"", "[x]:\nhttp://y \"t\"",
+                         "[x]:\n    http://y\n    'a title'"] {
+            let blocks = parse(markdown + "\n\nSee [x].")
+            XCTAssertEqual(drawn(blocks), ["See x."], markdown)
+            XCTAssertEqual(links(blocks), ["x->http://y"], markdown)
+        }
+        // The destination line ends it: <p>more text</p>
+        XCTAssertEqual(drawn(parse("[x]:\nhttp://y\nmore text\n\nSee [x].")), ["more text", "See x."])
+        // Under a list item: <ul><li>a</li></ul><p>See <a href="http://y">
+        XCTAssertEqual(links(parse("- a\n\n  [x]:\n  http://y\n\nSee [x].")), ["x->http://y"])
+        // No definition, as before: a blank line between (<p>[x]:</p>), prose
+        // that is no destination and title (<p>[Note]:<br>This is important
+        // text</p>), a line that starts a block of its own (<h1>heading</h1>,
+        // <ul>, the Setext <h1>[x]:</h1>), and a definition that would
+        // interrupt a paragraph.
+        XCTAssertTrue(drawn(parse("[x]:\n\nhttp://y\n\nSee [x].")).contains("[x]:"))
+        let prose = parse("[Note]:\nThis is important text\n\nSee [Note].")
+        XCTAssertEqual(drawn(prose), ["[Note]: This is important text", "See [Note]."])
+        XCTAssertEqual(links(prose), [])
+        XCTAssertEqual(drawn(parse("[x]:\n# heading\n\nSee [x].")).first, "[x]:")
+        XCTAssertEqual(drawn(parse("[x]:\n- item")).first, "[x]:")
+        XCTAssertEqual(parse("[x]:\n===\n\nSee [x].").first.map { if case .heading = $0.content { return true }; return false }, true)
+        XCTAssertTrue(drawn(parse("Para\n[x]:\nhttp://y\n\nSee [x].")).first?.contains("[x]:") == true)
+        // Footnote definitions come first (constraint 6): `[^x]:` with its
+        // text below is a note, never a link definition (GitHub: note 1
+        // "http://y").
+        let note = parse("See [^x].\n\n[^x]:\n    http://y")
+        XCTAssertEqual(drawn(note).first, "See ¹.")
+        // The note ends with its way back (v1.17).
+        XCTAssertTrue(drawn(note).last?.hasSuffix("1. http://y" + FootnoteLinks.backLinkText) == true, "\(drawn(note))")
+    }
+
 }
 
 private extension CGFloat {

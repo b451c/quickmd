@@ -85,7 +85,7 @@ struct DocumentFonts: Sendable, Hashable {
             return font
         }
         let base: NSFont = monospaced
-            ? .monospacedSystemFont(ofSize: size, weight: weight)
+            ? SystemMonospacedFonts.shared.font(size: size, weight: weight)
             : .systemFont(ofSize: size, weight: weight)
         guard italic else { return base }
         let descriptor = base.fontDescriptor.withSymbolicTraits(
@@ -128,9 +128,14 @@ struct DocumentFonts: Sendable, Hashable {
 
     /// Family + weight + italic through `NSFontDescriptor`. CoreText returns
     /// nil for an unknown family (→ system fallback) and the closest installed
-    /// face otherwise: a family without an italic or bold cut degrades to its
-    /// regular face rather than to a different family. The family-name check
-    /// guards against a fuzzy match landing in some other family.
+    /// face otherwise: a family without a bold cut degrades to its regular
+    /// face rather than to a different family. The family-name check guards
+    /// against a fuzzy match landing in some other family.
+    ///
+    /// A family without an italic or oblique cut (Hiragino Sans, many CJK
+    /// and display families) degrades the same way, and until 1.17 emphasis
+    /// was then drawn upright — not visible at all. Such a face is slanted
+    /// instead (`obliqued`), as browsers synthesize an oblique.
     private static func resolvedFont(family: String, size: CGFloat, weight: NSFont.Weight,
                                      italic: Bool) -> NSFont? {
         var traits: [NSFontDescriptor.TraitKey: Any] = [.weight: weight.rawValue]
@@ -138,7 +143,42 @@ struct DocumentFonts: Sendable, Hashable {
         let descriptor = NSFontDescriptor(fontAttributes: [.family: family, .traits: traits])
         guard let font = NSFont(descriptor: descriptor, size: size),
               font.familyName?.caseInsensitiveCompare(family) == .orderedSame else { return nil }
-        return font
+        guard italic, !isItalic(font) else { return font }
+        return obliqued(font)
+    }
+
+    // MARK: - Synthesized oblique
+
+    /// The slant of a synthesized oblique: about what browsers use, and
+    /// close to the angle of most designed italics.
+    static let obliqueAngle: CGFloat = 12
+
+    /// `font` slanted by `obliqueAngle`: the same face, size, line metrics
+    /// and glyph advances (a skew leaves the baseline and each advance where
+    /// they were; CoreText kerns a pair a little tighter under a matrix), so
+    /// only the ink leans. The skew lives in the font's text matrix (size
+    /// included, as `NSFont` keeps it), which TextKit and SwiftUI `Text`
+    /// (print, PDF: `Font(_ ctFont:)`) both draw. A descriptor round trip
+    /// drops it: derive from `uprightFace(of:)`, then slant again.
+    static func obliqued(_ font: NSFont) -> NSFont {
+        let size = font.pointSize
+        let slant = tan(obliqueAngle * .pi / 180)
+        let matrix = AffineTransform(m11: size, m12: 0, m21: size * slant, m22: size, tX: 0, tY: 0)
+        return NSFont(descriptor: font.fontDescriptor, textTransform: matrix) ?? font
+    }
+
+    /// Whether `font` draws as italic: an italic or oblique face, or a face
+    /// slanted by `obliqued`. What every "is this run italic" question asks
+    /// (a synthesized slant has no italic trait).
+    static func isItalic(_ font: NSFont) -> Bool {
+        font.fontDescriptor.symbolicTraits.contains(.italic) || font.textTransform.m21 != 0
+    }
+
+    /// The upright face of a font slanted by `obliqued` (nil for any other
+    /// font): what to derive another weight from before slanting it again.
+    static func uprightFace(of font: NSFont) -> NSFont? {
+        guard font.textTransform.m21 != 0 else { return nil }
+        return NSFont(descriptor: font.fontDescriptor, size: font.pointSize)
     }
 
     private struct FontKey: Hashable {
@@ -185,5 +225,100 @@ struct DocumentFonts: Sendable, Hashable {
         return cache.font(for: key) {
             resolvedFont(family: family, size: size, weight: weight, italic: italic)
         }
+    }
+}
+
+// MARK: - System monospaced face
+
+/// The system monospaced face (the code font when no family is chosen, the
+/// code block's language label) at a size and weight: made once per process
+/// and kept.
+///
+/// WHY kept: `NSFont.monospacedSystemFont(ofSize:weight:)` — an API Swift
+/// imports as non-optional — hands back nil when it is asked again for a size
+/// and weight whose last instance has just been freed (macOS 27.2: a few
+/// percent of such calls, now and then dozens of calls in a row;
+/// `systemFont` never does). A nil font in an attribute dictionary throws
+/// "attempt to insert nil object" when the text is laid out —
+/// `PrintPagesTests` crashed so once, its helper asking for the face a
+/// second time — and a nil font measures a line 0 pt tall. A kept instance
+/// is never freed, so the factory is asked once per size and weight, and
+/// that call goes through its Objective-C entry point typed with the
+/// optional it really returns: a Swift nil check on the imported call can be
+/// compiled away.
+///
+/// Holds one font per size and weight the app draws code at (zoom steps × a
+/// few roles): a few dozen small objects. Nothing else in the project, app
+/// or tests, calls the factory (nor `labelFont(ofSize:)`, which fails the
+/// same way): `FontTests.testNothingElseAsksAppKitForTheMonospacedFace`.
+final class SystemMonospacedFonts: @unchecked Sendable {
+    static let shared = SystemMonospacedFonts()
+
+    typealias Factory = @Sendable (CGFloat, NSFont.Weight) -> NSFont?
+
+    private struct Key: Hashable {
+        let size: CGFloat
+        let weight: CGFloat
+    }
+
+    private let factory: Factory
+    private let lock = NSLock()
+    private var kept: [Key: NSFont] = [:]
+
+    /// `factory`: AppKit's own unless a test hands in one that fails as the
+    /// OS does.
+    init(factory: @escaping Factory = { SystemMonospacedFonts.appKitFactory(size: $0, weight: $1) }) {
+        self.factory = factory
+    }
+
+    /// The kept face; the first call for a size and weight makes it. The
+    /// parse runs off the main thread, hence the lock (held while making:
+    /// a factory call, no call back into this type).
+    func font(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let key = Key(size: size, weight: weight.rawValue)
+        lock.lock()
+        defer { lock.unlock() }
+        #if DEBUG
+        handedOut += 1
+        #endif
+        if let font = kept[key] { return font }
+        let font = make(size: size, weight: weight)
+        kept[key] = font
+        return font
+    }
+
+    #if DEBUG
+    /// Unit tests only: how many faces were handed out — every place that
+    /// draws in the system monospaced face asks here.
+    private var handedOut = 0
+    var handedOutForTesting: Int { lock.lock(); defer { lock.unlock() }; return handedOut }
+    #endif
+
+    /// How many times the factory is asked before the descriptor route.
+    static let attempts = 3
+
+    /// `+[NSFont monospacedSystemFont:weight:]` itself, nil when it fails.
+    static func appKitFactory(size: CGFloat, weight: NSFont.Weight) -> NSFont? {
+        typealias Method = @convention(c) (AnyClass, Selector, CGFloat, CGFloat) -> NSFont?
+        let selector = #selector(NSFont.monospacedSystemFont(ofSize:weight:))
+        guard let method = class_getClassMethod(NSFont.self, selector) else { return nil }
+        let call = unsafeBitCast(method_getImplementation(method), to: Method.self)
+        return call(NSFont.self, selector, size, weight.rawValue)
+    }
+
+    /// The factory's own instance when it gives one within `attempts`;
+    /// else the same face through its descriptor (same name, metrics and
+    /// advances at every size and weight, a different descriptor; never seen
+    /// failing); the proportional system font only if both fail.
+    private func make(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        for _ in 0..<Self.attempts {
+            if let font = factory(size, weight) { return font }
+        }
+        let system = NSFont.systemFont(ofSize: size, weight: weight)
+        if let descriptor = system.fontDescriptor.withDesign(.monospaced),
+           let font = NSFont(descriptor: descriptor, size: size) {
+            return font
+        }
+        return system
     }
 }

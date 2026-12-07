@@ -234,10 +234,12 @@ enum TableTextBuilder {
         let renderer = MarkdownRenderer(theme: theme, fontScale: fontScale)
         let (columnCount, showsHeader, bands) = grid(headers: headers, rows: rows, alignments: alignments)
         // Rendered once: the key column's width is measured on these very cells.
-        let renderedBands = bands.map { band in
+        // A header cell's formulas are drawn on the header band (`MathGround`).
+        let headerGround = MathGround.tableHeader(theme)
+        let renderedBands = bands.enumerated().map { index, band in
             (0..<columnCount).map { column in
                 renderedCell(column < band.count ? band[column] : "", column: column, style: style,
-                             renderer: renderer, math: math)
+                             renderer: renderer, ground: showsHeader && index == 0 ? headerGround : nil, math: math)
             }
         }
 
@@ -402,7 +404,8 @@ enum TableTextBuilder {
     /// (v1.15, `BlockTextConverter.makeMathString`: the paragraphs' `$` rule,
     /// 14 pt × zoom). Front matter has no math: GitHub shows it as text.
     private static func renderedCell(_ markdown: String, column: Int, style: TableStyle,
-                                     renderer: MarkdownRenderer, math: MathRendering) -> NSMutableAttributedString {
+                                     renderer: MarkdownRenderer, ground: NSColor? = nil,
+                                     math: MathRendering) -> NSMutableAttributedString {
         let ns: NSAttributedString
         if style == .properties {
             let attributed = column == 0 ? keyCell(markdown, renderer: renderer)
@@ -410,7 +413,7 @@ enum TableTextBuilder {
             ns = (try? NSAttributedString(attributed, including: \.appKit)) ?? NSAttributedString(string: markdown)
         } else {
             ns = BlockTextConverter.makeMathString(from: renderer.renderInline(markdown), theme: renderer.theme,
-                                                   fontScale: renderer.fontScale, math: math)
+                                                   fontScale: renderer.fontScale, ground: ground, math: math)
         }
         let cell = NSMutableAttributedString(attributedString: ns)
         // One paragraph per cell is the layout's invariant (TS-D4). A table row
@@ -446,17 +449,37 @@ enum TableTextBuilder {
     /// stays bold, italic and monospaced runs keep their face. A family
     /// without a semibold face (a Settings font) falls back to its bold.
     /// Attributes only — the characters (search, copy) are unchanged.
+    /// A formula in link text keeps the look of its regular link font, as in
+    /// a body cell, and takes only its line's thickness from the raised
+    /// words (`FittingMathAttachment.LinkUnderline.lineFont`); the page
+    /// chooses its look from the same regular face (`HeaderWeightAttribute`,
+    /// `printableCell`). Taken from the raised face, a header Σ's line would
+    /// go tight onto its lower limit, and the thicker line would grow up
+    /// into the formula.
     static func raiseToHeaderWeight(_ cell: NSMutableAttributedString) {
-        cell.enumerateAttribute(.font, in: NSRange(location: 0, length: cell.length)) { value, range, _ in
+        let whole = NSRange(location: 0, length: cell.length)
+        cell.enumerateAttribute(.font, in: whole) { value, range, _ in
             guard let font = value as? NSFont else { return }
             let raised = headerWeightFont(font)
             if raised !== font { cell.addAttribute(.font, value: raised, range: range) }
+        }
+        cell.enumerateAttribute(.attachment, in: whole) { value, range, _ in
+            guard let formula = value as? FittingMathAttachment, let font = formula.linkUnderline?.font else { return }
+            let raised = headerWeightFont(font)
+            if raised !== font { cell.addAttribute(.attachment, value: formula.withLineFont(raised), range: range) }
         }
     }
 
     /// `font` at header weight (see `raiseToHeaderWeight`), or `font` itself
     /// when it is already semibold or heavier.
     static func headerWeightFont(_ font: NSFont) -> NSFont {
+        // A slant synthesized for a family without italics
+        // (`DocumentFonts.obliqued`) does not survive the descriptor round
+        // trip below: raise its upright face, then slant that again.
+        if let upright = DocumentFonts.uprightFace(of: font) {
+            let raised = headerWeightFont(upright)
+            return raised === upright ? font : DocumentFonts.obliqued(raised)
+        }
         let semibold = NSFont.Weight.semibold.rawValue
         func weight(of font: NSFont) -> CGFloat {
             let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
@@ -500,6 +523,7 @@ enum TableTextBuilder {
                 if raised !== font {
                     piece[AttributeScopes.AppKitAttributes.FontAttribute.self] = raised
                     piece.font = Font(raised as CTFont)
+                    piece[HeaderWeightAttribute.self] = font.fontName
                 }
             }
             raisedCell.append(piece)
@@ -807,4 +831,15 @@ extension TableTextBuilder {
         if maxY - minY < 1 { minY = device.midY.rounded(.down); maxY = minY + 1 }
         return context.convertToUserSpace(CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
     }
+}
+
+/// On a printed header cell's run raised to header weight
+/// (`TableTextBuilder.printableCell`): the PostScript name of the face it
+/// had before, the regular link font a formula there takes its underline's
+/// look from (`PrintedFormula.LinkUnderline`), as the window does
+/// (`FittingMathAttachment.LinkUnderline.lineFont`); the raised face gives
+/// only the line's thickness. Print only: `Text` ignores it.
+enum HeaderWeightAttribute: AttributedStringKey {
+    typealias Value = String
+    static let name = "QuickMDHeaderWeightRegularFace"
 }

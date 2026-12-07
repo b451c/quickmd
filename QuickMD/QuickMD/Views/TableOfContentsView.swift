@@ -55,7 +55,7 @@ struct TableOfContentsView: View {
                     ForEach(shown) { entry in
                         ToCEntryRow(entry: entry, theme: theme, onSelect: {
                             onSelect(entry.id)
-                        }, onCopy: onCopy != nil ? {
+                        }, onCopy: onCopy != nil && entry.opensSection ? {
                             onCopy?(entry)
                         } : nil)
                     }
@@ -106,12 +106,15 @@ private struct ToCEntryRow: View {
             } label: {
                 // The text the heading shows (markup gone, `Q&amp;A` → `Q&A`).
                 Text(entry.shownTitle(renderer: MarkdownRenderer(theme: theme)))
-                    .font(.system(size: fontSize(for: entry.level), weight: fontWeight(for: entry.level)))
+                    // Where the entry stands in the outline: a heading an
+                    // item owns is a leaf under its section (`outlineLevel`).
+                    .font(.system(size: fontSize(for: entry.outlineLevel),
+                                  weight: fontWeight(for: entry.outlineLevel)))
                     .foregroundColor(theme.textColor)
                     .lineLimit(2)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, indentation(for: entry.level))
+                    .padding(.leading, indentation(for: entry.outlineLevel))
                     .padding(.vertical, 5)
                     .contentShape(Rectangle())
             }

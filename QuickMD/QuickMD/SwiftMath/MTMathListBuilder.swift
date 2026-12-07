@@ -96,6 +96,20 @@ public struct MTMathListBuilder {
 
     /** Contains any error that occurred during parsing. */
     var error:NSError?
+
+    // QuickMD (v1.17): how deeply `buildInternal` is nested right now. Every
+    // recursion of the parser passes through it (a group, an argument, a
+    // script, `\left…\right`, an environment's cell), so past
+    // `maximumDepth` the parse fails and the app shows the formula's source.
+    // Upstream recurses without a bound: a few hundred nested groups overflow
+    // the main thread's 8 MB stack in a Debug build (544 `\sqrt{`, 658
+    // `\begin{matrix}`, 740 unbraced `\sqrt`), about 30 000 in a Release
+    // one — and close the app. A braced level costs two calls, so 256 calls
+    // allow 127 braced or 255 unbraced levels: at least 2.6× short of the
+    // overflow in Debug on the main thread (the engine's only thread), 2× in
+    // Release on a 512 KB thread (measured 2026-11-26).
+    var depth = 0
+    static let maximumDepth = 256
     
     // MARK: - Character-handling routines
     
@@ -106,9 +120,182 @@ public struct MTMathListBuilder {
         assert(self.hasCharacters, "Retrieving character at index \(self.currentCharIndex) beyond length \(self.string.count)")
         let ch = string[currentCharIndex]
         currentCharIndex = string.index(after: currentCharIndex)
-        return ch
+        return Self.normalized(ch, inText: spacesAllowed)
+    }
+
+    /// QuickMD (v1.17): `ch` as the engine reads it — without the invisible
+    /// format characters after an ASCII character (`withoutFormatCharacters`)
+    /// and the marks that change no letter's look after a letter
+    /// (`withoutIgnorableMarks`), then canonically composed (NFC): "=" +
+    /// U+0338 is "≠", "e" + U+0301 is "é", as the precomposed characters
+    /// are read. A letter with a mark that has no precomposed form (x +
+    /// U+0302) stays one character with its marks:
+    /// `MTMathAtomFactory.atom(forMarkedCharacter:inTextMode:)`. Only the
+    /// character read changes; the string never does (constraint 29).
+    /// In text (`inText`: `\text{}` and its kin) no mark is taken away: an
+    /// ideographic variation selector after a CJK letter picks the letter's
+    /// form, and the text font draws the character whole.
+    /// A character with more marks than a letter can carry is read as typed
+    /// (`MTMathAtomFactory.exceedsMarkLimit`): it is drawn whole, and composing
+    /// it would cost the square of its length.
+    static func normalized(_ ch: Character, inText: Bool = false) -> Character {
+        let bare = inText ? withoutFormatCharacters(ch) : withoutIgnorableMarks(withoutFormatCharacters(ch))
+        guard bare.unicodeScalars.count > 1, !MTMathAtomFactory.exceedsMarkLimit(bare) else { return bare }
+        let composed = String(bare).precomposedStringWithCanonicalMapping
+        return composed.count == 1 ? Character(composed) : bare
+    }
+
+    /// QuickMD (v1.17): `ch` without the variation selectors (U+FE00–FE0F,
+    /// U+E0100–E01EF) and the combining grapheme joiner (U+034F) that follow
+    /// a letter: they change no letter's look, and "a" + U+FE0E was one
+    /// character no mapping knew — the letter was dropped. An emoji keeps
+    /// its presentation (Ⓜ️).
+    static func withoutIgnorableMarks(_ ch: Character) -> Character {
+        let scalars = ch.unicodeScalars
+        guard scalars.count > 1, let first = scalars.first, first.properties.isAlphabetic,
+              !first.properties.isEmoji else { return ch }
+        let ignorable: (Unicode.Scalar) -> Bool = {
+            (0xFE00...0xFE0F).contains($0.value) || (0xE0100...0xE01EF).contains($0.value) || $0.value == 0x034F
+        }
+        let kept = scalars.filter { !ignorable($0) }
+        guard kept.count < scalars.count else { return ch }
+        var bare = String.UnicodeScalarView()
+        bare.append(contentsOf: kept)
+        let string = String(bare)
+        return string.count == 1 ? Character(string) : ch
+    }
+
+    /// QuickMD (v1.17): `ch` without the invisible format characters (a
+    /// zero-width joiner, a word joiner, a zero-width non-joiner) that Swift
+    /// counts as part of an ASCII character they follow. "a" + U+200D is ONE
+    /// `Character`, which no mapping knows (`atom(forCharacter:)` reads the
+    /// sum of its scalars, `atom(forUnicodeCharacter:)` only non-ASCII
+    /// ones), so the letter was dropped with the joiner — in the window and
+    /// on paper (`\text{a<ZWJ>b}` drew "b"). They draw nothing: the
+    /// character is read as itself. A character that starts with any other
+    /// scalar (an emoji's joined sequence) is left whole.
+    static func withoutFormatCharacters(_ ch: Character) -> Character {
+        let scalars = ch.unicodeScalars
+        guard scalars.count > 1, let first = scalars.first, first.isASCII else { return ch }
+        let kept = scalars.filter { $0.properties.generalCategory != .format }
+        guard !kept.isEmpty, kept.count < scalars.count else { return ch }
+        var bare = String.UnicodeScalarView()
+        bare.append(contentsOf: kept)
+        let string = String(bare)
+        return string.count == 1 ? Character(string) : ch
     }
     
+    /// QuickMD (v1.17): `\operatorname{…}` (`\operatorname*{…}` with
+    /// `limits`), read as TeX reads it (`\mathop{\operator@font …}`): its
+    /// argument upright (`.roman`) unless a command inside says otherwise.
+    /// A name of plain characters is the name as typed text
+    /// (`operatorName(of:)`); anything else keeps its meaning and is drawn
+    /// from the list (`MTLargeOperator.nameList`): flattened to its nuclei,
+    /// `\operatorname{\hat{x}}` and `\operatorname{\dot{i}}` drew a bare
+    /// letter and `\operatorname{a^2}` an a. A name that draws
+    /// nothing (`drawsNothing`: `\operatorname{\,}`, `{\ }`,
+    /// `{\color{red}{}}`) is an error, as an empty one is: an operator no one
+    /// can see, whose spacing still moved its neighbours (`{\,}` typeset
+    /// at width 0; `{\ }` drew a blank 6.64 pt wide). Before v1.17 the
+    /// nuclei were joined and only an empty join failed: `{\,}` and
+    /// `{\color{red}{}}` were errors then too, `{\ }` a blank operator.
+    mutating func buildOperatorName(limits: Bool) -> MTMathAtom? {
+        let oldFontStyle = currentFontStyle
+        currentFontStyle = .roman
+        let content = self.buildInternal(true)
+        currentFontStyle = oldFontStyle
+        let name = Self.operatorName(of: content)
+        let plain = Self.isPlainOperatorName(content)
+        guard let content, !Self.drawsNothing(content), !(plain && name.isEmpty) else {
+            self.setError(.invalidCommand, message: "Missing operator name for \\operatorname")
+            return nil
+        }
+        let op = MTLargeOperator(value: name, limits: limits)
+        op.isOperatorName = true
+        if !plain { op.nameList = content }
+        return op
+    }
+
+    /// QuickMD (v1.17): whether `list` draws nothing: spaces, style changes,
+    /// blank characters (`\ `), and colour commands around nothing — a
+    /// `\colorbox` too: its background fills its content's box, to which
+    /// spaces and blanks give no height (`\colorbox{red}{\ }` is 6.64 pt wide
+    /// and 0 high). A script draws.
+    static func drawsNothing(_ list: MTMathList?) -> Bool {
+        (list?.atoms ?? []).allSatisfy { atom in
+            guard atom.superScript == nil, atom.subScript == nil else { return false }
+            switch atom {
+            case let color as MTMathColor: return drawsNothing(color.innerList)
+            case let color as MTMathTextColor: return drawsNothing(color.innerList)
+            case let box as MTMathColorbox: return drawsNothing(box.innerList)
+            default:
+                return atom.type == .space || atom.type == .style
+                    || (Swift.type(of: atom) == MTMathAtom.self && atom.nucleus.allSatisfy(\.isWhitespace))
+            }
+        }
+    }
+
+    /// QuickMD (v1.17): whether an operator's name is plain characters — each
+    /// atom a character (a symbol command such as `\alpha` included), upright,
+    /// with no script; a letter with marks counts when it came as a
+    /// character (`MTAccent.isFromCharacter`).
+    static func isPlainOperatorName(_ list: MTMathList?) -> Bool {
+        (list?.atoms ?? []).allSatisfy { atom in
+            guard atom.superScript == nil, atom.subScript == nil, atom.fontStyle == .roman else { return false }
+            if let accent = atom as? MTAccent { return accent.isFromCharacter && isPlainOperatorName(accent.innerList) }
+            return Swift.type(of: atom) == MTMathAtom.self && !atom.nucleus.isEmpty
+        }
+    }
+
+    /// QuickMD (v1.17): the name `\operatorname{…}` draws: TEXT, the
+    /// letters as typed (NFC), upright as any operator's. Its argument is
+    /// parsed as math, where a letter with a mark is an `MTAccent` whose
+    /// nucleus is the mark alone (`MTMathAtomFactory.atom(forMarkedCharacter:)`,
+    /// and é / ó / î through `supportedAccentedCharacters` since before
+    /// v1.17): the nuclei put together drew `\operatorname{średnia}` as
+    /// "́rednia" and `\operatorname{długość}` as "długó́". An
+    /// accent gives back its letter and its mark, composed (a character with
+    /// more marks than a letter can carry stays as typed:
+    /// `MTMathAtomFactory.canonicallyComposed`).
+    static func operatorName(of list: MTMathList?) -> String {
+        var name = ""
+        for atom in list?.atoms ?? [] {
+            if let accent = atom as? MTAccent {
+                name += operatorName(of: accent.innerList) + accent.nucleus
+            } else {
+                name += atom.nucleus
+            }
+        }
+        return MTMathAtomFactory.canonicallyComposed(name)
+    }
+
+    /// QuickMD (v1.17): `string` with a combining mark that follows a
+    /// character of the syntax (`{`, `}`, `^`, `_`, `&`, `\`, `[`, `]`)
+    /// detached from it: Swift reads "{" + U+0301 as ONE character, which is
+    /// no brace, so `{\u{301}x}` failed as mismatched braces and `x^\u{301}`
+    /// drew a "^". A zero-width space goes between them (it draws
+    /// nothing: `MTMathAtomFactory.atom(forUnicodeCharacter:inTextMode:)`):
+    /// the syntax character is read as itself and the marks, with nothing to
+    /// sit on, are their own character — an ordinary atom that draws them
+    /// (`MTMathAtomFactory.atom(forMarkedCharacter:inTextMode:)`), never
+    /// dropped, never a letter's. The builder's own copy only; the
+    /// caller's string and every list stay as they are (constraint 29).
+    static func detachingMarksFromSyntax(_ string: String) -> String {
+        let syntax: Set<Unicode.Scalar> = ["{", "}", "^", "_", "&", "\\", "[", "]"]
+        let isMark: (Unicode.Scalar) -> Bool = {
+            [.nonspacingMark, .spacingMark, .enclosingMark].contains($0.properties.generalCategory)
+        }
+        guard string.unicodeScalars.contains(where: isMark) else { return string }
+        var result = String.UnicodeScalarView()
+        var previous: Unicode.Scalar?
+        for scalar in string.unicodeScalars {
+            if isMark(scalar), let previous, syntax.contains(previous) { result.append("\u{200B}") }
+            result.append(scalar)
+            previous = scalar
+        }
+        return String(result)
+    }
+
     mutating func unlookCharacter() {
         assert(currentCharIndex > string.startIndex, "Unlooking when at the first character.")
         if currentCharIndex > string.startIndex {
@@ -117,6 +304,18 @@ public struct MTMathListBuilder {
     }
 
     // Peek at next command without consuming it (for \not lookahead)
+    /// Reads the next character if \not can negate it (\not=, \not<, \not>) and returns the negated symbol;
+    /// otherwise leaves the input as it was.
+    mutating func readNegatableCharacter() -> String? {
+        let savedIndex = currentCharIndex
+        skipSpaces()
+        if hasCharacters, let negated = Self.notCombinations[String(getNextCharacter())] {
+            return negated
+        }
+        currentCharIndex = savedIndex
+        return nil
+    }
+
     mutating func peekNextCommand() -> String {
         let savedIndex = currentCharIndex
         skipSpaces()
@@ -203,6 +402,14 @@ public struct MTMathListBuilder {
         "supset": "\u{2285}",   // ⊅ Not superset
         "supseteq": "\u{2289}", // ⊉ Not superset or equal
         "=": "\u{2260}",        // ≠ Not equal (alternative to \neq)
+        "<": "\u{226E}",        // ≮
+        ">": "\u{226F}",        // ≯
+        "leq": "\u{2270}",      // ≰
+        "le": "\u{2270}",
+        "geq": "\u{2271}",      // ≱
+        "ge": "\u{2271}",
+        "ni": "\u{220C}",       // ∌
+        "mid": "\u{2224}",      // ∤
     ]
 
     /// Delimiter sizing commands with their size multipliers (relative to font size).
@@ -251,13 +458,13 @@ public struct MTMathListBuilder {
         // Check display delimiters first (more specific patterns)
 
         // \[...\] - LaTeX display math
-        if trimmed.hasPrefix("\\[") && trimmed.hasSuffix("\\]") && trimmed.count > 4 {
+        if Self.delimits(trimmed, with: "\\[", atEnd: false) && Self.delimits(trimmed, with: "\\]", atEnd: true) && trimmed.count > 4 {
             let content = String(trimmed.dropFirst(2).dropLast(2))
             return (content, .display)
         }
 
         // $$...$$ - TeX display math (check before single $)
-        if trimmed.hasPrefix("$$") && trimmed.hasSuffix("$$") && trimmed.count > 4 {
+        if Self.delimits(trimmed, with: "$$", atEnd: false) && Self.delimits(trimmed, with: "$$", atEnd: true) && trimmed.count > 4 {
             let content = String(trimmed.dropFirst(2).dropLast(2))
             return (content, .display)
         }
@@ -265,25 +472,51 @@ public struct MTMathListBuilder {
         // Check inline delimiters
 
         // \(...\) - LaTeX inline math
-        if trimmed.hasPrefix("\\(") && trimmed.hasSuffix("\\)") && trimmed.count > 4 {
+        if Self.delimits(trimmed, with: "\\(", atEnd: false) && Self.delimits(trimmed, with: "\\)", atEnd: true) && trimmed.count > 4 {
             let content = String(trimmed.dropFirst(2).dropLast(2))
             return (content, .inline)
         }
 
         // $...$ - TeX inline math (must check after $$)
-        if trimmed.hasPrefix("$") && trimmed.hasSuffix("$") && trimmed.count > 2 && !trimmed.hasPrefix("$$") {
+        if Self.delimits(trimmed, with: "$", atEnd: false) && Self.delimits(trimmed, with: "$", atEnd: true) && trimmed.count > 2 && !Self.delimits(trimmed, with: "$$", atEnd: false) {
             let content = String(trimmed.dropFirst(1).dropLast(1))
             return (content, .inline)
         }
 
         // Check if it's an environment (\begin{...}\end{...})
         // These are handled by existing logic and are display mode by default
-        if trimmed.hasPrefix("\\begin{") {
+        if Self.delimits(trimmed, with: "\\begin{", atEnd: false) {
             return (str, .display)
         }
 
         // No delimiters found - default to display mode (current behavior for backward compatibility)
         return (str, .display)
+    }
+
+    /// QuickMD (v1.17): `string` begins (`atEnd` false) or ends with the ASCII `delimiter`,
+    /// character by character as `hasPrefix` / `hasSuffix` read it, each character compared by its
+    /// scalars. `hasPrefix` compares characters by canonical equivalence, which reorders a run of
+    /// marks of mixed classes at the square of its length: a formula that began with a letter
+    /// carrying 8000 mixed marks paid 12 ms per compare, five compares per parse, after the guard in
+    /// `buildInternal` made the rest of the parse linear. No other character is canonically
+    /// equivalent to a delimiter's (`\ [ ] ( ) $ { b e g i n`: none is any scalar's canonical
+    /// decomposition), so a character equals one exactly when it is that one scalar: the answer is
+    /// `hasPrefix`'s.
+    static func delimits(_ string: String, with delimiter: String, atEnd: Bool) -> Bool {
+        let wanted = Array(delimiter.unicodeScalars)
+        var index = atEnd ? string.endIndex : string.startIndex
+        for k in wanted.indices {
+            if atEnd {
+                guard index > string.startIndex else { return false }
+                index = string.index(before: index)
+            } else {
+                guard index < string.endIndex else { return false }
+            }
+            var scalars = string[index].unicodeScalars.makeIterator()
+            guard scalars.next() == wanted[atEnd ? wanted.count - 1 - k : k], scalars.next() == nil else { return false }
+            if !atEnd { index = string.index(after: index) }
+        }
+        return true
     }
 
     // MARK: - MTMathList builder functions
@@ -292,8 +525,8 @@ public struct MTMathListBuilder {
     public mutating func build() -> MTMathList? {
         // Detect and strip delimiters, updating the string and mode
         let (cleanedString, mode) = detectAndStripDelimiters(from: self.string)
-        self.string = cleanedString
-        self.currentCharIndex = cleanedString.startIndex
+        self.string = Self.detachingMarksFromSyntax(cleanedString)
+        self.currentCharIndex = self.string.startIndex
         self.mathMode = mode
 
         // If inline mode, we could optionally prepend a \textstyle command
@@ -388,6 +621,13 @@ public struct MTMathListBuilder {
     }
     
     public mutating func buildInternal(_ oneCharOnly: Bool, stopChar stop: Character?) -> MTMathList? {
+        // QuickMD (v1.17): bounded recursion, see `depth`.
+        depth += 1
+        defer { depth -= 1 }
+        if depth > Self.maximumDepth {
+            self.setError(.internalError, message: "Nested deeper than \(Self.maximumDepth) levels")
+            return nil
+        }
         let list = MTMathList()
         assert(!(oneCharOnly && stop != nil), "Cannot set both oneCharOnly and stopChar.")
         var prevAtom: MTMathAtom? = nil
@@ -396,7 +636,26 @@ public struct MTMathListBuilder {
             
             var atom: MTMathAtom? = nil
             let char = self.getNextCharacter()
-            
+
+            // QuickMD (v1.17): a character holding more marks than a letter carries
+            // (`MTMathAtomFactory.exceedsMarkLimit`) is one atom drawn whole, decided before any
+            // comparison below: Swift compares characters by canonical equivalence, which reorders
+            // a run of marks of mixed classes at the square of its length (x + 8000 marks: 12 ms
+            // per `==`, a dozen per character; it was parsed in 170 ms, 64 000 marks would
+            // take seconds). No character the parser looks for is equivalent to such a cluster,
+            // so this is the atom those comparisons led to.
+            if MTMathAtomFactory.exceedsMarkLimit(char) {
+                guard let whole = MTMathAtomFactory.atom(forMarkedCharacter: char, inTextMode: spacesAllowed)
+                        ?? MTMathAtomFactory.atom(forUnicodeCharacter: char, inTextMode: spacesAllowed) else { continue }
+                whole.fontStyle = currentFontStyle
+                list.add(whole)
+                prevAtom = whole
+                if oneCharOnly {
+                    return list
+                }
+                continue
+            }
+
             if oneCharOnly {
                 if char == "^" || char == "}" || char == "_" || char == "&" {
                     // this is not the character we are looking for.
@@ -447,7 +706,11 @@ public struct MTMathListBuilder {
             } else if char == "}" {
                 // \ means a command
                 assert(!oneCharOnly, "This should have been handled before")
-                assert(stop == nil, "This should have been handled before")
+                // `stop` may be "]" here: a `}` met while a radical's degree
+                // waits for its `]` (`{\sqrt[\color{red}]{y}}`: the colour's
+                // missing argument took the `]`) is the input's mismatched
+                // brace, an error below, as a Release build always made it;
+                // a Debug build trapped on an assert here (QuickMD, v1.17).
                 // Special case: } terminates implicit table (envName == nil) created by \\
                 // This happens when \\ is used inside braces: \substack{a \\ b}
                 if self.currentEnv != nil && self.currentEnv!.envName == nil {
@@ -473,8 +736,9 @@ public struct MTMathListBuilder {
                 
                 if let fontStyle = MTMathAtomFactory.fontStyleWithName(command) {
                     let oldSpacesAllowed = spacesAllowed
-                    // Text has special consideration where it allows spaces without escaping.
-                    spacesAllowed = command == "text"
+                    // Text commands (\text, \textrm, \textbf, \textit, \textsf, \texttt) typeset their
+                    // argument as text, which keeps spaces without escaping.
+                    spacesAllowed = command.hasPrefix("text")
                     let oldFontStyle = currentFontStyle
                     currentFontStyle = fontStyle
                     if let sublist = self.buildInternal(true) {
@@ -516,15 +780,23 @@ public struct MTMathListBuilder {
                 // If spaces are allowed then spaces do not need escaping with a \ before being used.
                 atom = MTMathAtomFactory.atom(forLatexSymbol: " ")
             } else {
-                atom = MTMathAtomFactory.atom(forCharacter: char)
+                // A letter with combining marks (x + U+0302): its accent, or
+                // in text the cluster whole for the text font (QuickMD,
+                // v1.17) — é, ó, î too, which `atom(forCharacter:)` makes
+                // accents (`supportedAccentedCharacters`): `\text{żółć}`
+                // drew ż and ć whole and the ó as an accent over an o.
+                atom = (spacesAllowed ? MTMathAtomFactory.atom(forMarkedCharacter: char, inTextMode: true) : nil)
+                    ?? MTMathAtomFactory.atom(forCharacter: char)
+                    ?? MTMathAtomFactory.atom(forMarkedCharacter: char, inTextMode: spacesAllowed)
                 if atom == nil {
-                    // Not a recognized character in standard math mode
-                    // In text mode (spacesAllowed && roman style), accept any Unicode character for fallback font support
-                    // This enables Chinese, Japanese, Korean, emoji, etc. in \text{} commands
-                    if spacesAllowed && currentFontStyle == .roman {
-                        atom = MTMathAtom(type: .ordinary, value: String(char))
-                    } else {
-                        // In math mode or non-text commands, skip unrecognized characters
+                    // Not an ASCII math character. Unicode symbols map to their commands in math mode
+                    // (× is \times, ≤ is \leq, α is \alpha) and any other visible character (Chinese,
+                    // Japanese, Korean, emoji, full-width punctuation, ...) is kept as an ordinary atom
+                    // drawn with the fallback font, in math mode as well as in text commands.
+                    // Dropping these silently changed the meaning: "36÷5" rendered as "365".
+                    atom = MTMathAtomFactory.atom(forUnicodeCharacter: char, inTextMode: spacesAllowed)
+                    if atom == nil {
+                        // ASCII control characters, whitespace in math mode, invisible format characters
                         continue
                     }
                 }
@@ -538,13 +810,17 @@ public struct MTMathListBuilder {
             // converted to accents by atom(fromAccentedCharacter:) without font style context.
             // We only set font style on atoms with .defaultStyle to avoid overriding
             // explicit font style commands like \textbf inside accents.
-            if let accent = atom as? MTAccent, let innerList = accent.innerList {
-                for innerAtom in innerList.atoms {
+            // QuickMD (v1.17): through every level — a letter with two marks
+            // is two nested accents (`\mathbf{x̂̇}` is bold to the letter).
+            func styleInner(of accent: MTAccent) {
+                for innerAtom in accent.innerList?.atoms ?? [] {
                     if innerAtom.fontStyle == .defaultStyle {
                         innerAtom.fontStyle = currentFontStyle
                     }
+                    if let nested = innerAtom as? MTAccent { styleInner(of: nested) }
                 }
             }
+            if let accent = atom as? MTAccent { styleInner(of: accent) }
             list.add(atom)
             prevAtom = atom
             
@@ -569,6 +845,27 @@ public struct MTMathListBuilder {
     // MARK: - MTMathList to LaTeX conversion
     
     /// This converts the MTMathList to LaTeX.
+    /// QuickMD (v1.17): the character an accent came from
+    /// (`MTAccent.isFromCharacter`, nested for a letter with several marks):
+    /// its letter and its marks, innermost first, composed (NFC) — nil when
+    /// it was built from commands or its letter is no longer one plain
+    /// character in the accent's style.
+    static func typedCharacter(of accent: MTAccent) -> String? {
+        guard accent.isFromCharacter, let inner = accent.innerList, inner.atoms.count == 1 else { return nil }
+        let base = inner.atoms[0]
+        guard base.superScript == nil, base.subScript == nil, base.fontStyle == accent.fontStyle else { return nil }
+        let letter: String
+        if let nested = base as? MTAccent {
+            guard let character = typedCharacter(of: nested) else { return nil }
+            letter = character
+        } else {
+            guard Swift.type(of: base) == MTMathAtom.self, base.nucleus.count == 1 else { return nil }
+            letter = base.nucleus
+        }
+        let character = (letter + accent.nucleus).precomposedStringWithCanonicalMapping
+        return character.count == 1 ? character : nil
+    }
+
     public static func mathListToString(_ ml: MTMathList?) -> String {
         var str = ""
         var currentfontStyle = MTFontStyle.defaultStyle
@@ -676,29 +973,58 @@ public struct MTMathListBuilder {
                     }
                 } else if atom.type == .overline {
                     if let overline = atom as? MTOverLine {
-                        str += "\\overline"
-                        str += "{\(mathListToString(overline.innerList!))}"
+                        let inner = mathListToString(overline.innerList ?? MTMathList())
+                        switch overline.decoration {
+                        case .line: str += "\\overline{\(inner)}"
+                        case .brace: str += "\\overbrace{\(inner)}"
+                        case .nothing: str += "\\overset{\(mathListToString(overline.superScript ?? MTMathList()))}{\(inner)}"
+                        case .arrow(let arrow):
+                            str += "\\\(arrow.rawValue)"
+                            if let below = overline.subScript { str += "[\(mathListToString(below))]" }
+                            str += "{\(mathListToString(overline.superScript ?? MTMathList()))}"
+                        }
                     }
                 } else if atom.type == .underline {
                     if let underline = atom as? MTUnderLine {
-                        str += "\\underline"
-                        str += "{\(mathListToString(underline.innerList!))}"
+                        let inner = mathListToString(underline.innerList ?? MTMathList())
+                        switch underline.decoration {
+                        case .line, .arrow: str += "\\underline{\(inner)}"
+                        case .brace: str += "\\underbrace{\(inner)}"
+                        case .nothing: str += "\\underset{\(mathListToString(underline.subScript ?? MTMathList()))}{\(inner)}"
+                        }
+                    }
+                } else if atom.type == .boxed {
+                    if let boxed = atom as? MTBoxed {
+                        str += "\\boxed{\(mathListToString(boxed.innerList ?? MTMathList()))}"
                     }
                 } else if atom.type == .accent {
                     if let accent = atom as? MTAccent {
-                        str += "\\\(MTMathAtomFactory.accentName(accent)!){\(mathListToString(accent.innerList!))}"
-                    }
-                } else if atom.type == .largeOperator {
-                    let op = atom as! MTLargeOperator
-                    let command = MTMathAtomFactory.latexSymbolName(for: atom)
-                    let originalOp = MTMathAtomFactory.atom(forLatexSymbol: command!) as! MTLargeOperator
-                    str += "\\\(command!) "
-                    if originalOp.limits != op.limits {
-                        if op.limits {
-                            str += "\\limits "
+                        if let character = typedCharacter(of: accent) {
+                            // QuickMD (v1.17): a letter that came as a character is written as
+                            // that character (a pasted ï stays ï: `\ddot{i}` keeps the i's dot).
+                            str += character
                         } else {
-                            str += "\\nolimits "
+                            str += "\\\(MTMathAtomFactory.accentName(accent)!){\(mathListToString(accent.innerList!))}"
                         }
+                    }
+                } else if atom.type == .largeOperator, let op = atom as? MTLargeOperator {
+                    // An operator with no command of its own is an
+                    // `\operatorname` (QuickMD, v1.17): the force unwraps
+                    // here closed the app on any of them.
+                    if let command = MTMathAtomFactory.latexSymbolName(for: atom),
+                       let originalOp = MTMathAtomFactory.atom(forLatexSymbol: command) as? MTLargeOperator {
+                        str += "\\\(command) "
+                        if originalOp.limits != op.limits {
+                            if op.limits {
+                                str += "\\limits "
+                            } else {
+                                str += "\\nolimits "
+                            }
+                        }
+                    } else {
+                        // A name with commands is written as typed (QuickMD, v1.17).
+                        let name = op.nameList.map { mathListToString($0) } ?? op.nucleus
+                        str += "\\operatorname\(op.limits ? "*" : ""){\(name)} "
                     }
                 } else if atom.type == .space {
                     if let space = atom as? MTMathSpace {
@@ -730,11 +1056,15 @@ public struct MTMathListBuilder {
                     }
                 }
                 
-                if atom.superScript != nil {
+                // \overset, \underset and the extensible arrows wrote their scripts as arguments
+                let decoration = (atom as? MTOverLine)?.decoration ?? (atom as? MTUnderLine)?.decoration
+                let ownsScripts = decoration == .nothing || { if case .arrow = decoration { return true } else { return false } }()
+
+                if atom.superScript != nil && !ownsScripts {
                     str += "^{\(mathListToString(atom.superScript!))}"
                 }
                 
-                if atom.subScript != nil {
+                if atom.subScript != nil && !ownsScripts {
                     str += "_{\(mathListToString(atom.subScript!))}"
                 }
             }
@@ -825,11 +1155,16 @@ public struct MTMathListBuilder {
             frac.numerator = numerator
             frac.denominator = denominator
             return frac;
-        } else if command == "binom" {
-            // A binom command has 2 arguments
+        } else if command == "binom" || command == "tbinom" || command == "dbinom" {
+            // A binom command has 2 arguments; \tbinom and \dbinom force the style of both, like \tfrac and \dfrac
             let frac = MTFraction(hasRule: false)
             frac.numerator = self.buildInternal(true)
             frac.denominator = self.buildInternal(true)
+            if command != "binom" {
+                let style: MTLineStyle = command == "dbinom" ? .display : .text
+                frac.numerator?.insert(MTMathStyle(style: style), at: 0)
+                frac.denominator?.insert(MTMathStyle(style: style), at: 0)
+            }
             frac.leftDelimiter = "(";
             frac.rightDelimiter = ")";
             return frac;
@@ -873,26 +1208,7 @@ public struct MTMathListBuilder {
         } else if command == "operatorname" || command == "operatorname*" {
             // \operatorname{name} creates a custom operator with proper spacing
             // \operatorname*{name} creates an operator with limits above/below
-            let hasLimits = command.hasSuffix("*")
-
-            // Parse the operator name
-            let content = self.buildInternal(true)
-
-            // Convert the parsed content to a string
-            var operatorName = ""
-            if let atoms = content?.atoms {
-                for atom in atoms {
-                    operatorName += atom.nucleus
-                }
-            }
-
-            if operatorName.isEmpty {
-                let errorMessage = "Missing operator name for \\operatorname"
-                self.setError(.invalidCommand, message: errorMessage)
-                return nil
-            }
-
-            return MTLargeOperator(value: operatorName, limits: hasLimits)
+            return self.buildOperatorName(limits: command.hasSuffix("*"))
         } else if command == "sqrt" {
             // A sqrt command with one argument
             let rad = MTRadical()
@@ -939,6 +1255,66 @@ public struct MTMathListBuilder {
             let under = MTUnderLine()
             under.innerList = self.buildInternal(true)
             return under
+        } else if command == "underbrace" || command == "overbrace" {
+            // A brace under or over its argument; a following subscript (\underbrace) or
+            // superscript (\overbrace) is the label set below or above the brace.
+            if command == "underbrace" {
+                let under = MTUnderLine()
+                under.isBrace = true
+                under.innerList = self.buildInternal(true)
+                return under
+            }
+            let over = MTOverLine()
+            over.isBrace = true
+            over.innerList = self.buildInternal(true)
+            return over
+        } else if command == "overset" || command == "underset" || command == "stackrel" {
+            // \overset{top}{base}, \underset{bottom}{base}, \stackrel{top}{base}: the first argument is set
+            // above or below the base like a limit. The construct is spaced like a one-atom base that is a
+            // relation, binary operator or operator (\overset{?}{=} is a relation); \stackrel always is a relation.
+            let label = self.buildInternal(true)
+            let baseList = self.buildInternal(true)
+            var atomClass: MTMathAtomType? = nil
+            if command == "stackrel" {
+                atomClass = .relation
+            } else if let only = baseList?.atoms.first, baseList?.atoms.count == 1,
+                      [.relation, .binaryOperator, .largeOperator].contains(only.type) {
+                atomClass = only.type
+            }
+            if command == "underset" {
+                let under = MTUnderLine()
+                under.decoration = .nothing
+                under.innerList = baseList
+                under.subScript = label
+                under.atomClass = atomClass
+                return under
+            }
+            let over = MTOverLine()
+            over.decoration = .nothing
+            over.innerList = baseList
+            over.superScript = label
+            over.atomClass = atomClass
+            return over
+        } else if let arrow = MTExtensibleArrow(rawValue: command) {
+            // \xrightarrow[below]{above}: an arrow as wide as its labels, spaced as a relation
+            let over = MTOverLine()
+            over.decoration = .arrow(arrow)
+            over.atomClass = .relation
+            over.innerList = MTMathList()
+            if self.hasCharacters {
+                if self.getNextCharacter() == "[" {
+                    over.subScript = self.buildInternal(false, stopChar: "]")
+                } else {
+                    self.unlookCharacter()
+                }
+            }
+            over.superScript = self.buildInternal(true)
+            return over
+        } else if command == "boxed" {
+            // The boxed command has 1 argument
+            let boxed = MTBoxed()
+            boxed.innerList = self.buildInternal(true)
+            return boxed
         } else if command == "substack" {
             // \substack reads ONE braced argument containing rows separated by \\
             // Similar to how \frac reads {numerator}{denominator}
@@ -972,6 +1348,10 @@ public struct MTMathListBuilder {
             let env = self.readEnvironment()
             if env == nil {
                 return nil;
+            }
+            if let env, MTMathAtomFactory.columnCountEnvs.contains(env) {
+                // The number of column pairs is not needed: columns come from the &s
+                _ = self.buildInternal(true)
             }
             let table = self.buildTable(env: env, firstList:nil, isRow:false)
             return table
@@ -1035,6 +1415,9 @@ public struct MTMathListBuilder {
 
             if let negatedUnicode = Self.notCombinations[nextCommand] {
                 self.consumeNextCommand() // Remove base symbol from stream
+                return MTMathAtom(type: .relation, value: negatedUnicode)
+            } else if nextCommand.isEmpty, let negatedUnicode = self.readNegatableCharacter() {
+                // \not followed by a character: \not= \not< \not>
                 return MTMathAtom(type: .relation, value: negatedUnicode)
             } else {
                 let errorMessage = "Unsupported \\not\\\(nextCommand) combination"
@@ -1346,20 +1729,7 @@ public struct MTMathListBuilder {
         } else if command == "operatorname" || command == "operatorname*" {
             // \operatorname{name} creates a custom operator with proper spacing
             // \operatorname*{name} creates an operator with limits above/below
-            let hasLimits = command.hasSuffix("*")
-
-            let content = self.buildInternal(true)
-            var operatorName = ""
-            if let atoms = content?.atoms {
-                for atom in atoms {
-                    operatorName += atom.nucleus
-                }
-            }
-            if operatorName.isEmpty {
-                self.setError(.invalidCommand, message: "Missing operator name for \\operatorname")
-                return nil
-            }
-            return MTLargeOperator(value: operatorName, limits: hasLimits)
+            return self.buildOperatorName(limits: command.hasSuffix("*"))
         } else if command == "sqrt" {
             let rad = MTRadical()
             guard self.hasCharacters else {
@@ -1531,8 +1901,7 @@ public struct MTMathListBuilder {
                 currentRow = currentEnv!.numRows
                 // A row break consumed inside a sub-list (e.g. `x^\\`) can advance
                 // numRows by more than one per cell, so grow to the row we're on
-                // rather than by exactly one, or the subscript above traps
-                // (upstream SwiftMath #76).
+                // rather than by exactly one, or the subscript above traps.
                 while rows.count <= currentRow {
                     rows.append([MTMathList]())
                 }
@@ -1590,7 +1959,7 @@ public struct MTMathListBuilder {
     }
     
     mutating func readCommand() -> String {
-        let singleChars = "{}$#%_| ,>;!\\"
+        let singleChars = "{}$#%&_| ,:>;!\\"
         if self.hasCharacters {
             let char = self.getNextCharacter()
             if let _ = singleChars.firstIndex(of: char)  {

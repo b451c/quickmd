@@ -70,12 +70,19 @@ struct QuickMDApp: App {
                 ToggleToCCommand()
                 ToggleDocumentListCommand()
                 Divider()
+                FoldSectionsCommands()
+                Divider()
                 ReadingModeCommand()
+            }
+            // Between View and Window, where Preview and Finder have theirs.
+            CommandMenu("Go") {
+                GoCommands()
             }
             CommandGroup(replacing: .help) {
                 Button("QuickMD Help") {
                     NSWorkspace.shared.open(AppURLs.github)
                 }
+                AcknowledgementsCommand()
                 Divider()
                 #if APPSTORE
                 TipJarMenuButton()
@@ -201,11 +208,37 @@ enum OpenFolderFlow {
 
     /// A visible (or minimised) document window exists.
     private static var hasDocumentWindow: Bool {
-        WindowTabbing.documentWindows.contains { $0.isVisible || $0.isMiniaturized }
+        WindowTabbing.hasOpenDocumentWindow()
     }
 
     private static func alert(_ message: String) {
         MessageAlert.run(message)
+    }
+}
+
+// MARK: - Acknowledgements
+
+/// Help ▸ Acknowledgements: the notices of the components that ship inside
+/// QuickMD (`Acknowledgements.md` in the app's resources), opened in QuickMD
+/// itself like any document (`DocumentOpener`): a tab, or a window with
+/// separate windows on; chosen again, its tab comes forward. It is read, never
+/// kept or edited (`BundledDocuments`). App-level, so it works with no window.
+/// The bundle is readable in the sandbox without a grant, and the document
+/// links nothing local, so the folder question never comes up for it.
+struct AcknowledgementsCommand: View {
+    var body: some View {
+        Button("Acknowledgements") {
+            Self.open()
+        }
+    }
+
+    @MainActor
+    static func open() {
+        guard let url = BundledDocuments.acknowledgementsURL() else {
+            MessageAlert.run(LocalLinkOpening.message(for: .openFailed, name: BundledDocuments.acknowledgementsFileName))
+            return
+        }
+        DocumentOpener.open(url) { MessageAlert.run($0) }
     }
 }
 
@@ -225,16 +258,16 @@ enum MessageAlert {
 
 extension OpenRecentMenu {
     /// The app's instance: the system's recent list (it follows the user's
-    /// setting for the number of items), opened through `DocumentOpener`,
-    /// cleared through `RecentDocumentsStore` (session list and system list
-    /// together, as the sidebar's trash button does).
+    /// setting for the number of items) through the store's one filter
+    /// (rows the reader removed stay hidden), opened through
+    /// `DocumentOpener`, cleared through `RecentDocumentsStore` (session list
+    /// and system list together, as the sidebar's trash button does).
+    /// Created at `install()` in `applicationDidFinishLaunching`.
     static let shared = OpenRecentMenu(
         mainMenu: { NSApp.mainMenu },
-        environment: .init(
-            recents: { NSDocumentController.shared.recentDocumentURLs },
+        environment: RecentDocumentsStore.shared.openRecentMenuEnvironment(
             open: { url, onFailure in DocumentOpener.open(url, onFailure: onFailure) },
-            reportFailure: { MessageAlert.run($0) },
-            clear: { RecentDocumentsStore.shared.clear() }))
+            reportFailure: { MessageAlert.run($0) }))
 }
 
 extension QuickMDAppDelegate {
@@ -242,9 +275,12 @@ extension QuickMDAppDelegate {
     /// test target compiles that file but not the live dependencies above.
     /// Not earlier than this: SwiftUI installs its document controller in
     /// its own `applicationWillFinishLaunching`.
+    /// The recent list's gates go in here too, before any reader's action can
+    /// clear (`RecentDocumentsStore.installGates`).
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
         OpenRecentMenu.shared.install()
+        RecentDocumentsStore.shared.installGates()
     }
 }
 
@@ -286,6 +322,51 @@ struct ReadingModeCommand: View {
         }
         .keyboardShortcut("r", modifiers: [.command, .shift])
         .disabled(toggleReadingModeAction == nil)
+    }
+}
+
+/// View ▸ Fold All Sections (⌥⇧⌘←) / Unfold All Sections (⌥⇧⌘→) — Xcode's
+/// keys for the same commands — for the frontmost document only, via
+/// @FocusedValue like every per-document command. Fold All folds one level
+/// of the outline (`HeadingFolds.foldAllTargets`); Unfold All clears every
+/// fold. Off while Source Edit's editor alone covers the list, so the keys
+/// reach the editor then (`FoldMenuState`). The keys are free in this app's
+/// menus, in the text system's bindings (the document's text, the search
+/// field, the editor) and among the system's window and tab shortcuts.
+struct FoldSectionsCommands: View {
+    @FocusedValue(\.foldMenuState) var foldMenuState
+    @FocusedValue(\.foldAllAction) var foldAllAction
+
+    var body: some View {
+        Button("Fold All Sections") { foldAllAction?(.foldAll) }
+            .keyboardShortcut(.leftArrow, modifiers: [.command, .option, .shift])
+            .disabled(foldAllAction == nil || foldMenuState?.canFoldAll != true)
+
+        Button("Unfold All Sections") { foldAllAction?(.unfoldAll) }
+            .keyboardShortcut(.rightArrow, modifiers: [.command, .option, .shift])
+            .disabled(foldAllAction == nil || foldMenuState?.canUnfoldAll != true)
+    }
+}
+
+/// Go ▸ Back (⌘[) / Forward (⌘]) — back to where the reader was before a
+/// Contents click or an in-document link, and on to where it took them
+/// (`NavigationHistory`), for the frontmost document only, via @FocusedValue
+/// like every per-document command (an NSEvent monitor would act on every
+/// tab). The menu, the titles and the keys are Preview's and Finder's (Safari:
+/// History ▸ Back / Forward, the same keys); ⇧⌘[ / ⇧⌘] stay AppKit's tab
+/// switching. Off while Source Edit is active (`NavigationMenuState`).
+struct GoCommands: View {
+    @FocusedValue(\.navigationMenuState) var navigationMenuState
+    @FocusedValue(\.navigationAction) var navigationAction
+
+    var body: some View {
+        Button("Back") { navigationAction?(.back) }
+            .keyboardShortcut("[", modifiers: .command)
+            .disabled(navigationAction == nil || navigationMenuState?.canGoBack != true)
+
+        Button("Forward") { navigationAction?(.forward) }
+            .keyboardShortcut("]", modifiers: .command)
+            .disabled(navigationAction == nil || navigationMenuState?.canGoForward != true)
     }
 }
 
@@ -331,17 +412,18 @@ struct SourceEditCommands: View {
     @FocusedValue(\.sourceEditState) var sourceEditState
 
     var body: some View {
+        // Off for a document inside the app's bundle (Help ▸ Acknowledgements).
         Button(sourceEditState?.isEditing == true ? "Done Editing" : "Edit Source") {
             toggleSourceEditAction?()
         }
         .keyboardShortcut("e", modifiers: [.command, .option])
-        .disabled(toggleSourceEditAction == nil)
+        .disabled(toggleSourceEditAction == nil || sourceEditState?.offersSourceEdit == false)
 
         Button(SourceEditMenuState.sideBySideTitle(for: sourceEditState)) {
             toggleSideBySideAction?()
         }
         .keyboardShortcut("e", modifiers: [.command, .option, .shift])
-        .disabled(toggleSideBySideAction == nil)
+        .disabled(toggleSideBySideAction == nil || sourceEditState?.offersSourceEdit == false)
 
         Button("Save") {
             saveSourceAction?()
@@ -396,8 +478,9 @@ struct OpenInExternalEditorCommand: View {
             openInExternalEditorAction?()
         }
         .keyboardShortcut("e", modifiers: .command)
-        // Two editors on one file while editing here: off until Done.
-        .disabled(openInExternalEditorAction == nil || sourceEditState?.isEditing == true)
+        // Two editors on one file while editing here: off until Done. Off
+        // for a document inside the app's bundle (Help ▸ Acknowledgements).
+        .disabled(openInExternalEditorAction == nil || sourceEditState?.offersExternalEditor == false)
     }
 }
 

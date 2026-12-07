@@ -1146,3 +1146,73 @@ extension BlockHeightMeasurerTests {
                        "the footnote separator wrapped at \(narrow) pt")
     }
 }
+
+/// The cost of measuring a list (cost bisect 2026-11-28: lists measured 10 %
+/// above 1.16, 3 % of it the task box rule asked about every
+/// line of every block): `TaskBoxLine` is the delegate only of a stack whose
+/// string holds a task box. Work counters, never the clock (constraint 28).
+final class TaskBoxRuleCostTests: XCTestCase {
+    private let theme = MarkdownTheme.cached(for: .light)
+
+    private func measured(_ markdown: String) -> MeasuredBlocks {
+        let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+        return BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 640, math: nil)
+    }
+
+    #if DEBUG
+    /// 1 000 plain list items (bullets, numbers, nesting, emphasis, code,
+    /// links): the rule is asked about zero lines. A task list's lines are.
+    func testPlainListsAskTheTaskBoxRuleNothing() {
+        let items = (0..<1000).map { i -> String in
+            switch i % 4 {
+            case 0: return "- item \(i) with **bold** and `code`"
+            case 1: return "  - nested \(i) with a [link](https://example.com)"
+            case 2: return "\(i). numbered *item*"
+            default: return "- plain \(i)"
+            }
+        }.joined(separator: "\n")
+        let start = TaskBoxLine.callbacksForTesting
+        XCTAssertGreaterThan(measured(items).table.heights.count, 0)
+        XCTAssertEqual(TaskBoxLine.callbacksForTesting, start, "no box, no callback")
+        _ = measured("- [ ] a task\n- [x] done\n- plain")
+        XCTAssertGreaterThan(TaskBoxLine.callbacksForTesting, start, "a task list's lines are asked")
+    }
+    #endif
+
+    /// A text view's stacks take the rule with a string that holds a box and
+    /// drop it with one that does not, on the display stack and on the
+    /// measuring stack alike, whatever the order of setup and string; the
+    /// measured height is the measurer's either way.
+    func testATextViewsStacksFollowTheirString() throws {
+        func converted(_ markdown: String) throws -> NSAttributedString {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 500,
+                                                       math: nil)
+            return try XCTUnwrap(blocks.first.flatMap { measured.converted[$0.id] })
+        }
+        let task = try converted("- [ ] one\n- [x] two\n- three")
+        let plain = try converted("- one\n- two\n- three")
+        XCTAssertTrue(TaskBoxLine.needsRule(task))
+        XCTAssertFalse(TaskBoxLine.needsRule(plain))
+
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 10))
+        view.configureForSelfSizing()
+        view.installDocumentSelectionLayoutManager()
+        let (measuring, container) = view.addMeasuringStack()
+        container.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+        for (text, holds) in [(task, true), (plain, false), (task, true)] {
+            view.textStorage?.setAttributedString(text)
+            let stacks = view.textStorage?.layoutManagers ?? []
+            XCTAssertEqual(stacks.count, 2, "display and measuring")
+            for stack in stacks {
+                XCTAssertEqual(stack.delegate === TaskBoxLine.rule, holds, "holds a box: \(holds)")
+            }
+            view.layoutManager?.ensureLayout(for: view.textContainer!)
+            XCTAssertEqual(ceil(view.layoutManager!.usedRect(for: view.textContainer!).height),
+                           BlockHeightMeasurer.exactHeight(text: text, width: 500), "display, holds \(holds)")
+            measuring.ensureLayout(for: container)
+            XCTAssertEqual(ceil(measuring.usedRect(for: container).height),
+                           BlockHeightMeasurer.exactHeight(text: text, width: 500), "measuring stack, holds \(holds)")
+        }
+    }
+}

@@ -78,6 +78,56 @@ final class ImageRowTests: XCTestCase {
         XCTAssertEqual(shape("![a](a.png)![b](b.png)"), ["row:a+b"])
     }
 
+    /// An inline `<br>` between pictures is the row's line break, as a hard
+    /// break is (1.17): GitHub draws `[![CI](…)](u)<br>[![Docs](…)](v)`
+    /// as two linked pictures one under the other. Every spelling, spaces
+    /// around it; a tag ending a line and the next line's picture are ONE
+    /// break; two tags one break (as between `<img>` tags); a tag that is
+    /// text keeps the paragraph text; one at the paragraph's end draws nothing.
+    func testABreakTagBetweenPicturesBreaksTheRow() {
+        XCTAssertEqual(shape("[![CI](ci.svg)](https://ci.example)<br>[![Docs](d.svg)](https://docs.example)"),
+                       ["row:CI→https://ci.example|Docs→https://docs.example"])
+        for tag in ["<br>", "<br/>", "<br />", "<BR>", " <br> ", "<br class=\"x\">", "<br><br>"] {
+            XCTAssertEqual(shape("![a](a.png)\(tag)![b](b.png)"), ["row:a|b"], tag)
+        }
+        XCTAssertEqual(shape("![a](a.png)<br>\n![b](b.png)"), ["row:a|b"])
+        // A closing `</br>` is a break as well, between `<img>` tags too.
+        XCTAssertEqual(shape("![a](a.png)</br>![b](b.png)"), ["row:a|b"])
+        XCTAssertEqual(shape("<img src=\"a.png\" alt=\"a\"></br><img src=\"b.png\" alt=\"b\">"), ["row:a|b"])
+        XCTAssertEqual(shape("![a](a.png)<br>\n<img src=\"b.png\" alt=\"b\">"), ["row:a|b"])
+        XCTAssertEqual(shape("![a](a.png) ![b](b.png)<br>\n![c](c.png) ![d](d.png)"), ["row:a_b|c_d"])
+        XCTAssertEqual(shape("![a](a.png)\n![b](b.png)<br>"), ["row:a_b"])
+        XCTAssertEqual(shape("![a](a.png)<br>"), ["img:a"])
+        for text in ["![a](a.png)<br/ >![b](b.png)", "![a](a.png)<br>more", "![a](a.png)\\<br>![b](b.png)"] {
+            XCTAssertFalse(shape(text).contains { $0.hasPrefix("row:") || $0.hasPrefix("img:") }, text)
+        }
+    }
+
+    /// ONE rule for a `<br>` tag after a picture: between two pictures
+    /// of a line or ending an image line — after an `<img>` tag or a
+    /// Markdown picture alike — it is the row's line break (before: a space
+    /// after an `<img>` line). A tag after the last picture draws nothing.
+    /// A line of `<br>` alone keeps its v1.15 shape (`testHTMLImageLinesJoinTheRow`).
+    func testEveryBreakTagBetweenPicturesIsOneRule() {
+        let img = { (name: String) in "<img src=\"\(name).png\" alt=\"\(name)\">" }
+        let cases: [(String, [String])] = [
+            ("![a](a.png)<br>![b](b.png)", ["row:a|b"]),
+            ("![a](a.png)<br>\n![b](b.png)", ["row:a|b"]),
+            ("\(img("a"))<br>\(img("b"))", ["row:a|b"]),
+            ("\(img("a"))<br>\n![b](b.png)", ["row:a|b"]),
+            ("\(img("a"))<br>\n\(img("b"))", ["row:a|b"]),
+            ("\(img("a")) </br> \n\(img("b"))", ["row:a|b"]),
+            ("![a](a.png) ![b](b.png)<br>\n![c](c.png)", ["row:a_b|c"]),
+            // After the last picture: nothing.
+            ("![a](a.png)<br>", ["img:a"]),
+            ("\(img("a"))<br>", ["img:a"]),
+            ("\(img("a"))\n\(img("b"))<br>", ["row:a_b"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(shape(markdown), expected, markdown.replacingOccurrences(of: "\n", with: "⏎"))
+        }
+    }
+
     /// `[![a](a.png)](https://e.com) [![b](b.png)](https://f.com)` → one `<p>`
     /// of two `<a href><img></a>`; badges one per line likewise.
     func testLinkedImagesAreARowOfLinks() {
@@ -201,8 +251,11 @@ final class ImageRowTests: XCTestCase {
         // The counter is per thread (another test's background parse cannot
         // add to it); this parse ran here, so it counted.
         XCTAssertGreaterThanOrEqual(small, 200, "the counter saw this thread's parse")
-        XCTAssertLessThanOrEqual(small, 2 * 201, "each line scanned at most twice (once per attempt)")
-        XCTAssertLessThanOrEqual(large, 2 * small + 4, "200: \(small) scans, 400: \(large)")
+        // At most twice per pass (once per attempt): the definitions pre-pass
+        // reads a paragraph of pictures as the block loop does, with its own
+        // skip (constraint 21).
+        XCTAssertLessThanOrEqual(small, 4 * 201, "each line scanned at most twice per pass (once per attempt)")
+        XCTAssertLessThanOrEqual(large, 2 * small + 8, "200: \(small) scans, 400: \(large)")
         // And the parse is the pre-1.15 paragraph of linked placeholders.
         let blocks = parser.parse(lines.joined(separator: "\n"))
         XCTAssertTrue(blocks.allSatisfy { if case .text = $0.content { return true } else { return false } })

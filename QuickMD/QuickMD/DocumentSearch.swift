@@ -31,14 +31,36 @@ struct ParsedDocument: Sendable {
 /// row (a whole table) drifts and the last one can be clipped. Only then is
 /// the original searched with `.caseInsensitive`; ordinary text keeps the
 /// lowercased search exactly as before.
+///
+/// A line break inside a block (`MarkdownRenderer.lineBreak`, U+2028: a
+/// `<br>`, a properties cell's item list) counts as a SPACE for matching: the
+/// reader sees "findme" end one line and "acrossbreak" start the next, and
+/// "findme acrossbreak" must find it (until 1.17 it found nothing). The
+/// break and the space are one UTF-16 unit each, so the ranges still index
+/// the original and the highlight covers both lines. Only a query WITH a
+/// space can match across a break, so only then is the text scanned for one,
+/// and only a text that has one is copied (`lineBreaksAsSpaces`) — every
+/// other search costs what it did. A query of nothing but white space never
+/// takes a break for a space: such a match would draw nothing, and " "
+/// counts the spaces the document draws (a break counts as a space only in
+/// a match that also holds visible text). A hard break is this same break.
+/// A new paragraph ("\n": list items, table cells) is not a break of
+/// this kind and stays no space.
 func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     guard !term.isEmpty else { return [] }
     let original = string as NSString
-    let lowerHaystack = string.lowercased() as NSString
+    let lowered = string.lowercased()
+    let lowerHaystack = lowered as NSString
     let lengthPreserved = lowerHaystack.length == original.length
-    let haystack = lengthPreserved ? lowerHaystack : original
-    let needle = (lengthPreserved ? term.lowercased() : term) as NSString
+    var haystack = lengthPreserved ? lowerHaystack : original
+    var needle = (lengthPreserved ? term.lowercased() : term) as NSString
     let options: NSString.CompareOptions = lengthPreserved ? [] : .caseInsensitive
+    let lineBreak = MarkdownRenderer.lineBreak
+    if term.utf8.contains(UInt8(ascii: " ")), term.contains(where: { !$0.isWhitespace }),
+       let spaced = lineBreaksAsSpaces(lengthPreserved ? lowered : string) {
+        haystack = spaced as NSString
+        needle = needle.replacingOccurrences(of: lineBreak, with: " ") as NSString
+    }
     guard needle.length > 0, haystack.length >= needle.length else { return [] }
 
     var ranges: [NSRange] = []
@@ -53,6 +75,125 @@ func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     return ranges
 }
 
+/// `text` with every line break (U+2028) as a space, or nil when it has
+/// none. A native string (the lowercased copy always is) is read and written
+/// in its own UTF-8 bytes: `memmem` finds each break (E2 80 A8), the bytes
+/// between are copied whole. Asking the bridged `NSString` walks a native
+/// string through UTF-16: on a 10 MB document a spaced query cost +60 %
+/// that way without a single break, up to +90 % with one in every item
+/// (this way: +4 % and +13 %). A bridged `NSString` (the original, when
+/// lowercasing changes the length) is asked directly.
+private func lineBreaksAsSpaces(_ text: String) -> String? {
+    let pattern: [UInt8] = [0xE2, 0x80, 0xA8]
+    let native = text.utf8.withContiguousStorageIfAvailable { bytes -> String? in
+        guard let base = bytes.baseAddress, memmem(base, bytes.count, pattern, pattern.count) != nil else { return nil }
+        return String(unsafeUninitializedCapacity: bytes.count) { buffer in
+            guard let out = buffer.baseAddress else { return 0 }
+            var read = 0
+            var written = 0
+            while read < bytes.count {
+                let rest = UnsafeRawPointer(base + read)
+                let hit = memmem(rest, bytes.count - read, pattern, pattern.count)
+                let segment = hit.map { rest.distance(to: UnsafeRawPointer($0)) } ?? bytes.count - read
+                memcpy(out + written, rest, segment)
+                written += segment
+                read += segment
+                guard hit != nil else { break }
+                out[written] = UInt8(ascii: " ")
+                written += 1
+                read += pattern.count
+            }
+            return written
+        }
+    }
+    if let native { return native }
+    let bridged = text as NSString
+    guard bridged.range(of: MarkdownRenderer.lineBreak).location != NSNotFound else { return nil }
+    return bridged.replacingOccurrences(of: MarkdownRenderer.lineBreak, with: " ")
+}
+
+/// What the find bar fills a match with — the same in every theme, custom
+/// ones too (no theme sets it). One definition: the footnote landing mark
+/// borrows the focused match's colour (`FootnoteLandingMark.color`).
+enum SearchHighlight {
+    /// The focused match.
+    static let focused = NSColor.systemOrange
+    /// Every other match.
+    static let other = NSColor.systemYellow.withAlphaComponent(0.55)
+    /// The text of every match, focused or not, whatever its own colour:
+    /// dark on the marks, as Safari and the system's find bar draw it. The
+    /// marks are light in every look, so a dark theme's light text read on
+    /// them at 1.15–3.72 : 1 (audit of 2026-11-27: Auto dark's link 1.15,
+    /// Solarized Dark's body 1.16); black reads at 5.6 : 1 or more on a match
+    /// over every built-in page and 9 : 1 on the focused one.
+    static let ink = NSColor.black
+}
+
+/// `term`'s matches in a view's text, as ranges of `text`: the matcher above
+/// run on the characters the reader reads (`ReadText`) — the ones the window
+/// holds for its layout only (`NSAttributedString.Key.layoutOnlyMark`: the
+/// direction mark before a formula's source in right-to-left text) left
+/// out, each match mapped back onto `text`, a mark inside it covered. A
+/// mark is no character the reader can type: "שלום \foo" read across one
+/// and found nothing (`- שלום<br>$\foo{a}$ עולם`). The
+/// mark must stay (TextKit opens only the first of two embeddings that
+/// start on one character, and a writing-direction value alone left the
+/// source "foo{a}\\": `makeNSAttributedString`'s `asSource`), so Find reads
+/// past it. A document's own U+200E is text and is searched as before.
+/// Without a mark the text's string is searched as it is.
+func searchMatchRanges(in text: NSAttributedString, term: String) -> [NSRange] {
+    let read = ReadText(text)
+    let found = searchMatchRanges(in: read.string, term: term)
+    return read.marks.isEmpty ? found : read.inText(found)
+}
+
+/// A view's text as the reader reads it: without the characters the window
+/// holds for its layout only (`NSAttributedString.Key.layoutOnlyMark`), and
+/// where they were. What `searchMatchRanges(in:term:)` and the find count
+/// (`DocumentSearch.displayedString`) search.
+struct ReadText {
+    /// The text's characters, the marks left out.
+    let string: String
+    /// Each mark: where it stood in `string` (before the character that
+    /// followed it) and the length of every mark up to it, in order.
+    let marks: [(at: Int, through: Int)]
+
+    init(_ text: NSAttributedString) {
+        var ranges: [NSRange] = []
+        text.enumerateAttribute(.layoutOnlyMark, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if value != nil { ranges.append(range) }
+        }
+        guard !ranges.isEmpty else {
+            string = text.string
+            marks = []
+            return
+        }
+        let read = NSMutableString(string: text.string)
+        for range in ranges.reversed() { read.deleteCharacters(in: range) }
+        string = read as String
+        var removed = 0
+        marks = ranges.map { range in
+            defer { removed += range.length }
+            return (at: range.location - removed, through: removed + range.length)
+        }
+    }
+
+    /// `ranges` of `string` (ascending, none empty: a matcher's) as ranges
+    /// of the text: one walk over the marks.
+    func inText(_ ranges: [NSRange]) -> [NSRange] {
+        var next = 0, shift = 0
+        func index(_ read: Int) -> Int {
+            while next < marks.count, marks[next].at <= read { shift = marks[next].through; next += 1 }
+            return read + shift
+        }
+        return ranges.map { range in
+            let start = index(range.location)
+            let end = index(NSMaxRange(range) - 1) + 1
+            return NSRange(location: start, length: end - start)
+        }
+    }
+}
+
 /// Search highlighting for NSTextView-hosted blocks (code + text + headings +
 /// blockquotes + tables). Applied via the layout manager's temporary
 /// attributes — no rebuild of the text storage. Main-thread by convention
@@ -60,37 +201,27 @@ func searchMatchRanges(in string: String, term: String) -> [NSRange] {
 /// the BlockHeightCache note in TextBlockView.swift). Lives here, not with the
 /// views, so the tests (which do not compile the views) can run it.
 ///
-/// `focusedText`: the part of the FOCUSED match inside `ranges` is drawn in
-/// `color` (a temporary foreground, removed on the next call). A front-matter
-/// key is secondary-colour text, which on the orange focus read poorly; the
-/// properties table passes its key cells and the theme's text colour, so a
-/// focused key reads like a focused value.
-func applyNSSearchHighlight(in textView: NSTextView, term: String, focusedOccurrence: Int?,
-                            focusedText: (color: NSColor, ranges: [NSRange])? = nil) {
+/// Every match's text is drawn in `SearchHighlight.ink` (a temporary
+/// foreground, removed on the next call): body text, a link, a code token,
+/// a heading, a front-matter key alike.
+func applyNSSearchHighlight(in textView: NSTextView, term: String, focusedOccurrence: Int?) {
     guard let layoutManager = textView.layoutManager,
           let storage = textView.textStorage else { return }
     let fullRange = NSRange(location: 0, length: storage.length)
     layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
-    // Unconditionally: a reused view may have shown a properties table before.
     layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: fullRange)
 
-    let yellow = NSColor.systemYellow.withAlphaComponent(0.55)
-    let orange = NSColor.systemOrange
+    let yellow = SearchHighlight.other
+    let orange = SearchHighlight.focused
 
-    for (occurrenceIndex, found) in searchMatchRanges(in: storage.string, term: term).enumerated() {
+    for (occurrenceIndex, found) in searchMatchRanges(in: storage, term: term).enumerated() {
         let safeRange = NSIntersectionRange(found, fullRange)
         if safeRange.length > 0 {
             let focused = focusedOccurrence == occurrenceIndex
             layoutManager.addTemporaryAttribute(.backgroundColor, value: focused ? orange : yellow,
                                                 forCharacterRange: safeRange)
-            if focused, let focusedText {
-                for range in focusedText.ranges {
-                    let part = NSIntersectionRange(safeRange, range)
-                    guard part.length > 0 else { continue }
-                    layoutManager.addTemporaryAttribute(.foregroundColor, value: focusedText.color,
-                                                        forCharacterRange: part)
-                }
-            }
+            layoutManager.addTemporaryAttribute(.foregroundColor, value: SearchHighlight.ink,
+                                                forCharacterRange: safeRange)
         }
     }
 }
@@ -101,7 +232,7 @@ extension NSTextView {
     /// the block's focused occurrence. Nil past the last match.
     func searchMatchRect(term: String, occurrence: Int) -> NSRect? {
         guard let layoutManager, let textContainer, let storage = textStorage else { return nil }
-        let ranges = searchMatchRanges(in: storage.string, term: term)
+        let ranges = searchMatchRanges(in: storage, term: term)
         guard occurrence >= 0, occurrence < ranges.count else { return nil }
         let range = NSIntersectionRange(ranges[occurrence], NSRange(location: 0, length: storage.length))
         guard range.length > 0 else { return nil }
@@ -237,7 +368,7 @@ enum DocumentSearch {
                 if let measured = tables[block.id],
                    measured.matches(headers: headers, rows: rows, alignments: alignments, style: style,
                                     theme: theme, fontScale: fontScale) {
-                    string = measured.string.string
+                    string = ReadText(measured.string).string
                 } else {
                     string = TableTextBuilder.plainString(headers: headers, rows: rows, alignments: alignments,
                                                           style: style, theme: theme, fontScale: fontScale)
@@ -280,7 +411,8 @@ enum DocumentSearch {
     }
 
     /// The characters a `TextBlockView`-hosted block shows — the string its
-    /// `applyNSSearchHighlight` searches — or nil for the other kinds.
+    /// `applyNSSearchHighlight` searches, as the reader reads it (`ReadText`:
+    /// a layout-only mark left out) — or nil for the other kinds.
     ///
     /// - The measurer's converted string when there is one: it IS the string
     ///   the view installs (`preconverted`, v1.9 D12).
@@ -307,30 +439,30 @@ enum DocumentSearch {
                                 renderer: MarkdownRenderer) -> String? {
         switch block.content {
         case .text(let attributed):
-            if let shown = converted[block.id] { return shown.string }
+            if let shown = converted[block.id] { return ReadText(shown).string }
             let plain = String(attributed.characters)
             guard BlockTextConverter.containsInlineMath(attributed) else { return plain }
-            return BlockTextConverter.makeNSAttributedString(
+            return ReadText(BlockTextConverter.makeNSAttributedString(
                 from: attributed, hasInlineMath: true,
                 theme: renderer.theme, fontScale: renderer.fontScale,
-                math: searchMathPlaceholder).string
+                math: searchMathPlaceholder)).string
         case .blockquote(let content, _):
-            if let shown = converted[block.id] { return shown.string }
+            if let shown = converted[block.id] { return ReadText(shown).string }
             return shownWithFormulas(renderer.renderQuotedBody(content)) {
                 BlockTextConverter.quotedBody($0, renderer: renderer, math: searchMathPlaceholder)
             }
         case .alert(_, let content):
             // The title is chrome; an empty body has no text view at all.
             guard !content.isEmpty else { return "" }
-            if let shown = converted[block.id] { return shown.string }
+            if let shown = converted[block.id] { return ReadText(shown).string }
             return shownWithFormulas(renderer.renderQuotedBody(content)) {
                 BlockTextConverter.quotedBody($0, renderer: renderer, math: searchMathPlaceholder)
             }
         case .heading(let level, let title, _):
             // The measurer keeps the title it measured; without it, rendered
             // here exactly as `HeadingBlockView` renders it.
-            if let shown = converted[block.id] { return shown.string }
-            return shownWithFormulas(renderer.renderHeader(title, level: level)) {
+            if let shown = converted[block.id] { return ReadText(shown).string }
+            return shownWithFormulas(renderer.renderHeading(title, level: level, row: block.itemHeading)) {
                 BlockTextConverter.headingTitle($0, level: level, renderer: renderer, math: searchMathPlaceholder)
             }
         case .table, .codeBlock, .image, .imageRow, .svgImage, .mathBlock, .mermaidDiagram:
@@ -343,7 +475,7 @@ enum DocumentSearch {
     /// formula as its attachment character, as a math paragraph is counted.
     private static func shownWithFormulas(_ attributed: AttributedString,
                                           convert: (AttributedString) -> NSAttributedString) -> String {
-        BlockTextConverter.needsMath(attributed) ? convert(attributed).string : String(attributed.characters)
+        BlockTextConverter.needsMath(attributed) ? ReadText(convert(attributed)).string : String(attributed.characters)
     }
 
     /// A math engine for `displayedString` (and `TableTextBuilder.plainString`) only: every formula "typesets" to

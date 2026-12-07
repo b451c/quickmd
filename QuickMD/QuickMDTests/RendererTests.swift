@@ -1,4 +1,5 @@
 import XCTest
+import PDFKit
 import SwiftUI
 import AppKit
 
@@ -504,13 +505,11 @@ final class RendererTests: XCTestCase {
     /// A hard break inside a definition keeps two lines — both still indented.
     func testDefinitionBodyKeepsHardBreaks() throws {
         let attr = definitionList([.init(terms: ["Term"], definitions: ["first part  \nsecond line"])])
-        XCTAssertEqual(String(attr.characters), "Term\n    first part\n    second line\n")
-        let ns = try NSAttributedString(attr, including: \.appKit)
-        let secondLine = try XCTUnwrap(String(attr.characters).range(of: "second"))
-        let index = String(attr.characters).distance(from: String(attr.characters).startIndex,
-                                                    to: secondLine.lowerBound)
-        let style = ns.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle
-        XCTAssertEqual(style?.firstLineHeadIndent ?? 0, 24, accuracy: 0.01)
+        let lines = DrawnLines.of(attr)
+        XCTAssertEqual(lines.first?.text, "Term")
+        // The definition's next line, at its text — indented from the term.
+        DrawnLines.assertBreaks(Array(lines.dropFirst()), ["first part", "second line"])
+        XCTAssertGreaterThan(try XCTUnwrap(lines.last).x, try XCTUnwrap(lines.first).x + 24)
     }
 
     // MARK: - Soft line breaks
@@ -528,14 +527,322 @@ final class RendererTests: XCTestCase {
     }
 
     func testTrailingDoubleSpaceIsHardBreak() {
-        let out = String(renderer.render("one  \ntwo").characters)
-        XCTAssertTrue(out.contains("one\ntwo"))
+        DrawnLines.assertBreaks(DrawnLines.of(renderer.render("one  \ntwo")), ["one", "two"])
     }
 
     func testTrailingBackslashIsHardBreak() {
-        let out = String(renderer.render("one\\\ntwo").characters)
-        XCTAssertTrue(out.contains("one\ntwo"))
-        XCTAssertFalse(out.contains("\\"), "hard-break backslash must be consumed")
+        let out = renderer.render("one\\\ntwo")
+        DrawnLines.assertBreaks(DrawnLines.of(out), ["one", "two"])
+        XCTAssertFalse(String(out.characters).contains("\\"), "hard-break backslash must be consumed")
+    }
+
+    /// Where QuickMD cuts what CommonMark calls one paragraph — a picture
+    /// line, an `<img>` or `<picture>` line, a `<br>` line (folded into a
+    /// break), a `$$` line, in a definition too — a backslash ending the
+    /// line before the cut was CommonMark's hard break before that line,
+    /// which the cut draws: it is no text (`MarkdownBlockParser
+    /// .breakBeforeCut`, at every such cut). Since the backslash at a
+    /// paragraph's end became text these drew "a\"; the release
+    /// drew "a", CommonMark a break. A blank line before the picture, white
+    /// space after the backslash, `\\`, and a line that interrupts the
+    /// paragraph (an item) keep it literal, as CommonMark.
+    func testABackslashBeforeALineQuickMDCutsOffIsABreak() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.map { block in
+                if case .image = block.content { return "image" }
+                if case .mathBlock = block.content { return "formula" }
+                return measured.converted[block.id]?.string.replacingOccurrences(of: "\u{2028}", with: "⏎") ?? "?"
+            }
+        }
+        let cases: [(String, [String])] = [
+            ("Screenshot:\\\n![shot](s.png)", ["Screenshot:", "image"]),
+            ("- a\\\n  ![x](y.png)", ["• a", "image"]),
+            ("a\\\n<img src=\"x.png\">\nb", ["a", "image", "b"]),
+            ("a\\\n<picture><img src=\"x.png\"></picture>", ["a", "image"]),
+            // A `<br>` line folds in: the backslash's break and its own.
+            ("a\\\n<br>\nb", ["a⏎⏎b"]),
+            ("Term\n: def\\\n<br>\nmore", ["Term\n    def⏎⏎more"]),
+            ("a\\\n$$x$$", ["a", "formula"]),
+            // The ends of a quote and of a definition ("a\" here).
+            ("> a\\\n![x](y.png)", ["a", "image"]),
+            ("> [!NOTE]\n> a\\\n![x](y.png)", ["a", "image"]),
+            ("> a\\\nb\\\n![x](y.png)", ["a⏎b", "image"]),
+            ("Term\n: def\\\n  ![x](y.png)", ["Term\n    def", "image"]),
+            ("Term\n: def\\\n$$x$$", ["Term\n    def", "formula"]),
+            // Literal: the paragraph ended, or the backslash is no break.
+            ("a\\\n\n![s](s.png)", ["a\\", "image"]),
+            ("a\\  \n![s](s.png)", ["a\\", "image"]),
+            ("a\\\\\n![s](s.png)", ["a\\", "image"]),
+            ("a\\\n- b", ["a\\", "• b"]),
+            ("> a\\\n# h", ["a\\", "h"]),
+            ("Term\n: def\\\n# h", ["Term\n    def\\", "h"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+    }
+
+    /// Every hard break is one drawn break, a `<br>` line folded into
+    /// the paragraph above too: after a line that ends in a break already
+    /// (`a\`, `a␣␣`), after another `<br>` line, with two tags on its line,
+    /// two breaks — as CommonMark (markdown-it-py `a<br />⏎<br>⏎b`) and as a
+    /// quote's body draws the same lines; one tag after plain text is one
+    /// break as before, a literal backslash stays text. Before the fix the fold
+    /// drew one break for each of them, the quote two.
+    func testEachLineBreakTagIsABreakOfItsOwn() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> String? {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.first.flatMap { measured.converted[$0.id]?.string }?
+                .replacingOccurrences(of: "\u{2028}", with: "⏎")
+        }
+        let cases: [(String, String)] = [
+            ("a\\\n<br>\nb", "a⏎⏎b"), ("a  \n<br>\nb", "a⏎⏎b"), ("a\n<br>\n<br>\nb", "a⏎⏎b"),
+            ("a\n<br><br>\nb", "a⏎⏎b"), ("a\n<br>\nb", "a⏎b"), ("a\\  \n<br>\nb", "a\\⏎⏎b"),
+            ("a\\\\\n<br>\nb", "a\\⏎b"),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+            let quote = markdown.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
+            XCTAssertEqual(drawn(quote), expected, quote.debugDescription)
+        }
+        XCTAssertEqual(drawn("- a\\\n  <br>\n  b"), "• a⏎⏎b")
+        XCTAssertEqual(drawn("1. a\\\n   <br>\n   b\n2. c"), "1. a⏎⏎b\n2. c")
+        XCTAssertEqual(drawn("Term\n: def\\\n<br>\nmore"), "Term\n    def⏎⏎more")
+    }
+
+    /// A line of `<br>` tags without the container's marker or indent is a
+    /// LAZY line of a quote's, an alert's or a footnote's open paragraph, and
+    /// so is every line after it that would be one: a tag alone cannot
+    /// interrupt a paragraph (CommonMark, HTML block kind 7; markdown-it-py
+    /// `<blockquote><p>a <br> b</p>`), as in an item (`- a⏎<br>⏎b`). Each
+    /// draws as its twin with the markers / indent written out. Before
+    /// the fix the quote and the note ended at the `<br>` line, `b` a
+    /// paragraph of its own (the release drew it so too). A note's indented
+    /// `<br>` no longer closes its paragraph either. A blank line still ends
+    /// them, and a picture line is still our cut.
+    func testALineBreakLineIsALazyLineOfAQuoteOrANote() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.compactMap { measured.converted[$0.id]?.string.replacingOccurrences(of: "\u{2028}", with: "⏎") }
+        }
+        let twins: [(lazy: String, written: String, drawn: [String])] = [
+            ("> a\n<br>\nb", "> a\n> <br>\n> b", ["a⏎b"]),
+            ("> a\n<br><br>\nb", "> a\n> <br><br>\n> b", ["a⏎⏎b"]),
+            ("> a\n<br>\n<br>\nb", "> a\n> <br>\n> <br>\n> b", ["a⏎⏎b"]),
+            ("> a\\\n<br>\nb", "> a\\\n> <br>\n> b", ["a⏎⏎b"]),
+            ("> > a\n> <br>\n> b", "> > a\n> > <br>\n> > b", ["a⏎b"]),
+            ("> - a\n<br>\nb", "> - a\n>   <br>\n>   b", ["• a⏎b"]),
+            ("> [!NOTE]\n> a\n<br>\nb", "> [!NOTE]\n> a\n> <br>\n> b", ["a⏎b"]),
+        ]
+        for twin in twins {
+            XCTAssertEqual(drawn(twin.lazy), twin.drawn, twin.lazy.debugDescription)
+            XCTAssertEqual(drawn(twin.written), twin.drawn, twin.written.debugDescription)
+        }
+        // A note: the reference, then the notes list holding "a⏎b".
+        for lazy in ["x[^1]\n\n[^1]: a\n<br>\nb", "x[^1]\n\n[^1]: a\n    <br>\nb"] {
+            let notes = drawn(lazy)
+            XCTAssertEqual(notes, drawn("x[^1]\n\n[^1]: a\n    <br>\n    b"), lazy.debugDescription)
+            XCTAssertEqual(notes.count, 2, "\(notes)")
+            XCTAssertTrue(notes.last?.contains("1. a⏎b") == true, "\(notes)")
+        }
+        // The definitions pre-pass reads them so too: the list after the
+        // quote is a list (its note and link definition are its own), not
+        // more of a paragraph `b` (`DefinitionPlacement`).
+        for (lazy, written) in [
+            ("> a\n<br>\nb\n2. x\n\n    [x]: http://u\n\n[a][x]", "> a\n> <br>\n> b\n2. x\n\n    [x]: http://u\n\n[a][x]"),
+            ("> a\n<br>\nb\n2. x\n\n    [^1]: n\n\ny[^1]", "> a\n> <br>\n> b\n2. x\n\n    [^1]: n\n\ny[^1]"),
+        ] {
+            XCTAssertEqual(drawn(lazy), drawn(written), lazy.debugDescription)
+            XCTAssertEqual(drawn(lazy).prefix(3), ["a⏎b", "2. x", lazy.hasSuffix("[a][x]") ? "a" : "y¹"])
+        }
+        XCTAssertEqual(drawn("> a\n<br>\n\nb"), ["a", "b"])
+        let ended = drawn("x[^1]\n\n[^1]: a\n<br>\n\nb")
+        XCTAssertEqual(ended.count, 3, "\(ended)")
+        XCTAssertEqual(ended.dropFirst().first, "b")
+        XCTAssertEqual(drawn("> a\n<img src=\"x.png\">\nb").first, "a")
+        // Fewer markers than the quote: both passes group the `<br>` line
+        // with the inner quote, so a definition after it is the
+        // quote's text, as in its written-out twin, and `[t][x]` stays
+        // literal (markdown-it).
+        for (lazy, written) in [
+            ("> > a\n> <br>\n> > [x]: http://u\n\n[t][x]", "> > a\n> > <br>\n> > [x]: http://u\n\n[t][x]"),
+            ("> > a\n> <br>\n> > b", "> > a\n> > <br>\n> > b"),
+            ("> > a\n> <br><br>\n> b", "> > a\n> > <br><br>\n> > b"),
+            ("> > > a\n> <br>\n> > b", "> > > a\n> > > <br>\n> > > b"),
+        ] {
+            XCTAssertEqual(drawn(lazy), drawn(written), lazy.debugDescription)
+            for markdown in [lazy, written] {
+                // Every pair of lines both passes read into quote groups is
+                // grouped alike by both (`HeadingsInItemsTests`' check).
+                let trace = MarkdownBlockParser.tracingNesting { _ = MarkdownBlockParser(theme: theme).parse(markdown) }
+                let lines = trace.prePassQuoteGroups.keys.filter { trace.loopQuoteGroups[$0] != nil }.sorted()
+                XCTAssertEqual(lines.prefix(2), [0, 1], markdown.debugDescription)   // the `<br>` line is compared
+                for (previous, line) in zip(lines, lines.dropFirst()) {
+                    XCTAssertEqual(trace.prePassQuoteGroups[line] == trace.prePassQuoteGroups[previous],
+                                   trace.loopQuoteGroups[line] == trace.loopQuoteGroups[previous],
+                                   "\(markdown.debugDescription) line \(line)")
+                }
+            }
+        }
+        XCTAssertEqual(drawn("> > a\n> <br>\n> > [x]: http://u\n\n[t][x]"), ["a⏎[x]: http://u", "[t][x]"])
+    }
+
+    /// The same rule in every reader that ends a paragraph on its NEXT line,
+    /// generated: each container — the margin, an item and its lazy line, a
+    /// nested item, a quote and its lazy line, an alert and its lazy line, a
+    /// nested quote with its outer quote's line and without a marker, a
+    /// quoted item and its lazy line, a definition and its lazy line, a
+    /// footnote and its lazy line, the same in an item, a `<details>` body —
+    /// × each line QuickMD cuts off where CommonMark reads more of the
+    /// paragraph (`MarkdownBlockParser.cutsParagraph`: a picture, a linked
+    /// picture, `<img>`, `<br>`, `$$x$$`, a `$$` block): the backslash
+    /// ending the text is a break, never drawn. × each line that starts a
+    /// block in CommonMark too (a heading, a fence, a bullet, a rule): it
+    /// stays text. Checks found a quote's lazy end and a definition's end
+    /// drawing "a\" before a cut; a sweep found the nested
+    /// quote's outer line, a footnote's lazy end, an `<img>` line and a
+    /// table's header at the margin under an item's text too.
+    func testEveryReaderDrawsABackslashBeforeOurCutAsABreak() {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawsBackslash(_ markdown: String) -> Bool {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.contains { measured.converted[$0.id]?.string.contains("a\\") == true }
+        }
+        // A container: the document with `{X}` for the line after the text,
+        // and what goes before that line's own later lines.
+        let containers: [(template: String, prefix: String)] = [
+            ("a\\\n{X}", ""), ("- a\\\n  {X}", "  "), ("- a\\\n{X}", ""), ("1. a\\\n   {X}", "   "),
+            ("- x\n  - a\\\n    {X}", "    "),
+            ("> a\\\n> {X}", "> "), ("> a\\\n{X}", ""), ("> [!NOTE]\n> a\\\n> {X}", "> "), ("> [!NOTE]\n> a\\\n{X}", ""),
+            ("> > a\\\n> > {X}", "> > "), ("> > a\\\n> {X}", "> "), ("> > a\\\n{X}", ""),
+            ("> - a\\\n>   {X}", ">   "), ("> - a\\\n{X}", ""),
+            ("Term\n: a\\\n  {X}", "  "), ("Term\n: a\\\n{X}", ""),
+            ("x[^n]\n\n[^n]: a\\\n    {X}", "    "), ("x[^n]\n\n[^n]: a\\\n{X}", ""),
+            ("x[^n]\n\n- i\n\n  [^n]: a\\\n      {X}", "      "), ("x[^n]\n\n- i\n\n  [^n]: a\\\n{X}", ""),
+            ("<details>\n\na\\\n{X}\n\n</details>", ""),
+        ]
+        let cuts = ["![x](y.png)", "[![x](y.png)](https://e.com)", "<img src=\"x.png\">",
+                    "<a href=\"u\"><img src=\"x.png\"></a>", "<br>", "$$x$$", "$$\nx\n$$"]
+        let blockStarts = ["# h", "```\nc\n```", "- b", "***"]
+        for container in containers {
+            func document(_ next: String) -> String {
+                container.template.replacingOccurrences(
+                    of: "{X}", with: next.replacingOccurrences(of: "\n", with: "\n" + container.prefix))
+            }
+            for cut in cuts {
+                XCTAssertFalse(drawsBackslash(document(cut)), document(cut).debugDescription)
+            }
+            for start in blockStarts {
+                XCTAssertTrue(drawsBackslash(document(start)), document(start).debugDescription)
+            }
+        }
+        // A table's header at the margin under an item's text is a lazy line
+        // (no table in CommonMark: the item's text); at the item's text, or
+        // under a paragraph at the margin, it starts the table.
+        XCTAssertFalse(drawsBackslash("- a\\\n| p | q |\n|---|---|"))
+        XCTAssertTrue(drawsBackslash("- a\\\n  | p | q |\n  |---|---|"))
+        XCTAssertTrue(drawsBackslash("a\\\n| p | q |\n|---|---|"))
+        // A definition's lines are lazy ones: a line no block starts on but
+        // no term either (a pipe row, a separator row) is more of its text;
+        // a table, and any item against the document (`2. b` too), are not.
+        XCTAssertFalse(drawsBackslash("Term\n: a\\\nx | y | z"))
+        XCTAssertFalse(drawsBackslash("Term\n: a\\\n|---|---|"))
+        XCTAssertTrue(drawsBackslash("Term\n: a\\\n| p | q |\n|---|---|"))
+        XCTAssertTrue(drawsBackslash("Term\n: a\\\n2. b"))
+        // A picture in a tag that starts an HTML block which may interrupt a
+        // paragraph (kind 6) ends it in CommonMark too: the backslash stays.
+        for template in ["a\\\n{X}", "- a\\\n{X}", "> a\\\n{X}", "Term\n: a\\\n{X}", "x[^n]\n\n[^n]: a\\\n{X}"] {
+            let markdown = template.replacingOccurrences(of: "{X}", with: "<p align=\"center\"><img src=\"x.png\"></p>")
+            XCTAssertTrue(drawsBackslash(markdown), markdown.debugDescription)
+        }
+    }
+
+    /// A backslash hard break needs a line of the SAME paragraph after it
+    /// (CommonMark): at a paragraph's end — before a blank line, a fence, a
+    /// heading, a rule, a list item, a table, a quote, an HTML block, at the
+    /// document's end — and on the last line of a list item, a quote, an
+    /// alert, a footnote and a definition it is a literal `\`, drawn as
+    /// written (markdown-it-py's CommonMark output for each, 2026-12-03).
+    /// QuickMD dropped it there, in 1.16 too. A heading's and a table
+    /// cell's `\` were text already; two trailing spaces at a paragraph's
+    /// end are still no text; `\\` is one literal backslash; after white
+    /// space a `\` is literal and two spaces after it break the line
+    /// (CommonMark's rules; markdown-it-py draws `a\␣␣⏎b` without the break).
+    func testABackslashAtTheEndOfABlockIsText() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        func drawn(_ markdown: String) -> [String] {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                       math: nil)
+            return blocks.compactMap { measured.converted[$0.id]?.string }
+                .map { $0.replacingOccurrences(of: "\u{2028}", with: "⏎") }
+        }
+        for after in ["\n\nb", "\n```\nx\n```", "\n# h", "\n***", "\n- i", "\n| x | y |\n|---|---|\n| 1 | 2 |", "\n> q",
+                      "", "\n<div>x</div>"] {
+            XCTAssertEqual(drawn("a\\" + after).first, "a\\", after.debugDescription)
+        }
+        let cases: [(String, [String])] = [
+            ("- a\\\n- b", ["• a\\\n• b"]),
+            ("- a\\", ["• a\\"]),
+            ("1. a\\\n2. b", ["1. a\\\n2. b"]),
+            ("- a\\\n\n  b\\", ["• a\\", "    b\\"]),
+            ("> a\\", ["a\\"]),
+            ("> [!NOTE]\n> a\\", ["a\\"]),
+            ("> a\\\n> b\\", ["a⏎b\\"]),
+            ("Term\n: def\\", ["Term\n    def\\"]),
+            ("# a\\", ["a\\"]),
+            ("a\\\n---", ["a\\"]),
+            ("a\\\\", ["a\\"]),
+            ("a\\ ", ["a\\"]),
+            ("a \\", ["a \\"]),
+            ("a\\  \nb", ["a\\⏎b"]),
+            ("a\\\nb", ["a⏎b"]),
+            ("a\\\n\\", ["a⏎\\"]),
+            ("a\\\nb\\", ["a⏎b\\"]),
+            ("a  \n\nb", ["a", "b"]),
+            ("a  ", ["a"]),
+            // A quote's line over its fence, its rule, its dashes (a Setext
+            // heading, "a\\", since 1.17).
+            ("> a\\\n> ```\n> x\n> ```", ["a\\\nx"]),
+            ("> a\\\n> ---", ["a\\"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+        XCTAssertEqual(drawn("> a\\\n> ***").first?.components(separatedBy: "\n").first, "a\\")
+        XCTAssertTrue(drawn("x[^1]\n\n[^1]: note\\").last?.contains("1. note\\") == true)
+        guard case .table(let headers, let rows, _, _) = MarkdownBlockParser(theme: theme)
+            .parse("| x\\ | y |\n|---|---|\n| 1\\ | 2 |").first?.content else { return XCTFail("a table") }
+        XCTAssertEqual(headers + rows.flatMap { $0 }, ["x\\", "y", "1\\", "2"])
+        // A copy and a search read the drawn text.
+        let blocks = MarkdownBlockParser(theme: theme).parse("a\\\n\nb")
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700, math: nil)
+        let first = try XCTUnwrap(measured.converted[blocks[0].id])
+        XCTAssertEqual(DocumentCopyBuilder.build([.text(first)]).plain, "a\\")
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "a\\").matchBlockIds.count, 1)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: MarkdownBlockParser(theme: theme).parse("> q\\"), term: "q\\").matchBlockIds.count, 1)
+    }
+
+    /// Print draws the same text: the backslash at a paragraph's end is on
+    /// the page.
+    @MainActor
+    func testABackslashAtAParagraphsEndPrints() async throws {
+        let document = await PDFExportManager.prepare(documentText: "end\\\n\nnext\n", options: .standard())
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        let text = try XCTUnwrap(PDFDocument(data: data)?.string)
+        XCTAssertTrue(text.contains("end\\"), text)
     }
 
     func testEscapedTrailingBackslashIsNotHardBreak() {
@@ -967,12 +1274,21 @@ final class RendererTests: XCTestCase {
     /// `plainCode` exactly: one colour (the text colour), the same font, the
     /// same characters. Case and words after the language do not matter
     /// (`text title=a` → `<pre lang="text" data-meta="title=a">`).
+    /// Since 1.17 NO info string is plain too (GitHub: `<pre><code>`,
+    /// no span: log output, directory trees and prose were painted in code
+    /// colours by a guess), and so are the words that say "do not
+    /// highlight": `plain`, `none`, `nohighlight`, `no-highlight`, `output`,
+    /// `log` (GitHub: no span for each, `gh api markdown` 2026-11-27) and
+    /// `txt` (GitHub colours it as Linguist's "Adblock Filter List"; a
+    /// writer means plain text by it).
     func testPlainTextCodeBlocksHaveNoTokenColours() {
         for scheme in [ColorScheme.light, .dark] {
             let theme = MarkdownTheme.cached(for: scheme)
             let plain = BlockTextConverter.plainCode(Self.colourBait, theme: theme, fontScale: 1.25)
             for language in ["text", "plaintext", "Text", "PLAINTEXT", "text title=a", "text\t{.x}",
-                             "fundamental", "parindent"] {
+                             "fundamental", "parindent",
+                             "", " ", "plain", "Plain", "txt", "none", "nohighlight", "no-highlight",
+                             "output", "OUTPUT title=run", "log"] {
                 let shown = BlockTextConverter.highlightedCode(Self.colourBait, language: language,
                                                                theme: theme, fontScale: 1.25)
                 XCTAssertTrue(shown.isEqual(to: plain), "```\(language) (\(scheme)) is plainCode")
@@ -983,15 +1299,16 @@ final class RendererTests: XCTestCase {
     }
 
     /// Every other info string keeps the generic colouring, unchanged: real
-    /// languages, and also what GitHub leaves uncoloured or colours its own
-    /// way — no info string, an unknown word, `txt` (GitHub: Adblock Filter
-    /// List), `console` (shell session), `plain`, `textile` (a prefix is not
-    /// the word). Only the colours differ from `plainCode`: characters and
+    /// languages, an unknown word (1.17 leaves it as it was), `console`
+    /// (GitHub colours a shell session), and a word that only STARTS like a
+    /// plain one (`textile`, `plainly`, `logo`, `outputs`: the word, not a
+    /// prefix). Only the colours differ from `plainCode`: characters and
     /// fonts are the same, so the measured height and search are unchanged.
     func testOtherCodeBlocksKeepTheirTokenColours() {
         let theme = MarkdownTheme.cached(for: .light)
         let plain = BlockTextConverter.plainCode(Self.colourBait, theme: theme, fontScale: 1)
-        for language in ["swift", "", "foobar", "txt", "console", "plain", "textile", "python text"] {
+        for language in ["swift", "json", "sh", "foobar", "console", "textile", "plainly", "logo", "outputs",
+                         "python text"] {
             XCTAssertTrue(BlockTextConverter.colorsCodeTokens(language: language), "```\(language)")
             let shown = BlockTextConverter.highlightedCode(Self.colourBait, language: language,
                                                            theme: theme, fontScale: 1)
@@ -1008,6 +1325,545 @@ final class RendererTests: XCTestCase {
                 }
             }
             XCTAssertTrue(fontsMatch, "```\(language): colours only")
+        }
+    }
+
+    /// Plain code through the parser: a fence with no info string, and code
+    /// indented under a list item (which has none), come out plain; a named
+    /// language keeps its colours.
+    func testBlocksWithoutALanguageAreParsedToPlainCode() {
+        let markdown = "```\nls -la # list \"files\"\n```\n\n- an item\n\n      indented 42 \"x\"\n\n```json\n{\"a\": 1}\n```\n"
+        let languages = MarkdownBlockParser(colorScheme: .light).parse(markdown).compactMap { block -> String? in
+            if case .codeBlock(_, let language) = block.content { return language }
+            return nil
+        }
+        XCTAssertEqual(languages, ["", "", "json"])
+        XCTAssertEqual(languages.map(BlockTextConverter.colorsCodeTokens(language:)), [false, false, true])
+    }
+
+    /// Top-level indented code (1.17) has no info
+    /// string, so it is drawn plain like a bare fence — the same
+    /// `plainCode`, in both schemes. GitHub: `<pre><code>` with no spans.
+    func testTopLevelIndentedCodeIsPlain() throws {
+        let code = "$ cmake -B build # \"Release\" 42\nReturn Value 0x1F"
+        let blocks = MarkdownBlockParser(colorScheme: .light)
+            .parse("Install:\n\n" + code.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n"))
+        guard case .codeBlock(let parsed, let language)? = blocks.last?.content else {
+            return XCTFail("no top-level code block: \(blocks.map(\.id))")
+        }
+        XCTAssertEqual(parsed, code)
+        XCTAssertEqual(language, "")
+        for scheme in [ColorScheme.light, .dark] {
+            let theme = MarkdownTheme.cached(for: scheme)
+            let shown = BlockTextConverter.highlightedCode(parsed, language: language, theme: theme, fontScale: 1)
+            XCTAssertTrue(shown.isEqual(to: BlockTextConverter.plainCode(parsed, theme: theme, fontScale: 1)), "\(scheme)")
+            XCTAssertEqual(foregroundColours(shown), [NSColor(theme.textColor)], "\(scheme)")
+        }
+    }
+
+    /// Plain code changes colours only: the same block laid out coloured (as it
+    /// was) and plain (as it is now) has the same lines and every glyph in
+    /// the same place, at a width that wraps — so the row the measurer sizes
+    /// on `plainCode` is the view's either way.
+    func testPlainAndColouredCodeLayOutTheSame() {
+        let code = Self.colourBait + "\n" + String(repeating: "a long line that has to wrap 42 \"x\" ", count: 6)
+        for scheme in [ColorScheme.light, .dark] {
+            let theme = MarkdownTheme.cached(for: scheme)
+            func layout(_ string: NSAttributedString) -> (lines: [NSRect], glyphs: [NSPoint], used: NSRect) {
+                let storage = NSTextStorage(attributedString: string)
+                let manager = NSLayoutManager()
+                let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+                container.lineFragmentPadding = 0
+                manager.addTextContainer(container)
+                storage.addLayoutManager(manager)
+                manager.ensureLayout(for: container)
+                var lines: [NSRect] = []
+                manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { rect, _, _, _, _ in
+                    lines.append(rect)
+                }
+                let glyphs = (0..<manager.numberOfGlyphs).map { manager.location(forGlyphAt: $0) }
+                return (lines, glyphs, manager.usedRect(for: container))
+            }
+            let coloured = layout(BlockTextConverter.highlightedCode(code, language: "swift", theme: theme, fontScale: 1))
+            let plain = layout(BlockTextConverter.highlightedCode(code, language: "", theme: theme, fontScale: 1))
+            XCTAssertGreaterThan(coloured.lines.count, code.split(separator: "\n").count, "the long line wraps")
+            XCTAssertEqual(plain.lines, coloured.lines)
+            XCTAssertEqual(plain.glyphs, coloured.glyphs)
+            XCTAssertEqual(plain.used, coloured.used)
+        }
+    }
+
+    // MARK: - Strings and comments: whichever starts first (1.17)
+
+    /// Each UTF-16 unit of `code` as the window colours it in the light
+    /// theme: `s` string, `c` comment, `n` number, `k` keyword, `t` type
+    /// name, `.` the code colour.
+    private func roles(_ code: String, _ language: String) -> String {
+        let theme = MarkdownTheme.cached(for: .light)
+        return Self.letters(BlockTextConverter.highlightedCode(code, language: language, theme: theme, fontScale: 1),
+                            theme: theme)
+    }
+
+    private static func letters(_ shown: NSAttributedString, theme: MarkdownTheme) -> String {
+        let roles: [(NSColor, Character)] = [(NSColor(theme.stringColor), "s"), (NSColor(theme.commentColor), "c"),
+                                             (NSColor(theme.numberColor), "n"), (NSColor(theme.keywordColor), "k"),
+                                             (NSColor(theme.typeColor), "t")]
+        XCTAssertEqual(Set(roles.map(\.0)).count, roles.count, "the light theme tells the roles apart")
+        var letters = [Character](repeating: ".", count: shown.length)
+        shown.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: shown.length)) { value, range, _ in
+            guard let colour = value as? NSColor, let letter = roles.first(where: { $0.0 == colour })?.1 else { return }
+            for index in range.lowerBound..<NSMaxRange(range) { letters[index] = letter }
+        }
+        return String(letters)
+    }
+
+    /// The highlighter before 1.17, as the reference for what the rule does
+    /// not reach: every string first, a comment dropped where it overlaps
+    /// one, then numbers, keywords and type names where neither is.
+    private static func rolesBefore(_ code: String) -> String {
+        let theme = MarkdownTheme.cached(for: .light)
+        let shown = BlockTextConverter.plainCode(code, theme: theme, fontScale: 1).mutableCopy() as! NSMutableAttributedString
+        let full = NSRange(location: 0, length: (code as NSString).length)
+        var colored = IndexSet()
+        for (pattern, colour) in [
+            (#"\"[^\"]*\"|'[^']*'"#, theme.stringColor), (#"(//.*|#.*|--.*)"#, theme.commentColor),
+            (#"\b\d+\.?\d*\b"#, theme.numberColor),
+            (#"\b(func|function|def|class|struct|enum|let|var|const|if|else|for|while|return|import|from|pub|fn|async|await|try|catch|throw|new|self|this|nil|null|true|false|None|True|False)\b"#, theme.keywordColor),
+            (#"\b[A-Z][a-zA-Z0-9]*\b"#, theme.typeColor),
+        ] {
+            for match in try! NSRegularExpression(pattern: pattern).matches(in: code, range: full) {
+                guard let range = Range(match.range), !range.isEmpty, !colored.intersects(integersIn: range) else { continue }
+                shown.addAttribute(.foregroundColor, value: NSColor(colour), range: match.range)
+                colored.insert(integersIn: range)
+            }
+        }
+        return letters(shown, theme: theme)
+    }
+
+    /// Every unit of `piece` (its first occurrence in `code`) has `role`.
+    private func assertRole(_ code: String, _ language: String, _ piece: String, _ role: Character,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        let range = (code as NSString).range(of: piece)
+        guard range.location != NSNotFound else { return XCTFail("\(piece) not in \(code)", file: file, line: line) }
+        let shown = Array(roles(code, language))[range.lowerBound..<NSMaxRange(range)]
+        XCTAssertEqual(String(shown), String(repeating: role, count: range.length),
+                       "```\(language): \(piece) in \(code)", file: file, line: line)
+    }
+
+    /// A comment that holds a quoted string is drawn as a comment, whole:
+    /// it starts before the string, so it wins and runs to its end — it
+    /// lost its colour before (the string won and the comment was dropped).
+    /// A string before it on the line stays a string.
+    func testACommentHoldingAQuoteIsAComment() {
+        let cases: [(language: String, code: String, comment: String, string: String?)] = [
+            ("swift", "let a = 1 // the \"Port\" table", "// the \"Port\" table", nil),
+            ("swift", "// Step 35: read the tide table for \"Port 35\"", "// Step 35: read the tide table for \"Port 35\"", nil),
+            ("js", "f() // it's 'here'", "// it's 'here'", nil),
+            ("python", "print(\"a#b\")  # note \"q\"", "# note \"q\"", "\"a#b\""),
+            ("console", "$ tides --port \"Brest\"   # two \"days\"", "# two \"days\"", "\"Brest\""),
+            ("sql", "select 'a' -- the \"x\" column", "-- the \"x\" column", "'a'"),
+            ("ruby", "x = 'a' # it's", "# it's", "'a'"),
+        ]
+        for (language, code, comment, string) in cases {
+            assertRole(code, language, comment, "c")
+            if let string { assertRole(code, language, string, "s") }
+        }
+    }
+
+    /// An apostrophe in a comment (`// don't`) opens no string: before, it
+    /// opened one that ran to the next apostrophe, a line further, and the
+    /// code there took the string colour.
+    func testAnApostropheInACommentOpensNoString() {
+        let code = "// don't stop\nlet s = 'x' + \"y\""
+        assertRole(code, "js", "// don't stop", "c")
+        assertRole(code, "js", "let", "k")
+        assertRole(code, "js", "'x'", "s")
+        assertRole(code, "js", "\"y\"", "s")
+        let python = "# it's here\nname = 'Brest'  # the port's name"
+        assertRole(python, "python", "# it's here", "c")
+        assertRole(python, "python", "'Brest'", "s")
+        assertRole(python, "python", "# the port's name", "c")
+    }
+
+    /// A string holding `//`, `#`, `/*` or `--` stays a string (it starts
+    /// first), and a comment after it on the line is a comment — before, the
+    /// comment pattern started inside the string and was dropped with it.
+    func testAStringHoldingACommentOpenerIsAString() {
+        let swift = "let u = \"http://x#y/*z--w\" // note"
+        assertRole(swift, "swift", "\"http://x#y/*z--w\"", "s")
+        assertRole(swift, "swift", "// note", "c")
+        let python = "u = 'a # b -- c // d'  # e"
+        assertRole(python, "python", "'a # b -- c // d'", "s")
+        assertRole(python, "python", "# e", "c")
+        let c = "printf(\"/* not a comment */\"); /* one */"
+        assertRole(c, "c", "\"/* not a comment */\"", "s")
+        assertRole(c, "c", "/* one */", "c")
+        let sql = "select '--x' -- y"
+        assertRole(sql, "sql", "'--x'", "s")
+        assertRole(sql, "sql", "-- y", "c")
+        let shell = "echo \"${x#y}\""
+        assertRole(shell, "console", "\"${x#y}\"", "s")
+        XCTAssertFalse(roles(shell, "console").contains("c"))
+    }
+
+    /// `/* … */` in a language that has it: a comment over lines, quotes
+    /// and apostrophes inside it, the code after it coloured as code.
+    func testABlockCommentHoldingQuotesSpansLines() {
+        let swift = "/* the \"Port\"\n   it's here */ let x = 1"
+        assertRole(swift, "swift", "/* the \"Port\"\n   it's here */", "c")
+        assertRole(swift, "swift", "let", "k")
+        assertRole(swift, "swift", "1", "n")
+        assertRole("a { color: red; } /* \"x\" */", "css", "/* \"x\" */", "c")
+        let powershell = "<# it's\n \"here\" #> $a = \"x\""
+        assertRole(powershell, "powershell", "<# it's\n \"here\" #>", "c")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+    }
+
+    /// No `c` in `piece` (its first occurrence in `code`).
+    private func assertNoComment(_ code: String, _ language: String, _ piece: String,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        let range = (code as NSString).range(of: piece)
+        guard range.location != NSNotFound else { return XCTFail("\(piece) not in \(code)", file: file, line: line) }
+        let shown = String(Array(roles(code, language))[range.lowerBound..<NSMaxRange(range)])
+        XCTAssertFalse(shown.contains("c"), "```\(language): \(piece) in \(code): \(shown)", file: file, line: line)
+    }
+
+    /// An opener the language has, in a place where it is no comment, opens
+    /// none: the line's strings keep their colour (else each of
+    /// these swallowed the rest of its line, a false `/*` the rest of the
+    /// block). Where an earlier 1.17 highlighter (strings first) drew them right, they draw as
+    /// it did (the 1.16 highlighter as reference); the others are better.
+    func testAnOpenerWhereItIsNoCommentOpensNone() {
+        let asBefore: [(String, String)] = [
+            ("bash", "if [ $# -lt 1 ]; then echo \"usage: $0 <file>\"; exit 1; fi"),
+            ("bash", "n=${#files[@]}; echo \"$n files\""),
+            ("bash", "base=${path##*/}; echo \"$base\""),
+            ("bash", "echo ${x#prefix} \"done\""),
+            ("console", "$ curl https://x.io/#/a -H \"Accept: json\""),
+            ("console", "# apt install foo \"bar\""),
+            ("perl", "my $n = $#list; print \"n=$n\\n\";"),
+            ("perl", "s#/+#/#g; print \"ok\";"),
+            ("php", "#[Route('/blog', name: 'blog_list')]"),
+            ("ts", "const re = /^https?:\\/\\//; const s = \"x\";"),
+            ("tsx", "<a href=\"http://x\">see http://x</a>; const s = \"y\";"),
+            ("scss", "url(http://x.com/a.png); content: \"y\";"),
+            ("js", "p = p.replace(/\\/*$/, \"\");\nlet q = 1 // real\nlet r = \"z\""),
+        ]
+        for (language, code) in asBefore {
+            XCTAssertEqual(roles(code, language), Self.rolesBefore(code), "```\(language): \(code)")
+        }
+        let powershell = "<# it's #> $a = \"x\""
+        assertRole(powershell, "powershell", "<# it's #>", "c")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+        assertNoComment(powershell, "powershell", "$a = ")
+        let fetch = "fetch(`https://api.example.com/${id}`, { method: \"POST\" })"
+        assertRole(fetch, "js", "`https://api.example.com/${id}`", "s")
+        assertRole(fetch, "js", "\"POST\"", "s")
+        XCTAssertFalse(roles(fetch, "js").contains("c"))
+        let go = "regexp.MustCompile(`https?://\\S+`); s := \"x\""
+        assertRole(go, "go", "`https?://\\S+`", "s")
+        assertRole(go, "go", "\"x\"", "s")
+        XCTAssertFalse(roles(go, "go").contains("c"))
+        assertRole("x = '''it's # not a comment'''", "python", "'''it's # not a comment'''", "s")
+        let haskell = "x --> y  -- \"c\""
+        assertRole(haskell, "haskell", "-- \"c\"", "c")
+        assertNoComment(haskell, "haskell", "x --> y  ")
+        let kotlin = "\"${a + \"//\"}\"; val n = 1"
+        assertRole(kotlin, "kotlin", "\"${a + \"//\"}\"", "s")
+        assertRole(kotlin, "kotlin", "1", "n")
+        XCTAssertFalse(roles(kotlin, "kotlin").contains("c"))
+    }
+
+    /// Only the language's own openers are comments: a `//` in YAML or
+    /// Python, a `#` in Swift or C, a `--` in a shell or C opens none (the
+    /// generic comment painted them grey up to the line's end, or dropped
+    /// the language's real comment after them). `#if DEBUG` in Swift is
+    /// code, as on GitHub.
+    func testOnlyTheLanguagesOwnOpenersAreComments() {
+        let yaml = "url: http://x.io  # the \"main\" one"
+        assertRole(yaml, "yaml", "# the \"main\" one", "c")
+        assertNoComment(yaml, "yaml", "url: http://x.io  ")
+        let python = "mid = (lo + hi) // 2  # the \"mid\""
+        assertRole(python, "python", "# the \"mid\"", "c")
+        assertNoComment(python, "python", "(lo + hi) // 2  ")
+        assertRole(python, "python", "2", "n")
+        let swift = "#if DEBUG // note"
+        assertRole(swift, "swift", "// note", "c")
+        assertNoComment(swift, "swift", "#if DEBUG ")
+        let shell = "ls --all  # list"
+        assertRole(shell, "console", "# list", "c")
+        assertNoComment(shell, "console", "ls --all  ")
+        let c = "i--; // count down"
+        assertRole(c, "c", "// count down", "c")
+        assertNoComment(c, "c", "i--; ")
+    }
+
+    /// An opener with no closing after it costs at most its own line: a
+    /// `/*` (or PowerShell's `<#`) whose closing is nowhere after it in the
+    /// block opens nothing, so such a stray opener never greys the rest of
+    /// the block. (A false opener that does find a closing runs to it; the
+    /// walk knows those only by where they stand: regex literals, below.)
+    func testAFalseOpenerCostsAtMostItsLine() {
+        let swift = "let a = 1 /* never closed\nlet b = \"x\"\nlet c = 2"
+        XCTAssertFalse(roles(swift, "swift").contains("c"))
+        assertRole(swift, "swift", "\"x\"", "s")
+        assertRole(swift, "swift", "2", "n")
+        let powershell = "<# never closed\n$a = \"x\""
+        assertRole(powershell, "powershell", "# never closed", "c")
+        assertNoComment(powershell, "powershell", "$a = \"x\"")
+        assertRole(powershell, "powershell", "\"x\"", "s")
+    }
+
+    /// A `/*` inside a JavaScript regex literal opens nothing (else
+    /// it ran to a later doc comment's `*/`, and the lines between
+    /// lost their colours). The regex line and the lines after it draw as
+    /// the earlier highlighter drew them; the doc comment is a comment.
+    func testARegexLiteralHoldingACommentOpenerOpensNone() {
+        let code = "const re = /[/*]/g;\nfunction f() { return \"x\"; }\n/** Doc */"
+        let docStart = (code as NSString).range(of: "/** Doc */").location
+        for language in ["js", "ts"] {
+            XCTAssertEqual(String(roles(code, language).prefix(docStart)), String(Self.rolesBefore(code).prefix(docStart)),
+                           "```\(language): the lines before the doc comment")
+            assertNoComment(code, language, "const re = /[/*]/g;")
+            assertRole(code, language, "\"x\"", "s")
+            assertRole(code, language, "/** Doc */", "c")
+        }
+        // Where a `/` begins a regex: after `=`, `(`, `=>`, at the block's
+        // start; never after a name, `)` or `<` (a JSX tag).
+        let quote = "x = /\"/; y = \"q\""
+        assertRole(quote, "js", "\"q\"", "s")
+        assertNoComment(quote, "js", "x = /\"/; ")
+        let arrow = "list.filter(s => /^[/*]/.test(s)) // c\nlet n = 1 /* d */ / 2"
+        assertNoComment(arrow, "js", "list.filter(s => /^[/*]/.test(s)) ")
+        assertRole(arrow, "js", "// c", "c")
+        assertNoComment(arrow, "js", "let n = 1 ")
+        assertRole(arrow, "js", "/* d */", "c")
+        let jsx = "<Input value={v} /> {/* c */}\n<p>x</p> {\"a\"}"
+        assertRole(jsx, "jsx", "/* c */", "c")
+        assertRole(jsx, "jsx", "\"a\"", "s")
+        let postfix = "let h = a++ / 2 // half\nlet k = i-- / 2 // more"
+        assertRole(postfix, "js", "// half", "c")
+        assertRole(postfix, "js", "// more", "c")
+        // Each regex reads as one: its quote or slashes open nothing.
+        for code in ["return /'/", "a: /\"/", "f(s => /'/)", "/[//]/ // c", "/=/ // c"] {
+            XCTAssertFalse(roles(code, "js").contains("s"), "```js: \(code)")
+        }
+        assertRole("/[//]/ // c", "js", "// c", "c")
+        assertNoComment("/[//]/ // c", "js", "/[//]/ ")
+        assertRole("b = a /= 2 // c", "js", "// c", "c")
+    }
+
+    /// A line that starts with `/` continues the line before it, as
+    /// JavaScript reads it (no semicolon is inserted before a `/`;
+    /// dprint puts the operator first on the next line, and
+    /// `/ count /` was read as a regex): after an operand it divides, after
+    /// `;` or an operator it begins a regex, and blank lines and comments
+    /// between do not count.
+    func testALineStartingWithASlashContinuesTheLineBefore() {
+        let dprint = "const total = price\n  / count // per item\nx = {}\n/ 2 // c"
+        for language in ["js", "ts"] {
+            assertRole(dprint, language, "// per item", "c")
+            assertNoComment(dprint, language, "  / count ")
+            assertRole(dprint, language, "// c", "c")
+        }
+        let regex = "let a = 1;\n// the pattern\n\n/\"/.test(s) \"q\"\n/** Doc */"
+        assertNoComment(regex, "js", "/\"/.test(s) ")
+        assertRole(regex, "js", "\"q\"", "s")
+        assertRole(regex, "js", "/** Doc */", "c")
+    }
+
+    /// A `/*` inside a `[…]` that opens right after a `/` (or `/^`) opens
+    /// nothing: that class belongs to a regex the walk does not step over
+    /// (after `)` in JavaScript, Swift's regex literal), and its `/*` ran to
+    /// a later `*/` (right in the earlier highlighter, which had no `/* */`).
+    /// Brackets elsewhere hold real comments.
+    func testAClassRightAfterASlashHoldsNoBlockComment() {
+        for (language, code) in [("js", "if (ok) /[/*]/.test(s)\nlet t = \"x\" /* real */"),
+                                 ("js", "if (ok) /^[/*]/.test(s)\nlet t = \"x\" /* real */"),
+                                 ("swift", "let r = /[/*]/\nlet t = \"x\" /* real */")] {
+            assertNoComment(code, language, "[/*]/")
+            assertRole(code, language, "\"x\"", "s")
+            assertRole(code, language, "/* real */", "c")
+        }
+        let c = "a[0] = b; /* c */ x[1] /* d */\nint y = z/2; /* e */"
+        assertRole(c, "c", "/* c */", "c")
+        assertRole(c, "c", "/* d */", "c")
+        assertRole(c, "c", "/* e */", "c")
+        // A `\` escapes the next unit: `\\]` closes the class, `\]` does not.
+        assertRole("if (ok) /[\\\\]/.test(s) /* c */", "js", "/* c */", "c")
+        assertRole("let r = /[\\\\]/ /* c */", "swift", "/* c */", "c")
+        let escaped = "if (ok) /[\\]/*]/.test(s) /* c */"
+        assertNoComment(escaped, "js", "[\\]/*]/.test(s) ")
+        assertRole(escaped, "js", "/* c */", "c")
+    }
+
+    /// A `<<` inside shell arithmetic is a shift and opens no heredoc, even
+    /// when a later line is its right operand alone (else the
+    /// lines between lost their comments).
+    func testAShiftInArithmeticOpensNoHeredoc() {
+        let code = "echo $(( a << b ))\n# c1\nb\n(( x = a << y ))\n# c2\ny\ncat <<EOF\n# body\nEOF"
+        assertRole(code, "bash", "# c1", "c")
+        assertRole(code, "bash", "# c2", "c")
+        assertNoComment(code, "bash", "# body")
+    }
+
+    /// `#` is a line comment again in a ```sql block (MySQL's) and in
+    /// AppleScript (the comment table had dropped it). In
+    /// a generic sql block it is one where it begins the line or stands
+    /// alone after white space; touching a word it stays code (a T-SQL
+    /// temporary table, PostgreSQL's `#>`).
+    func testAHashCommentInSQLAndAppleScriptIsAComment() {
+        let sql = "# mysql note\nselect * from #temp where a #> b; # trailing"
+        assertRole(sql, "sql", "# mysql note", "c")
+        assertRole(sql, "sql", "# trailing", "c")
+        assertNoComment(sql, "sql", "select * from #temp where a #> b; ")
+        let applescript = "# note\nset x to \"a\" # more"
+        assertRole(applescript, "applescript", "# note", "c")
+        assertRole(applescript, "applescript", "\"a\"", "s")
+        assertRole(applescript, "applescript", "# more", "c")
+    }
+
+    /// A label before `//` is no URL scheme (else `default:`
+    /// read as one, and the comment after it lost its colour): a URL has
+    /// its next character right after `://`, never a blank or the line's
+    /// end. `/*` after a `:` is no URL either. A real URL stays uncoloured.
+    func testALabelBeforeACommentIsNoURLScheme() {
+        let c = "switch (x) {\ndefault:// fall\ncase X:/* two */ break;\n}\nhttp://x\nchar *u = \"https://a/b\";"
+        assertRole(c, "c", "// fall", "c")
+        assertRole(c, "c", "/* two */", "c")
+        assertNoComment(c, "c", "http://x")
+        assertRole(c, "c", "\"https://a/b\"", "s")
+        assertNoComment(c, "c", "char *u = \"https://a/b\";")
+    }
+
+    /// Make reads `#` as a comment anywhere unless written `\#` (else
+    /// `-O2#c` loses its comment); a recipe line (a tab first) is
+    /// the shell's, where `a#b` holds none.
+    func testAHashAnywhereInAMakefileLineIsAComment() {
+        let make = "CFLAGS = -O2#c\nFOO = a\\#b # d\nall:\n\techo a#b # e"
+        assertRole(make, "make", "#c", "c")
+        assertNoComment(make, "make", "CFLAGS = -O2")
+        assertNoComment(make, "make", "FOO = a\\#b ")
+        assertRole(make, "make", "# d", "c")
+        assertNoComment(make, "make", "\techo a#b ")
+        assertRole(make, "make", "# e", "c")
+    }
+
+    /// A shell here-document's body opens no comment and its strings are
+    /// strings, as the earlier highlighter drew them (else `# Title "x"` was one
+    /// comment): every opener form, the body ending at the terminator line,
+    /// two bodies of one line in order. A `<<` whose terminator line never
+    /// comes opens nothing, so the rest of the block is read as without it.
+    func testAHeredocBodyOpensNoComment() {
+        for opener in ["<<EOF", "<<-EOF", "<<'EOF'", "<<\"EOF\"", "<< EOF"] {
+            let tabs = opener.hasPrefix("<<-") ? "\t" : ""
+            let code = "cat \(opener)\n\(tabs)# Title \"x\"\n\(tabs)EOF\necho a # c"
+            assertNoComment(code, "bash", "# Title \"x\"")
+            assertRole(code, "bash", "\"x\"", "s")
+            assertRole(code, "bash", "# c", "c")
+        }
+        // B's body starts after A's terminator: the `B` inside A's body is
+        // A's text, not B's terminator.
+        let two = "cat <<A <<'B'\n# a\nB\nA\n# b \"y\"\nB\n# after"
+        assertNoComment(two, "sh", "# a\nB\nA\n# b \"y\"\nB\n")
+        assertRole(two, "sh", "\"y\"", "s")
+        assertRole(two, "sh", "# after", "c")
+        // The body's strings end inside it: an apostrophe there does not
+        // reach the code after the terminator.
+        let apostrophe = "cat <<EOF\ndon't\nEOF\necho 'x' # c"
+        assertNoComment(apostrophe, "bash", "don't\nEOF\n")
+        assertRole(apostrophe, "bash", "'x'", "s")
+        assertRole(apostrophe, "bash", "# c", "c")
+        // No terminator line: nothing changes.
+        let open = "cat <<EOF\n# no end\necho $((1 << 2)) # c"
+        assertRole(open, "bash", "# no end", "c")
+        assertRole(open, "bash", "# c", "c")
+    }
+
+    /// A `#` inside a word opens no comment in a shell, inside `$( … )`
+    /// too: `$((2#101))` is a number in base 2 (it was a doubtful opener,
+    /// kept as a comment to the line's end). A `#` after white space
+    /// there keeps the old handling.
+    func testAHashInsideAWordInCommandSubstitutionOpensNone() {
+        assertNoComment("echo $((2#101))", "bash", "echo $((2#101))")
+        assertNoComment("x=$(echo a#b)", "bash", "x=$(echo a#b)")
+        assertRole("x=$(date # now)", "bash", "# now)", "c")
+    }
+
+    /// What the rule does not reach is drawn as before (the 1.16
+    /// highlighter as reference): a language the table does not know, a
+    /// comment form a language does not have with a string on its line
+    /// (`/* */` in Python, `#` in Swift), a shell's `#` inside `$( … )` (the
+    /// old handling: a string after it wins) and inside `${x#y}`.
+    func testWhatTheRuleDoesNotReachIsAsBefore() {
+        let samples: [(String, String)] = [
+            ("foobar", "x = 1 // a \"b\"\ny = 'it' # it's\n/* \"z\" */ w"),
+            ("python", "/* \"a\" */ x = 2"),
+            ("swift", "#warning(\"x\")"),
+            ("console", "x=$(date # now)"),
+            ("console", "x=$(date # now) \"s\""),
+            ("console", "echo \"${x#y}\""),
+            ("console", "echo ${x#y} \"done\""),
+            ("json", Self.colourBait), ("foobar", Self.colourBait),
+        ]
+        for (language, code) in samples {
+            XCTAssertEqual(roles(code, language), Self.rolesBefore(code), "```\(language): \(code)")
+        }
+    }
+
+    /// The table of comment forms: the language is the info string's first
+    /// word, case-insensitive, as for plain text; a word it does not know
+    /// has none.
+    func testTheCommentFormsFollowTheInfoStringsFirstWord() {
+        XCTAssertTrue(CodeCommentStyle.of(language: "Swift title=a").isSuperset(of: [.slashes, .block]))
+        XCTAssertTrue(CodeCommentStyle.of(language: "PYTHON").contains(.hash))
+        XCTAssertFalse(CodeCommentStyle.of(language: "PYTHON").contains(.slashes))
+        XCTAssertTrue(CodeCommentStyle.of(language: "sql").isSuperset(of: [.dashes, .block]))
+        XCTAssertTrue(CodeCommentStyle.of(language: "console").isSuperset(of: [.hash, .hashShell, .prompt]))
+        XCTAssertEqual(CodeCommentStyle.of(language: "foobar"), [])
+        XCTAssertEqual(CodeCommentStyle.of(language: ""), [])
+    }
+
+    /// The scan stays linear on the inputs that could make it search again
+    /// and again: runs of one quote, of slashes, 12 500 `/*` with
+    /// no `*/`, an unclosed `/*` over 48 000 lines, 48 000 short Python
+    /// lines, a session's prompts, a shell's `$( # …`, unclosed `"${`; and
+    /// regex literals holding `/*` before one late `*/`, a line of
+    /// regex classes that never close, many here-documents, one without its
+    /// terminator, many stray `<<` with distinct words, a long Make recipe
+    /// line of `#`, operator-first lines, line-start `/` after comments,
+    /// arithmetic shifts before their operand's line, a line of `/[/*`.
+    func testTheScanIsLinear() {
+        let inputs: [(String, String, Int, (Int) -> String)] = [
+            ("all \"", "swift", 12_500, { String(repeating: "\"", count: $0) }),
+            ("all '", "python", 12_500, { String(repeating: "'", count: $0) }),
+            ("all /", "swift", 12_500, { String(repeating: "/", count: $0) }),
+            ("all / unknown", "foobar", 12_500, { String(repeating: "/", count: $0) }),
+            ("/* x", "swift", 1_563, { String(repeating: "/* x ", count: $0) }),
+            ("unclosed /*", "swift", 6_000, { "/* open\n" + String(repeating: "let x = 1\n", count: $0) }),
+            ("python lines", "python", 6_000, { String(repeating: "x = 'a'  # c \"q\"\n", count: $0) }),
+            ("prompts", "console", 6_000, { String(repeating: "# ls # \"a\" # b\n", count: $0) }),
+            ("$( #", "bash", 12_500, { "x=$(" + String(repeating: "a # ", count: $0) + ")" }),
+            ("unclosed ${", "kotlin", 12_500, { String(repeating: "\"${a ", count: $0) }),
+            ("closed ${", "kotlin", 6_000, { String(repeating: "\"${a + \"b\"}\" ", count: $0) }),
+            // Regex literals, here-documents, Make's recipe lines.
+            ("regexes holding /*", "js", 3_000, { String(repeating: "x = /[/*]/g;\n", count: $0) + "/* late */" }),
+            ("unclosed regex classes", "js", 12_500, { "= " + String(repeating: "/[ ", count: $0) }),
+            ("heredocs", "bash", 2_000, { String(repeating: "cat <<EOF\n# t \"x\"\nEOF\n", count: $0) }),
+            ("unterminated heredoc", "bash", 6_000, { "cat <<EOF\n" + String(repeating: "# t \"x\"\n", count: $0) }),
+            ("stray <<", "bash", 2_000, { n in (0..<n).map { "echo $((a << b\($0))) # c\n" }.joined() }),
+            ("recipe #", "make", 12_500, { "\t" + String(repeating: "a#", count: $0) }),
+            ("operator-first lines", "js", 3_000, { String(repeating: "const t = price\n  / count // c\n", count: $0) }),
+            ("/ after comments", "js", 3_000, { String(repeating: "x = 1; // note\n\n/\"/.test(s) /* c */\n", count: $0) }),
+            ("shifts", "bash", 3_000, { String(repeating: "echo $(( a << b ))\n", count: $0) + "b\n" }),
+            ("slash classes", "swift", 12_500, { String(repeating: "x /[/* ", count: $0) }),
+        ]
+        for (name, language, small, make) in inputs {
+            let cost = CostScaling.compare(small: small, limit: 24) { n in
+                let code = make(n)
+                return { _ = CodeStringsAndComments.scan(code, language: language) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(name): \(cost.description)")
         }
     }
 
@@ -1340,10 +2196,20 @@ extension RendererTests {
                 return line
             }
         }
+        /// The task box's layout tag (`TaskBoxAttribute`), which splits
+        /// a run without changing its look, and print's count of a hanging
+        /// paragraph's prefix (`HangingPrefixLengthAttribute`), which
+        /// does not; `FontTests` and `PrintedListTests` pin them.
+        func withoutTaskBoxTag(_ attributed: AttributedString) -> AttributedString {
+            var result = attributed
+            result[result.startIndex..<result.endIndex][TaskBoxAttribute.self] = nil
+            result[result.startIndex..<result.endIndex][HangingPrefixLengthAttribute.self] = nil
+            return result
+        }
         var lines: [String] = []
         for block in MarkdownBlockParser(theme: theme).parse(markdown) {
             switch block.content {
-            case .text(let attributed): lines += dump("text", attributed)
+            case .text(let attributed): lines += dump("text", withoutTaskBoxTag(attributed))
             case .heading(let level, let title, _): lines += dump("h\(level)", renderer.renderHeader(title, level: level))
             case .blockquote(let content, _): lines += dump("quote", renderer.renderQuotedBody(content))
             case .alert(_, let content): lines += dump("alert", renderer.renderQuotedBody(content))
@@ -1365,7 +2231,13 @@ extension RendererTests {
     /// font at full size. The escapes' tag (`EscapedCharacterAttribute`) is
     /// gone since formulas are decided on the source (v1.15 seam review):
     /// with nothing left to tell them apart, the escaped characters are one
-    /// run with the text around them — same characters, same look.
+    /// run with the text around them — same characters, same look. Changed
+    /// on purpose in 1.17: the footnote's `*emphasis*` is italic at the
+    /// list's 12 pt — every run of a note was the plain body font before.
+    /// And: the footnote reference is a link to its note (same font,
+    /// colour, no underline: only `link=#fn:1` is new) and the note ends
+    /// with its back link (a word joiner, a no-break space and ↩ in the link
+    /// colour), after the note's own runs.
     static let ordinaryDocumentDump = #"""
     h1
       "Release notes for QuickMD and " font=32.00 bold fg=text bg=- ui=fc-
@@ -1402,7 +2274,7 @@ extension RendererTests {
       " link, an image " font=14.00 fg=text bg=- ui=fc-
       "[Image: logo]" font=14.00 italic fg=secondary bg=- link=logo.png ui=fc-
       " and a footnote" font=14.00 fg=text bg=- ui=fc-
-      "¹" font=11.00 bold fg=link bg=- fn=1 ui=fc-
+      "¹" font=11.00 bold fg=link bg=- link=#fn:1 fn=1 ui=fc-
       "." font=14.00 fg=text bg=- ui=fc-
     h2
       "Lists" font=26.00 bold fg=text bg=- ui=fc-
@@ -1496,7 +2368,10 @@ extension RendererTests {
       "────────────────────────────────
     " font=12.00 fg=secondary bg=- ui=fc-
       "1. " font=12.00 bold fg=secondary bg=- ui=fc-
-      "The footnote with emphasis." font=12.00 fg=secondary bg=- ui=fc-
+      "The footnote with " font=12.00 fg=secondary bg=- ui=fc-
+      "emphasis" font=12.00 italic fg=secondary bg=- ui=fc-
+      "." font=12.00 fg=secondary bg=- ui=fc-
+      "⁠ ↩" font=12.00 fg=link bg=- link=#fnref:1 ui=fc-
     """#
 
     func testOrdinaryDocumentRendersExactlyAsBefore() {
@@ -1535,7 +2410,8 @@ extension RendererTests {
 
 extension RendererTests {
     /// `decidedDocument` as the branch renders it after the owner accepted
-    /// the board (policy B, CJK-friendly flanking, 2026-11-11).
+    /// the board (policy B, CJK-friendly flanking, 2026-11-11); since v1.17
+    /// with the footnote links (as in `ordinaryDocumentDump`).
     static let decidedDocumentDump = #"""
     text
       "Nested: " font=14.00 fg=text bg=- ui=fc-
@@ -1580,7 +2456,7 @@ extension RendererTests {
       "make" font=13.00 italic mono fg=text bg=code ui=fcb
       ", a footnote " font=14.00 fg=text bg=- ui=fc-
       "a" font=14.00 bold fg=text bg=- ui=fc-
-      "¹" font=11.00 bold fg=link bg=- fn=1 ui=fc-
+      "¹" font=11.00 bold fg=link bg=- link=#fn:1 fn=1 ui=fc-
       ", " font=14.00 fg=text bg=- ui=fc-
       "see " font=14.00 bold fg=text bg=- ui=fc-
       "docs" font=14.00 bold fg=link bg=- u link=https://x.example ui=fc-
@@ -1621,6 +2497,7 @@ extension RendererTests {
     " font=12.00 fg=secondary bg=- ui=fc-
       "1. " font=12.00 bold fg=secondary bg=- ui=fc-
       "Note." font=12.00 fg=secondary bg=- ui=fc-
+      "⁠ ↩" font=12.00 fg=link bg=- link=#fnref:1 ui=fc-
     """#
 
     func testDecidedInlineRulesRenderAsPinned() {

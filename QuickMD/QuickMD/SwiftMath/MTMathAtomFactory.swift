@@ -24,7 +24,8 @@ public class MTMathAtomFactory {
         "gets" : "leftarrow",
         "to" : "rightarrow",
         "iff" : "Longleftrightarrow",
-        "AA" : "angstrom"
+        "AA" : "angstrom",
+        "dots" : "ldots",
     ]
     
     public static let delimiters = [
@@ -68,6 +69,11 @@ public class MTMathAtomFactory {
         // Double square brackets (strachey brackets)
         "llbracket" : "\u{27E6}",  // left double bracket
         "rrbracket" : "\u{27E7}",  // right double bracket
+        // amsmath delimiters that say which side they are on
+        "lvert" : "|",
+        "rvert" : "|",
+        "lVert" : "\u{2016}",
+        "rVert" : "\u{2016}",
     ]
     
     private static let delimValueLock = NSLock()
@@ -107,6 +113,7 @@ public class MTMathAtomFactory {
         "dot" :  "\u{0307}",
         "ddot" :  "\u{0308}",
         "check" :  "\u{030C}",
+        "mathring" :  "\u{030A}",
         "vec" :  "\u{20D7}",
         "widehat" :  "\u{0302}",
         "widetilde" :  "\u{0303}",
@@ -281,6 +288,9 @@ public class MTMathAtomFactory {
         "bowtie" : MTMathAtom(type: .relation, value: "\u{22C8}"),
         "perp" : MTMathAtom(type: .relation, value: "\u{27C2}"),
         "implies" : MTMathAtom(type: .relation, value: "\u{27F9}"),
+        "impliedby" : MTMathAtom(type: .relation, value: "\u{27F8}"),
+        "therefore" : MTMathAtom(type: .relation, value: "\u{2234}"),
+        "because" : MTMathAtom(type: .relation, value: "\u{2235}"),
 
         // Negated relations (amssymb)
         // Inequality negations
@@ -504,6 +514,13 @@ public class MTMathAtomFactory {
 		"OE" : MTMathAtom(type: .ordinary, value: "\u{0152}"),	// NEW Œ
         "|" : MTMathAtom(type: .ordinary, value: "\u{2016}"),
         "vert" : MTMathAtom(type: .ordinary, value: "|"),
+        "lvert" : MTMathAtom(type: .open, value: "|"),
+        "rvert" : MTMathAtom(type: .close, value: "|"),
+        "lVert" : MTMathAtom(type: .open, value: "\u{2016}"),
+        "rVert" : MTMathAtom(type: .close, value: "\u{2016}"),
+        "bmod" : MTMathAtom(type: .binaryOperator, value: "mod"),
+        "checkmark" : MTMathAtom(type: .ordinary, value: "\u{2713}"),
+        "blacksquare" : MTMathAtom(type: .ordinary, value: "\u{25A0}"),
         "ldots" : MTMathAtom(type: .ordinary, value: "\u{2026}"),
         "prime" : MTMathAtom(type: .ordinary, value: "\u{2032}"),
         "hbar" : MTMathAtom(type: .ordinary, value: "\u{210F}"),
@@ -540,6 +557,7 @@ public class MTMathAtomFactory {
 
         // Spacing
         "," : MTMathSpace(space: 3),
+        ":" : MTMathSpace(space: 4),
         ">" : MTMathSpace(space: 4),
         ";" : MTMathSpace(space: 5),
         "!" : MTMathSpace(space: -3),
@@ -647,6 +665,7 @@ public class MTMathAtomFactory {
         "bf": .bold,
         "textbf": .bold,
         "mathcal": .caligraphic,
+        "mathscr": .caligraphic,
         "cal": .caligraphic,
         "mathtt": .typewriter,
         "texttt": .typewriter,
@@ -727,11 +746,6 @@ public class MTMathAtomFactory {
         return rad
     }
 	
-	/// Latin Small Letter Dotless I (U+0131) - base character that can be styled
-	private static let dotlessI: Character = "\u{0131}"
-	/// Latin Small Letter Dotless J (U+0237) - base character that can be styled
-	private static let dotlessJ: Character = "\u{0237}"
-
 	public static func atom(fromAccentedCharacter ch: Character) -> MTMathAtom? {
 		if let symbol = supportedAccentedCharacters[ch] {
 			// first handle any special characters
@@ -743,18 +757,14 @@ public class MTMathAtomFactory {
 				// The command is an accent
 				let list = MTMathList()
 				let baseChar = Array(symbol.1)[0]
-				// Use dotless variants for 'i' and 'j' to avoid double dots with accents.
-				// We use the base Latin dotless characters (U+0131, U+0237) rather than
-				// the pre-styled mathematical italic versions (U+1D6A4, U+1D6A5) so that
-				// font style (roman, bold, etc.) is properly applied during rendering.
-				if baseChar == "i" {
-					list.add(MTMathAtom(type: .ordinary, value: String(dotlessI)))
-				} else if baseChar == "j" {
-					list.add(MTMathAtom(type: .ordinary, value: String(dotlessJ)))
-				} else {
-					list.add(atom(forCharacter: baseChar))
-				}
+				// QuickMD (v1.17): the letter as typed, i and j included — the same list as
+				// `\hat{i}`, marked as a character's (`isFromCharacter`). The typesetter draws a
+				// lone i or j under a character's mark dotless, in its style
+				// (`MTTypesetter.accenteeList`; a typed `\hat{i}` keeps the dot); an ordinary
+				// U+0131 here was never styled (only variables are) and came out upright.
+				list.add(atom(forCharacter: baseChar))
 				accent.innerList = list
+				accent.isFromCharacter = true
 				return accent
 			}
 		}
@@ -811,7 +821,138 @@ public class MTMathAtomFactory {
                 return nil
         }
     }
-    
+
+    /// QuickMD (v1.17): the most marks a letter is taken apart into (its
+    /// accents, nested in mark order: `atom(forMarkedCharacter:inTextMode:)`).
+    /// No letter of a natural language carries more (Vietnamese two, IPA three
+    /// or four). A letter with more is one ordinary atom, the cluster whole,
+    /// drawn as text (as the release drew it when its letter is not ASCII;
+    /// with an ASCII letter the release dropped it). Why a limit HERE: in
+    /// `\textbf`, `\textit` and `\textsf` the parser keeps such a letter as
+    /// ONE atom (nesting 1) and the typesetter builds its accents
+    /// (`MTTypesetter.preparingStyledLetters`), after the parser's depth limit
+    /// (`MTMathListBuilder.maximumDepth`) and the app's
+    /// (`MathInk.nestsWithinLimit`) have passed it: one recursion per mark,
+    /// 1000 marks 0.28 s (growing with the square), 4000 a crash.
+    /// The one place covers the parse and the typeset.
+    static let maximumMarks = 8
+
+    /// QuickMD (v1.17): whether `ch` holds more scalars than a letter with
+    /// `maximumMarks` marks can — counted on the scalars as typed, before
+    /// anything normalises them. A canonical decomposition never takes a
+    /// scalar away, so such a cluster has more marks than the limit; and
+    /// Foundation's canonical reordering costs the square of a run of marks of
+    /// mixed classes (x + 16 000 marks alternating below / above: 0.18 s, 1000:
+    /// 0.7 ms), so it is never normalised (`canonicallyComposed`).
+    static func exceedsMarkLimit(_ ch: Character) -> Bool {
+        var count = 0
+        for _ in ch.unicodeScalars {
+            count += 1
+            if count > maximumMarks + 1 { return true }
+        }
+        return false
+    }
+
+    /// QuickMD (v1.17): `string` canonically composed (NFC), or as it is when
+    /// one of its characters holds more marks than a letter can
+    /// (`exceedsMarkLimit`): such a character is drawn whole, as typed, and its
+    /// reordering would cost the square of its length.
+    static func canonicallyComposed(_ string: String) -> String {
+        string.contains(where: exceedsMarkLimit) ? string : string.precomposedStringWithCanonicalMapping
+    }
+
+    /** QuickMD (v1.17): a letter with combining marks — typed so (x + U+0302, v + U+20D7: no
+     precomposed form) or precomposed (ẋ, ā) — which no mapping knew when its first scalar is ASCII:
+     it was dropped with its marks, in the window and on paper (`x̂+1` drew "+1"). Read through its
+     canonical decomposition; nil when that is not a base followed by marks only.
+     - An emoji with its emoji presentation or a keycap (1️⃣): one ordinary atom, as any emoji.
+     - In text (`\text{}`): one ordinary atom, the cluster whole — the text font draws its marks.
+     - In math, marks the engine has an accent for (`accents`: grave, acute, hat, tilde, bar,
+       breve, dot, ddot, check, mathring, vec, overleftarrow, overleftrightarrow): the base's own
+       atom under those accents, nested in mark order — the first mark innermost (x + U+0302 +
+       U+0307 is `\dot{\hat{x}}`), the same list as typed; an i or j is the letter as typed (the
+       typesetter draws it dotless under a character's mark: `MTTypesetter.accenteeList`).
+     - Any other mark among them (x + U+0330, x + U+0330 + U+0302): one ordinary atom, the cluster
+       whole — the fallback font draws the letter with every mark, as a script's vowel sign or a
+       CJK character. Never the base letter dropped, never a mark.
+     A precomposed character this does not typeset as an accent (≠ is = + U+0338, ∉, ệ) is left
+     to `atom(forUnicodeCharacter:inTextMode:)`, as before: ≠ stays `\neq`.
+     - More than `maximumMarks` marks: one ordinary atom, the cluster whole (see there).
+     */
+    public static func atom(forMarkedCharacter ch: Character, inTextMode: Bool) -> MTMathAtom? {
+        let isMark: (Unicode.Scalar) -> Bool = {
+            [.nonspacingMark, .spacingMark, .enclosingMark].contains($0.properties.generalCategory)
+        }
+        if exceedsMarkLimit(ch) {
+            // Decided on the scalars as typed: decomposition never takes one away, and its
+            // reordering is what costs (`exceedsMarkLimit`).
+            let typed = ch.unicodeScalars
+            guard let base = typed.first, !isMark(base), typed.dropFirst().allSatisfy(isMark) else { return nil }
+            return MTMathAtom(type: .ordinary, value: String(ch))
+        }
+        let scalars = Array(String(ch).decomposedStringWithCanonicalMapping.unicodeScalars)
+        guard scalars.count > 1, let base = scalars.first, !isMark(base),
+              scalars.dropFirst().allSatisfy(isMark) else { return nil }
+        let precomposed = ch.unicodeScalars.count == 1
+        let marks = scalars.dropFirst()
+        let whole = MTMathAtom(type: .ordinary, value: String(ch))
+        if inTextMode || (base.properties.isEmoji && marks.contains { $0.value == 0xFE0F || $0.value == 0x20E3 }) {
+            return whole
+        }
+        guard marks.count <= maximumMarks else { return precomposed ? nil : whole }
+        let names = marks.compactMap { accentValueToName[String($0)] }
+        guard names.count == marks.count else { return precomposed ? nil : whole }
+        let baseCharacter = Character(base)
+        guard var result = atom(forCharacter: baseCharacter)
+                ?? atom(forUnicodeCharacter: baseCharacter, inTextMode: false) else {
+            return precomposed ? nil : whole
+        }
+        for name in names {
+            guard let accent = accent(withName: name) else { return precomposed ? nil : whole }
+            let list = MTMathList()
+            list.add(result)
+            accent.innerList = list
+            accent.isFromCharacter = true
+            result = accent
+        }
+        return result
+    }
+
+    /** Gets an atom for a non-ASCII character that `atom(forCharacter:)` does not map, so that
+     such characters are rendered instead of being silently dropped.
+     In math mode a character that is the output of a supported command becomes that command's
+     atom, so `a×b`, `x≤3` or `α+β` lay out exactly like `a\times b`, `x\leq 3` or `\alpha+\beta`
+     (KaTeX and MathJax accept these characters the same way). Any other visible character, such
+     as CJK text, full-width punctuation or emoji, becomes an ordinary atom that is drawn with the
+     system fallback font. In text mode (`\text{...}`) every character is kept as text.
+     Returns nil for ASCII characters, for whitespace in math mode and for invisible format characters.
+     */
+    public static func atom(forUnicodeCharacter ch: Character, inTextMode: Bool) -> MTMathAtom? {
+        guard let first = ch.unicodeScalars.first, first.value > 0x7E else { return nil }
+        if ch.isWhitespace {
+            // Non-breaking and ideographic spaces are spaces in text, and ignored in math like " ".
+            return inTextMode ? atom(forLatexSymbol: " ") : nil
+        }
+        if ch.unicodeScalars.allSatisfy({ $0.properties.generalCategory == .format || $0.properties.generalCategory == .control }) {
+            // Zero-width spaces, byte order marks, soft hyphens and the like draw nothing.
+            return nil
+        }
+        // QuickMD (v1.17): a cluster with more marks than a letter carries is no symbol and is
+        // never compared with one: the comparison reorders its marks (`exceedsMarkLimit`).
+        if exceedsMarkLimit(ch) { return MTMathAtom(type: .ordinary, value: String(ch)) }
+        let chStr = String(ch)
+        if !inTextMode {
+            if chStr == "\u{2212}" {
+                // A typed minus sign is the same binary operator as "-".
+                return atom(forCharacter: "-")
+            }
+            if let name = textToLatexSymbolName[chStr], let atom = atom(forLatexSymbol: name) {
+                return atom
+            }
+        }
+        return MTMathAtom(type: .ordinary, value: chStr)
+    }
+
     /** Returns a `MTMathList` with one atom per character in the given string. This function
      does not do any LaTeX conversion or interpretation. It simply uses `atom(forCharacter:)` to
      convert the characters to atoms. Any character that cannot be converted is ignored. */
@@ -983,6 +1124,13 @@ public class MTMathAtomFactory {
      - `cases`: 1 or 2 columns, left-aligned
      - `eqnarray`: Exactly 3 columns with r-c-l alignment
      */
+    /// Display environments laid out like aligned: in a formula there is no equation number to show
+    static let alignEnvs: Set<String> = ["align", "align*", "alignat", "alignat*", "alignedat", "flalign", "flalign*"]
+    /// Display environments with one centered column, laid out like gather
+    static let gatherEnvs: Set<String> = ["gather*", "gathered", "equation", "equation*", "multline", "multline*"]
+    /// Environments that take the number of column pairs as an argument, {2} in \begin{alignat}{2}
+    static let columnCountEnvs: Set<String> = ["alignat", "alignat*", "alignedat"]
+
     public static func table(withEnvironment env: String?, alignment: MTColumnAlignment? = nil, rows: [[MTMathList]], error:inout NSError?) -> MTMathAtom? {
         let table = MTMathTable(environment: env)
 
@@ -1034,7 +1182,7 @@ public class MTMathAtomFactory {
                 } else {
                     return table
                 }
-            } else if env == "eqalign" || env == "split" || env == "aligned" {
+            } else if env == "eqalign" || env == "split" || env == "aligned" || Self.alignEnvs.contains(env) {
                 // split is limited to max 2 columns per LaTeX/KaTeX spec
                 // aligned/eqalign can have any number of columns (1, 2, 3, 4+)
                 if env == "split" && table.numColumns > 2 {
@@ -1066,7 +1214,7 @@ public class MTMathAtomFactory {
                 }
 
                 return table
-            } else if env == "displaylines" || env == "gather" {
+            } else if env == "displaylines" || env == "gather" || Self.gatherEnvs.contains(env) {
                 if table.numColumns != 1 {
                     let message = "\(env) environment can only have 1 column"
                     if error == nil {
@@ -1098,7 +1246,7 @@ public class MTMathAtomFactory {
                 table.set(alignment: .left, forColumn: 2)
                 
                 return table
-            } else if env == "cases" {
+            } else if env == "cases" || env == "dcases" || env == "rcases" {
                 if table.numColumns != 1 && table.numColumns != 2 {
                     let message = "cases environment can have 1 or 2 columns"
                     if error == nil {
@@ -1115,7 +1263,8 @@ public class MTMathAtomFactory {
                     table.set(alignment: .left, forColumn: 1)
                 }
                 
-                let style = MTMathStyle(style: .text)
+                // dcases sets its cells in display style
+                let style = MTMathStyle(style: env == "dcases" ? .display : .text)
                 for i in 0..<table.cells.count {
                     for j in 0..<table.cells[i].count {
                         table.cells[i][j].insert(style, at: 0)
@@ -1123,11 +1272,17 @@ public class MTMathAtomFactory {
                 }
                 
                 let inner = MTInner()
-                inner.leftBoundary = Self.boundary(forDelimiter: "{")
-                inner.rightBoundary = Self.boundary(forDelimiter: ".")
                 let space = Self.atom(forLatexSymbol: ",")!
-                
-                inner.innerList = MTMathList(atoms: [space, table])
+                if env == "rcases" {
+                    // The brace on the right
+                    inner.leftBoundary = Self.boundary(forDelimiter: ".")
+                    inner.rightBoundary = Self.boundary(forDelimiter: "}")
+                    inner.innerList = MTMathList(atoms: [table, space])
+                } else {
+                    inner.leftBoundary = Self.boundary(forDelimiter: "{")
+                    inner.rightBoundary = Self.boundary(forDelimiter: ".")
+                    inner.innerList = MTMathList(atoms: [space, table])
+                }
                 
                 return inner
             } else {

@@ -42,11 +42,19 @@ enum InlineSyntaxScanner {
     /// lines never reach a `[`.
     final class PairTable {
         private let text: String
-        private lazy var pairs: (brackets: [Int: Int], parens: [Int: Int]) = Self.build(text)
+        private let formulas: [InlineMathSegmenter.Formula]
+        private lazy var pairs: (brackets: [Int: Int], parens: [Int: Int]) = Self.build(text, formulas: formulas)
 
         /// `text` should be native contiguous UTF-8 (the renderer ensures it);
         /// substrings handed to the scanner later must be slices of it.
-        init(_ text: String) { self.text = text }
+        /// `formulas`: the formulas the pass reading `text` decided
+        /// (`InlineMathSegmenter.Cursor.formulas`, or `formulas(in:)` with the
+        /// same options) — the table passes over each as the pass does, so a
+        /// `[` or `]` inside one is LaTeX here too (constraint 23).
+        init(_ text: String, formulas: [InlineMathSegmenter.Formula]) {
+            self.text = text
+            self.formulas = formulas
+        }
 
         fileprivate func lookup(for slice: Substring) -> Lookup {
             Lookup(table: self, base: text.utf8.distance(from: text.startIndex, to: slice.startIndex))
@@ -55,21 +63,50 @@ enum InlineSyntaxScanner {
         fileprivate func closingParen(atAbsolute offset: Int) -> Int? { pairs.parens[offset] }
 
         /// Two linear passes. Parens first, everywhere (a destination is not
-        /// code). Then brackets, skipping code spans (code spans outrank
-        /// brackets) and the destination after a `](` — the renderer consumes
+        /// code). Then brackets, skipping what the inline pass reads as ONE
+        /// atom, so a picture is decided by the brackets the pass sees:
+        /// formulas (decided first, constraint 23: `![alt $]$](p.png)` is a
+        /// picture whose alt holds the formula, as `[a $]$](u)` is a link —
+        /// GitHub, which finds math after its brackets, makes neither), code
+        /// spans (they outrank brackets), inline HTML comments and angle
+        /// autolinks (both outrank brackets too, CommonMark:
+        /// `![a <!-- b](x) c -->](y.png)` and `![a <http://x]> b](u.png)` are
+        /// ONE picture each, GitHub), and the destination after a `](` —
+        /// the renderer consumes
         /// it as the link's, so a backtick in a URL (`[a](u`x) [b](v)`) must
         /// not open a "span" that swallows a later link's `[`.
-        private static func build(_ text: String) -> (brackets: [Int: Int], parens: [Int: Int]) {
+        private static func build(_ text: String,
+                                  formulas: [InlineMathSegmenter.Formula]) -> (brackets: [Int: Int], parens: [Int: Int]) {
             InlineSyntaxScanner.withBytes(text[...]) { bytes in
                 var brackets: [Int: Int] = [:]
                 let parens = pairParens(bytes)
                 var openBrackets: [Int] = []
                 var codeSpans = CodeSpanScanner()
+                var comments = InlineCommentScanner()
+                var cursor = InlineMathSegmenter.Cursor(formulas: formulas)
+                var reach = 0
                 var i = 0
                 while i < bytes.count {
+                    // A formula first, as in the pass (`renderInlineFormatting`):
+                    // one that starts inside something jumped over is none.
+                    if !cursor.formulas.isEmpty, let formula = cursor.formula(at: i) {
+                        cursor.pass()
+                        i = formula.end
+                        continue
+                    }
                     if isEscape(bytes, at: i, before: bytes.count) { i += 2; continue }
                     if bytes[i] == backtick, let end = codeSpans.end(bytes, at: i) {
                         i = end
+                        continue
+                    }
+                    if bytes[i] == lessThan, let end = comments.end(bytes, at: i) {
+                        i = end
+                        continue
+                    }
+                    // An attempt stops at the first white space, `<` or `>`,
+                    // so attempts at successive `<` never overlap: linear.
+                    if bytes[i] == lessThan, let autolink = withBytesFrom(bytes, i, { scanAngleAutolink($0, reach: &reach) }) {
+                        i += autolink.close + 1
                         continue
                     }
                     switch bytes[i] {
@@ -135,11 +172,11 @@ enum InlineSyntaxScanner {
 
     /// For `text` starting with `[`: the index of the `]` that closes it.
     /// Nested brackets count (`[a [b] c]`), backslash-escaped ones (`\[`, `\]`)
-    /// do not. Nil when the bracket is never closed. `pairs` (the table of the
-    /// text `text` is a suffix of) turns the scan into a lookup.
-    static func closingBracket(in text: Substring, pairs: PairTable? = nil) -> String.Index? {
+    /// do not. Nil when the bracket is never closed. `pairs`: the table of the
+    /// text `text` is a suffix of — the ONE bracket matcher (`PairTable`).
+    static func closingBracket(in text: Substring, pairs: PairTable) -> String.Index? {
         guard text.utf8.first == UInt8(ascii: "[") else { return nil }
-        let lookup = pairs?.lookup(for: text)
+        let lookup = pairs.lookup(for: text)
         guard let offset = withBytes(text, { matchBracket($0, open: 0, lookup) }) else { return nil }
         return text.utf8.index(text.startIndex, offsetBy: offset)
     }
@@ -274,9 +311,9 @@ enum InlineSyntaxScanner {
     /// definition). Reference ids are looked up lowercased, as links do.
     /// An undefined `[ref]` / `[]` is NOT an image (CommonMark).
     static func image(atStartOf text: Substring, references: [String: String],
-                      pairs: PairTable? = nil) -> ImageSyntax? {
+                      pairs: PairTable) -> ImageSyntax? {
         guard text.utf8.starts(with: "![".utf8) else { return nil }
-        let lookup = pairs?.lookup(for: text)
+        let lookup = pairs.lookup(for: text)
         guard let found = withBytes(text, { scanImage($0, from: 0, references: references, lookup) }) else { return nil }
         return ImageSyntax(alt: found.alt, url: found.url,
                            end: text.utf8.index(text.startIndex, offsetBy: found.end))
@@ -300,6 +337,14 @@ enum InlineSyntaxScanner {
         // buffer access (which may have to copy a bridged string).
         guard trimmed.utf8.starts(with: "![".utf8) else { return nil }
 
+        // One pair table for the line, as `imageOnlyLine` builds one: every
+        // image's `]` and `)` are looked up. A scan per image ran to the
+        // line's end when an alt held an unclosed `<!--` (quadratic on
+        // `intro⏎` + 100 000 `![<!--](x)`); the table reads it once.
+        // Its text is the trimmed line, so offsets are the same; its formulas
+        // are the renderer's for that line.
+        let text = String(trimmed)
+        let lookup = Lookup(table: PairTable(text, formulas: InlineMathSegmenter.formulas(in: text)), base: 0)
         guard let found = withBytes(trimmed, { bytes -> [(alt: String, url: String, end: Int)]? in
             var images: [(alt: String, url: String, end: Int)] = []
             var i = 0
@@ -307,7 +352,7 @@ enum InlineSyntaxScanner {
                 // HTML `<img>` lines are a separate form (`HTMLImageSyntax`,
                 // checked by the parser right after this one); the two are
                 // not mixed on one line.
-                guard let image = scanImage(bytes, from: i, references: references, nil) else { return nil }
+                guard let image = scanImage(bytes, from: i, references: references, lookup) else { return nil }
                 images.append(image)
                 i = skipWhitespace(bytes, from: image.end)
             }
@@ -332,6 +377,18 @@ enum InlineSyntaxScanner {
         /// Whitespace between this picture and the one before it on the
         /// line (false for the first).
         let spaceBefore: Bool
+        /// An inline `<br>` between this picture and the one before it on
+        /// the line (false for the first): a line break of the row.
+        var breakBefore = false
+    }
+
+    /// An image-only line (`imageOnlyLine`): its pictures, and whether a
+    /// `<br>` follows the last one — the next line's first picture then
+    /// starts a new line of the row, as after a hard break (one break: a
+    /// tag that ends a source line and the newline are one, as in text).
+    struct ImageLine: Sendable {
+        let images: [LineImage]
+        let endsWithBreak: Bool
     }
 
     /// The pictures of a line that is nothing but images, plain and/or
@@ -341,14 +398,20 @@ enum InlineSyntaxScanner {
     /// image: `[![a](x)](url)` or a full reference `[![a][x]][site]`. The
     /// collapsed and shortcut forms (`[![a][x]][]`, `[![a][x]]`) never
     /// resolve — their label holds brackets, so it is no label (GitHub draws
-    /// them as text too). Spaces inside the brackets allowed. Text,
-    /// two images in one link or a link that does not resolve → nil (the
-    /// line is paragraph text, as before). The parser decides whether the
-    /// line's paragraph is images only (`MarkdownBlockParser.imageParagraph`).
+    /// them as text too). Spaces inside the brackets allowed. Between two
+    /// pictures (or after the last) an inline `<br>` — any spelling
+    /// `HTMLBlockSyntax.lineBreakEnd` takes, spaces around it — is a line
+    /// break of the row (GitHub: `[![CI](…)](u)<br>[![Docs](…)](v)` is two
+    /// pictures one under the other); several in a row are one break, as
+    /// between `<img>` tags (`HTMLImageSyntax`). Text, a tag that is text
+    /// (`<br/ >`), two images in one link or a link that does not resolve →
+    /// nil (the line is paragraph text, as before). The parser decides
+    /// whether the line's paragraph is images only
+    /// (`MarkdownBlockParser.imageParagraph`).
     ///
     /// One pair table per line: linear in the line's length (a `data:` line
-    /// can be megabytes).
-    static func imageOnlyLine(_ line: Substring, references: [String: String]) -> [LineImage]? {
+    /// can be megabytes); a tag scan stops at the next `<`.
+    static func imageOnlyLine(_ line: Substring, references: [String: String]) -> ImageLine? {
         let scalars = line.unicodeScalars
         guard let first = scalars.firstIndex(where: { !$0.properties.isWhitespace }),
               let last = scalars.lastIndex(where: { !$0.properties.isWhitespace }) else { return nil }
@@ -356,10 +419,11 @@ enum InlineSyntaxScanner {
         let trimmed = Substring(scalars[first...last])
         guard trimmed.utf8.starts(with: "![".utf8) || trimmed.utf8.starts(with: "[![".utf8) else { return nil }
         let text = String(trimmed)
-        let pairs = PairTable(text)
+        let pairs = PairTable(text, formulas: InlineMathSegmenter.formulas(in: text))
         var images: [LineImage] = []
         var index = text.startIndex
         var spaceBefore = false
+        var breakBefore = false
         while index < text.endIndex {
             let rest = text[index...]
             let found: (alt: String, url: String, link: String?, end: String.Index)?
@@ -373,13 +437,22 @@ enum InlineSyntaxScanner {
             }
             guard let found else { return nil }
             images.append(LineImage(alt: found.alt, url: found.url, link: found.link,
-                                    spaceBefore: !images.isEmpty && spaceBefore))
+                                    spaceBefore: !images.isEmpty && spaceBefore,
+                                    breakBefore: !images.isEmpty && breakBefore))
             index = found.end
-            let afterSpace = text[index...].unicodeScalars.firstIndex { !isWhitespaceScalar($0) } ?? text.endIndex
-            spaceBefore = afterSpace > index
-            index = afterSpace
+            // What stands before the next picture: white space and `<br>`s.
+            spaceBefore = false
+            breakBefore = false
+            while true {
+                let afterSpace = text[index...].unicodeScalars.firstIndex { !isWhitespaceScalar($0) } ?? text.endIndex
+                if afterSpace > index { spaceBefore = true }
+                index = afterSpace
+                guard let end = HTMLBlockSyntax.lineBreakEnd(text[index...]) else { break }
+                breakBefore = true
+                index = end
+            }
         }
-        return images.isEmpty ? nil : images
+        return images.isEmpty ? nil : ImageLine(images: images, endsWithBreak: breakBefore)
     }
 
     /// CommonMark whitespace (`isWhitespace(_: UInt8)`) as a scalar.
@@ -452,6 +525,11 @@ enum InlineSyntaxScanner {
 
     fileprivate typealias Bytes = UnsafeBufferPointer<UInt8>
 
+    /// `body` over the bytes of `bytes` from `start` on (offsets from there).
+    fileprivate static func withBytesFrom<R>(_ bytes: Bytes, _ start: Int, _ body: (Bytes) -> R) -> R {
+        body(Bytes(rebasing: bytes[start...]))
+    }
+
     /// Runs `body` over the UTF-8 bytes of `text`; offsets in the buffer are
     /// UTF-8 offsets from `text.startIndex`. Native Swift strings hand out
     /// their storage directly; a lazily bridged NSString is copied once.
@@ -464,6 +542,33 @@ enum InlineSyntaxScanner {
 
     private static let backslash = UInt8(ascii: "\\")
     private static let backtick = UInt8(ascii: "`")
+    private static let lessThan = UInt8(ascii: "<")
+
+    /// Complete inline HTML comments met left to right in one text, read as
+    /// `HTMLBlockSyntax.skippingInlineComment` reads them (`<!--`, then the
+    /// first `-->` from its third byte on: `<!-->` is one): the bracket
+    /// matchers pass over them. Once a `<!--` finds no `-->`, no later one
+    /// is searched (it would find none): linear.
+    fileprivate struct InlineCommentScanner {
+        private var closerMissing = false
+
+        /// The offset just past the comment starting at `i`, nil when none
+        /// starts there or it never closes (then it is literal text).
+        mutating func end(_ bytes: Bytes, at i: Int) -> Int? {
+            guard !closerMissing, i + 3 < bytes.count, bytes[i + 1] == UInt8(ascii: "!"),
+                  bytes[i + 2] == UInt8(ascii: "-"), bytes[i + 3] == UInt8(ascii: "-") else { return nil }
+            var dashes = 0
+            var j = i + 2
+            while j < bytes.count {
+                let byte = bytes[j]
+                j += 1
+                if byte == UInt8(ascii: ">"), dashes >= 2 { return j }
+                dashes = byte == UInt8(ascii: "-") ? dashes + 1 : 0
+            }
+            closerMissing = true
+            return nil
+        }
+    }
 
     /// Code spans as CommonMark defines them — the ONE rule for the renderer
     /// (`MarkdownRenderer`, through `CodeSpanTable`), the bracket scans here
@@ -604,39 +709,11 @@ enum InlineSyntaxScanner {
 
     // MARK: Scanners
 
-    /// `]` closing the `[` at `open`, by bracket depth, escapes skipped —
-    /// or the pair table's answer when there is one.
-    private static func matchBracket(_ bytes: Bytes, open: Int, _ lookup: Lookup?) -> Int? {
-        if let lookup { return lookup.closingBracket(open).flatMap { $0 < bytes.count ? $0 : nil } }
-        var depth = 0
-        var i = open
-        var codeSpans = CodeSpanScanner()
-        /// Built on the first inner `](` only: a depth scan per `](` that
-        /// never closes went to the end of the line each time (quadratic on
-        /// `![x` + `[a](` × N, review round 7).
-        var parens: [Int: Int]?
-        while i < bytes.count {
-            if isEscape(bytes, at: i, before: bytes.count) { i += 2; continue }
-            if bytes[i] == backtick, let end = codeSpans.end(bytes, at: i) { i = end; continue }
-            switch bytes[i] {
-            case UInt8(ascii: "["): depth += 1
-            case UInt8(ascii: "]"):
-                depth -= 1
-                if depth == 0 { return i }
-                // An inner link's destination is not scanned for code spans
-                // (see `PairTable.build`).
-                if i + 1 < bytes.count, bytes[i + 1] == UInt8(ascii: "(") {
-                    if parens == nil { parens = pairParens(bytes) }
-                    if let close = parens?[i + 1] {
-                        i = close + 1
-                        continue
-                    }
-                }
-            default: break
-            }
-            i += 1
-        }
-        return nil
+    /// `]` closing the `[` at `open`: the pair table's answer
+    /// (`PairTable.build`, the one bracket matcher — escapes, code spans,
+    /// inline comments and autolinks skipped).
+    private static func matchBracket(_ bytes: Bytes, open: Int, _ lookup: Lookup) -> Int? {
+        lookup.closingBracket(open).flatMap { $0 < bytes.count ? $0 : nil }
     }
 
     /// A reference label `[ref]` at `open`: the first unescaped `]`. An
@@ -903,7 +980,7 @@ enum InlineSyntaxScanner {
 
     /// An image starting at `start` (`![`), see `image(atStartOf:references:)`.
     private static func scanImage(_ bytes: Bytes, from start: Int, references: [String: String],
-                                  _ lookup: Lookup?) -> (alt: String, url: String, end: Int)? {
+                                  _ lookup: Lookup) -> (alt: String, url: String, end: Int)? {
         guard start + 1 < bytes.count,
               bytes[start] == UInt8(ascii: "!"), bytes[start + 1] == UInt8(ascii: "["),
               let close = matchBracket(bytes, open: start + 1, lookup) else { return nil }

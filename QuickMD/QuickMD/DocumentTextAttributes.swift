@@ -1,0 +1,316 @@
+import AppKit
+
+// MARK: - What a document text view receives
+
+extension AttributeScopes {
+    /// What a document text view's string carries: `BlockTextConverter`
+    /// converts the renderer's string with `\.documentText` for the text
+    /// views and the measurer, and print's measure of its text blocks
+    /// (`PrintedText.measured`: a task line measured as tall as it prints).
+    /// AppKit's attributes, and the marks the renderer and the parser set
+    /// for the text views alone (they draw nothing themselves; SwiftUI
+    /// `Text`, print and PDF never draw them).
+    ///
+    /// Every attribute a text view must receive beyond AppKit's is declared
+    /// in this scope, and this scope is declared here and nowhere else: a
+    /// key left out never reaches TextKit (`NSAttributedString(_, including:
+    /// \.appKit)` drops every key outside the AppKit scope), and a second
+    /// declaration does not compile. A new mark adds one line below.
+    struct DocumentTextAttributes: AttributeScope {
+        let appKit: AttributeScopes.AppKitAttributes
+        /// A task item's box (`TaskBoxLine`: its line is as tall as a plain
+        /// item's).
+        let taskBox: TaskBoxAttribute
+        /// A line of space (`MarkdownRenderer.emptyLines`): copied empty.
+        let emptyLine: EmptyLineAttribute
+        /// What plain copy writes after a break in an item or a definition
+        /// (`MarkdownRenderer.markBreaks`): the line's way to its text.
+        let copiedLineLead: CopiedLineLeadAttribute
+        /// A footnote reference's note number (`tryParseFootnoteRef`; kept
+        /// inside an outer link's text, `FootnoteLinks`). RTF and plain
+        /// copies leave it out.
+        let footnoteNumber: FootnoteNumberAttribute
+        /// The note a footnote list line starts (`FootnoteNoteAttribute`,
+        /// set by the parser on the note's "N. ").
+        let footnoteNote: FootnoteNoteAttribute
+        /// The lines of a fenced block in a quote's or an alert's body
+        /// (`QuotedCodeAttribute`: the box they stand on, 1.17).
+        let quotedCode: QuotedCodeAttribute
+        /// A heading of a quote's or an alert's body (1.17,
+        /// `QuotedHeadingAttribute`): its place among the body's headings.
+        let quotedHeading: QuotedHeadingAttribute
+        /// A hanging paragraph's text that runs right to left inside its
+        /// left-to-right paragraph (`TextDirectionAttribute`, 1.17).
+        let textDirection: TextDirectionAttribute
+    }
+
+    var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
+}
+
+// MARK: - Right-to-left text after a left-to-right marker (1.17)
+
+/// On the TEXT of a hanging paragraph — an item's or a note's after its
+/// marker, a later paragraph's, a definition's — whose first strong letter
+/// is right to left (`TextDirection.firstStrong`), from there to the
+/// paragraph's end or its next hard break (each line after a `<br>` or a
+/// two-space break decides by its own first strong letter,
+/// `TextDirection.embedRightToLeft`): a right-to-left embedding, TextKit's
+/// own writing direction attribute (the key IS
+/// `NSAttributedString.Key.writingDirection`, so the text view and the
+/// measurer lay it out with no step of ours).
+///
+/// The paragraph stays left to right (`MarkdownRenderer.applyHangingIndent`,
+/// `FootnoteHang`): the marker, the hang, the nesting and the left-aligned
+/// lines are a left-to-right list's. Inside it the text reads as its own
+/// script does — a Hebrew or Arabic sentence's words right to left, its
+/// full stop at the LEFT end, an English word inside it in its place — as
+/// a right-to-left paragraph drew it before 1.17. Only the attribute: no
+/// character is added, so copy, search, the anchors and the plain text do
+/// not change. A text that starts with a left-to-right letter gets nothing.
+/// AppKit only: print draws the text with a `Text` of its own
+/// (`PrintedText.leftToRight`).
+enum TextDirectionAttribute: AttributedStringKey {
+    typealias Value = [Int]
+    static let name = NSAttributedString.Key.writingDirection.rawValue
+    /// `NSWritingDirection.rightToLeft` as an embedding (`NSWritingDirectionFormatType`).
+    static let rightToLeftEmbedding = [NSWritingDirection.rightToLeft.rawValue
+                                       | NSWritingDirectionFormatType.embedding.rawValue]
+    /// `NSWritingDirection.leftToRight` as an embedding: one level inside
+    /// the embeddings a value lists before it (a formula's LaTeX source
+    /// shown as text, `BlockTextConverter.makeNSAttributedString`).
+    static let leftToRightEmbedding = NSWritingDirection.leftToRight.rawValue
+        | NSWritingDirectionFormatType.embedding.rawValue
+}
+
+extension NSAttributedString.Key {
+    /// A character the window's string holds for TextKit's layout only: a
+    /// left-to-right mark before a formula's source that opens a
+    /// right-to-left text (`BlockTextConverter.makeNSAttributedString`).
+    /// Not the document's: copy leaves it out (`DocumentCopyBuilder`).
+    static let layoutOnlyMark = NSAttributedString.Key("qmdLayoutOnlyMark")
+}
+
+/// On an inline image's placeholder text ("[Image: alt]",
+/// `MarkdownRenderer.tryParseImage`): it stands for a picture, so it is
+/// neutral to the direction of the text around it (`TextDirection`), as an
+/// image is. Not part of the AppKit scope.
+enum ImagePlaceholderAttribute: AttributedStringKey {
+    typealias Value = Bool
+    static let name = "qmdImagePlaceholder"
+}
+
+enum TextDirection {
+    /// Whether a run is neutral as a whole to the window's direction: a
+    /// code span (its chip: the background colour only code spans carry), a
+    /// formula (its LaTeX source, which the view draws as a picture) and an
+    /// inline image's placeholder (`ImagePlaceholderAttribute`).
+    static func isNeutral(_ run: AttributedString.Runs.Run) -> Bool {
+        run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
+            || run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil
+            || run[ImagePlaceholderAttribute.self] != nil
+    }
+
+    /// The direction of each of `parts` of `text` (in order, none
+    /// overlapping the next): its FIRST STRONG letter by the bidi rules
+    /// (`PrintedText.FirstStrongScan`: a Hebrew, Arabic… letter, a
+    /// right-to-left sign or mark against a left-to-right letter or mark; an
+    /// isolate's content left out), the runs `neutral` names skipped whole
+    /// (the window's embedding: `isNeutral`; a natural paragraph's line, which
+    /// TextKit reads with the code's letters: `PrintedText.isFormula`):
+    /// true right to left, false left to right, nil none. Digits,
+    /// punctuation, spaces, symbols and an emoji (no letters), a footnote
+    /// reference's superscript number and a picture's object character are
+    /// neutral too. A link's text and emphasis are text like any other:
+    /// their letters decide (the Markdown markers are gone by now; one left
+    /// standing, a `*`, is punctuation). The runs and the scalars are read on
+    /// `text` itself, never on a slice of it: a slice's runs cost several
+    /// times the whole string's. ONE walk over the runs for all the parts:
+    /// the scan starts afresh at each part and the runs before it are passed
+    /// once (asked part by part from the text's start, every part walked the
+    /// runs before it again: quadratic in the parts).
+    static func firstStrong(_ text: AttributedString, inEachOf parts: [Range<AttributedString.Index>],
+                            neutral: (AttributedString.Runs.Run) -> Bool = isNeutral) -> [Bool?] {
+        let scalars = text.unicodeScalars
+        let runs = text.runs
+        var first = runs.startIndex   // the first run that may reach into the next part
+        return parts.map { part in
+            while first < runs.endIndex, runs[first].range.upperBound <= part.lowerBound {
+                runs.formIndex(after: &first)
+            }
+            var scan = PrintedText.FirstStrongScan()
+            var index = first
+            while index < runs.endIndex {
+                let run = runs[index]
+                guard run.range.lowerBound < part.upperBound else { break }
+                if !neutral(run) {
+                    var at = max(run.range.lowerBound, part.lowerBound)
+                    let end = min(run.range.upperBound, part.upperBound)
+                    while at < end {
+                        if let rightToLeft = scan.feed(scalars[at]) { return rightToLeft }
+                        at = scalars.index(after: at)
+                    }
+                }
+                runs.formIndex(after: &index)
+            }
+            return nil
+        }
+    }
+
+    /// The parts of `range` of `text` between its hard breaks
+    /// (`MarkdownRenderer.lineBreak`, the breaks themselves left out), found
+    /// in ONE pass over `plain` — the range's characters as a `String`, which
+    /// the callers hold already — each break's index reached by moving
+    /// forward from the last one, in scalars (a hard break is a grapheme of
+    /// its own, so every part is whole characters). A search per part on the
+    /// attributed string copied the rest of it each time: one item of 2 000
+    /// `<br>` parts took 6.6 s to parse instead of 0.49 s.
+    /// The window's (`embedRightToLeft`) and print's
+    /// (`PrintedText.leftToRight`).
+    ///
+    /// Every break is checked where it is found, never past the range: a
+    /// `plain` that is not the range's characters — a range that starts
+    /// inside a character (a run may start on a combining mark: the
+    /// characters of such a range round down to the whole character: more
+    /// scalars than the range holds) — gives the range as ONE part, as
+    /// a text without a hard break does, instead of trapping on an index past
+    /// its end (no caller passes one, a later one cannot
+    /// crash the app).
+    static func hardBreakParts(of text: AttributedString, in range: Range<AttributedString.Index>,
+                               plain: String) -> [Range<AttributedString.Index>] {
+        let scalars = text.unicodeScalars
+        var parts: [Range<AttributedString.Index>] = []
+        var start = range.lowerBound
+        var passed = 0   // scalars from `start` to the next break
+        for scalar in plain.unicodeScalars {
+            guard scalar == lineBreakScalar else { passed += 1; continue }
+            guard let found = scalars.index(start, offsetBy: passed, limitedBy: range.upperBound),
+                  found < range.upperBound, scalars[found] == lineBreakScalar else { return [range] }
+            parts.append(start..<found)
+            start = scalars.index(after: found)
+            passed = 0
+        }
+        parts.append(start..<range.upperBound)
+        return parts
+    }
+
+    private static let lineBreakScalar = MarkdownRenderer.lineBreak.unicodeScalars.first!
+
+    /// `range` of `text` (a hanging paragraph's text) as the window reads
+    /// it: each part between hard breaks (`MarkdownRenderer.lineBreak`,
+    /// U+2028, which TextKit takes as the end of a bidi paragraph) by its
+    /// own first strong letter (`firstStrong`) — a right-to-left one made a
+    /// right-to-left embedding (`TextDirectionAttribute`), a left-to-right
+    /// one left as it is, one with no strong letter in the direction of the
+    /// part before it (the first: left to right). One embedding from the
+    /// first part's letter to the paragraph's end turned a later line's
+    /// English the wrong way ("- שלום<br>hello world." ended ".hello world").
+    ///
+    /// Every item of every list pays for this, so it is built on what is
+    /// cheap in an `AttributedString` (measured per item, 2026-12-04): a
+    /// text with no right-to-left character at all — nearly every item of a
+    /// left-to-right document — is answered by one pass over a plain copy
+    /// of its characters (a `String`: its scalars cost a few instructions
+    /// each, an attributed string's several hundred); only a text with one
+    /// reads the runs, and looks for hard breaks only when the copy has one.
+    /// Linear in the parts: the breaks found in one pass over the copy
+    /// (`hardBreakParts`), every part's letter in one walk over the runs
+    /// (`firstStrong(_:inEachOf:)`).
+    static func embedRightToLeft(_ text: inout AttributedString, _ range: Range<AttributedString.Index>) {
+        guard !range.isEmpty else { return }
+        let plain = String(text.characters[range])
+        guard plain.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft) else { return }
+        let parts = plain.contains(MarkdownRenderer.lineBreak)
+            ? hardBreakParts(of: text, in: range, plain: plain) : [range]
+        // Every part decided before anything is written: the characters
+        // never change, so the ranges stay the text's.
+        var previous = false
+        let embedded = zip(parts, firstStrong(text, inEachOf: parts)).filter { part, firstStrong in
+            let rightToLeft = firstStrong ?? previous
+            previous = rightToLeft
+            return rightToLeft && !part.isEmpty
+        }.map(\.0)
+        for part in embedded {
+            text[part][TextDirectionAttribute.self] = TextDirectionAttribute.rightToLeftEmbedding
+        }
+    }
+}
+
+// MARK: - The box of a fenced block inside a quote or an alert (1.17)
+
+/// On every character of a fenced block's lines in a quote's or an alert's
+/// body (`MarkdownRenderer.quotedCode`), their newlines included: the box
+/// they stand on. One box object per block, so two blocks one after the
+/// other are two runs.
+enum QuotedCodeAttribute: AttributedStringKey {
+    typealias Value = QuotedCodeBox
+    static let name = "qmdQuotedCode"
+}
+
+extension NSAttributedString.Key {
+    /// `QuotedCodeAttribute` in a text view's string.
+    static let quotedCode = NSAttributedString.Key(QuotedCodeAttribute.name)
+    /// `QuotedHeadingAttribute` in a text view's string.
+    static let quotedHeading = NSAttributedString.Key(QuotedHeadingAttribute.name)
+}
+
+/// On the characters of a heading in a quote's or an alert's body (1.17,
+/// `MarkdownRenderer.quotedBodyRows`): its place among the body's headings,
+/// from 0 — where a link or a Contents click to it lands in the quote's row
+/// (`QuotedHeadings`, `FootnoteAim.heading`). Draws and lays out nothing.
+enum QuotedHeadingAttribute: AttributedStringKey {
+    typealias Value = Int
+    static let name = "qmdQuotedHeading"
+}
+
+/// How a quoted fenced block's box looks and where it stands, all at the
+/// string's zoom (`BlockLayout.QuotedCode`). The box is drawn, never laid
+/// out (`DocumentSelectionLayoutManager.drawQuotedCodeBoxes`); what it needs
+/// of the layout is in the string: the horizontal padding as the lines'
+/// paragraph indents, the vertical padding added by the ONE line rule
+/// (`TaskBoxLine`, through `padding(in:line:)`) to the box's first and last
+/// line fragments — so the view, its measuring stack and the measurer lay
+/// it out alike, also where the box opens or closes the text (where TextKit
+/// drops paragraph spacing).
+final class QuotedCodeBox: NSObject, @unchecked Sendable {
+    /// The box's fill (`theme.codeBackgroundColor`): resolved where it is
+    /// drawn, under the view's appearance.
+    let fill: NSColor
+    /// Where the box starts: 0 at the body's margin, the item's text x for a
+    /// block a list item of the body owns.
+    let leading: CGFloat
+    let verticalPadding: CGFloat
+    let cornerRadius: CGFloat
+    /// The fence's info string: the converter paints the code block's token
+    /// colours by it (`BlockTextConverter.paintingQuotedCode`).
+    let language: String
+
+    init(fill: NSColor, leading: CGFloat, verticalPadding: CGFloat, cornerRadius: CGFloat, language: String) {
+        self.fill = fill
+        self.leading = leading
+        self.verticalPadding = verticalPadding
+        self.cornerRadius = cornerRadius
+        self.language = language
+    }
+
+    /// What the line fragment of `line` (characters of `storage`) adds for a
+    /// box: its top padding when it is the box's first line, its bottom
+    /// padding when it is its last (both for a one-line box); nil for a
+    /// line of no box, or one inside it. A line that starts with a boxed
+    /// character is a line of that box (its lines are paragraphs of their
+    /// own); it opens the box when the character before it is not the
+    /// box's, and closes it when the character after it is not (the row's
+    /// separator after the block's last line has no box). Three attribute
+    /// lookups at most, so the cost per line does not grow with the box.
+    static func padding(in storage: NSAttributedString, line: NSRange) -> (top: CGFloat, bottom: CGFloat)? {
+        guard line.length > 0, line.location < storage.length,
+              let box = storage.attribute(.quotedCode, at: line.location, effectiveRange: nil) as? QuotedCodeBox
+        else { return nil }
+        func isBox(_ index: Int) -> Bool {
+            index >= 0 && index < storage.length
+                && (storage.attribute(.quotedCode, at: index, effectiveRange: nil) as? QuotedCodeBox) === box
+        }
+        let top = isBox(line.location - 1) ? 0 : box.verticalPadding
+        let bottom = isBox(NSMaxRange(line)) ? 0 : box.verticalPadding
+        return top == 0 && bottom == 0 ? nil : (top, bottom)
+    }
+}

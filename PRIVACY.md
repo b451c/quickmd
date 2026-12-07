@@ -1,6 +1,6 @@
 # Privacy Policy for QuickMD
 
-**Last updated: November 17, 2026**
+**Last updated: December 7, 2026**
 
 ## Overview
 
@@ -36,6 +36,8 @@ QuickMD works with the files **you open**, and with what those files point to.
 - If you use File > Open Folder, it reads the names of the files and folders inside the folder you choose to list its Markdown files in the sidebar, keeps that list current while the folder is open, and remembers the folder on your Mac until you close it. A file from the list is read only when you click it.
 - It writes to a file only when you ask it to: saving your changes in Source Edit writes to the document you are editing; "Save a Copy" and "Export as PDF" write where you choose
 - Your settings, the list of recent documents and any custom themes you add are stored on your Mac
+- To reopen a document where you stopped reading, QuickMD remembers the place in the 200 documents you read most recently: the file's path and the position in it (a line number, how far into that paragraph you were, and a short fingerprint of the text at that line, never the text itself). This stays on your Mac. "Clear Menu" and "Clear list" forget all of it; removing one document from the list forgets that document's place. A file renamed while QuickMD was not running can keep its old entry until it ages out or the list is cleared.
+- When you remove a single document from the recent list, QuickMD keeps a fingerprint of its path (not the path) so that it stays removed. Opening the file again, or clearing the list, deletes the fingerprint.
 - The Mac App Store version also notes on which days you open documents, so it asks for a rating at most once per version. This stays on your Mac and is never sent anywhere.
 - Remote images you view may be kept in the standard macOS network cache on your Mac
 - File contents are never transmitted over the internet and never uploaded to any server
@@ -48,9 +50,11 @@ QuickMD requests **Outgoing Network Connections** permission for the following l
 
 2. **Check for Updates (GitHub / Homebrew version only):** When you choose "Check for Updates...", QuickMD asks GitHub's public API (api.github.com) for the latest release number. Nothing about you or your files is sent. The Mac App Store version gets updates through the App Store instead.
 
-3. **Support Links:** The app contains support buttons that open your browser to Buy Me a Coffee (buymeacoffee.com/bsroczynskh) or Ko-fi (ko-fi.com/quickmd). No data is transmitted - this simply opens a web page.
+3. **Support Links (GitHub / Homebrew version only):** The app contains support buttons that open your browser to Buy Me a Coffee (buymeacoffee.com/bsroczynskh) or Ko-fi (ko-fi.com/quickmd). No data is transmitted - this simply opens a web page.
 
-4. **Help Links:** The Help menu contains links to the QuickMD GitHub repository and qmd.app. Clicking these opens your browser; no data is transmitted by QuickMD.
+4. **Help Links:** The Help menu contains links to the QuickMD GitHub repository and, in the GitHub / Homebrew version, to qmd.app. Clicking these opens your browser; no data is transmitted by QuickMD.
+
+**Printing:** When you print, macOS may ask whether QuickMD may find devices on your local network. That is the system looking for printers; QuickMD itself does not use the local network.
 
 **QuickMD does NOT:**
 - Track which images you view

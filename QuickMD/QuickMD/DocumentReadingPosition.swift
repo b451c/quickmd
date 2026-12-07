@@ -8,9 +8,17 @@ import Foundation
 // the moment ⌘E runs. A handle object bridges the two instead of SwiftUI state:
 // publishing the top row through `@State` would re-evaluate the whole document
 // body on every scroll tick for a value that is read a few times per session.
+// The reader's place for Go ▸ Back / Forward (v1.17, `NavigationPlace`) is
+// asked the same way, once per jump.
 //
 // This file is compiled into BOTH the app and the test target (no view code),
 // so the rule itself is unit-tested directly.
+
+/// What answers `DocumentReadingPosition.place()`: the list's coordinator,
+/// which reads the place from its scroll geometry when asked. Held weakly.
+protocol PlaceProvider: AnyObject {
+    func currentPlace() -> NavigationPlace?
+}
 
 /// Where the reader is, asked for on demand.
 ///
@@ -26,6 +34,18 @@ final class DocumentReadingPosition {
     var provider: (() -> Int?)?
     /// Answers `selectionHint()`. Installed next to `provider`.
     var selectionProvider: (() -> SourceEditSession.SelectionHint?)?
+    /// Answers `place()` (v1.17): the list's coordinator, installed next
+    /// to `provider`. WEAK, and an object rather than a closure: this handle
+    /// lives in the document view's `@State`, so a closure handed in by that
+    /// view would hold the view and, through it, the very storage that holds
+    /// this handle — a cycle that kept every closed tab's parse alive (the
+    /// first draft did). An object held weakly cannot carry the view in.
+    weak var placeProvider: PlaceProvider?
+    #if DEBUG
+    /// Times `place()` was asked (test seam): only when a place is needed —
+    /// a jump — never per scroll, per menu validation or per parse.
+    private(set) var placesAsked = 0
+    #endif
 
     /// The 1-based editor line the reader is at, or nil when there is no answer
     /// (empty document, list not laid out yet) — the caller then opens the file
@@ -35,6 +55,18 @@ final class DocumentReadingPosition {
     /// The rendered selection as Source Edit's entry hint (S-D14b), or nil
     /// when nothing is selected.
     func selectionHint() -> SourceEditSession.SelectionHint? { selectionProvider?() }
+
+    /// Where the reader is (`NavigationPlace`: the block at the top of the
+    /// content area, in the parse's rows, and the offset into it), read from
+    /// the list's geometry NOW — the moment of a jump (Go ▸ Back). Nil
+    /// exactly when the list's scroll anchor cannot be read: no rows, not
+    /// laid out, a background tab (`captureAnchor`).
+    func place() -> NavigationPlace? {
+        #if DEBUG
+        placesAsked += 1
+        #endif
+        return placeProvider?.currentPlace()
+    }
 
     // MARK: Pure rule
 

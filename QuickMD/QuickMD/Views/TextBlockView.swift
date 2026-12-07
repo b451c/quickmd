@@ -55,7 +55,15 @@ struct TextBlockView: View {
     /// the parse's `hasInlineMath` flag.
     var typesetsTextKindMath: Bool = false
     var mathFontSize: CGFloat? = nil
+    /// What the formulas are drawn on when it is not the page (an alert's
+    /// tint, `MathGround`) — as the measurer's string has them.
+    var mathGround: NSColor? = nil
     let onLink: (URL) -> Void
+    /// The tooltip of a `<details>` summary's toggle link
+    /// (`HTMLBlockSyntax.toggleURL`): "Expand" / "Collapse", from the view
+    /// that knows the state. Nil, or nil for the URL: no tooltip, never the
+    /// internal URL. Other links keep the text view's own.
+    var toggleToolTip: ((URL) -> String?)? = nil
 
     @State private var cachedNS: NSAttributedString?
     @State private var cachedKey: String = ""
@@ -67,7 +75,9 @@ struct TextBlockView: View {
          cacheScope: String = "",
          typesetsTextKindMath: Bool = false,
          mathFontSize: CGFloat? = nil,
-         onLink: @escaping (URL) -> Void) {
+         mathGround: NSColor? = nil,
+         onLink: @escaping (URL) -> Void,
+         toggleToolTip: ((URL) -> String?)? = nil) {
         self.blockId = blockId
         self.attributed = attributed
         self.hasInlineMath = hasInlineMath
@@ -80,7 +90,9 @@ struct TextBlockView: View {
         self.cacheScope = cacheScope
         self.typesetsTextKindMath = typesetsTextKindMath
         self.mathFontSize = mathFontSize
+        self.mathGround = mathGround
         self.onLink = onLink
+        self.toggleToolTip = toggleToolTip
     }
 
     /// Keyed on `contentVersion`, NOT on a theme/scale/length fingerprint.
@@ -98,7 +110,7 @@ struct TextBlockView: View {
             ?? (cacheKey == cachedKey ? cachedNS : nil)
             ?? (typesetsTextKindMath
                 ? Self.makeMathString(from: attributed, mathFontSize: mathFontSize, theme: theme,
-                                      fontScale: fontScale)
+                                      fontScale: fontScale, ground: mathGround)
                 : Self.makeNSAttributedString(
                     from: attributed, hasInlineMath: hasInlineMath, theme: theme, fontScale: fontScale))
 
@@ -108,7 +120,8 @@ struct TextBlockView: View {
             attributed: ns,
             searchTerm: searchTerm,
             focusedOccurrence: focusedOccurrence,
-            onLink: onLink
+            onLink: onLink,
+            toggleToolTip: toggleToolTip
         )
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: cacheKey) {
@@ -144,9 +157,10 @@ struct TextBlockView: View {
     /// engine's rule), not actor-isolated for the same reason as
     /// `makeNSAttributedString` (the heading's copy-button helper calls it).
     nonisolated static func makeMathString(from attributed: AttributedString, mathFontSize: CGFloat?,
-                               theme: MarkdownTheme, fontScale: CGFloat) -> NSAttributedString {
+                               theme: MarkdownTheme, fontScale: CGFloat,
+                               ground: NSColor? = nil) -> NSAttributedString {
         BlockTextConverter.makeMathString(from: attributed, mathFontSize: mathFontSize, theme: theme,
-                                          fontScale: fontScale, math: .swiftMath)
+                                          fontScale: fontScale, ground: ground, math: .swiftMath)
     }
 }
 
@@ -160,6 +174,7 @@ private struct BlockTextView: NSViewRepresentable {
     let searchTerm: String
     let focusedOccurrence: Int?
     let onLink: (URL) -> Void
+    var toggleToolTip: ((URL) -> String?)? = nil
 
     func makeCoordinator() -> TextViewLinkDelegate { TextViewLinkDelegate(onLink: onLink) }
 
@@ -180,6 +195,7 @@ private struct BlockTextView: NSViewRepresentable {
 
     func updateNSView(_ textView: SelfSizingTextView, context: Context) {
         context.coordinator.onLink = onLink
+        context.coordinator.toggleToolTip = toggleToolTip
 
         let textChanged = (textView.cachedAttributed !== attributed)
         if textChanged {
@@ -216,6 +232,8 @@ private struct BlockTextView: NSViewRepresentable {
 /// `MarkdownView.handleLinkActivation`.
 final class TextViewLinkDelegate: NSObject, NSTextViewDelegate {
     var onLink: (URL) -> Void
+    /// `TextBlockView.toggleToolTip`.
+    var toggleToolTip: ((URL) -> String?)?
 
     init(onLink: @escaping (URL) -> Void) { self.onLink = onLink }
 
@@ -229,5 +247,15 @@ final class TextViewLinkDelegate: NSObject, NSTextViewDelegate {
             return true
         }
         return false
+    }
+
+    /// A `<details>` summary's toggle link says what a click does, not its
+    /// internal URL (`HTMLBlockSyntax.toggleURL`).
+    func textView(_ view: NSTextView, willDisplayToolTip tooltip: String,
+                  forCharacterAt characterIndex: Int) -> String? {
+        guard let storage = view.textStorage, characterIndex < storage.length,
+              let url = HTMLBlockSyntax.url(fromLink: storage.attribute(.link, at: characterIndex, effectiveRange: nil)),
+              HTMLBlockSyntax.toggledContainer(url) != nil else { return tooltip }
+        return toggleToolTip?(url)
     }
 }

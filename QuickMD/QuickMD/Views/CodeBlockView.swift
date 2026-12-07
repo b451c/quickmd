@@ -35,12 +35,14 @@ struct CodeBlockView: View {
     var fontScale: CGFloat = 1.0
     var searchText: String = ""
     var focusedOccurrence: Int? = nil
-    /// The copy button's action: `MarkdownView.copyToClipboard`, which writes
-    /// through `DocumentClipboard` and shows the "Copied N characters" toast
-    /// in the tab that owns this block (S-D9). A closure rather than a
-    /// notification, because every open tab would observe a notification.
-    /// Nil (previews): the code is still copied, just without a toast.
-    var onCopy: ((String) -> Void)? = nil
+    /// The copy button's action: `MarkdownView.copyCode`, which writes what
+    /// the button copies (`CopiedCode`: a shell session's commands without
+    /// their prompts, else the block as it is) through `DocumentClipboard`
+    /// and shows the toast in the tab that owns this block. A closure
+    /// rather than a notification, because every open tab would observe a
+    /// notification. Nil (previews): the text is still copied, just without
+    /// a toast.
+    var onCopy: ((CopiedCode.Result) -> Void)? = nil
 
     /// Cache of the highlighted NSAttributedString. Keyed by `cacheKey` so we
     /// only recompute when the code or theme actually changes — not on every
@@ -112,10 +114,13 @@ struct CodeBlockView: View {
             // block's height: see `BlockLayout.Code.copyButtonFloorHeight`,
             // which BlockHeightMeasurer applies from these same constants.
             Button {
+                // Only this button copies commands without prompts;
+                // select + ⌘C and Copy Markdown keep the source.
+                let copied = CopiedCode.text(for: code, language: language)
                 if let onCopy {
-                    onCopy(code)
+                    onCopy(copied)
                 } else {
-                    DocumentClipboard.write(plain: code, rtf: nil)
+                    DocumentClipboard.write(plain: copied.text, rtf: nil)
                 }
                 // The checkmark stays: it is the feedback AT the button, the
                 // toast is the one every copy action shares.
@@ -282,7 +287,7 @@ private struct CodeTextView: NSViewRepresentable {
 /// piece of the selection plumbing with the text rows.
 ///
 /// Measurement runs on a *second* layout manager attached to the same text
-/// storage (`measureLayoutManager`), never on the display container: the
+/// storage (`measuring`, built by `addMeasuringStack`), never on the display container: the
 /// display container keeps AppKit's default `widthTracksTextView`, so it always
 /// wraps at the frame SwiftUI gave us, and a proposal probe at some other width
 /// can neither reflow the visible text nor leave the container at a stale
@@ -310,20 +315,10 @@ class SelfSizingTextView: DocumentCellTextView {
     private var measuredWidth: CGFloat = -1
     private var measuredHeight: CGFloat = 0
 
-    private lazy var measureContainer: NSTextContainer = {
-        let tc = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
-        tc.lineFragmentPadding = 0
-        tc.widthTracksTextView = false
-        tc.heightTracksTextView = false
-        return tc
-    }()
-
-    private lazy var measureLayoutManager: NSLayoutManager = {
-        let lm = NSLayoutManager()
-        lm.addTextContainer(measureContainer)
-        textStorage?.addLayoutManager(lm)
-        return lm
-    }()
+    /// The measuring stack on this view's text storage, made on the first
+    /// measurement (`addMeasuringStack`, BlockHeightMeasurer.swift, where the
+    /// parity tests reach it).
+    private lazy var measuring = addMeasuringStack()
 
     // One-time setup lives on NSTextView as `configureForSelfSizing()`
     // (BlockHeightMeasurer.swift) so the parity tests can reproduce a block's
@@ -339,10 +334,10 @@ class SelfSizingTextView: DocumentCellTextView {
     /// `BlockHeightMeasurerTests`).
     func measuredHeight(forWidth width: CGFloat) -> CGFloat {
         if abs(width - measuredWidth) < 0.5 { return measuredHeight }
-        let lm = measureLayoutManager
-        measureContainer.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
-        lm.ensureLayout(for: measureContainer)
-        measuredHeight = layoutHeight(layoutManager: lm, container: measureContainer)
+        let (lm, container) = measuring
+        container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        lm.ensureLayout(for: container)
+        measuredHeight = layoutHeight(layoutManager: lm, container: container)
         measuredWidth = width
         return measuredHeight
     }
@@ -393,6 +388,16 @@ class SelfSizingTextView: DocumentCellTextView {
         }
     }
 
+    /// Where the selection runs on through a cut at this view's edges (set
+    /// by the controller with the covered range; `SelectionRows.joins`).
+    var selectionJoins: SelectionJoins = [] {
+        didSet {
+            guard selectionJoins != oldValue else { return }
+            (layoutManager as? DocumentSelectionLayoutManager)?.selectionJoins = selectionJoins
+            needsDisplay = true
+        }
+    }
+
 
     /// UTF-16 length of the displayed string — the row length the selection's
     /// offsets index into.
@@ -422,6 +427,7 @@ class SelfSizingTextView: DocumentCellTextView {
             }
         }
         selectionCoveredRange = selectionController?.coveredRange(for: self)
+        selectionJoins = selectionController?.selectionJoins(for: self) ?? []
     }
 
     /// Leave the document selection (the representable is being dismantled).
@@ -432,6 +438,7 @@ class SelfSizingTextView: DocumentCellTextView {
         selectionController = nil
         selectionBlockId = nil
         selectionCoveredRange = nil
+        selectionJoins = []
     }
 
     /// The table is the document's first responder while a controller is
@@ -471,9 +478,12 @@ class SelfSizingTextView: DocumentCellTextView {
     /// selection, and under the search highlights: those are layout-manager
     /// temporary attributes, which NSTextView draws after this method returns
     /// (`applyNSSearchHighlight` needs no change and still wins visually).
+    /// A quote's code boxes (1.17) go under the selection.
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        (layoutManager as? DocumentSelectionLayoutManager)?.drawSelection(in: rect, of: self)
+        let layoutManager = layoutManager as? DocumentSelectionLayoutManager
+        layoutManager?.drawQuotedCodeBoxes(in: rect, of: self)
+        layoutManager?.drawSelection(in: rect, of: self)
     }
 
     // Accessibility reports the DOCUMENT selection's part in this view, so

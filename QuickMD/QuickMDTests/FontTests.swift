@@ -28,7 +28,7 @@ final class FontTests: XCTestCase {
         XCTAssertEqual(fonts.appKit(size: 14, weight: .bold).fontName,
                        NSFont.systemFont(ofSize: 14, weight: .bold).fontName)
         XCTAssertEqual(fonts.appKit(size: 13, monospaced: true).fontName,
-                       NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).fontName)
+                       SystemMonospacedFonts.shared.font(size: 13, weight: .regular).fontName)
     }
 
     func testCustomFamilyResolvesWithTraits() {
@@ -53,9 +53,121 @@ final class FontTests: XCTestCase {
         let fonts = DocumentFonts(body: "NoSuchFamily-QuickMD-Test", code: "AlsoNotAFont-QuickMD")
         XCTAssertEqual(fonts.appKit(size: 14).fontName, NSFont.systemFont(ofSize: 14).fontName)
         XCTAssertEqual(fonts.appKit(size: 13, monospaced: true).fontName,
-                       NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).fontName)
+                       SystemMonospacedFonts.shared.font(size: 13, weight: .regular).fontName)
         XCTAssertFalse(DocumentFonts.isInstalled("NoSuchFamily-QuickMD-Test"))
         XCTAssertTrue(DocumentFonts.isInstalled(Self.body))
+    }
+
+    // MARK: - System monospaced face (item D)
+
+    /// A factory that fails as AppKit's does on macOS 27.2: nil for the
+    /// first `nils` calls of each size, then AppKit's face. Counts its calls
+    /// by size.
+    private final class FailingFactory: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls: [CGFloat: Int] = [:]
+        let nils: Int
+        init(nils: Int) { self.nils = nils }
+
+        func callCount(size: CGFloat) -> Int { lock.lock(); defer { lock.unlock() }; return calls[size, default: 0] }
+
+        var factory: SystemMonospacedFonts.Factory {
+            { size, weight in
+                self.lock.lock()
+                self.calls[size, default: 0] += 1
+                let failing = self.calls[size, default: 0] <= self.nils
+                self.lock.unlock()
+                return failing ? nil : SystemMonospacedFonts.appKitFactory(size: size, weight: weight)
+            }
+        }
+    }
+
+    private func assertMonospaced(_ font: NSFont, size: CGFloat, _ label: String,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(font.pointSize, size, "\(label): a font of its size", file: file, line: line)
+        XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.monoSpace), "\(label): monospaced",
+                      file: file, line: line)
+        XCTAssertEqual(font.fontName, DocumentFonts.system.appKit(size: size, monospaced: true).fontName,
+                       "\(label): the system monospaced face", file: file, line: line)
+    }
+
+    /// The face is asked for once per size and weight and kept: handed out
+    /// again, never asked for again — a freed instance is what makes AppKit's
+    /// factory hand back nil. A nil from the factory is asked again; its own
+    /// instances, not the process's kept faces.
+    func testTheSystemMonospacedFaceIsAskedForOnceAndKept() {
+        let failing = FailingFactory(nils: SystemMonospacedFonts.attempts - 1)
+        let fonts = SystemMonospacedFonts(factory: failing.factory)
+        let first = fonts.font(size: 13, weight: .regular)
+        assertMonospaced(first, size: 13, "after the nils")
+        XCTAssertEqual(failing.callCount(size: 13), SystemMonospacedFonts.attempts, "asked until it gave a face")
+        for _ in 0..<5 {
+            XCTAssertTrue(fonts.font(size: 13, weight: .regular) === first, "the kept face")
+        }
+        XCTAssertEqual(failing.callCount(size: 13), SystemMonospacedFonts.attempts, "never asked again")
+        XCTAssertFalse(fonts.font(size: 13, weight: .bold) === first, "a weight is a face of its own")
+        XCTAssertTrue(fonts.font(size: 13, weight: .bold).fontDescriptor.symbolicTraits.contains(.bold))
+    }
+
+    /// A factory that keeps failing still gives a font: the same face
+    /// through its descriptor, never nil (a nil font throws when the text is
+    /// laid out — `PrintPagesTests` crashed so once).
+    func testTheSystemMonospacedFaceIsAFontWhenTheFactoryKeepsFailing() {
+        let failing = FailingFactory(nils: .max)
+        let fonts = SystemMonospacedFonts(factory: failing.factory)
+        for size: CGFloat in [9, 13, 14.5, 26] {
+            let font = fonts.font(size: size, weight: .regular)
+            assertMonospaced(font, size: size, "\(size) pt")
+            XCTAssertEqual(failing.callCount(size: size), SystemMonospacedFonts.attempts)
+            let drawn = NSAttributedString(string: "let x = 1", attributes: [.font: font])
+            XCTAssertGreaterThan(drawn.size().height, 0, "\(size) pt: lays out")
+        }
+    }
+
+    /// Every place that draws in the system monospaced face takes the kept
+    /// one: the code font when no family is chosen (upright and italic) and
+    /// the code block's language label.
+    func testTheCodeFontAndTheLanguageLabelTakeTheKeptFace() {
+        let shared = SystemMonospacedFonts.shared
+        var before = shared.handedOutForTesting
+        _ = DocumentFonts.system.appKit(size: 13, monospaced: true)
+        XCTAssertGreaterThan(shared.handedOutForTesting, before, "the code font")
+        before = shared.handedOutForTesting
+        _ = DocumentFonts.system.appKit(size: 13, italic: true, monospaced: true)
+        XCTAssertGreaterThan(shared.handedOutForTesting, before, "the italic code font")
+        before = shared.handedOutForTesting
+        _ = BlockLayout.Code.languageLabelFont(fontScale: 1)
+        XCTAssertGreaterThan(shared.handedOutForTesting, before, "the language label")
+        XCTAssertTrue(BlockLayout.Code.languageLabelFont(fontScale: 1)
+            === shared.font(size: BlockLayout.Code.languageLabelFontSize, weight: .medium))
+    }
+
+    /// No code of the project — app or tests — asks AppKit for the system
+    /// monospaced face or the label font by their factories: both can hand
+    /// back nil (macOS 27.2) where Swift sees a font. Every such face comes
+    /// from `SystemMonospacedFonts`, whose `appKitFactory` is the one call
+    /// (through `#selector`). Comments may name them.
+    func testNothingElseAsksAppKitForTheMonospacedFace() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let factories = ["monospacedSystem" + "Font(", "label" + "Font(ofSize"]
+        var found: [String] = []
+        for folder in ["QuickMD", "QuickMDTests"] {
+            let base = root.appendingPathComponent(folder)
+            let files = try XCTUnwrap(FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil))
+            for case let file as URL in files where file.pathExtension == "swift" {
+                let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+                for (index, line) in lines.enumerated() {
+                    let code = line.trimmingCharacters(in: .whitespaces)
+                    guard !code.hasPrefix("//"), factories.contains(where: { code.contains($0) }),
+                          !code.contains("#selector(NSFont.monospacedSystem" + "Font(ofSize:weight:))") else { continue }
+                    found.append("\(folder)/\(file.lastPathComponent):\(index + 1)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(try String(contentsOf: root.appendingPathComponent("QuickMD/DocumentFonts.swift"),
+                                        encoding: .utf8).components(separatedBy: "#selector(NSFont.monospacedSystem").count,
+                             1, "the one call is where this test looks")
+        XCTAssertEqual(found, [], "a bare factory call")
     }
 
     func testEmptyAndWhitespaceMeanSystem() {
@@ -169,7 +281,7 @@ final class FontTests: XCTestCase {
             let text = String(out[run.range].characters)
             guard let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self] else { continue }
             if text == "code" {
-                XCTAssertEqual(font.fontName, NSFont.monospacedSystemFont(ofSize: 13, weight: .regular).fontName)
+                XCTAssertEqual(font.fontName, SystemMonospacedFonts.shared.font(size: 13, weight: .regular).fontName)
             } else if text == "bold" {
                 XCTAssertEqual(font.fontName, NSFont.systemFont(ofSize: 14, weight: .bold).fontName)
             } else if text.hasPrefix("plain") {
@@ -193,6 +305,596 @@ final class FontTests: XCTestCase {
             .size(withAttributes: [.font: DocumentFonts(body: Self.body).appKit(size: 14)]).width
         XCTAssertEqual(serif ?? -1, expectedSerif, accuracy: 0.01)
         XCTAssertNotEqual(system ?? -1, serif ?? -1, "hang should track the marker's real width")
+    }
+
+    // MARK: - Families the sweeps below run on
+
+    /// Families every macOS since 13 ships with (nil: the system font): a
+    /// fixed list, never the installed set, which differs from one Mac (or
+    /// CI image) to another (constraint 28). A missing one is skipped and
+    /// named in the log. (A sweep of every installed family is a script in
+    /// the 1.17 notes, not a test.)
+    private static let shippedFamilies: [String?] = [
+        nil, "Georgia", "Hiragino Sans", "Helvetica", "Palatino", "Courier New", "Times New Roman", "Menlo",
+        "Avenir Next", "Optima", "Gill Sans", "PingFang SC", "American Typewriter", "Arial Unicode MS", "Monaco",
+    ]
+
+    /// The `shippedFamilies` installed here, in order; each missing one is
+    /// named.
+    private static let installedShippedFamilies: [String?] = shippedFamilies.filter { family in
+        guard let family, !DocumentFonts.isInstalled(family) else { return true }
+        print("FontTests: \(family) is not installed here; skipped")
+        return false
+    }
+
+    // MARK: - Task boxes keep the plain item's line
+
+    private static let boxes: [Character] = ["☐", "☑"]
+
+    private func theme(body family: String?) -> MarkdownTheme {
+        MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family))
+    }
+
+    /// One laid-out line: its fragment's height and its baseline's distance
+    /// from the fragment's top, unrounded (a fraction of a point counts).
+    private struct LineBox: CustomStringConvertible {
+        let height: CGFloat
+        let baseline: CGFloat
+
+        func matches(_ other: LineBox) -> Bool {
+            abs(height - other.height) < 0.001 && abs(baseline - other.baseline) < 0.001
+        }
+
+        var description: String { String(format: "%.2f/%.2f", height, baseline) }
+    }
+
+    /// The converter's math engine for strings without formulas (never
+    /// called).
+    private static let noMath = MathRendering(inlineImage: { _, _, _ in nil }, displayHeight: { _, _, _ in 0 })
+
+    /// `markdown` (one item) as the document shows it: the renderer's string
+    /// through the text views' converter (`BlockTextConverter`), in a text
+    /// view set up as every document text row is (`configureForSelfSizing`,
+    /// the document's layout manager), `width` wide.
+    private func documentView(_ markdown: String, theme: MarkdownTheme, fontScale: CGFloat = 1,
+                              width: CGFloat = 600) -> NSTextView {
+        let attributed = MarkdownRenderer(theme: theme, fontScale: fontScale).render(markdown)
+        let text = BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
+                                                             fontScale: fontScale, math: Self.noMath)
+        return documentView(text: text, width: width)
+    }
+
+    private func documentView(text: NSAttributedString, width: CGFloat) -> NSTextView {
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        view.configureForSelfSizing()
+        view.installDocumentSelectionLayoutManager()
+        view.textStorage?.setAttributedString(text)
+        view.layoutManager?.ensureLayout(for: view.textContainer!)
+        return view
+    }
+
+    private func lineBoxes(_ view: NSTextView) -> [LineBox] {
+        let layoutManager = view.layoutManager!
+        var lines: [LineBox] = []
+        layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) {
+            rect, _, _, glyphs, _ in
+            lines.append(LineBox(height: rect.height, baseline: layoutManager.location(forGlyphAt: glyphs.location).y))
+        }
+        return lines
+    }
+
+    private func label(_ family: String?) -> String { family ?? "system" }
+
+    /// An unchecked and a checked item's line are exactly as tall as a plain
+    /// item's, with the baseline in the same place, as the document lays
+    /// them out: with the system font, a serif and a CJK family at 50 % and
+    /// at every zoom step, with every other shipped family at 100 %. (Until
+    /// 1.17 "☐" fell back to a font with a deeper descender and a leading:
+    /// +2.17 pt with the system font; with most other families both boxes
+    /// fell back.)
+    func testTaskBoxesKeepThePlainItemsLineHeight() throws {
+        var cases: [(String?, CGFloat)] = []
+        for family in Self.installedShippedFamilies {
+            let everyStep = family == nil || family == Self.body || family == "Hiragino Sans"
+            cases += (everyStep ? [0.5] + MarkdownZoom.steps : [1]).map { (family, CGFloat($0)) }
+        }
+        var failures: [String] = []
+        for (family, scale) in cases {
+            let theme = theme(body: family)
+            let plain = lineBoxes(documentView("- plain item", theme: theme, fontScale: scale))
+            XCTAssertEqual(plain.count, 1)
+            for markdown in ["- [ ] open task", "- [x] done task"] {
+                let task = lineBoxes(documentView(markdown, theme: theme, fontScale: scale))
+                if task.count != 1 || !task[0].matches(plain[0]) {
+                    failures.append("\(label(family)) @\(scale) \(markdown): plain \(plain) task \(task)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(cases.count, MarkdownZoom.steps.count, "the system font at least")
+        XCTAssertEqual(failures, [], "\(failures.count) failures in \(cases.count) cases")
+    }
+
+    /// A box line that also holds code, an emoji or CJK (each raises a
+    /// plain item's line by its own font in some families) is exactly as
+    /// tall as the plain item with the same text; and the lines a task's text
+    /// wraps onto keep a plain item's pitch.
+    func testATaskLineWithOtherFontsOrWrappedTextKeepsThePlainItemsLines() throws {
+        for family in [nil, Self.body, "Hiragino Sans"] where family.map(DocumentFonts.isInstalled) ?? true {
+            let theme = theme(body: family)
+            for content in ["with `code` inside", "with an emoji \u{1F680} inside", "with \u{65E5}\u{672C}\u{8A9E} inside"] {
+                let plain = lineBoxes(documentView("- " + content, theme: theme))
+                for box in ["[ ] ", "[x] "] {
+                    let task = lineBoxes(documentView("- " + box + content, theme: theme))
+                    XCTAssertEqual(task.count, 1)
+                    XCTAssertTrue(task.first?.matches(plain[0]) ?? false,
+                                  "\(label(family)) \(box)\(content): plain \(plain) task \(task)")
+                }
+            }
+            let plainLine = lineBoxes(documentView("- plain item", theme: theme))[0]
+            for box in ["[ ] ", "[x] "] {
+                let task = lineBoxes(documentView("- " + box + String(repeating: "wrapping task words ", count: 14),
+                                                  theme: theme, width: 300))
+                XCTAssertGreaterThan(task.count, 2, "the task wraps")
+                for (index, line) in task.enumerated() {
+                    XCTAssertTrue(line.matches(plainLine), "\(label(family)) \(box) line \(index): \(line) vs \(plainLine)")
+                }
+            }
+        }
+    }
+
+    /// The rule's other path: a box line that also holds a raised run (as a
+    /// footnote mark is) or an attachment (as a formula is) is exactly as
+    /// tall as the plain line with the same run, its baseline in the same
+    /// place.
+    func testABoxLineWithARaisedRunOrAnAttachmentKeepsThePlainLine() {
+        let body = NSFont.systemFont(ofSize: 14)
+        func line(_ marker: String, _ extra: NSAttributedString) -> NSAttributedString {
+            let text = NSMutableAttributedString(string: marker + " task ", attributes: [.font: body])
+            if marker != "•" { text.addAttribute(.taskBox, value: true, range: NSRange(location: 0, length: 1)) }
+            text.append(extra)
+            text.append(NSAttributedString(string: " end\n", attributes: [.font: body]))
+            return text
+        }
+        func laidOut(_ text: NSAttributedString, rule: Bool) -> [LineBox] {
+            let storage = NSTextStorage(attributedString: text)
+            let layoutManager = NSLayoutManager()
+            if rule { layoutManager.delegate = TaskBoxLine.rule }
+            let container = NSTextContainer(size: NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            layoutManager.addTextContainer(container)
+            storage.addLayoutManager(layoutManager)
+            layoutManager.ensureLayout(for: container)
+            var lines: [LineBox] = []
+            layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) {
+                rect, _, _, glyphs, _ in
+                lines.append(LineBox(height: rect.height, baseline: layoutManager.location(forGlyphAt: glyphs.location).y))
+            }
+            return lines
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = NSImage(size: NSSize(width: 20, height: 12))
+        attachment.bounds = CGRect(x: 0, y: -3, width: 20, height: 12)
+        let raised = NSAttributedString(string: "1", attributes: [.font: NSFont.systemFont(ofSize: 10), .baselineOffset: 5])
+        for (name, extra) in [("raised", raised), ("attachment", NSAttributedString(attachment: attachment))] {
+            let plain = laidOut(line("•", extra), rule: false)
+            for box in Self.boxes {
+                let task = laidOut(line(String(box), extra), rule: true)
+                XCTAssertEqual(task.count, 1, name)
+                XCTAssertTrue(task.first?.matches(plain[0]) ?? false, "\(name) \(box): plain \(plain) task \(task)")
+            }
+            XCTAssertFalse(laidOut(line("☐", extra), rule: false)[0].matches(plain[0]),
+                           "\(name): without the rule the box raises the line (the test sees it)")
+        }
+    }
+
+    /// A formula on a box line (`FittingMathAttachment`) at its natural
+    /// size, taller than the text, or scaled down to fit: the line is
+    /// exactly as tall as with a plain marker in the box's place (same
+    /// indents, so the same fit), its baseline in the same place. And such
+    /// lines are cached like any other: 1000 identical formula tasks lay out
+    /// a bounded number of probes, not two TextKit stacks per line.
+    func testFormulaTaskLinesKeepThePlainLineAndAreCached() {
+        let theme = theme(body: nil)
+        func converted(_ markdown: String, _ math: MathRendering) -> NSAttributedString {
+            let attributed = MarkdownRenderer(theme: theme).render(markdown)
+            XCTAssertTrue(BlockTextConverter.containsInlineMath(attributed))
+            return BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: true, theme: theme,
+                                                             fontScale: 1, math: math)
+        }
+        /// `task` with every box a plain bullet in its place, untagged.
+        func twin(_ task: NSAttributedString) -> NSAttributedString {
+            let twin = NSMutableAttributedString(attributedString: task)
+            while case let index = (twin.string as NSString).range(of: "☐").location, index != NSNotFound {
+                twin.replaceCharacters(in: NSRange(location: index, length: 1), with: "•")
+            }
+            twin.removeAttribute(.taskBox, range: NSRange(location: 0, length: twin.length))
+            return twin
+        }
+        func formulas(width: CGFloat, height: CGFloat) -> MathRendering {
+            MathRendering(inlineImage: { _, _, size in NSImage(size: NSSize(width: size * width, height: size * height)) },
+                          displayHeight: { _, _, _ in 0 })
+        }
+        for (name, math) in [("natural", formulas(width: 2, height: 1)), ("taller", formulas(width: 2, height: 2.4)),
+                             ("scaled to fit", formulas(width: 36, height: 1.4))] {
+            let task = converted("- [ ] $x^2$ opens a task line", math)
+            XCTAssertNotNil(task.attribute(.attachment, at: (task.string as NSString).range(of: "\u{FFFC}").location,
+                                           effectiveRange: nil) as? FittingMathAttachment, name)
+            let laidOut = lineBoxes(documentView(text: task, width: 400))
+            let plain = lineBoxes(documentView(text: twin(task), width: 400))
+            XCTAssertEqual(laidOut.count, plain.count, name)
+            for (line, expected) in zip(laidOut, plain) {
+                XCTAssertTrue(line.matches(expected), "\(name): task \(laidOut) plain \(plain)")
+            }
+        }
+        let math = formulas(width: 2, height: 1)
+        let list = converted(String(repeating: "- [ ] $x^2$ opens a task line\n", count: 1000), math)
+        let before = TaskBoxLine.probesLaidOutForTesting
+        let height = BlockHeightMeasurer.exactHeight(text: list, width: 400)
+        XCTAssertLessThanOrEqual(TaskBoxLine.probesLaidOutForTesting - before, 4, "probes for 1000 formula tasks")
+        XCTAssertEqual(height, BlockHeightMeasurer.exactHeight(text: twin(list), width: 400))
+    }
+
+    /// A line of nothing but a box (no item makes one: its markers put a
+    /// space after the box) has no line to compare with: the rule leaves it
+    /// as TextKit lays it out, its paragraph end included, whatever font
+    /// that end has. On both of the rule's paths: plain text, and a line
+    /// with a baseline offset (as a footnote mark has).
+    func testALineOfNothingButTheBoxIsLeftAsTextKitLaysItOut() {
+        let box = NSFont.systemFont(ofSize: 14)
+        let ends: [NSFont?] = [nil, NSFont.systemFont(ofSize: 2), NSFont.systemFont(ofSize: 40)]
+        for (end, offset) in ends.flatMap({ end in [(end, nil), (end, 0)] as [(NSFont?, CGFloat?)] }) {
+            let text = NSMutableAttributedString(string: "☐", attributes: [.font: box, .taskBox: true])
+            if let end { text.append(NSAttributedString(string: "\n", attributes: [.font: end])) }
+            if let offset {
+                text.addAttribute(.baselineOffset, value: offset, range: NSRange(location: 0, length: text.length))
+            }
+            func height(rule: Bool) -> CGFloat {
+                let storage = NSTextStorage(attributedString: text)
+                let layoutManager = NSLayoutManager()
+                if rule { layoutManager.delegate = TaskBoxLine.rule }
+                let container = NSTextContainer(size: NSSize(width: 600, height: CGFloat.greatestFiniteMagnitude))
+                container.lineFragmentPadding = 0
+                layoutManager.addTextContainer(container)
+                storage.addLayoutManager(layoutManager)
+                layoutManager.ensureLayout(for: container)
+                return layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).height
+            }
+            XCTAssertGreaterThan(height(rule: false), 0)
+            XCTAssertEqual(height(rule: true), height(rule: false), "end \(end?.pointSize ?? 0), offset \(offset ?? -1)")
+        }
+    }
+
+    /// The document path: the parser's task list is measured exactly as tall
+    /// as the same list without boxes, the view lays it out at that height
+    /// and the row's own measuring stack reports it (constraint 1: the row
+    /// is `.exact`).
+    func testATaskListIsMeasuredAsTallAsAPlainList() throws {
+        for family in [nil, Self.body] as [String?] {
+            let theme = theme(body: family)
+            func measured(_ markdown: String) -> (CGFloat, NSAttributedString?) {
+                let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+                let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                           contentWidth: 500, heightSeeds: [:], math: nil)
+                return (measured.table.heights.reduce(0, +), blocks.first.flatMap { measured.converted[$0.id] })
+            }
+            let (tasks, converted) = measured("- [ ] one\n- [x] two\n- [ ] three\n- four")
+            let (plain, _) = measured("- one\n- two\n- three\n- four")
+            XCTAssertEqual(tasks, plain, label(family))
+            let text = try XCTUnwrap(converted)
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 10))
+            view.configureForSelfSizing()
+            view.textStorage?.setAttributedString(text)
+            view.layoutManager?.ensureLayout(for: view.textContainer!)
+            XCTAssertEqual(ceil(view.layoutManager!.usedRect(for: view.textContainer!).height),
+                           BlockHeightMeasurer.exactHeight(text: text, width: 500), label(family))
+            // A row's own measuring stack, what its `sizeThatFits` reports
+            // (`SelfSizingTextView.measuredHeight`).
+            let row = NSTextView(frame: NSRect(x: 0, y: 0, width: 500, height: 10))
+            row.configureForSelfSizing()
+            row.installDocumentSelectionLayoutManager()
+            row.textStorage?.setAttributedString(text)
+            let (layoutManager, container) = row.addMeasuringStack()
+            container.containerSize = NSSize(width: 500, height: CGFloat.greatestFiniteMagnitude)
+            layoutManager.ensureLayout(for: container)
+            XCTAssertEqual(ceil(layoutManager.usedRect(for: container).height),
+                           BlockHeightMeasurer.exactHeight(text: text, width: 500), "\(label(family)): row's measure")
+        }
+    }
+
+    /// The boxes are TextKit's own, as before 1.17: a box carries its item
+    /// line's font and no kern (TextKit picks the font that draws it), and
+    /// every glyph of a box line, the box included, sits exactly where TextKit
+    /// puts it without the document's layout manager: only the line's height
+    /// changes. The text after the box starts on the item's hang, where its
+    /// wrapped lines start.
+    func testTheTaskBoxesKeepTheirGlyphsAndPlaces() throws {
+        for family in [nil, Self.body, "Hiragino Sans"] as [String?] {
+            let theme = theme(body: family)
+            for box in Self.boxes {
+                let markdown = "- [\(box == "☐" ? " " : "x")] " + String(repeating: "wrapping task words ", count: 12)
+                let rendered = try NSAttributedString(MarkdownRenderer(theme: theme).render(markdown), including: \.appKit)
+                let index = (rendered.string as NSString).range(of: String(box)).location
+                XCTAssertNotEqual(index, NSNotFound)
+                XCTAssertEqual(rendered.attribute(.font, at: index, effectiveRange: nil) as? NSFont,
+                               theme.fonts.appKit(size: 14), "\(label(family)) \(box): the line's own font")
+                XCTAssertNil(rendered.attribute(.kern, at: index, effectiveRange: nil), "\(label(family)) \(box)")
+
+                let view = documentView(markdown, theme: theme, width: 360)
+                let layoutManager = view.layoutManager!
+                let storage = NSTextStorage(attributedString: view.textStorage!)
+                let bare = NSLayoutManager()
+                let container = NSTextContainer(size: NSSize(width: 360, height: CGFloat.greatestFiniteMagnitude))
+                container.lineFragmentPadding = 0
+                bare.addTextContainer(container)
+                storage.addLayoutManager(bare)
+                bare.ensureLayout(for: container)
+                var firstLine = NSRange()
+                let first = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstLine)
+                XCTAssertEqual(first.minX, bare.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).minX)
+                for glyph in firstLine.location..<NSMaxRange(firstLine) {
+                    let placed = layoutManager.location(forGlyphAt: glyph), alone = bare.location(forGlyphAt: glyph)
+                    XCTAssertEqual(placed.x, alone.x, accuracy: 0.001, "\(label(family)) \(box) glyph \(glyph)")
+                    XCTAssertEqual(placed.y, alone.y, accuracy: 0.001, "\(label(family)) \(box) glyph \(glyph)")
+                }
+                XCTAssertEqual(layoutManager.cgGlyph(at: layoutManager.glyphIndexForCharacter(at: index)),
+                               bare.cgGlyph(at: bare.glyphIndexForCharacter(at: index)), "\(label(family)) \(box)")
+
+                let text = view.textStorage!.string as NSString
+                let textStart = text.range(of: "wrapping").location
+                let secondStart = NSMaxRange(firstLine)
+                XCTAssertLessThan(secondStart, layoutManager.numberOfGlyphs, "the item wraps")
+                let x1 = first.minX + layoutManager.location(forGlyphAt: layoutManager.glyphIndexForCharacter(at: textStart)).x
+                let second = layoutManager.lineFragmentRect(forGlyphAt: secondStart, effectiveRange: nil)
+                let x2 = second.minX + layoutManager.location(forGlyphAt: secondStart).x
+                XCTAssertEqual(x1, x2, accuracy: 0.01, "\(label(family)) \(box): text on the hang")
+            }
+        }
+    }
+
+    /// The box's ink stays inside its line from 50 % to 300 % with every
+    /// shipped family: not clipped at the top, nor at the bottom (a row's
+    /// last line ends at its view's bottom edge).
+    func testTheTaskBoxInkStaysInsideItsLine() throws {
+        var failures: [String] = []
+        var checked = 0
+        for family in Self.installedShippedFamilies {
+            let theme = theme(body: family)
+            for scale in [0.5] + MarkdownZoom.steps {
+                for box in Self.boxes {
+                    let view = documentView("- [\(box == "☐" ? " " : "x")] task", theme: theme, fontScale: scale)
+                    let layoutManager = view.layoutManager!, storage = view.textStorage!
+                    let index = (storage.string as NSString).range(of: String(box)).location
+                    let glyph = layoutManager.glyphIndexForCharacter(at: index)
+                    let font = try XCTUnwrap(storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+                    var cgGlyph = layoutManager.cgGlyph(at: glyph)
+                    var ink = CGRect.zero
+                    CTFontGetBoundingRectsForGlyphs(font as CTFont, .horizontal, &cgGlyph, &ink, 1)
+                    let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                    let baseline = line.minY + layoutManager.location(forGlyphAt: glyph).y
+                    let bottomEdge = min(line.maxY, ceil(layoutManager.usedRect(for: view.textContainer!).height))
+                    if baseline - ink.maxY < line.minY - 0.01 || baseline - ink.minY > bottomEdge + 0.01 {
+                        failures.append(String(format: "%@ @%.2f %@: ink %.2f…%.2f, line %.2f…%.2f",
+                                               label(family), scale, String(box), baseline - ink.maxY,
+                                               baseline - ink.minY, line.minY, bottomEdge))
+                    }
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, 0)
+        XCTAssertEqual(failures, [])
+    }
+
+    /// Print / PDF (SwiftUI `Text`, which never counted a fallback font's
+    /// metrics): a task list prints as tall as a plain one.
+    func testAPrintedTaskListIsAsTallAsAPlainList() throws {
+        for family in [nil, Self.body, "Hiragino Sans"] as [String?] {
+            let renderer = MarkdownRenderer(theme: theme(body: family))
+            func printed(_ markdown: String) -> CGFloat {
+                NSHostingView(rootView: Text(renderer.render(markdown)).frame(width: 500, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+            }
+            XCTAssertEqual(printed("- [ ] one\n- [x] two\n- [ ] three\n- four"),
+                           printed("- one\n- two\n- three\n- four"), "\(family ?? "system")")
+        }
+    }
+
+    /// The renderer tags exactly the box of a task line (an unchecked, a
+    /// checked and a nested one) for the line rule, and nothing else: no
+    /// plain item, no text.
+    func testOnlyTheTaskBoxIsTagged() throws {
+        let renderer = MarkdownRenderer(theme: theme(body: nil))
+        for (markdown, box) in [("- [ ] open task", "☐"), ("- [x] done task", "☑"), ("- - [ ] nested open task", "☐"),
+                                ("- plain item ☐ with a box in its text", nil)] as [(String, String?)] {
+            let line = renderer.render(markdown)
+            let tagged = line.runs.filter { $0[TaskBoxAttribute.self] == true }
+                .map { String(line[$0.range].characters) }
+            XCTAssertEqual(tagged, box.map { [$0] } ?? [], markdown)
+            let installed = BlockTextConverter.makeNSAttributedString(from: line, hasInlineMath: false,
+                                                                      theme: theme(body: nil), fontScale: 1,
+                                                                      math: Self.noMath)
+            let index = (installed.string as NSString).range(of: box ?? "☐").location
+            XCTAssertEqual(installed.attribute(.taskBox, at: index, effectiveRange: nil) as? Bool, box.map { _ in true },
+                           "\(markdown): the text views get the tag")
+        }
+    }
+
+    /// Print / PDF draw a task line exactly as before: the tag is the text
+    /// views' alone (SwiftUI `Text` ignores it), so a printed task line is the
+    /// same picture with it and without it.
+    @MainActor
+    func testThePrintedTaskLineIsUntouchedByTheTag() throws {
+        for family in [nil, Self.body, "Hiragino Sans"] as [String?] {
+            let renderer = MarkdownRenderer(theme: theme(body: family))
+            for markdown in ["- [ ] open task", "- [x] done task", "- - [ ] nested open task"] {
+                let line = renderer.render(markdown)
+                var untagged = line
+                untagged[untagged.startIndex..<untagged.endIndex][TaskBoxAttribute.self] = nil
+                XCTAssertNotEqual(line, untagged, "\(label(family)) \(markdown): tagged")
+                func printed(_ text: AttributedString) throws -> (CGSize, Data) {
+                    let image = ImageRenderer(content: Text(text).padding(4).background(Color.white))
+                    image.scale = 2
+                    let cgImage = try XCTUnwrap(image.cgImage)
+                    let data = try XCTUnwrap(cgImage.dataProvider?.data) as Data
+                    return (CGSize(width: cgImage.width, height: cgImage.height), data)
+                }
+                let (taggedSize, taggedPixels) = try printed(line), (plainSize, plainPixels) = try printed(untagged)
+                XCTAssertEqual(taggedSize, plainSize, "\(label(family)) \(markdown)")
+                XCTAssertEqual(taggedPixels, plainPixels, "\(label(family)) \(markdown)")
+            }
+        }
+    }
+
+    // MARK: - Emphasis in a family without an italic face
+
+    /// Whether `font` draws slanted: an italic or oblique face, or a face
+    /// with a skewing text matrix. (A role: never a font name.)
+    private func isSlanted(_ font: NSFont) -> Bool {
+        font.fontDescriptor.symbolicTraits.contains(.italic) || font.textTransform.m21 != 0
+    }
+
+    /// Shipped families with no italic or oblique member (Hiragino Sans,
+    /// PingFang SC, American Typewriter, Arial Unicode MS, Monaco on every
+    /// macOS QuickMD runs on).
+    private static let familiesWithoutItalic: [String] = installedShippedFamilies.compactMap { $0 }.filter { family in
+        guard let members = NSFontManager.shared.availableMembers(ofFontFamily: family) else { return false }
+        return !members.contains { member in
+            (member.count > 3 ? member[3] as? UInt : nil).map { NSFontTraitMask(rawValue: $0).contains(.italicFontMask) } ?? false
+        }
+    }
+
+    /// Every family without an italic face gets a slanted one for emphasis
+    /// and for bold emphasis: its own upright face (regular, bold) under a
+    /// skew, with the same size, line metrics and glyph advances. Until 1.17
+    /// emphasis came out upright — invisible.
+    func testEmphasisInAFamilyWithoutAnItalicFaceIsSlanted() {
+        XCTAssertFalse(Self.familiesWithoutItalic.isEmpty)
+        for family in Self.familiesWithoutItalic {
+            let fonts = DocumentFonts(body: family, code: family)
+            for weight in [NSFont.Weight.regular, .bold] {
+                for monospaced in [false, true] {
+                    let upright = fonts.appKit(size: 14, weight: weight, monospaced: monospaced)
+                    let italic = fonts.appKit(size: 14, weight: weight, italic: true, monospaced: monospaced)
+                    let label = "\(family) \(weight == .bold ? "bold" : "regular")\(monospaced ? " (code)" : "")"
+                    guard !isSlanted(upright) else { continue }   // an upright face that is italic itself
+                    XCTAssertTrue(isSlanted(italic), "\(label): emphasis is slanted")
+                    XCTAssertEqual(italic.fontName, upright.fontName, "\(label): its own face")
+                    XCTAssertEqual(italic.pointSize, upright.pointSize, "\(label)")
+                    XCTAssertEqual(italic.ascender, upright.ascender, accuracy: 0.001, "\(label)")
+                    XCTAssertEqual(italic.descender, upright.descender, accuracy: 0.001, "\(label)")
+                    // Each glyph keeps its advance (CoreText kerns a pair
+                    // under a text matrix a little tighter: not pinned).
+                    for glyph in ["m", "i", "W", "強"] {
+                        XCTAssertEqual((glyph as NSString).size(withAttributes: [.font: italic]).width,
+                                       (glyph as NSString).size(withAttributes: [.font: upright]).width,
+                                       accuracy: 0.001, "\(label): advance of \(glyph)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// A family that HAS an italic face, and the system fonts, keep it as it
+    /// was: the italic face, no extra matrix.
+    func testAFamilyWithAnItalicFaceKeepsIt() {
+        for fonts in [DocumentFonts.system, DocumentFonts(body: Self.body)] {
+            for weight in [NSFont.Weight.regular, .bold] {
+                let italic = fonts.appKit(size: 14, weight: weight, italic: true)
+                XCTAssertTrue(italic.fontDescriptor.symbolicTraits.contains(.italic), "\(fonts.body ?? "system")")
+                XCTAssertEqual(italic.textTransform.m21, 0, "\(fonts.body ?? "system"): no synthesized slant")
+            }
+        }
+        let systemItalic = DocumentFonts.system.appKit(size: 14, italic: true)
+        let base = NSFont.systemFont(ofSize: 14)
+        XCTAssertEqual(systemItalic.fontName,
+                       NSFont(descriptor: base.fontDescriptor.withSymbolicTraits(.italic), size: 14)?.fontName)
+    }
+
+    /// Emphasis stays slanted in every text kind (headings and table header
+    /// cells re-derive their fonts: bold title, semibold header band) and in
+    /// both attribute scopes.
+    func testEmphasisIsSlantedInEveryTextKind() throws {
+        let family = try XCTUnwrap(["Hiragino Sans"].first(where: Self.familiesWithoutItalic.contains)
+                                   ?? Self.familiesWithoutItalic.first)
+        let theme = theme(body: family)
+        let renderer = MarkdownRenderer(theme: theme)
+        var kinds: [(String, AttributedString)] = [
+            ("paragraph", renderer.render("Plain *emphasis* and ***both*** here.")),
+            ("item", renderer.render("- An item with *emphasis* and ***both***.")),
+            ("quote", renderer.renderQuotedBody("A quote with *emphasis* and ***both***.")),
+            ("heading", renderer.renderHeader("A heading with *emphasis* and ***both***", level: 2)),
+            ("print header cell", TableTextBuilder.printableCell("Head *emphasis* and ***both***", isHeader: true,
+                                                                 renderer: renderer)),
+        ]
+        // Two kinds the parser sets itself: a definition term and the
+        // footnote list (whose runs keep their faces since 1.17).
+        let parsed = "*Term emphasis* and ***both***\n: def\n\nCited[^1].\n\n[^1]: A note with *emphasis* and ***both***.\n"
+        var parsedKinds = 0
+        for block in MarkdownBlockParser(theme: theme).parse(parsed) {
+            if case .text(let text) = block.content, String(text.characters).contains("emphasis") {
+                kinds.append(("parsed \(block.id)", text))
+                parsedKinds += 1
+            }
+        }
+        XCTAssertEqual(parsedKinds, 2, "the term and the footnote list")
+        for (name, attributed) in kinds {
+            var checked = 0
+            for run in attributed.runs {
+                let text = String(attributed[run.range].characters)
+                guard text.contains("emphasis") || text.contains("both") else { continue }
+                let font = try XCTUnwrap(run[AttributeScopes.AppKitAttributes.FontAttribute.self], name)
+                XCTAssertTrue(isSlanted(font), "\(name): \u{201C}\(text)\u{201D} is slanted")
+                XCTAssertNotNil(run.font, "\(name): SwiftUI scope too")
+                checked += 1
+            }
+            XCTAssertGreaterThan(checked, 0, "\(name): found the emphasis")
+        }
+        // The screen table: header cells are raised to semibold run by run.
+        var table: TableText?
+        for block in MarkdownBlockParser(theme: theme).parse("| Head *emphasis* | B |\n|---|---|\n| *cell emphasis* | x |\n") {
+            if case .table(let headers, let rows, let alignments, let style) = block.content {
+                table = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                               theme: theme, fontScale: 1)
+            }
+        }
+        let string = try XCTUnwrap(table).string
+        for word in ["emphasis", "cell emphasis"] {
+            let range = (string.string as NSString).range(of: word)
+            let font = try XCTUnwrap(string.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)
+            XCTAssertTrue(isSlanted(font), "table: \(word)")
+        }
+    }
+
+    /// The slant is DRAWN by both engines: TextKit (screen) and SwiftUI
+    /// `Text` (print, PDF) — the same width, different ink.
+    @MainActor
+    func testASynthesizedSlantIsDrawnOnScreenAndInPrint() throws {
+        let family = try XCTUnwrap(Self.familiesWithoutItalic.first(where: { $0 == "Hiragino Sans" })
+                                   ?? Self.familiesWithoutItalic.first)
+        let renderer = MarkdownRenderer(theme: theme(body: family))
+        let emphasis = renderer.render("*Slanted words*"), plain = renderer.render("Slanted words")
+
+        func screen(_ attributed: AttributedString) throws -> Data {
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+            view.configureForSelfSizing()
+            view.textStorage?.setAttributedString(try NSAttributedString(attributed, including: \.appKit))
+            view.layoutManager?.ensureLayout(for: view.textContainer!)
+            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return Data(bytes: rep.bitmapData!, count: rep.bytesPerRow * rep.pixelsHigh)
+        }
+        XCTAssertNotEqual(try screen(emphasis), try screen(plain), "screen")
+
+        func printed(_ attributed: AttributedString) throws -> (CGSize, Data) {
+            let renderer = ImageRenderer(content: Text(attributed).padding(4).background(Color.white))
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.cgImage)
+            let data = try XCTUnwrap(image.dataProvider?.data) as Data
+            return (CGSize(width: image.width, height: image.height), data)
+        }
+        let (slantedSize, slanted) = try printed(emphasis), (uprightSize, upright) = try printed(plain)
+        XCTAssertEqual(slantedSize, uprightSize, "print: same width")
+        XCTAssertNotEqual(slanted, upright, "print: slanted ink")
     }
 
     // MARK: - Custom theme JSON

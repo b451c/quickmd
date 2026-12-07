@@ -10,10 +10,14 @@ import AppKit
 /// The family pickers change only the family, never the size. Size is the
 /// separate "Default zoom" picker (#48): the level every document window opens
 /// at and ⌘0 returns to; ⌘+/⌘− still zoom one window, print and PDF stay 100%.
+/// Beside it, "Spacing" (#67, `BodySpacing`): Compact (the look of every
+/// release before it) or Comfortable (the default); every open document
+/// follows, print and PDF stay compact.
 struct FontPickerView: View {
     @AppStorage(DocumentFonts.bodyDefaultsKey) private var bodyFontFamily: String = ""
     @AppStorage(DocumentFonts.codeDefaultsKey) private var codeFontFamily: String = ""
     @AppStorage(DefaultZoom.defaultsKey) private var defaultZoom: Double = 1.0
+    @AppStorage(BodySpacing.defaultsKey) private var bodySpacing: String = BodySpacing.standard.rawValue
     @State private var families: [String] = []
 
     private var fonts: DocumentFonts {
@@ -33,10 +37,18 @@ struct FontPickerView: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    // Two named looks, no slider: one row beside the
+                    // size, which it scales with.
+                    Picker("Spacing", selection: spacingSelection) {
+                        ForEach(BodySpacing.allCases, id: \.self) { spacing in
+                            Text(spacing.title).tag(spacing)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                 } header: {
-                    header("Size")
+                    header("Size and spacing")
                 } footer: {
-                    Text("Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Print and PDF export always use 100%.")
+                    Text("Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact.")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
@@ -77,6 +89,13 @@ struct FontPickerView: View {
     private var defaultZoomSelection: Binding<Double> {
         Binding(get: { DefaultZoom.normalized(defaultZoom) },
                 set: { defaultZoom = DefaultZoom.normalized($0) })
+    }
+
+    /// The same for the spacing: a stored value that is not a choice reads
+    /// (and shows) as the default, Comfortable.
+    private var spacingSelection: Binding<BodySpacing> {
+        Binding(get: { BodySpacing.normalized(bodySpacing) },
+                set: { bodySpacing = $0.rawValue })
     }
 
     @ViewBuilder

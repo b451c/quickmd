@@ -286,6 +286,50 @@ final class TableSelectionTests: XCTestCase {
         XCTAssertEqual(DocumentCopyBuilder.build(whole).plain, "a\tb\nc\td")
     }
 
+    /// Nothing the window holds for its layout only leaves the table: a cell
+    /// led by a formula that does not typeset, in Hebrew text, holds a
+    /// right-to-left mark (`leadingSourcesAreNeutral`), and no copy carries
+    /// it — one cell (through the builder, as before), several cells and the
+    /// whole table (else their TSV field started with U+200F;
+    /// `copiedText` read plain substrings), and the Source Edit hint's
+    /// context around a selection in that cell. Each field of a multi-cell or
+    /// whole-table copy is what copying that cell alone gives.
+    func testATablesLayoutMarksReachNoCopy() throws {
+        let markdown = "| A | B |\n|---|---|\n| $\\foo{a}$ שלום עולם | b |\n| c | $\\foo{b}$ עולם |"
+        let block = try XCTUnwrap(parse(markdown).first { if case .table = $0.content { return true } else { return false } })
+        guard case .table(let headers, let rows, let alignments, let style) = block.content else { return XCTFail() }
+        let built = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                           theme: theme, fontScale: 1, math: .none)
+        XCTAssertTrue(built.string.string.contains("\u{200F}"), "the window's cells hold the mark")
+        let layout = built.layout
+        let fixture: (block: MarkdownBlock, text: TableText) = (block, built)
+        func alone(_ band: Int, _ column: Int) throws -> String {
+            try XCTUnwrap(copy(layout.cellRanges[band][column], of: fixture)?.plain, "cell \(band) \(column)")
+        }
+        let first = try alone(1, 0), second = try alone(2, 1)
+        for (label, cell) in [("first", first), ("second", second)] {
+            XCTAssertFalse(cell.contains("\u{200F}"), "\(label) cell alone")
+            XCTAssertTrue(cell.contains("\\foo") && cell.contains("עולם"), "\(label) cell alone: \(cell)")
+        }
+        let whole = try XCTUnwrap(copy(NSRange(location: 0, length: built.string.length), of: fixture)?.plain)
+        XCTAssertEqual(whole, "A\tB\n\(first)\tb\nc\t\(second)", "the whole table")
+        let several = try XCTUnwrap(copy(span(layout, from: (1, 0, 0), to: (2, 1, layout.cellRanges[2][1].length)),
+                                         of: fixture)?.plain)
+        XCTAssertEqual(several, "\(first)\tb\nc\t\(second)", "several cells")
+        // The hint's context: a selection of "עולם" in the first cell.
+        let cell = layout.cellRanges[1][0]
+        let word = (built.string.string as NSString).range(of: "עולם", range: cell)
+        let selection = DocumentSelection(anchor: SelectionPoint(row: 0, offset: word.location),
+                                          focus: SelectionPoint(row: 0, offset: NSMaxRange(word)))
+        let hint = try XCTUnwrap(SelectionRows.sourceEditHint(
+            for: selection, blocks: [block], maxRows: SourceEditSession.selectionHintMaxRows,
+            maxLength: SourceEditSession.selectionHintMaxLength,
+            contextLength: SourceEditSession.selectionHintContextLength,
+            text: { _ in nil }, table: { _ in built }, output: { "עולם" }))
+        XCTAssertFalse(hint.before.contains("\u{200F}"), "the hint's context: \(hint.before.debugDescription)")
+        XCTAssertTrue(hint.before.hasPrefix("\\foo"), "the hint's context from the cell's start")
+    }
+
     // MARK: - Mixed selections through `SelectionRows.pieces`
 
     private func document() -> (blocks: [MarkdownBlock], tableRow: Int) {

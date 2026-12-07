@@ -36,8 +36,26 @@ struct HeadingBlockView: View {
     /// Reading Mode: no copy button; the title keeps its reserved strip
     /// (`Metrics.titleTrailingPadding`), so nothing re-wraps.
     var isReadingMode: Bool = false
+    /// The heading opens a section (`MarkdownBlock.sectionLevel`): a
+    /// heading a list item owns (1.17) opens none, so it has no copy
+    /// button — it would copy nothing. Its strip stays, as in Reading Mode.
+    var opensSection: Bool = true
+    /// A list item's heading row (`MarkdownBlock.itemHeading`: `1. # Title`,
+    /// its marker in the heading's style): drawn with the title
+    /// (`MarkdownRenderer.renderHeading`).
+    var itemHeading: MarkdownRenderer.ItemHeadingRow? = nil
+    /// Folding (v1.17): nil for a heading whose section holds nothing (no
+    /// chevron at all).
+    var fold: Fold? = nil
     @State private var isHovered = false
     @State private var hideWorkItem: DispatchWorkItem?
+
+    /// A heading's fold: whether its section is folded and how to flip it
+    /// (`DocumentContainers.toggleFold`, the window's state).
+    struct Fold {
+        let isFolded: Bool
+        let toggle: () -> Void
+    }
 
     /// Copy-button spacing, icon metrics and the title/button geometry — see
     /// `BlockLayout.Heading` (shared with `BlockHeightMeasurer`, which
@@ -48,14 +66,22 @@ struct HeadingBlockView: View {
         // The same string the selection copies: `MarkdownView.selectableText`
         // converts this exact `renderHeader` output through the same converter.
         let renderer = MarkdownRenderer(theme: theme, fontScale: fontScale)
-        let headingAttr = renderer.renderHeader(title, level: level)
+        let headingAttr = renderer.renderHeading(title, level: level, row: itemHeading)
+        let headerFont = renderer.headerAppKitFont(level: level)
         // The title's first baseline from the fonts it is set in (a code
         // span is smaller, 13/14) and its formulas — the same call the
         // measurer makes.
-        let geometry = Metrics.titleGeometry(
-            titleFirstBaseline: Metrics.titleFirstBaseline(of: headingAttr,
-                                                           headerFont: renderer.headerAppKitFont(level: level),
-                                                           shown: { shownTitle(headingAttr) }))
+        let firstBaseline = Metrics.titleFirstBaseline(of: headingAttr, headerFont: headerFont,
+                                                       shown: { shownTitle(headingAttr) })
+        let geometry = Metrics.titleGeometry(titleFirstBaseline: firstBaseline)
+        // The fold chevron and hint, on the first line's capitals.
+        let foldCentreY = Metrics.Fold.centreY(titleTopInset: geometry.titleTopInset,
+                                               titleFirstBaseline: firstBaseline, capHeight: headerFont.capHeight)
+        let showsCopyButton = opensSection && Metrics.showsCopyButton(isReadingMode: isReadingMode)
+        // What the chevron is called: the heading's text as its view shows
+        // it, formulas left out (as a `<details>` control speaks its caption).
+        let spokenTitle = fold == nil ? "" : DocumentContainers.spokenCaption(
+            shown: shownTitle(headingAttr), rendered: headingAttr, fallback: "Section")
 
         TextBlockView(
             blockId: id,
@@ -65,7 +91,7 @@ struct HeadingBlockView: View {
             contentVersion: contentVersion,
             searchTerm: searchText,
             focusedOccurrence: focusedOccurrence,
-            cacheScope: "\(level)|\(title)",
+            cacheScope: itemHeading.map { "\(level)|\(title)|\($0.glyphs)|\($0.lead)|\($0.textX)" } ?? "\(level)|\(title)",
             // Formulas typeset at the heading's size (v1.15) — the
             // conversion `BlockTextConverter.headingTitle` gives the
             // measurer and the selection.
@@ -80,7 +106,7 @@ struct HeadingBlockView: View {
             // The reader only reads the row width the cell already gave this
             // view; nothing here sizes the row. Its empty area is not hittable,
             // so drags on the title still reach the text view.
-            if Metrics.showsCopyButton(isReadingMode: isReadingMode) {
+            if showsCopyButton {
                 GeometryReader { proxy in
                     // `buttonTopInset` puts the icon's baseline on the title's first
                     // baseline, as the old `.firstTextBaseline` HStack did.
@@ -107,6 +133,37 @@ struct HeadingBlockView: View {
                 }
             }
         }
+        .overlay {
+            // A folded title is followed by a quiet "⋯" in the copy
+            // button's slot — the strip the title already gives up, so it
+            // never covers or moves text. Under the pointer the copy button
+            // takes the slot back. Drawn only: clicks and drags go through.
+            if let fold, fold.isFolded {
+                GeometryReader { proxy in
+                    FoldedSectionHint(theme: theme)
+                        .opacity(isHovered && showsCopyButton ? 0 : 1)
+                        .offset(x: copyButtonLeading(rowWidth: proxy.size.width, headingAttr: headingAttr),
+                                y: foldCentreY - Metrics.Fold.hintHeight / 2)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            // The chevron in the leading gutter, outside the column the
+            // title wraps in: shown under the pointer, and ALWAYS while the
+            // section is folded (a folded heading would otherwise look like
+            // a heading over nothing). Also in Reading Mode: folding is
+            // reading.
+            if let fold {
+                HeadingFoldChevron(isFolded: fold.isFolded, isShown: fold.isFolded || isHovered,
+                                   title: spokenTitle, theme: theme, action: fold.toggle)
+                    .offset(x: Metrics.Fold.hitLeading, y: foldCentreY - Metrics.Fold.hitHeight / 2)
+            }
+        }
+        // The hover covers the gutter beside the title too, where the
+        // chevron is: padded out into it for the hover only and back, so the
+        // title's layout is untouched.
+        .padding(.leading, fold == nil ? 0 : Metrics.Fold.gutterWidth)
         .contentShape(Rectangle())
         .documentHover { hovering in
             hideWorkItem?.cancel()
@@ -118,6 +175,7 @@ struct HeadingBlockView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
             }
         }
+        .padding(.leading, fold == nil ? 0 : -Metrics.Fold.gutterWidth)
     }
 
     /// The button's leading inset in a row `rowWidth` wide: right after the
@@ -146,6 +204,75 @@ struct HeadingBlockView: View {
                                      mathFontSize: MarkdownRenderer(theme: theme, fontScale: fontScale)
                                         .headerFontSize(level: level),
                                      theme: theme, fontScale: fontScale)
+    }
+}
+
+// MARK: - Heading fold chevron (v1.17)
+
+/// The chevron that folds a heading's section: right when folded, down when
+/// open, on an 18 pt square in the row's gutter.
+///
+/// - The click is the `<details>` triangle's (`DisclosureHitArea`): a press
+///   gives the document the keyboard but starts no selection, Control-click
+///   opens the document's menu, and a press that moves before it is released
+///   folds nothing (`ignoresDrags`). Only while shown: hidden, it takes no
+///   click, and the square leaves most of the margin to selection drags.
+/// - It is ALWAYS in the accessibility tree, shown or not — hidden, the glyph
+///   is drawn clear, never at opacity 0 (which drops it from the tree, so a
+///   VoiceOver reader could not fold at all). One button named by the
+///   heading's text (`title`), the section's state as its value, "Expand
+///   section" / "Collapse section" as its hint, pressing toggles.
+/// - Not keyboard-focusable, like every control in a document row: the
+///   document list keeps the keyboard; there is no keyboard path for now.
+struct HeadingFoldChevron: View {
+    let isFolded: Bool
+    /// Under the pointer, or folded.
+    let isShown: Bool
+    let title: String
+    let theme: MarkdownTheme
+    let action: () -> Void
+
+    private typealias Metrics = BlockLayout.Heading.Fold
+
+    var body: some View {
+        let what = isFolded ? "Expand section" : "Collapse section"
+        Image(systemName: "chevron.right")
+            .font(.system(size: Metrics.glyphSize, weight: .semibold))
+            .foregroundColor(isShown ? theme.secondaryTextColor : .clear)
+            .rotationEffect(.degrees(isFolded ? 0 : 90))
+            .frame(width: Metrics.hitWidth, height: Metrics.hitHeight)
+            .overlay {
+                if isShown { DisclosureHitArea(toolTip: what, ignoresDrags: true, action: action) }
+            }
+            // Hidden, the square is not there for the pointer at all (a drag
+            // or a click beside the heading goes to the document as in 1.16);
+            // VoiceOver still finds and presses it.
+            .allowsHitTesting(isShown)
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(title)
+            .accessibilityValue(isFolded ? "collapsed" : "expanded")
+            .accessibilityHint(what)
+            .accessibilityAction { action() }
+    }
+}
+
+/// What follows a folded heading's title: "⋯" on a capsule in the code
+/// background, in the secondary text colour — the section is there, only
+/// folded. Never part of the title's string (selection, copy, search and
+/// the heading's id read the title alone).
+struct FoldedSectionHint: View {
+    let theme: MarkdownTheme
+
+    private typealias Metrics = BlockLayout.Heading.Fold
+
+    var body: some View {
+        Image(systemName: "ellipsis")
+            .font(.system(size: Metrics.hintGlyphSize, weight: .bold))
+            .foregroundColor(theme.secondaryTextColor)
+            .frame(width: Metrics.hintWidth, height: Metrics.hintHeight)
+            .background(theme.codeBackgroundColor, in: Capsule())
+            .accessibilityHidden(true)
     }
 }
 
@@ -413,8 +540,9 @@ struct ReloadDocumentButton: View {
 /// right here (constraints "Block hover buttons").
 struct EditSourceButton: View {
     let theme: MarkdownTheme
-    /// The pill's own window: only ITS resigning key resets the label.
-    let window: NSWindow?
+    /// The pill's own window: only ITS resigning key resets the label. Weak:
+    /// this view lives in the graph the window owns.
+    let window: WeakWindowRef
     let action: () -> Void
     let sideBySideAction: () -> Void
 
@@ -442,7 +570,7 @@ struct EditSourceButton: View {
             stopWatchingOption()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
-            guard let resigned = note.object as? NSWindow, resigned === window else { return }
+            guard let resigned = note.object as? NSWindow, resigned === window.window else { return }
             stopWatchingOption()
         }
         .onDisappear { stopWatchingOption() }
