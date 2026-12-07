@@ -743,6 +743,28 @@ final class PrintedLinksTests: XCTestCase {
         return PrintedLinks.readingOrder(frames).map { frames[$0] }
     }
 
+    /// Whether PDFKit's selections on `page` go by the indices of its string,
+    /// as `PrintedLinks.locate` asks for them: the first characters selected
+    /// by their ranges are those characters. On a whole exported page
+    /// macOS 15's PDFKit is one character ahead (its string starts with a
+    /// space the selections do not count; CI, 2026-12-07): a test that hands
+    /// such a page to `locate` itself has nothing to stand on there. The
+    /// export asks on a block's own page, and what it finds is pinned through
+    /// the annotations it writes (the other tests of this file).
+    private func selectionsGoByTheString(_ page: PDFPage) -> Bool {
+        let string = (page.string ?? "") as NSString
+        let read = PrintedLinks.Reading(string: string as String)
+        guard !read.text.isEmpty else { return false }
+        for index in read.text.indices.prefix(6) {
+            let range: NSRange = read.ranges[index]
+            guard let selected = page.selection(for: range)?.string, selected == string.substring(with: range)
+            else { return false }
+        }
+        return true
+    }
+    private static let shiftedReading = "PDFKit's selections on a whole exported page do not go by its string's "
+        + "indices on this system; the export's own search (a block's page) is pinned through its annotations"
+
     /// What PDFKit reads on `page` and where it puts each character's line,
     /// with the page's pictures: for a failure's message (the reading is
     /// the system's, and differs between its versions).
@@ -906,6 +928,7 @@ final class PrintedLinksTests: XCTestCase {
             + "and [$y$](https://example.com/y) end."
         let data = try await exportData(markdown, exportOptions())
         let page = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
+        try XCTSkipUnless(selectionsGoByTheString(page), Self.shiftedReading)
         let frames = try pictures(data)
         let theme = exportOptions().theme
         let renderer = MarkdownRenderer(theme: theme)
@@ -1082,6 +1105,7 @@ final class PrintedLinksTests: XCTestCase {
     func testAPictureCountThatDoesNotMatchIsNoLink() async throws {
         let data = try await exportData("A $x$ $y$ B.", exportOptions())
         let page = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
+        try XCTSkipUnless(selectionsGoByTheString(page), Self.shiftedReading)
         let frames = try pictures(data)
         XCTAssertEqual(frames.count, 2)
         func located(pictures: [Int]) -> [PrintedLinks.Placed] {

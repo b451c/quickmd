@@ -1984,7 +1984,8 @@ final class BodySpacingTests: XCTestCase {
     /// Roman at 80 %, √2 in a table cell, all on Compact): the lines exactly
     /// as with the clip not read.
     @MainActor
-    func testALinkedFormulasLineMovesOnlyWhereTheViewClipsIt() {
+    func testALinkedFormulasLineMovesOnlyWhereTheViewClipsIt() throws {
+        Self.fractionalViewMoved = false
         typealias Case = (markdown: String, family: String, spacing: BodySpacing, zoom: CGFloat)
         let clipped: [Case] = [
             ("[$\\sqrt[3]{x}$](https://e.com/c)", "", .compact, 0.8),
@@ -2081,7 +2082,13 @@ final class BodySpacingTests: XCTestCase {
             Self.releaseDrawnViews()
         }
         XCTAssertGreaterThanOrEqual(checked, 6, "drawn (the system face alone: 6)")
-        XCTAssertGreaterThan(pastTheEdge, 0, "control: with the clip not read, a line ends past the view")
+        // A system that does not leave the text view where it was put (its frame after the drawing is
+        // not the one set; macOS 15 on CI) clips none of these lines: nothing to move, nothing to pin.
+        if pastTheEdge == 0, Self.fractionalViewMoved {
+            throw XCTSkip("this system moved the text view it drew (\(Self.fractionalViewNote)): no line is clipped")
+        }
+        XCTAssertGreaterThan(pastTheEdge, 0, "control: with the clip not read, a line ends past the view; "
+                             + "the last view: \(Self.fractionalViewNote)")
     }
 
     /// `string` in a text view as high as its text plus `room`, placed at
@@ -2127,9 +2134,13 @@ final class BodySpacingTests: XCTestCase {
         let used = view.layoutManager!.usedRect(for: view.textContainer!)
         fractionalViewNote = "height set \(height), frame after drawing \(view.frame), bounds \(view.bounds), "
             + "used rect \(used), recorded lines \((FittingMathAttachment.drawnLinesRecordedForTesting ?? []).map { "\($0.words) \($0.rows)" })"
+        if abs(view.frame.minY - top) > 0.01 || abs(view.frame.height - height) > 0.01 { fractionalViewMoved = true }
         return (lines, frames, [UInt8](Data(bytes: bitmap.bitmapData!, count: wide * 4 * high)), wide * 4,
                 view.frame.maxY * scale)
     }
+
+    /// Whether a view `drawnAtAFractionalOrigin` drew no longer stood where it was put.
+    nonisolated(unsafe) private static var fractionalViewMoved = false
 
     /// The last view `drawnAtAFractionalOrigin` drew, for a failure's message.
     nonisolated(unsafe) private static var fractionalViewNote = ""

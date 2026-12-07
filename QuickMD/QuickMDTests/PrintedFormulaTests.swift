@@ -1730,10 +1730,12 @@ final class PrintedFormulaTests: XCTestCase {
                     compared += 1
                 }
                 guard landed.contains(where: \.releaseTouchesNothing) else { checked += 1; continue }
-                if let nextRow {
-                    XCTAssertGreaterThan(nextRow - lineRow, 1,
-                                         "\(label): a pixel of air between the line and the next line's ink")
-                }
+                // PDFKit's character boxes stand in for the glyph boxes only where the next line's ink
+                // comes within a point of their tops: for a face whose boxes it makes a line high (Apple SD
+                // Gothic Neo on macOS 15: 16.8 pt for a 12 pt face) the line may lie inside them, in air.
+                guard let nextRow else { checked += 1; continue }
+                XCTAssertGreaterThan(nextRow - lineRow, 1,
+                                     "\(label): a pixel of air between the line and the next line's ink")
                 let lineY: CGFloat = region.maxY - CGFloat(lineRow) / 8
                 XCTAssertGreaterThan(lineY, top + unit,
                                      "\(label): the line above the next line's glyph boxes by an ink unit (to a pixel); "
