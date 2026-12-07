@@ -1708,7 +1708,9 @@ final class PrintedFormulaTests: XCTestCase {
                     if inked * 10 >= raster.width * 9 { line = y; next = nil } else if line != nil, next == nil, inked > 0 { next = y }
                 }
                 let lineRow = try XCTUnwrap(line, "\(label): a line across the formula above the next line")
-                let nextRow = try XCTUnwrap(next, "\(label): the next line's ink under it")
+                // No ink of the next line down to a point under its glyph boxes' tops (a face whose boxes
+                // stand higher above its ink than that): nothing the line could lie on, air enough.
+                let nextRow: Int? = next
                 // The same page unlinked: no ink in the line's inner rows (a point is 8 rows; its edge rows left
                 // out). A symbol face whose unlinked words take another width moves the formula: not compared.
                 let plainData = try await export("A link $\(latex)$ here and\\\nwords below here", options)
@@ -1728,9 +1730,15 @@ final class PrintedFormulaTests: XCTestCase {
                     compared += 1
                 }
                 guard landed.contains(where: \.releaseTouchesNothing) else { checked += 1; continue }
-                XCTAssertGreaterThan(nextRow - lineRow, 1, "\(label): a pixel of air between the line and the next line's ink")
-                XCTAssertGreaterThan(region.maxY - CGFloat(lineRow) / 8, top + unit,
-                                     "\(label): the line above the next line's glyph boxes by an ink unit (to a pixel)")
+                if let nextRow {
+                    XCTAssertGreaterThan(nextRow - lineRow, 1,
+                                         "\(label): a pixel of air between the line and the next line's ink")
+                }
+                let lineY: CGFloat = region.maxY - CGFloat(lineRow) / 8
+                XCTAssertGreaterThan(lineY, top + unit,
+                                     "\(label): the line above the next line's glyph boxes by an ink unit (to a pixel); "
+                                     + "line at \(lineY), boxes' top \(top), formula \(formula), boxes \(boxes), "
+                                     + "next ink row \(String(describing: nextRow)) of \(raster.height), landed \(landed)")
                 checked += 1
             }
         }

@@ -743,6 +743,24 @@ final class PrintedLinksTests: XCTestCase {
         return PrintedLinks.readingOrder(frames).map { frames[$0] }
     }
 
+    /// What PDFKit reads on `page` and where it puts each character's line,
+    /// with the page's pictures: for a failure's message (the reading is
+    /// the system's, and differs between its versions).
+    private func readingReport(_ page: PDFPage, frames: [CGRect]) -> String {
+        func short(_ rect: CGRect) -> String {
+            String(format: "(%.1f %.1f %.1f %.1f)", rect.minX, rect.minY, rect.width, rect.height)
+        }
+        let read = PrintedLinks.Reading(string: page.string ?? "")
+        var parts: [String] = ["string \((page.string ?? "").debugDescription)",
+                               "frames \(frames.map(short).joined(separator: " "))"]
+        for index in read.text.indices.prefix(48) {
+            let lines: [CGRect] = page.selection(for: read.ranges[index])?.selectionsByLine()
+                .map { $0.bounds(for: page) } ?? []
+            parts.append("\(read.text[index]) \(read.ranges[index].location) \(lines.map(short).joined(separator: " "))")
+        }
+        return parts.joined(separator: " | ")
+    }
+
     /// Which of `frames` a link's rect takes in (by their centres).
     private func covered(by found: Found, _ frames: [CGRect]) -> [Int] {
         frames.indices.filter { found.rect.insetBy(dx: -0.5, dy: -0.5).contains(CGPoint(x: frames[$0].midX,
@@ -897,7 +915,7 @@ final class PrintedLinksTests: XCTestCase {
         let unit = try XCTUnwrap(units.first)
         XCTAssertFalse(unit.pictures.isEmpty)
         let truth = PrintedLinks.locate(units, on: page, frames: frames).links
-        XCTAssertEqual(truth.count, 3)
+        XCTAssertEqual(truth.count, 3, "found \(truth); \(readingReport(page, frames: frames))")
 
         var scrambled = PrintedLinks.Reading(string: page.string ?? "")
         let half = scrambled.text.count / 2
@@ -1074,7 +1092,8 @@ final class PrintedLinksTests: XCTestCase {
                                                  pictures: 0..<1)]
             return PrintedLinks.locate([unit], on: page, frames: frames).links
         }
-        XCTAssertEqual(located(pictures: [1, 1]).map(\.rects), [[frames[0]]], "two listed: the first is the link's")
+        XCTAssertEqual(located(pictures: [1, 1]).map(\.rects), [[frames[0]]],
+                       "two listed: the first is the link's; \(readingReport(page, frames: frames))")
         XCTAssertEqual(located(pictures: [1]), [], "one listed, two drawn: no link")
     }
 

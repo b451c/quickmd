@@ -2024,7 +2024,27 @@ final class BodySpacingTests: XCTestCase {
                     }
                     checked += 1
                     let edge = Int(view.edge.rounded(.down))
-                    XCTAssertLessThanOrEqual(line.rows.upperBound, edge, "\(label): its line on rows \(line.rows)")
+                    // For a failure's message: where the bitmap holds the link's colour in the formula's columns.
+                    func report() -> String {
+                        let first: Int = max(0, Int((frame.minX * scale).rounded()))
+                        let last: Int = Int((frame.maxX * scale).rounded())
+                        let high: Int = view.bytes.count / view.rowBytes
+                        var rows: [String] = []
+                        for row in max(0, edge - 4)..<high {
+                            var lined: Int = 0
+                            for x in first..<last {
+                                let at: Int = row * view.rowBytes + x * 4
+                                let blue: Int = Int(view.bytes[at + 2])
+                                let red: Int = Int(view.bytes[at])
+                                if blue - red > 40 { lined += 1 }
+                            }
+                            rows.append("\(row):\(lined)")
+                        }
+                        let unclipped: [String] = (free.first?.lines ?? []).map { "\($0.rows)" }
+                        return "view's bottom \(view.edge) (\(Self.fractionalViewNote)), bitmap \(high) rows, frame \(frame), "
+                            + "unclipped \(unclipped), link-coloured of \(last - first) columns per row \(rows)"
+                    }
+                    XCTAssertLessThanOrEqual(line.rows.upperBound, edge, "\(label): its line on rows \(line.rows); \(report())")
                     if let freeLine = free.first?.lines.first, freeLine.rows.upperBound > edge {
                         pastTheEdge += 1
                         if freeLine.rows.lowerBound < edge {
@@ -2102,9 +2122,17 @@ final class BodySpacingTests: XCTestCase {
         // a grid of its own (rows that do not depend on `scale`): the
         // bitmap's lines are the last ones (the pixels checked prove it).
         if lines.count > frames.count { lines = Array(lines.suffix(frames.count)) }
+        // The view's bottom as it stands after the drawing (a text view may
+        // size itself to its text when it draws): what clips its drawing.
+        let used = view.layoutManager!.usedRect(for: view.textContainer!)
+        fractionalViewNote = "height set \(height), frame after drawing \(view.frame), bounds \(view.bounds), "
+            + "used rect \(used), recorded lines \((FittingMathAttachment.drawnLinesRecordedForTesting ?? []).map { "\($0.words) \($0.rows)" })"
         return (lines, frames, [UInt8](Data(bytes: bitmap.bitmapData!, count: wide * 4 * high)), wide * 4,
-                (top + height) * scale)
+                view.frame.maxY * scale)
     }
+
+    /// The last view `drawnAtAFractionalOrigin` drew, for a failure's message.
+    nonisolated(unsafe) private static var fractionalViewNote = ""
 
     /// Two formulas of one link at the end of a line, over a next line of
     /// words (a hard break between): no pixel of either formula's line lies
