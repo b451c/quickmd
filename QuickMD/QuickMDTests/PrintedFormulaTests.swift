@@ -938,16 +938,28 @@ final class PrintedFormulaTests: XCTestCase {
             guard let colour = rowColour(under, rows: rows) else { continue }
             let wanted = span(rects), start = wanted.lowerBound.rounded(.down)
             let strip = try band(start, wanted.upperBound.rounded(.up))
-            let cover = (0..<strip.width).filter { x in
-                start + CGFloat(x) / 4 >= wanted.lowerBound && start + CGFloat(x + 1) / 4 <= wanted.upperBound
-            }.map { x in
-                CGFloat(rows.filter { row in
+            // Loops with typed steps: as chained closures this is more than
+            // the compiler of Xcode 16 (CI) type-checks in its time limit.
+            var cover: [CGFloat] = []
+            for x in 0..<strip.width {
+                let left: CGFloat = start + CGFloat(x) / 4
+                let right: CGFloat = start + CGFloat(x + 1) / 4
+                guard left >= wanted.lowerBound, right <= wanted.upperBound else { continue }
+                var inColour: Int = 0
+                for row in rows {
                     let p = strip.pixel(x, row)
-                    return max(abs(p.r - colour.r), abs(p.g - colour.g), abs(p.b - colour.b)) < 0.1
-                }.count) / CGFloat(rows.count)
+                    let red: CGFloat = abs(p.r - colour.r)
+                    let green: CGFloat = abs(p.g - colour.g)
+                    let blue: CGFloat = abs(p.b - colour.b)
+                    if max(red, green, blue) < 0.1 { inColour += 1 }
+                }
+                cover.append(CGFloat(inColour) / CGFloat(rows.count))
             }
             XCTAssertGreaterThan(cover.count, 40, "\(markdown): the span measured")
-            let gaps = cover.indices.filter { cover[$0] < 0.99 }.map { start + CGFloat($0) / 4 }
+            var gaps: [CGFloat] = []
+            for (index, share) in cover.enumerated() where share < 0.99 {
+                gaps.append(start + CGFloat(index) / 4)
+            }
             XCTAssertTrue(gaps.isEmpty, "\(markdown): unbroken from \(wanted.lowerBound) to \(wanted.upperBound); "
                           + "gaps at \(gaps)")
         }
@@ -2321,11 +2333,18 @@ final class PrintedFormulaTests: XCTestCase {
         func columns(_ x0: CGFloat, _ x1: CGFloat) throws -> [CGFloat] {
             let start = x0.rounded(.down)
             let raster = try band(start, x1.rounded(.up))
-            return (0..<raster.width).filter { x in
-                start + CGFloat(x) / 4 >= x0 && start + CGFloat(x + 1) / 4 <= x1
-            }.map { x in
-                CGFloat(wordRows.filter { off(raster.pixel(x, $0)) < 0.1 }.count) / CGFloat(wordRows.count)
+            // Loops with typed steps (the compiler of Xcode 16 on CI does
+            // not type-check the chained closures in its time limit).
+            var shares: [CGFloat] = []
+            for x in 0..<raster.width {
+                let left: CGFloat = start + CGFloat(x) / 4
+                let right: CGFloat = start + CGFloat(x + 1) / 4
+                guard left >= x0, right <= x1 else { continue }
+                var inColour: Int = 0
+                for row in wordRows where off(raster.pixel(x, row)) < 0.1 { inColour += 1 }
+                shares.append(CGFloat(inColour) / CGFloat(wordRows.count))
             }
+            return shares
         }
         // `rightToLeft`: the link reads right to left — it starts at the
         // formula's right and ends at its left, where the line stops short.

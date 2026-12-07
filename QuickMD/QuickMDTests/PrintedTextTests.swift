@@ -1405,9 +1405,13 @@ final class PrintMeasureTests: XCTestCase {
     /// no clock, no byte limit.
     func testEveryRenderDrainsItsAutoreleasePool() async throws {
         for count in [10, 40] {
-            let markdown = (0..<count).map { "Paragraph \($0) with a few words in it." }.joined(separator: "\n\n")
-                + "\n\n" + (0..<300).map { "> quoted line \($0) of a long quote" }.joined(separator: "\n")
-                + "\n\n| A | B |\n|---|---|\n" + (0..<120).map { "| \($0) | b |" }.joined(separator: "\n") + "\n"
+            // Built part by part, each with its type: as one expression this
+            // is more than the compiler of Xcode 16 (CI) type-checks in time.
+            let paragraphs: [String] = (0..<count).map { (i: Int) -> String in "Paragraph \(i) with a few words in it." }
+            let quote: [String] = (0..<300).map { (i: Int) -> String in "> quoted line \(i) of a long quote" }
+            let rows: [String] = (0..<120).map { (i: Int) -> String in "| \(i) | b |" }
+            let markdown: String = [paragraphs.joined(separator: "\n\n"), quote.joined(separator: "\n"),
+                                    "| A | B |\n|---|---|\n" + rows.joined(separator: "\n") + "\n"].joined(separator: "\n\n")
             let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
             PrintedLayout.pool.reset()
             let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
@@ -1430,15 +1434,19 @@ final class PrintMeasureTests: XCTestCase {
     func testEveryBlockIsLaidOutOncePerExport() async throws {
         var pagesSeen: [Int] = []
         for notes in [40, 120] {
-            let markdown = (1...6).map { "Paragraph \($0) cites a note[^n\($0)] and goes on." }.joined(separator: "\n\n")
-                + "\n\n- an item\n  - a nested item\n- another item\n\n```swift\nlet value = 42\n```\n\n"
-                + "| A | B |\n|---|---|\n| 1 | 2 |\n\n"
-                + (7...notes).map { "More text[^n\($0)]." }.joined(separator: "\n\n") + "\n\n"
-                + (1...notes).map { "[^n\($0)]: Note \($0) is long enough to take two lines of the printed column, "
-                    + "with a few more words in it to be sure of it." }.joined(separator: "\n")
+            // Built part by part, each with its type (the compiler of Xcode 16
+            // on CI does not type-check it as one expression in time).
+            let citing: [String] = (1...6).map { (i: Int) -> String in "Paragraph \(i) cites a note[^n\(i)] and goes on." }
+            let more: [String] = (7...notes).map { (i: Int) -> String in "More text[^n\(i)]." }
+            let noteTail: String = " is long enough to take two lines of the printed column, with a few more words in it to be sure of it."
+            let definitions: [String] = (1...notes).map { (i: Int) -> String in "[^n\(i)]: Note \(i)" + noteTail }
+            let blocksBetween: String = "- an item\n  - a nested item\n- another item\n\n```swift\nlet value = 42\n```\n\n"
+                + "| A | B |\n|---|---|\n| 1 | 2 |"
+            let markdown: String = [citing.joined(separator: "\n\n"), blocksBetween, more.joined(separator: "\n\n"),
+                                    definitions.joined(separator: "\n")].joined(separator: "\n\n")
             let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
             let textBlocks = document.blocks.filter { if case .text = $0.content { return true } else { return false } }
-            XCTAssertTrue(textBlocks.contains(where: \.isFootnoteList))
+            XCTAssertTrue(textBlocks.contains { $0.isFootnoteList })
             PrintedText.layoutsWork.reset()
             PrintedLayout.drawingRenderers.reset()
             PrintedLayout.measured.reset()
