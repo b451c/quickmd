@@ -1696,11 +1696,12 @@ final class PrintedFormulaTests: XCTestCase {
                     .filter { !$0.isEmpty }
                 // The next line's ink is placed by PDFKit's character boxes, which must be the glyphs' own
                 // (as high as each letter's ink: macOS 27, where the "e", "o" and "w" of "below" are far lower
-                // than the face's size). Where PDFKit makes them a line high instead (every letter's at least
-                // about the face's size: macOS 15 on CI, 15.5 pt for Times New Roman at 12, their top above
-                // the formula's foot) they place no ink: not looked at.
-                let lineHigh: CGFloat = BlockLayout.Spacing.bodySize - 0.5
-                if !word.isEmpty, word.allSatisfy({ $0.height >= lineHigh }) {
+                // than the face's size). Where PDFKit makes them a line high instead (macOS 15 on CI: 15.5 pt
+                // for Times New Roman, 12.8 pt for the face Apple Symbols falls back to, their top above the
+                // formula's foot) they place no ink: not looked at. The page's body text is 12 pt: every
+                // letter's box nearly that high, or all five on one foot at one height above a capital's.
+                let uniform: Bool = word.allSatisfy { abs($0.minY - word[0].minY) < 0.01 && abs($0.height - word[0].height) < 0.01 }
+                if !word.isEmpty, word.allSatisfy({ $0.height >= 11.5 }) || (uniform && word[0].height >= 10.5) {
                     lineHighBoxes += 1
                     continue
                 }
