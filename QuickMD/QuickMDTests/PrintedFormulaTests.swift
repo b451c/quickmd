@@ -1695,11 +1695,12 @@ final class PrintedFormulaTests: XCTestCase {
                 let word: [CGRect] = (below.location..<NSMaxRange(below)).map { text.characterBounds(at: $0) }
                     .filter { !$0.isEmpty }
                 // The next line's ink is placed by PDFKit's character boxes, which must be the glyphs' own
-                // (as high as each letter's ink: macOS 27). Where PDFKit makes them a line high instead (one
-                // foot and one height for every letter, at least the face's size: macOS 15 on CI, 15.5 pt for
-                // Times New Roman at 12, their top above the formula's foot) they place no ink: not looked at.
-                if let first = word.first, first.height >= BlockLayout.Spacing.bodySize,
-                   word.allSatisfy({ abs($0.minY - first.minY) < 0.01 && abs($0.height - first.height) < 0.01 }) {
+                // (as high as each letter's ink: macOS 27, where the "e", "o" and "w" of "below" are far lower
+                // than the face's size). Where PDFKit makes them a line high instead (every letter's at least
+                // about the face's size: macOS 15 on CI, 15.5 pt for Times New Roman at 12, their top above
+                // the formula's foot) they place no ink: not looked at.
+                let lineHigh: CGFloat = BlockLayout.Spacing.bodySize - 0.5
+                if !word.isEmpty, word.allSatisfy({ $0.height >= lineHigh }) {
                     lineHighBoxes += 1
                     continue
                 }
@@ -1719,7 +1720,8 @@ final class PrintedFormulaTests: XCTestCase {
                     if inked * 10 >= raster.width * 9 { line = y; next = nil } else if line != nil, next == nil, inked > 0 { next = y }
                 }
                 let lineRow = try XCTUnwrap(line, "\(label): a line across the formula above the next line")
-                let nextRow = try XCTUnwrap(next, "\(label): the next line's ink under it")
+                let nextRow = try XCTUnwrap(next, "\(label): the next line's ink under it; line row \(lineRow) of "
+                                            + "\(raster.height), region \(region), formula \(formula), the word's boxes \(word)")
                 // The same page unlinked: no ink in the line's inner rows (a point is 8 rows; its edge rows left
                 // out). A symbol face whose unlinked words take another width moves the formula: not compared.
                 let plainData = try await export("A link $\(latex)$ here and\\\nwords below here", options)
