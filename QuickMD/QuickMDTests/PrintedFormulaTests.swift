@@ -1726,7 +1726,25 @@ final class PrintedFormulaTests: XCTestCase {
                             return max(1 - p.r, 1 - p.g, 1 - p.b) > 0.3
                         }.count
                     }
-                    XCTAssertEqual(onInk, 0, "\(label): the line on none of the next line's ink")
+                    // For a failure's message: the inked pixels of each row, linked / unlinked, top row first.
+                    func rows() -> String {
+                        var parts: [String] = []
+                        for y in 0..<raster.height {
+                            var linked: Int = 0
+                            var bare: Int = 0
+                            for x in 0..<raster.width {
+                                let p = raster.pixel(x, y)
+                                if max(1 - p.r, 1 - p.g, 1 - p.b) > 0.3 { linked += 1 }
+                                let q = unlinked.pixel(x, y)
+                                if max(1 - q.r, 1 - q.g, 1 - q.b) > 0.3 { bare += 1 }
+                            }
+                            parts.append("\(y):\(linked)/\(bare)")
+                        }
+                        return parts.joined(separator: " ")
+                    }
+                    XCTAssertEqual(onInk, 0, "\(label): the line on none of the next line's ink; line row \(lineRow), "
+                                   + "next ink row \(String(describing: next)), \(raster.width) columns, region \(region), "
+                                   + "boxes' top \(top), formula \(formula), boxes \(boxes), landed \(landed), rows \(rows())")
                     compared += 1
                 }
                 guard landed.contains(where: \.releaseTouchesNothing) else { checked += 1; continue }
