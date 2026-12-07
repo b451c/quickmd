@@ -1,6 +1,6 @@
 # Privacy Policy for QuickMD
 
-**Last updated: November 26, 2026**
+**Last updated: December 7, 2026**
 
 ## Overview
 

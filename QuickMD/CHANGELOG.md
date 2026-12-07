@@ -5,7 +5,7 @@ All notable changes to QuickMD will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.17.0] - 2026-12-09
+## [1.17.0] - 2026-12-07
 
 Fold sections, go Back and Forward, reopen where you stopped reading, a richer PDF export, a spacing setting, and many documents shown and printed more faithfully.
 
