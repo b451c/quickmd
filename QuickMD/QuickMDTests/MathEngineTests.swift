@@ -6312,7 +6312,17 @@ final class MathEngineTests: XCTestCase {
     /// Pixels with ink: darker than `below` (mid grey; a note's grey ink
     /// on white needs a lighter bar).
     private func inked(_ a: [UInt8], below: Int = 128) -> Int {
-        stride(from: 0, to: a.count, by: 4).filter { Int(a[$0]) + Int(a[$0 + 1]) + Int(a[$0 + 2]) < 3 * below }.count
+        // Typed step by step: one expression of this is more than the
+        // compiler of Xcode 16 (CI) type-checks in its time limit.
+        let limit: Int = 3 * below
+        var count: Int = 0
+        for i in stride(from: 0, to: a.count, by: 4) {
+            let red: Int = Int(a[i])
+            let green: Int = Int(a[i + 1])
+            let blue: Int = Int(a[i + 2])
+            if red + green + blue < limit { count += 1 }
+        }
+        return count
     }
 
     /// A display formula in a note (`$$` paragraphs of a footnote) follows
