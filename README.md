@@ -49,13 +49,13 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - **Open in External Editor (`⌘E`)** — for longer writing sessions: hands the file to your editor (auto-detected, configurable in Settings). VS Code, BBEdit, TextMate and Nova open at the line you are reading
 
 ### Complete Markdown Support
-- Headings (ATX `#` and setext; also inside list items, quotes and alerts), bold, italic, strikethrough, horizontal rules
+- Headings (ATX `#` and setext; also inside list items, quotes and alerts, where they are listed in the Table of Contents), bold, italic, strikethrough, horizontal rules
 - Lists — nested, ordered, task lists (`- [ ]` / `- [x]`), definition lists (`Term` + `: definition`); code blocks and further paragraphs inside list items; lists, task items, code blocks and rules inside quotes and alerts
 - Tables with column alignment (headerless `| | |` tables too)
-- Code blocks with lightweight syntax highlighting (keywords, strings, comments, numbers, types) and a copy button; a terminal session is copied as its commands, without prompts and output
+- Code blocks (fenced, or indented by four spaces) with lightweight syntax highlighting for the language named after the fence (keywords, strings, comments, numbers, types; a block without one stays plain) and a copy button; a terminal session is copied as its commands, without prompts and output
 - **GitHub-flavored alerts** — `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]` as native callouts in GitHub's palette
-- **LaTeX math** — display (`$$...$$`) and inline (`$...$`) with TeX-quality rendering, also in tables, quotes, alerts, headings and footnotes; `align`, `cases`, colours and more, and a formula too wide for the window breaks into lines
-- **Mermaid diagrams** — flowcharts, sequence, pie, class diagrams and more; click any diagram or image for a window-filling preview with pinch-to-zoom
+- **LaTeX math** — display (`$$...$$`) and inline (`$...$`) with TeX-quality rendering, also in tables, quotes, alerts, headings and footnotes; `align`, `cases`, colours and more, and a display formula too wide for the window breaks into lines
+- **Mermaid diagrams** — flowcharts, sequence, pie, class diagrams and more; click any diagram or image for a window-filling preview (diagrams with pinch-to-zoom)
 - **Inline SVG** — fenced ```svg blocks and `.svg` image links render natively (no web view), scale with the text and print as vectors
 - Images — local files, remote URLs, embedded `data:` images, reference-style `![alt][ref]`, and HTML `<img>` tags with `width` (the logo/screenshot idiom of GitHub READMEs, `<p align="center">` wrappers included); a line of badges is a row of pictures, and an image that is a link opens it
 - Links (inline, reference-style, autolinks), footnotes (`[^id]`, numbered as cited, linked both ways), nested blockquotes; `#heading` links jump within the document, using GitHub's heading ids
@@ -68,7 +68,7 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - Find in document (`⌘F`) with match count and per-word navigation
 - Word-level highlighting across all block types (text, code, tables, blockquotes)
 - Table of Contents sidebar (`⌘⇧T`) — auto-generated from headings; right-click it to list every level or stop at H2, H3 or H4
-- **Fold sections** — a chevron beside a heading hides everything under it; Fold All / Unfold All (`⌥⇧⌘←` / `⌥⇧⌘→`)
+- **Fold sections** — point at a heading and the chevron beside it hides everything under it; View → Fold All Sections / Unfold All Sections (`⌥⇧⌘←` / `⌥⇧⌘→`)
 - **Back and Forward** (`⌘[` / `⌘]`) — after a jump from the Table of Contents, a heading link or a footnote, go back to where you were reading
 - A document reopens where you stopped reading
 - **Open Folder** (`⇧⌘O`) — the Documents sidebar lists the Markdown files of a folder, subfolders included, above your recent documents; a click opens the file in a tab
@@ -76,13 +76,14 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - **Select across the whole document** — drag through paragraphs, headings, lists, quotes, code and tables (a word, a cell or a range of cells), it scrolls for you, Shift-click to extend, `⌘A` / `⌘C` to copy clean text (table cells as tab-separated values, math as LaTeX). Every copy shows how many characters and words were copied; optional auto-copy of selections in Settings → General
 - Copy entire document (`⌘⇧C`) or individual sections (hover heading → copy icon)
 - Documents open as tabs of one window, or each in its own window (Settings → General)
-- Export to PDF (`⌘⇧E`) — **vector text** (selectable, searchable) with **rendered Mermaid diagrams**, an outline of the headings, working links, optional page numbers and, if you like, the theme you read in — and Print (`⌘P`)
+- Export as PDF (`⌘⇧E`) — **vector text** (selectable, searchable) with **rendered Mermaid diagrams**, an outline of the headings, working web, mail and in-document links, optional page numbers and, if you like, the theme you read in — and Print (`⌘P`); both draw diagrams, syntax colours and formulas as in the window
 
 ### Custom Themes & Fonts
 - 7 built-in themes: Auto, Solarized Light/Dark, Dracula, GitHub, Gruvbox Dark, Nord
 - **User themes from disk** — drop a JSON file into `~/Library/Application Support/QuickMD/Themes/` (GitHub and Homebrew builds; the Mac App Store build keeps the same folder inside its container, `~/Library/Containers/pl.falami.studio.QuickMD/Data/`), or use the **Import Theme…** button in Settings. Live reload, no restart. See [docs/themes/](docs/themes/) for the schema and examples.
 - **Custom font families** — pick any installed font for body text and another for code in Settings → Fonts (JetBrains Mono for code, a serif for reading…). Applies to the document, print and PDF. Themes can set their own with `bodyFontFamily` / `codeFontFamily`.
-- **Spacing** — Comfortable or Compact lines and list items (Settings → Fonts)
+- **Spacing** — Comfortable (the default: more space between lines and list items) or Compact (the look of earlier versions), in Settings → Fonts; Print and PDF always use Compact
+- Theme colours that could not be read on their background are adjusted just far enough to read, in built-in and custom themes
 - Settings panel (`⌘,`) with color and font previews
 - Dark mode follows the system, or pick a fixed theme; theme and fonts persist across restarts
 
@@ -188,17 +189,18 @@ Now all your Markdown files will open instantly with QuickMD!
 | `⌘E` | Open in External Editor (at the line you are reading, where supported) |
 | `⌘F` | Find in document |
 | `⌘G` / `⇧⌘G` | Next / previous match |
+| `Esc` | Close the search bar or a preview, leave reading mode or Source Edit |
 | `⌘A` / `⌘C` | Select the whole document / copy the selection |
 | `⌘⇧C` | Copy Markdown source |
 | `⌘[` / `⌘]` | Back / Forward after a jump |
 | `⌥⇧⌘←` / `⌥⇧⌘→` | Fold / unfold all sections |
 | `⌘⇧T` | Toggle Table of Contents |
-| `⌘⇧D` | Toggle Recent Documents sidebar |
+| `⌘⇧D` | Toggle the Documents sidebar (open folder and recent documents) |
 | `⌘⇧R` | Reading mode (distraction-free) |
 | `⌃⇥` / `⌃⇧⇥` | Switch between tabs |
-| `⌘⇧E` | Export to PDF |
+| `⌘⇧E` | Export as PDF |
 | `⌘P` | Print |
-| `⌘,` | Settings (themes, fonts, external editor) |
+| `⌘,` | Settings (general, themes, fonts and spacing, external editor) |
 | `⌘+` / `⌘-` / `⌘0` | Zoom in / out / back to the default size |
 
 ## Under the Hood
@@ -208,10 +210,10 @@ Now all your Markdown files will open instantly with QuickMD!
 - Text is drawn by native `NSTextView`s hosted in a virtualized `NSTableView`; row heights are measured exactly, off the main thread, so scrolling and jumps stay exact on documents of any size
 - A per-document file watcher (`DispatchSource`) drives auto-reload, including editors that save atomically
 - One image loader and cache for local, remote and embedded images, on screen and in PDF
-- Per-block **vector PDF export** — selectable text, embedded fonts, Mermaid diagrams as images, multi-page pagination
+- Per-block **vector PDF export** — selectable text, embedded fonts, formulas as vector drawings, Mermaid diagrams as images, an outline and working links, multi-page pagination
 - Source Edit writes the file in place (inode, permissions and extended attributes survive) and re-encodes exactly what it decoded; the unsaved-changes guard sits in front of the window's own delegate, so the system's document machinery is untouched
-- The Mac App Store build runs in the App Sandbox (security-scoped bookmarks for local images); the GitHub and Homebrew build is Developer ID signed and notarized, not sandboxed
-- 1,300+ unit tests; GitHub Actions builds every flavor on each push
+- The Mac App Store build runs in the App Sandbox (security-scoped bookmarks for the folders you allow or open); the GitHub and Homebrew build is Developer ID signed and notarized, not sandboxed
+- 2,800+ unit tests; GitHub Actions builds every flavor on each push to main and each pull request
 
 ### Where Things Live
 
@@ -224,11 +226,11 @@ QuickMD/
 │   ├── SourceEdit*, DocumentFile*, EditCloseGuard                   # Source Edit (session, editor, file format, close guard)
 │   ├── MarkdownExport, ImageLoader, FileWatchManager, ...           # PDF/print, images, auto-reload
 │   ├── SwiftMath/                                                   # vendored math rendering
-│   └── Resources/                                                   # bundled Mermaid.js + template
+│   └── Resources/                                                   # bundled Mermaid.js + template, acknowledgements
 ├── AppIcon/                    # App icon sources (SVG)
 ├── QuickMDTests/               # Unit tests
-├── docs/themes/                # Custom theme schema + starter themes
 └── CHANGELOG.md                # Version history
+docs/themes/                    # Custom theme schema + starter themes
 ```
 
 ## Development
@@ -255,7 +257,7 @@ xcodebuild -project QuickMD/QuickMD.xcodeproj -scheme QuickMD -configuration Rel
   OTHER_SWIFT_FLAGS="-DAPPSTORE" archive
 ```
 
-The `APPSTORE` flag enables Tip Jar IAP and disables the GitHub-only update checker.
+The `APPSTORE` flag enables Tip Jar IAP and the App Store rating prompt, and removes the GitHub-only update checker and donation links.
 
 ### Running Tests
 
@@ -264,7 +266,7 @@ xcodebuild -project QuickMD/QuickMD.xcodeproj -scheme QuickMD \
   -destination 'platform=macOS' test
 ```
 
-CI runs the test suite plus Release builds of both flavors on every push and pull request.
+CI runs the test suite plus Release builds of both flavors on every push and pull request to main.
 
 ## Support
 

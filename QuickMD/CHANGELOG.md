@@ -62,7 +62,7 @@ Fold sections, go Back and Forward, reopen where you stopped reading, a richer P
 - **A crash:** a formula with an empty colour group inside `\left…\right` (for example `\left(\color{red}{}\right)`) closed QuickMD.
 - Very short formulas (`$\ldots$`, `$.$`) are drawn; a formula nested thousands of levels deep shows its source instead of freezing QuickMD.
 - Documents with many formulas resize much faster.
-- **Clear Menu and "Clear list" stay cleared** after a relaunch, and a document removed from the list stays removed.
+- **Clear Menu and "Clear list" stay cleared** after a relaunch, and a document removed from the sidebar list stays removed.
 - **A closed document gives its memory back.**
 - App Store build: a saved Open Folder whose access went stale is remembered again when you choose the folder.
 
