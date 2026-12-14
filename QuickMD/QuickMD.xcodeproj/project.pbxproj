@@ -163,6 +163,12 @@
 		A1B2C3D4010009E1 /* HTMLBlockSyntax.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D4000009E0 /* HTMLBlockSyntax.swift */; };
 		A1B2C3D401008100 /* HTMLInlineTags.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008100 /* HTMLInlineTags.swift */; };
 		A1B2C3D401008101 /* HTMLInlineTags.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008100 /* HTMLInlineTags.swift */; };
+		A1B2C3D401008300 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008300 /* Localizable.xcstrings */; };
+		A1B2C3D401008301 /* Localizable.xcstrings in Resources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008300 /* Localizable.xcstrings */; };
+		A1B2C3D401008302 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008301 /* InfoPlist.xcstrings */; };
+		A1B2C3D401008303 /* L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008302 /* L10n.swift */; };
+		A1B2C3D401008304 /* L10n.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008302 /* L10n.swift */; };
+		A1B2C3D401008305 /* L10nTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008303 /* L10nTests.swift */; };
 		A1B2C3D401008102 /* InlineHTMLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008101 /* InlineHTMLTests.swift */; };
 		A1B2C3D401000C00 /* ContainerPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000C00 /* ContainerPresentation.swift */; };
 		A1B2C3D401000C01 /* ContainerPresentation.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000C00 /* ContainerPresentation.swift */; };
@@ -575,6 +581,10 @@
 		A1B2C3D4000000E0 /* HTMLImageSyntax.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLImageSyntax.swift; sourceTree = "<group>"; };
 		A1B2C3D4000009E0 /* HTMLBlockSyntax.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLBlockSyntax.swift; sourceTree = "<group>"; };
 		A1B2C3D400008100 /* HTMLInlineTags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLInlineTags.swift; sourceTree = "<group>"; };
+		A1B2C3D400008300 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
+		A1B2C3D400008301 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
+		A1B2C3D400008302 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10n.swift; sourceTree = "<group>"; };
+		A1B2C3D400008303 /* L10nTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10nTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400008101 /* InlineHTMLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineHTMLTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000C00 /* ContainerPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContainerPresentation.swift; sourceTree = "<group>"; };
 		A1B2C3D4000000E1 /* HTMLImageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLImageTests.swift; sourceTree = "<group>"; };
@@ -671,6 +681,7 @@
 				A1B2C3D400000DAB /* ListMaterializationTests.swift */,
 				A1B2C3D400000DAE /* DocumentLifetimeTests.swift */,
 				A1B2C3D400000F92 /* CopiedCodeTests.swift */,
+				A1B2C3D400008303 /* L10nTests.swift */,
 				A1B2C3D400000400 /* TableRulesTests.swift */,
 				A1B2C3D4000004E1 /* SideBySideTests.swift */,
 				A1B2C3D400000421 /* ListContentTests.swift */,
@@ -819,7 +830,10 @@
 				A1B2C3D400000DA9 /* ListMaterialization.swift */,
 				A1B2C3D400000DAC /* DocumentLifetime.swift */,
 				A1B2C3D400000F90 /* CopiedCode.swift */,
+				A1B2C3D400008302 /* L10n.swift */,
 				A1B2C3D40000000B /* TipJarProducts.storekit */,
+				A1B2C3D400008300 /* Localizable.xcstrings */,
+				A1B2C3D400008301 /* InfoPlist.xcstrings */,
 				A1B2C3D400000005 /* Assets.xcassets */,
 				A1B2C3D400000006 /* QuickMD.entitlements */,
 				A1B2C3D400000007 /* Info.plist */,
@@ -947,6 +961,7 @@
 			buildPhases = (
 				A1B2C3D402000004 /* Sources */,
 				A1B2C3D402000005 /* Frameworks */,
+				A1B2C3D402008300 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -1006,6 +1021,16 @@
 				A1B2C3D401000DF3 /* Acknowledgements.md in Resources */,
 				A1B2C3D401000DF4 /* mermaid-LICENSE.txt in Resources */,
 				A1B2C3D401000DF5 /* mermaid-THIRD-PARTY-NOTICES.txt in Resources */,
+				A1B2C3D401008300 /* Localizable.xcstrings in Resources */,
+				A1B2C3D401008302 /* InfoPlist.xcstrings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1B2C3D402008300 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1B2C3D401008301 /* Localizable.xcstrings in Resources (Tests) */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1072,6 +1097,7 @@
 				A1B2C3D401000DA9 /* ListMaterialization.swift in Sources */,
 				A1B2C3D401000DAC /* DocumentLifetime.swift in Sources */,
 				A1B2C3D401000F90 /* CopiedCode.swift in Sources */,
+				A1B2C3D401008303 /* L10n.swift in Sources */,
 				A1B2C3D401000038 /* RecentDocumentsSidebar.swift in Sources */,
 				A1B2C3D401000039 /* SectionExtractor.swift in Sources */,
 				A1B2C3D40100003A /* DocumentSearch.swift in Sources */,
@@ -1257,6 +1283,7 @@
 				A1B2C3D401000DAB /* ListMaterializationTests.swift in Sources */,
 				A1B2C3D401000DAE /* DocumentLifetimeTests.swift in Sources */,
 				A1B2C3D401000F92 /* CopiedCodeTests.swift in Sources */,
+				A1B2C3D401008305 /* L10nTests.swift in Sources */,
 				A1B2C3D401000400 /* TableRulesTests.swift in Sources */,
 				A1B2C3D4010004E2 /* SideBySideTests.swift in Sources */,
 				A1B2C3D401000422 /* ListContentTests.swift in Sources */,
@@ -1316,6 +1343,7 @@
 				A1B2C3D401000DAA /* ListMaterialization.swift in Sources (Tests) */,
 				A1B2C3D401000DAD /* DocumentLifetime.swift in Sources (Tests) */,
 				A1B2C3D401000F91 /* CopiedCode.swift in Sources (Tests) */,
+				A1B2C3D401008304 /* L10n.swift in Sources (Tests) */,
 				A1B2C3D4010004E1 /* SideBySide.swift in Sources (Tests) */,
 				A1B2C3D401000421 /* ListNesting.swift in Sources (Tests) */,
 				A1B2C3D401000302 /* ReferenceLinks.swift in Sources (Tests) */,
