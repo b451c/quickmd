@@ -1442,21 +1442,6 @@ final class QuoteListTests: XCTestCase {
     func testABoundedQuoteBodyReadsAsTheWholeBody() {
         let saved = MarkdownBlockParser.quoteBodyReadWholeForTesting
         defer { MarkdownBlockParser.quoteBodyReadWholeForTesting = saved }
-        func drawn(_ markdown: String, whole: Bool) -> [String] {
-            MarkdownBlockParser.quoteBodyReadWholeForTesting = whole
-            let blocks = parse(markdown)
-            let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
-                                                       math: Self.stubMath)
-            return blocks.enumerated().map { index, block in
-                let content: String
-                if case .text(let text) = block.content { content = String(text.characters) } else {
-                    content = "\(block.content)"
-                }
-                let string = measured.converted[block.id].map { signature($0).joined(separator: " ¶ ") } ?? "-"
-                return "\(block.sourceLine) \(block.bodySourceLines ?? []) \(content) "
-                    + String(format: "%.2f ", measured.table.heights[index]) + string
-            }
-        }
         // Four failing inputs, then bodies of the shapes that close a
         // paragraph or open code, in random order.
         var cases = [">     a\n> $$x$$\n>     b", ">     a\n> $$\n> x\n> $$\n>     b",
@@ -1474,7 +1459,7 @@ final class QuoteListTests: XCTestCase {
             if !lines[0].hasPrefix(">") { lines[0] = "> " + lines[0] }
             cases.append("x\n\n" + lines.joined(separator: "\n") + "\n\n[r]: /u\n[^1]: n")
         }
-        let differing = cases.filter { drawn($0, whole: false) != drawn($0, whole: true) }
+        let differing = cases.filter { drawnReading($0, whole: false) != drawnReading($0, whole: true) }
         XCTAssertEqual(differing, [], "\(differing.count) of \(cases.count) bodies read otherwise when bounded")
         // The page's twin: bodies holding `$$` of the shapes whose quote and
         // page readings agree without a formula (`QuoteBodyTwin.unlike`
@@ -1521,6 +1506,110 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(MarkdownBlockParser.quoteBodyFences(["    a", "$$", "x", "$$", "    b"]).opens,
                        [true, false, false, false, true])
         XCTAssertEqual(MarkdownBlockParser.quoteBodyFences(["      icode", " > n", "    ***"]).opens, [true, false, true])
+    }
+
+    /// Every block of `markdown` as drawn with its bodies read bounded
+    /// (`whole` false) or whole (`quoteBodyReadWholeForTesting`): its source
+    /// lines, content, measured height and the converted string's
+    /// signature. The caller saves and restores the switch.
+    private func drawnReading(_ markdown: String, whole: Bool) -> [String] {
+        MarkdownBlockParser.quoteBodyReadWholeForTesting = whole
+        let blocks = parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 700,
+                                                   math: Self.stubMath)
+        return blocks.enumerated().map { index, block in
+            let content: String
+            if case .text(let text) = block.content { content = String(text.characters) } else {
+                content = "\(block.content)"
+            }
+            let string = measured.converted[block.id].map { signature($0).joined(separator: " ¶ ") } ?? "-"
+            return "\(block.sourceLine) \(block.bodySourceLines ?? []) \(content) "
+                + String(format: "%.2f ", measured.table.heights[index]) + string
+        }
+    }
+
+    /// The bounded reading of a body's items before its first possible item
+    /// line asks whether a paragraph is open only before a lone tag (HTML
+    /// block kind 7: `<span>`, `</pre>`, `<br>` alone on the line — the one
+    /// line the nesting reads otherwise under paragraph text) and carries
+    /// the answer along a run of them (1.18, `QuoteBodyItems`). The set above
+    /// holds `<div>` and `<br>` only: here bodies of lone tags, autolinks,
+    /// tags inside text and HTML blocks among text, code, items and
+    /// underlines are drawn bounded and whole, and must be equal. A gate too
+    /// narrow (one lone tag left out) or a carry past a line that changes the
+    /// paragraph reads the indented line after `text⏎<span>` as code.
+    func testABoundedQuoteBodyWithHTMLLinesReadsAsTheWholeBody() {
+        let saved = MarkdownBlockParser.quoteBodyReadWholeForTesting
+        defer { MarkdownBlockParser.quoteBodyReadWholeForTesting = saved }
+        // The class first: lone tags under text (alone and in runs), under
+        // a block, after a blank line and after an HTML block, then a line
+        // four columns in.
+        var cases = ["> text\n> <span>\n>     x", "> text\n> <br>\n> <br>\n> </pre>\n>     x",
+                     "> <div>\n> <span>\n>     x", ">\n> <br>\n> <br>\n>     x", "> ===\n> <br>\n> <span>\n>     x",
+                     "> text\n> <pre>x</pre>\n> <br>\n>     x", "> <https://e.com>\n> <br>\n>     x",
+                     "> text\n> <span>\n> - a\n>       x", "> text\n>     <span>\n>     x"]
+        let shapes = ["> <span>", "> </pre>", "> <br>", "> <br><br>", "> <https://e.com>", "> <https://e.com> x",
+                      "> <b>x</b> t", "> <pre>x</pre>", "> <div>", "> <!-- c -->", "> text", ">", ">     code",
+                      ">      x", ">\tcode", "> 2. b", "> - a", "> ===", "> ---", "===", "lazy",
+                      ">     <span>", "> <img src=\"x.png\">"]
+        var random = SeededGenerator(state: 0x4854_4D4C_5155_4F54)
+        for _ in 0..<1_500 {
+            var lines = (0..<(2 + random.next(below: 10))).map { _ in shapes[random.next(below: shapes.count)] }
+            if !lines[0].hasPrefix(">") { lines[0] = "> " + lines[0] }
+            cases.append(lines.joined(separator: "\n"))
+        }
+        let framed = cases.map { "x\n\n" + $0 + "\n\n[r]: /u\n[^1]: n" }
+        let differing = framed.filter { drawnReading($0, whole: false) != drawnReading($0, whole: true) }
+        XCTAssertEqual(differing, [],
+                       "\(differing.count) of \(framed.count) bodies with HTML lines read otherwise when bounded")
+    }
+
+    /// A quote whose lines start with `<` — autolinks, a tag leading its
+    /// text, `<br>` runs — is not read line by line for its items: the
+    /// bounded reading asks whether a paragraph is open only before a lone
+    /// tag, once per run of them (`QuoteBodyItems`). 1.17 asked it before
+    /// EVERY such line, each time reading the line before it on a fresh
+    /// nesting, in every reader of the body: such a quote opened 2.0-2.7
+    /// times slower than a plain one. Counted, not timed (a constant
+    /// factor; `CostScaling` cannot see it): a body of 4 000 lines reads as
+    /// many as one of 500, a handful.
+    func testAQuoteOfTagLinesIsNotReadLineByLineForItsItems() {
+        let saved = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
+        defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = saved }
+        let renderer = MarkdownRenderer(theme: theme)
+        func linesRead(_ lines: [String]) -> Int {
+            MarkdownBlockParser.quoteBodyItemLinesReadForTesting = 0
+            for block in parse(lines.joined(separator: "\n")) {
+                if case .blockquote(let body, _) = block.content { _ = renderer.renderQuotedBody(body) }
+            }
+            return MarkdownBlockParser.quoteBodyItemLinesReadForTesting
+        }
+        let shapes: [(name: String, lines: (Int) -> [String])] = [
+            ("autolink run", { count in (0..<count).map { "> <https://example.com/\($0)> is a link" } }),
+            ("autolink alone", { count in ["> intro"] + (0..<count).map { "> <https://example.com/\($0)>" } }),
+            ("tag lead", { count in ["> intro"] + (0..<count).map { "> <b>bold \($0)</b> text" } }),
+            ("<br> run", { count in ["> a", ">"] + Array(repeating: "> <br>", count: count) + [">", "> b"] }),
+        ]
+        for shape in shapes {
+            let small = linesRead(shape.lines(500)), large = linesRead(shape.lines(4_000))
+            XCTAssertEqual(large, small, "\(shape.name): 500 lines read \(small), 4 000 read \(large)")
+            XCTAssertLessThanOrEqual(large, 8, shape.name)
+        }
+        // Where the answer matters it is still asked: a lone tag under text
+        // goes on with it, so the line four columns in is that text, no
+        // code (the page: "text <span> x").
+        let control = "> text\n> <span>\n>     x"
+        XCTAssertGreaterThan(linesRead([control]), 0)
+        let body = parse(control).compactMap { block -> String? in
+            if case .blockquote(let content, _) = block.content { return content }
+            return nil
+        }
+        XCTAssertEqual(body.count, 1)
+        let code = body.flatMap { MarkdownRenderer.quotedBodyLines($0, definitions: .none) }.filter {
+            if case .code = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(code.count, 0, "\(body)")
     }
 
     /// The quote path's checks for ```` ``` ````, `~~~` and `$$` read bytes
