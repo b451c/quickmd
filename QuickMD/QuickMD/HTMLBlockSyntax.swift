@@ -839,7 +839,7 @@ enum HTMLBlockSyntax {
     /// no attributes and no `/`, so `</br x>` and `</br/>` stay text.
     ///
     /// The tag is read by THE inline tag lexer, `HTMLInlineTag.scan` (one
-    /// grammar for every inline tag, since 1.18): a tag holding a byte
+    /// grammar for every inline tag): a tag holding a byte
     /// another inline scanner has already read on the line — `[` `]` `(`
     /// `)` a backtick, `$`, `\`, `<` — is text (constraint 23), and no scan
     /// reaches past the next `<`, so a line of unfinished tags is linear.

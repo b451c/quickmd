@@ -2934,9 +2934,16 @@ struct MarkdownRenderer: Sendable {
     /// Tests: how many bodies `ParagraphColumns` read line by line.
     static var paragraphColumnBodiesReadForTesting = 0
     /// Tests: the work inline HTML tags cost the inline pass — bytes the tag
-    /// lexer looked at, open-tag stack operations and link fill visits
-    /// (`InlineHTMLTests.testThousandsOfTagsAreLinear`).
-    static var inlineTagWorkForTesting = 0
+    /// lexer looked at, open-tag stack operations, the nodes the spaces pass
+    /// and the link fill visited (`InlineHTMLTests.testThousandsOfTagsAreLinear`).
+    /// Counted PER THREAD, as `MarkdownBlockParser.ScanCounter`: parses run
+    /// off-main, several at once, and tests run in parallel; a test reads
+    /// the count of its own renders only.
+    static var inlineTagWorkForTesting: Int {
+        get { Thread.current.threadDictionary[inlineTagWorkKey] as? Int ?? 0 }
+        set { Thread.current.threadDictionary[inlineTagWorkKey] = newValue }
+    }
+    private static let inlineTagWorkKey = "QuickMD.MarkdownRenderer.inlineTagWork"
     #endif
 
     /// The fenced block of `raw` opened at `opening`, whose lines run up to
@@ -3881,8 +3888,11 @@ struct MarkdownRenderer: Sendable {
     /// stack (`InlineDelimiterStack`) resolves emphasis and strikethrough;
     /// then the nodes are drawn with the styles of the spans covering them.
     /// An inline HTML tag (`HTMLInlineTag`: `<b>`, `<code>`, `<a href>`, …)
-    /// is a span BOUNDARY, never a node (`InlineParse.tag`): its spans feed
-    /// the same drawing as `**`, a code span and a link.
+    /// is markup only as half of a pair in this text: an opener waits as its
+    /// own text node until a closer of its name hides both, as the delimiter
+    /// stack treats `*` (`InlineParse.openTag` / `closeTag`), and the pair's
+    /// span feeds the same drawing as `**`, a code span and a link. Any
+    /// other tag is text.
     ///
     /// Why not "find the closing marker": precedence. A code span outranks
     /// emphasis (`*a `*`*`), a link outranks emphasis (`*[foo*](u)`), the
@@ -4005,18 +4015,27 @@ struct MarkdownRenderer: Sendable {
                         remaining = rest
                         continue
                     }
-                    // Every other tag is a span boundary, drawn as nothing
-                    // itself — except where it is not read: a front-matter
-                    // value shows as written (GitHub shows front matter as
-                    // text), and a tag that would hold the start of a formula
-                    // (an `&#36;` delimiter in a value) is text, the formula
-                    // being decided first (constraint 23).
-                    if !escapesDisabled, tag.end <= plainLimit {
-                        let url = tag.meaning == .link ? tag.href.flatMap { anchorURL(text[$0]) } : nil
-                        remaining = afterInvisible(rest, at: remaining.startIndex, in: text, &parse)
-                        parse.tag(tag, url: url)
-                        continue
+                    // Every other tag is markup only as half of a PAIR in this
+                    // text: an opener waits as its own text node, which a
+                    // closer of its name turns into nothing (`openTag`,
+                    // `closeTag`). Not read at all where a tag is no markup:
+                    // in a front-matter value (GitHub shows front matter as
+                    // text), and where it would hold the start of a formula
+                    // (an `&#36;` delimiter in a value), the formula being
+                    // decided first (constraint 23).
+                    if !escapesDisabled, tag.end <= plainLimit, tag.mayPair {
+                        if !tag.isClosing {
+                            parse.openTag(tag, at: remaining.startIndex)
+                            remaining = rest
+                            continue
+                        }
+                        if parse.closeTag(tag, url: { anchorURL(text[$0]) }) {
+                            remaining = rest
+                            continue
+                        }
                     }
+                    // Half of no pair (a closer no opener waits for, `<b/>`,
+                    // `<hr>`): text, read on as any `<` that starts nothing.
                 }
                 if let (attr, rest) = tryParseAngleAutolink(remaining) {
                     parse.append(.atom(attr, .body))
@@ -4049,22 +4068,23 @@ struct MarkdownRenderer: Sendable {
             parse.addPlain(remaining.startIndex..<next)
             remaining = text[next...]
         }
-        let parsed = parse.finished()
+        let parsed = parse.finished(collapsingSpaces: !commentSpacesKept)
         #if DEBUG
         if tagReach > 0 { Self.inlineTagWorkForTesting += tagReach + parsed.tagOperations }
         #endif
         return draw(parsed)
     }
 
-    /// What follows a construct the pass draws as nothing — an inline HTML
-    /// comment or tag (`rest`, the construct started at `start`) — without
-    /// the white space a browser would not show: none at either end of the
-    /// text, and one space where there were two around it (`a <!-- x -->
-    /// b` and `a <span></span> b` read "a b", `## Install <!-- old -->` is
-    /// "Install" in the heading and the Contents). "Around it" is what is
-    /// DRAWN around it, so a run of such constructs reads as one
-    /// (`a <b> <span></span> x</b>`). A heading's id keeps every space
-    /// (`commentSpacesKept`), as GitHub's does.
+    /// What follows an inline HTML comment, which the pass draws as nothing
+    /// (`rest`, the comment started at `start`), without the white space a
+    /// browser would not show: none at either end of the text, and one
+    /// space where there were two around it (`a <!-- x --> b` reads "a b",
+    /// `## Install <!-- old -->` is "Install" in the heading and the
+    /// Contents). "Around it" is what is DRAWN around it, so a run of
+    /// comments reads as one. The tags of a pair follow the same rule once
+    /// the pairs are known (`InlineParse.collapseSpacesAroundHiddenTags`).
+    /// A heading's id keeps every space (`commentSpacesKept`), as GitHub's
+    /// does.
     private func afterInvisible(_ rest: Substring, at start: String.Index, in text: String,
                                 _ parse: inout InlineParse) -> Substring {
         guard !commentSpacesKept else { return rest }
@@ -4134,17 +4154,24 @@ struct MarkdownRenderer: Sendable {
         /// A delimiter run (index into the stack's runs): the characters no
         /// match used are text.
         case delimiter(Int)
+        /// An inline HTML tag of a pair (`InlineParse.closeTag`): drawn as
+        /// nothing. Until its closer comes, an opener is a `.text` node of
+        /// its own characters.
+        case hidden
     }
 
     /// Nodes `start..<end` are one link's text: a Markdown link's or an
-    /// `<a href>`'s.
+    /// `<a href>`'s (`isAnchor`). Either way the node right before `start`
+    /// is the link's opener drawn as nothing — the emptied "[", or the
+    /// `<a>` hidden by its pair — which `draw` reads (`linkInEmphasis`).
     private struct LinkSpan {
         let start: Int
         let end: Int
         let url: URL?
+        var isAnchor = false
     }
 
-    /// Nodes `start..<end` are inside an inline HTML tag with a look
+    /// Nodes `start..<end` lie between the two tags of a pair with a look
     /// (`HTMLInlineTag.Meaning`: bold, italic, code, kbd).
     private struct TagSpan {
         let start: Int
@@ -4167,23 +4194,25 @@ struct MarkdownRenderer: Sendable {
         /// Markdown links and `<a href>` links, in the order they CLOSED
         /// (`draw` lets the one that closed first, the inner one, win).
         private(set) var links: [LinkSpan] = []
-        /// The inline HTML tags' spans (`tag(_:url:)`).
+        /// An `<a href>` pair made a link (`draw` then fills links with
+        /// inner `<a>` links in mind).
+        private(set) var hasAnchorLinks = false
+        /// The spans of the pairs with a look (`closeTag`).
         private(set) var tagSpans: [TagSpan] = []
-        /// Per tag name with a look (`HTMLInlineTag.Name.stack`), the node
-        /// where each of its open tags starts, innermost last. Empty until
-        /// the text's first such tag.
-        private var openTags: [[Int]] = []
-        private struct OpenAnchor {
-            let start: Int
-            /// An `href` was written: a link (its URL may still be nil);
-            /// without one, an anchor that draws nothing.
-            let isLink: Bool
-            let url: URL?
+        /// A pair was made: some nodes are `.hidden`.
+        private var hasHiddenTags = false
+        /// An opening tag waiting for its closer: its text node, and the
+        /// `href` it was written with (`<a>`).
+        private struct OpenTag {
+            let node: Int
+            let href: Range<String.Index>?
         }
-        /// The `<a>` open now (one at most: a new one closes it).
-        private var openAnchor: OpenAnchor?
-        /// Tag work beyond the lexer's bytes: open-tag stack operations
-        /// (`MarkdownRenderer.inlineTagWorkForTesting`).
+        /// Per tag name (`HTMLInlineTag.Name.stack`), its openers waiting
+        /// for a closer, nearest last. Empty until the text's first opener;
+        /// what is left at the end is never walked (those openers stay text).
+        private var openTags: [[OpenTag]] = []
+        /// Tag work beyond the lexer's bytes: stack operations and the
+        /// nodes the spaces pass visited (`MarkdownRenderer.inlineTagWorkForTesting`).
         #if DEBUG
         private(set) var tagOperations = 0
         #endif
@@ -4277,53 +4306,61 @@ struct MarkdownRenderer: Sendable {
             return false
         }
 
-        /// An inline HTML tag here (`HTMLInlineTag`): a SPAN BOUNDARY,
-        /// never a node, O(1): no recursion, no forward search. An opening
-        /// tag with a look pushes where its text starts on its NAME's stack,
-        /// its closing tag pops it (so a closing tag closes only its own
-        /// name: `<b>x</strong>y` is bold to the end, as in a browser); a
-        /// closer with nothing open draws nothing. `<a>` with an `href` is a
-        /// link (`url`), without one an anchor that draws nothing; an `<a>`
-        /// while one is open closes it (HTML allows no nesting). Emphasis
-        /// may cross a tag (cmark lets it cross raw HTML), so a tag needs no
-        /// delimiter "stack bottom", unlike a Markdown link. What a tag
-        /// opens and never closes ends with the text (`finished`).
-        mutating func tag(_ tag: HTMLInlineTag, url: URL?) {
+        /// An opening tag that may be half of a pair (`HTMLInlineTag.mayPair`)
+        /// over `start..<tag.end`: its own text node — drawn as the
+        /// characters it is written with, as any text — and an entry on its
+        /// name's stack, until a closer of its name hides it (`closeTag`),
+        /// as a `*` waits on the delimiter stack. Nothing more: an opener no
+        /// closer takes costs this node and this entry, stays text, and the
+        /// stacks are dropped with the parse, never walked.
+        mutating func openTag(_ tag: HTMLInlineTag, at start: String.Index) {
+            guard let stack = tag.name.stack else { return }
+            append(.text(text[start..<tag.end]))
+            if openTags.isEmpty {
+                openTags = Array(repeating: [], count: HTMLInlineTag.Name.stackCount)
+            }
+            openTags[stack].append(OpenTag(node: nodes.count - 1, href: tag.href))
+            #if DEBUG
+            tagOperations += 1
+            #endif
+        }
+
+        /// A closing tag: when an opener of its name waits (the nearest
+        /// one, O(1): no recursion, no forward search), the two are a pair
+        /// and both draw nothing (`.hidden`); the nodes between them take
+        /// the tag's look (`tagSpans`), or the link of an `<a href>` (`url`
+        /// reads the opener's value; without `href` an anchor, which draws
+        /// nothing). False when no opener waits: the closer is text.
+        /// Emphasis may cross a pair (cmark lets it cross raw HTML), so a
+        /// pair needs no delimiter "stack bottom", unlike a Markdown link.
+        mutating func closeTag(_ tag: HTMLInlineTag, url: (Range<String.Index>) -> URL?) -> Bool {
+            guard let stack = tag.name.stack, !openTags.isEmpty, let opener = openTags[stack].popLast() else {
+                return false
+            }
+            #if DEBUG
+            tagOperations += 1
+            #endif
+            // No `append`: a hidden tag is nothing visible, so after a `<br>`
+            // the next line still starts at its first visible text.
             flush()
+            nodes[opener.node] = .hidden
+            nodes.append(.hidden)
+            hasHiddenTags = true
+            let start = opener.node + 1
+            let end = nodes.count - 1
+            guard start < end else { return true }
             switch tag.meaning {
-            case .link:
-                closeAnchor()
-                if !tag.isClosing {
-                    openAnchor = OpenAnchor(start: nodes.count, isLink: tag.href != nil, url: url)
-                }
             case .bold, .italic, .code, .kbd:
-                guard let stack = tag.name.stack else { return }
-                if openTags.isEmpty {
-                    openTags = Array(repeating: [], count: HTMLInlineTag.Name.stackCount)
-                }
-                #if DEBUG
-                tagOperations += 1
-                #endif
-                if !tag.isClosing {
-                    openTags[stack].append(nodes.count)   // `<b/>` too: HTML ignores its `/`
-                } else if let start = openTags[stack].popLast(), start < nodes.count {
-                    tagSpans.append(TagSpan(start: start, end: nodes.count, meaning: tag.meaning))
+                tagSpans.append(TagSpan(start: start, end: end, meaning: tag.meaning))
+            case .link:
+                if let href = opener.href {
+                    links.append(LinkSpan(start: start, end: end, url: url(href), isAnchor: true))
+                    hasAnchorLinks = true
                 }
             case .span, .layout, .lineBreak:
                 break
             }
-        }
-
-        /// The open `<a>` ends here.
-        private mutating func closeAnchor() {
-            guard let anchor = openAnchor else { return }
-            openAnchor = nil
-            #if DEBUG
-            tagOperations += 1
-            #endif
-            if anchor.isLink, anchor.start < nodes.count {
-                links.append(LinkSpan(start: anchor.start, end: nodes.count, url: anchor.url))
-            }
+            return true
         }
 
         /// A run of `byte` (`*`, `_`, `~`) over `start..<end`, classified by
@@ -4377,25 +4414,82 @@ struct MarkdownRenderer: Sendable {
             return end
         }
 
-        /// Flushes the text, ends what a tag opened and never closed (with
-        /// the text: an unclosed `<b>` is never carried into the next block)
-        /// and resolves the emphasis outside links.
-        mutating func finished() -> InlineParse {
+        /// Flushes the text and resolves the emphasis outside links; then,
+        /// where pairs were made (`collapsingSpaces`: not for a heading's
+        /// id, which keeps every space), the spaces around their tags. An
+        /// opener no closer took is already text: nothing to undo.
+        mutating func finished(collapsingSpaces: Bool) -> InlineParse {
             flush()
-            closeAnchor()
-            for stack in openTags.indices {
-                while let start = openTags[stack].popLast() {
-                    #if DEBUG
-                    tagOperations += 1
-                    #endif
-                    if start < nodes.count {
-                        tagSpans.append(TagSpan(start: start, end: nodes.count,
-                                                meaning: HTMLInlineTag.Name.stackMeanings[stack]))
+            delimiters.process(above: 0)
+            if hasHiddenTags && collapsingSpaces { collapseSpacesAroundHiddenTags() }
+            return self
+        }
+
+        /// The white space around the tags of pairs (`.hidden`) as a browser
+        /// shows it, the rule of an inline comment (`afterInvisible`): none
+        /// at either end of the text or of a line (a `<br>`), and one space
+        /// where there were two around them — "around" being what is DRAWN,
+        /// so a run of hidden tags reads as one (`a <span></span> b` is "a
+        /// b", `x <b>y </b>` is "x " + bold "y", `<b> x</b>` is bold "x").
+        /// One walk over the nodes after the delimiters are resolved (a run
+        /// all of whose characters made emphasis draws nothing); a node is
+        /// trimmed at most once at its start and once at its end.
+        private mutating func collapseSpacesAroundHiddenTags() {
+            // What is drawn on this line ends with a space, or nothing is yet.
+            var afterSpace = true
+            // A hidden tag came after such a space: leading spaces are not drawn.
+            var dropping = false
+            // The first node of the spaces drawn last on the line, and
+            // whether a hidden tag lies among or after them: at the line's
+            // end those spaces are not drawn.
+            var trailing: Int?
+            var trailingHidden = false
+            func endLine(before end: Int, _ nodes: inout [InlineNode]) {
+                defer { (trailing, trailingHidden) = (nil, false) }
+                guard trailingHidden, let first = trailing else { return }
+                for index in first..<end {
+                    guard case .text(let piece) = nodes[index] else { continue }
+                    var kept = piece
+                    while kept.utf8.last == UInt8(ascii: " ") { kept = kept.dropLast() }
+                    nodes[index] = .text(kept)
+                }
+            }
+            for index in nodes.indices {
+                #if DEBUG
+                tagOperations += 1
+                #endif
+                switch nodes[index] {
+                case .hidden:
+                    if afterSpace { dropping = true }
+                    trailingHidden = true
+                    if trailing == nil { trailing = index }
+                case .text(var piece):
+                    if dropping {
+                        piece = piece.drop { $0 == " " }
+                        nodes[index] = .text(piece)
+                    }
+                    guard let last = piece.utf8.last else { continue }
+                    dropping = false
+                    afterSpace = last == UInt8(ascii: " ")
+                    if piece.utf8.contains(where: { $0 != UInt8(ascii: " ") }) {
+                        trailing = afterSpace ? index : nil
+                        trailingHidden = false
+                    } else if trailing == nil {
+                        trailing = index
+                    }
+                case .delimiter(let run):
+                    guard delimiters.runs[run].count > 0 else { continue }
+                    (afterSpace, dropping, trailing, trailingHidden) = (false, false, nil, false)
+                case .atom(_, let font):
+                    if font.breaksLine {
+                        endLine(before: index, &nodes)
+                        (afterSpace, dropping) = (true, false)
+                    } else {
+                        (afterSpace, dropping, trailing, trailingHidden) = (false, false, nil, false)
                     }
                 }
             }
-            delimiters.process(above: 0)
-            return self
+            endLine(before: nodes.count, &nodes)
         }
     }
 
@@ -4443,21 +4537,47 @@ struct MarkdownRenderer: Sendable {
                 }
             }
         }
-        // Markdown links never nest or overlap one another, nor do `<a>`
-        // links (a new `<a>` closes the open one). Where an `<a>` and a
-        // Markdown link cover the same node, the INNER one wins, both ways
-        // (`<a href=y>[t](u)</a>` links t to u, `[<a href=y>t</a>](u)` to
-        // y, as a browser reads them): the inner one closed first, and links
-        // are filled in the order they closed, each node set once. Linear:
-        // a node is visited at most twice.
+        // Markdown links never nest nor overlap one another; `<a>` links nest
+        // only in one another (one stack per tag name: the inner pair closes
+        // first). Where links cover the same node, the one that CLOSED first,
+        // the inner one, wins — both ways between an `<a>` and a Markdown
+        // link (`<a href=y>[t](u)</a>` links t to u, `[<a href=y>t</a>](u)`
+        // to y, as a browser reads them); `links` is in close order. Linear:
+        // an `<a>` link sets the nodes no inner `<a>` set and jumps over each
+        // inner one (`skip`, from an inner link's first node to its end);
+        // then a Markdown link visits its own nodes once.
         var linkOf = [Int](repeating: -1, count: nodes.count)
-        for (index, link) in parse.links.enumerated() {
-            for node in link.start..<link.end where linkOf[node] < 0 { linkOf[node] = index }
+        #if DEBUG
+        var linkVisits = 0
+        #endif
+        if parse.hasAnchorLinks {
+            var skip = [Int](repeating: 0, count: nodes.count)
+            for (index, link) in parse.links.enumerated() where link.isAnchor {
+                var node = link.start
+                while node < link.end {
+                    #if DEBUG
+                    linkVisits += 1
+                    #endif
+                    if linkOf[node] < 0 {
+                        linkOf[node] = index
+                        node += 1
+                    } else {
+                        node = skip[node]
+                    }
+                }
+                skip[link.start] = link.end
+            }
+        }
+        for (index, link) in parse.links.enumerated() where !link.isAnchor {
+            #if DEBUG
+            linkVisits += link.end - link.start
+            #endif
+            for node in link.start..<link.end where linkOf[node] < 0 || linkOf[node] > index {
+                linkOf[node] = index
+            }
         }
         #if DEBUG
-        if parse.tagOperations > 0 {
-            Self.inlineTagWorkForTesting += parse.links.reduce(0) { $0 + $1.end - $1.start }
-        }
+        if parse.tagOperations > 0 { Self.inlineTagWorkForTesting += linkVisits }
         #endif
 
         var styles: [InlineStyle] = []
@@ -4472,8 +4592,9 @@ struct MarkdownRenderer: Sendable {
                                       strikethrough: depth.strike > 0, link: linkOf[index], code: depth.code > 0))
         }
         // Whether a link sits INSIDE emphasis (only option A draws it in the
-        // text colour, see `finish`): emphasis covers the link's emptied "["
-        // node exactly then.
+        // text colour, see `finish`): emphasis covers the node right before
+        // the link's text exactly then — the emptied "[" of a Markdown link,
+        // the hidden `<a>` of an `<a href>` pair (`LinkSpan`).
         let linkInEmphasis = parse.links.map { link in
             link.start > 0 && (styles[link.start - 1].bold || styles[link.start - 1].italic)
         }
@@ -4528,6 +4649,8 @@ struct MarkdownRenderer: Sendable {
                 restyle(&attr, font, style)
                 finish(&attr, style, parse.links, linkInEmphasis)
                 result.append(attr)
+            case .hidden:
+                continue
             }
         }
         flushText()
@@ -4545,13 +4668,16 @@ struct MarkdownRenderer: Sendable {
         /// (`restyle`): text-like atoms do; a formula, a footnote number and
         /// a line break keep their own.
         var takesCodeLook = true
+        /// A line break: the spaces pass starts a new line after it
+        /// (`InlineParse.collapseSpacesAroundHiddenTags`).
+        var breaksLine = false
 
         /// Escapes, autolinks, e-mail links: the body font.
         static let body = AtomFont(size: 14)
         /// `formulaAtom` (the body font until it is typeset).
         static let formula = AtomFont(size: 14, takesCodeLook: false)
         /// `lineBreakAtom`.
-        static let lineBreak = AtomFont(size: 14, takesCodeLook: false)
+        static let lineBreak = AtomFont(size: 14, takesCodeLook: false, breaksLine: true)
         /// `codeSpan`.
         static let code = AtomFont(size: 13, monospaced: true)
         /// `tryParseFootnoteRef`'s superscript number.

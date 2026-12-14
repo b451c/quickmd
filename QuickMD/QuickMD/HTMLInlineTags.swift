@@ -2,7 +2,7 @@
 //  HTMLInlineTags.swift
 //  QuickMD
 //
-//  Inline HTML tags in text (1.18, #68): ONE vocabulary, ONE byte lexer.
+//  Inline HTML tags in text: ONE vocabulary, ONE byte lexer.
 //
 
 import Foundation
@@ -10,14 +10,21 @@ import Foundation
 /// An inline HTML tag the inline pass reads (`MarkdownRenderer
 /// .renderInlineFormatting`): `<b>`, `<strong>`, `<i>`, `<em>`, `<code>`,
 /// `<kbd>`, `<a href>`, `<span>`, `<br>`, and the layout tags met inside
-/// text. READMEs write them in running text; before 1.18 only `<br>` was
-/// drawn, every other tag showed as raw markup.
+/// text, as READMEs write them in running text.
+///
+/// A tag is markup only as half of a PAIR inside its own text (a
+/// paragraph, a cell, an item's text, a heading): an opening tag acts when
+/// a closing tag of the same name follows it there, a closing tag when it
+/// closes one (`mayPair`; the inline pass pairs them). Every other tag is
+/// text — an opener without its closer, a closer without its opener,
+/// `<b/>`, `<hr>` — so half a tag never hides or restyles a word of prose
+/// (`if x<b and y>z then done`). `<br>` is a line break wherever it stands.
 ///
 /// ONE vocabulary (`Name`: a tag name and what it means, `Name.meaning`)
 /// and ONE lexer (`scan(_:reach:)`), which every reader of an inline tag
 /// uses — the line break too (`HTMLBlockSyntax.lineBreakEnd` asks it for a
 /// `.lineBreak`). A name not in the vocabulary is no tag here: `Vec<T>`,
-/// `<https://e.com>`, `<a@b.c>` and unknown tags stay text, as before.
+/// `<https://e.com>`, `<a@b.c>` and unknown tags are text.
 /// No attribute is interpreted but `href` (`id` and `name` are lexed and
 /// returned, not used yet): never a style, a class or an event handler.
 struct HTMLInlineTag {
@@ -39,11 +46,13 @@ struct HTMLInlineTag {
         case span
         /// `<br>`, `</br>`: one line break (`MarkdownRenderer.lineBreak`).
         case lineBreak
-        /// `<p>`, `<div>`, `<center>`, `<h1>`–`<h6>`, `<hr>` met in text:
-        /// nothing, their content kept. The block parser decides where an
-        /// HTML block starts and ends (and takes the lines it draws itself:
-        /// a picture, a wrapper, `<details>`); the text rows it leaves are
-        /// drawn by the inline pass, so `<div>text</div>` reads "text".
+        /// `<p>`, `<div>`, `<center>`, `<h1>`–`<h6>` met in text: a pair
+        /// draws nothing and keeps its content. The block parser decides
+        /// where an HTML block starts and ends (and takes the lines it draws
+        /// itself: a picture, a wrapper, `<details>`); the text rows it
+        /// leaves are drawn by the inline pass, so `<div>text</div>` reads
+        /// "text". `<hr>` has no closing tag, so it is half of no pair and
+        /// stays text.
         case layout
     }
 
@@ -65,11 +74,12 @@ struct HTMLInlineTag {
             }
         }
 
-        /// The open-tag stack a tag with a look uses (`InlineParse`): one
-        /// per NAME, so a closing tag closes only its own name's open tag
-        /// (`<b>x</strong>y` is bold to the end, as in a browser and on
-        /// GitHub). `<a>` has its own rule (a new one closes the open one);
-        /// the others draw nothing and need none.
+        /// The stack of waiting openers a name uses (`MarkdownRenderer
+        /// .InlineParse`): one per NAME, so a closing tag pairs only with an
+        /// opener of its own name (`<b>x</strong>y` holds no pair), the
+        /// nearest one. Nil for the void tags, which have no closing tag
+        /// and so are half of no pair: `<br>` (a line break by itself) and
+        /// `<hr>`.
         var stack: Int? {
             switch self {
             case .b: return 0
@@ -78,24 +88,29 @@ struct HTMLInlineTag {
             case .em: return 3
             case .code: return 4
             case .kbd: return 5
-            default: return nil
+            case .a: return 6
+            case .span: return 7
+            case .p: return 8
+            case .div: return 9
+            case .center: return 10
+            case .h1: return 11
+            case .h2: return 12
+            case .h3: return 13
+            case .h4: return 14
+            case .h5: return 15
+            case .h6: return 16
+            case .br, .hr: return nil
             }
         }
 
         /// How many stacks `stack` numbers.
-        static let stackCount = 6
-
-        /// The look of each stack's tags.
-        static let stackMeanings: [Meaning] = (0..<stackCount).map { stack in
-            allCases.first { $0.stack == stack }?.meaning ?? .span
-        }
+        static let stackCount = 17
     }
 
     let name: Name
     let isClosing: Bool
-    /// `<b/>`: lexed, and read as HTML reads it — the `/` means nothing on
-    /// an element that has content, so `<b/>` opens bold (GitHub: `a <b/>b
-    /// c` is `a <b>b c</b>`).
+    /// `<b/>`: lexed, and half of no pair (it opens nothing and closes
+    /// nothing), so it is text.
     let isSelfClosing: Bool
     /// The index right after the tag's `>`.
     let end: String.Index
@@ -106,6 +121,10 @@ struct HTMLInlineTag {
     let anchorName: Range<String.Index>?
 
     var meaning: Meaning { name.meaning }
+
+    /// Whether the tag can be half of a pair: an opening or closing tag of
+    /// a name with a closing tag (`Name.stack`), not self-closed.
+    var mayPair: Bool { name.stack != nil && !isSelfClosing }
 
     /// The tag of the vocabulary at the start of `text` (a `<`), nil for
     /// anything else.
