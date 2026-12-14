@@ -276,13 +276,13 @@ enum LocalLinkOpening {
         guard opensInQuickMD(target) else { return .elsewhere }
         let checked = checkedTarget(target)
         if TextBundle.isTextBundle(target) {
-            guard TextBundle.isTextBundle(checked), let children = TextBundle.topLevelChildren(of: checked),
-                  TextBundle.textFileName(among: children) != nil else { return .unopenable }
+            guard TextBundle.isTextBundle(checked), let top = TextBundle.textFileCandidates(of: checked),
+                  TextBundle.textFileName(among: top.candidates) != nil else { return .unopenable }
             return .document(checked)
         }
         let bundle = checked.deletingLastPathComponent()
-        if TextBundle.isTextBundle(bundle), let children = TextBundle.topLevelChildren(of: bundle),
-           let picked = TextBundle.textFileName(among: children),
+        if TextBundle.isTextBundle(bundle), let top = TextBundle.textFileCandidates(of: bundle),
+           let picked = TextBundle.textFileName(among: top.candidates),
            isSameFile(checked.path, bundle.appendingPathComponent(picked).path) {
             return .document(bundle)
         }

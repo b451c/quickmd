@@ -125,8 +125,8 @@ enum PrintedLinks {
     static func bundlePath(ofTextFileAt documentURL: URL?) -> String? {
         guard let file = documentURL?.standardizedFileURL else { return nil }
         let bundle = file.deletingLastPathComponent()
-        guard TextBundle.isTextBundle(bundle), let children = TextBundle.topLevelChildren(of: bundle),
-              TextBundle.textFileName(among: children) == file.lastPathComponent else { return nil }
+        guard TextBundle.isTextBundle(bundle), let top = TextBundle.textFileCandidates(of: bundle),
+              TextBundle.textFileName(among: top.candidates) == file.lastPathComponent else { return nil }
         return bundle.path
     }
 

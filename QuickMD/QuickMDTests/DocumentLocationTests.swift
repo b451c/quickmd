@@ -333,7 +333,8 @@ final class DocumentLocationTests: XCTestCase {
             .repicked(among: [(name: "text.md", isRegularFile: true)]), "a plain file is never re-picked")
     }
 
-    /// The listing is the top level only, names and kinds by `lstat`.
+    /// The listing is the top level only: every entry counted, kinds by
+    /// `lstat` for the names the rule could pick.
     func testTheTopLevelListingIsNamesAndKindsOnly() throws {
         let bundle = try makeBundle("L.textbundle", text: "# L\n")
         try Data("{}".utf8).write(to: bundle.appendingPathComponent("info.json"))
@@ -341,13 +342,33 @@ final class DocumentLocationTests: XCTestCase {
         try Data("deep".utf8).write(to: bundle.appendingPathComponent("assets/text.markdown"))
         try FileManager.default.createSymbolicLink(at: bundle.appendingPathComponent("text.mdown"),
                                                    withDestinationURL: bundle.appendingPathComponent("text.md"))
-        let children = try XCTUnwrap(TextBundle.topLevelChildren(of: bundle))
-        let kinds = Dictionary(uniqueKeysWithValues: children.map { ($0.name, $0.isRegularFile) })
-        XCTAssertEqual(kinds, ["text.md": true, "info.json": true, "assets": false, "text.mdown": false])
-        XCTAssertNil(TextBundle.topLevelChildren(of: directory.appendingPathComponent("Missing.textbundle")))
+        let top = try XCTUnwrap(TextBundle.textFileCandidates(of: bundle))
+        let kinds = Dictionary(uniqueKeysWithValues: top.candidates.map { ($0.name, $0.isRegularFile) })
+        XCTAssertEqual(kinds, ["text.md": true, "text.mdown": false])
+        XCTAssertEqual(top.entryCount, 4, "text.md, info.json, assets, text.mdown")
+        XCTAssertNil(TextBundle.textFileCandidates(of: directory.appendingPathComponent("Missing.textbundle")))
         // The rule over it: a symbolic link is never the text (as with FileWrapper).
         try FileManager.default.removeItem(at: bundle.appendingPathComponent("text.md"))
-        XCTAssertNil(TextBundle.textFileName(among: try XCTUnwrap(TextBundle.topLevelChildren(of: bundle))))
+        XCTAssertNil(TextBundle.textFileName(among: try XCTUnwrap(TextBundle.textFileCandidates(of: bundle)).candidates))
+    }
+
+    /// Only the names the rule could pick are stat'ed: a bundle with many
+    /// files beside its text costs one listing and a stat per candidate
+    /// (rev-b3: 20 000 entries took 1.6 s when each was stat'ed). Counted in
+    /// stats made, never the clock (constraint 28).
+    func testOnlyTextFileCandidatesAreStated() throws {
+        let bundle = try makeBundle("Many.textbundle", text: "# M\n")
+        for index in 0..<300 {
+            try Data().write(to: bundle.appendingPathComponent("picture-\(index).png"))
+        }
+        try Data("x".utf8).write(to: bundle.appendingPathComponent("Text.MARKDOWN"))
+        try Data("x".utf8).write(to: bundle.appendingPathComponent("text.txt.bak"))
+        let counting = StatCountingFileManager()
+        let top = try XCTUnwrap(TextBundle.textFileCandidates(of: bundle, fileManager: counting))
+        XCTAssertEqual(top.entryCount, 304, "300 pictures, assets, text.md, Text.MARKDOWN, text.txt.bak")
+        XCTAssertEqual(top.candidates.map(\.name).sorted(), ["Text.MARKDOWN", "text.md"])
+        XCTAssertEqual(counting.stats, 2, "one stat per candidate, none for the 302 other entries")
+        XCTAssertEqual(TextBundle.textFileName(among: top.candidates), "text.md")
     }
 
     // MARK: - Watching the text file (real files)
@@ -669,5 +690,15 @@ final class DocumentLocationTests: XCTestCase {
         watches.append(recorder.watch)
         recorder.watch.start(DocumentLocation(documentURL: bundle, textFileName: "text.md"))
         return recorder
+    }
+}
+
+/// Counts the stats a listing makes (`TextBundle.textFileCandidates`).
+private final class StatCountingFileManager: FileManager {
+    private(set) var stats = 0
+
+    override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+        stats += 1
+        return try super.attributesOfItem(atPath: path)
     }
 }

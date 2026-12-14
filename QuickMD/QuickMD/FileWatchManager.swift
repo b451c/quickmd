@@ -267,8 +267,8 @@ final class DocumentFileWatch {
     var onLocationChange: ((DocumentLocation) -> Void)?
     /// Whether the text file may be picked again now.
     var mayRepick: () -> Bool = { true }
-    /// The package's top-level listing (a seam for tests).
-    var listChildren: (URL) -> [(name: String, isRegularFile: Bool)]? = { TextBundle.topLevelChildren(of: $0) }
+    /// The package's text-file candidates (a seam for tests).
+    var listChildren: (URL) -> [(name: String, isRegularFile: Bool)]? = { TextBundle.textFileCandidates(of: $0)?.candidates }
 
     /// The location being followed: the one started with, or the one picked since.
     private(set) var location: DocumentLocation?

@@ -109,10 +109,12 @@ extension URL {
 ///   `isPackage`, which a Mac that does not know the type answers "no") that
 ///   holds a text file by THE rule (`TextBundle.textFileName(among:)` over
 ///   one top-level listing, never deeper). Without one it is skipped. It is
-///   counted as a file (`maxFiles`), its listing as entries read
-///   (`maxEntriesRead`), and it is decided in display order, so a folder of
-///   20 000 bundles costs no more listings than the rows it can show plus
-///   one (and textless ones, within the entry total).
+///   counted as a file (`maxFiles`), its listing as a folder read
+///   (`maxFolders`) and its entries as read (`maxEntriesRead`); a scan is
+///   asked whether to stop before each listing, as before each folder; and
+///   it is decided in display order, so a folder of 20 000 bundles costs no
+///   more listings than the rows it can show plus one (and textless ones,
+///   within the folder and entry totals).
 ///   The watcher needs nothing new: a picture written into `assets/` is a
 ///   non-Markdown file event (`isNonMarkdownFileEvent`), never a re-scan;
 ///   the text file created, removed or renamed is a Markdown one, and the
@@ -390,17 +392,24 @@ enum FolderListing {
             var files: [URL] = []
             for entry in entries where entry.kind != .folder {
                 if entry.kind == .textBundle {
-                    // One top-level listing, counted with the reads: past
-                    // the total nothing more is read (cut in display order).
+                    // One top-level listing, a directory read like a
+                    // folder's: asked whether to stop first, counted as a
+                    // folder read and its entries as read; past a budget
+                    // nothing more is read (cut in display order, truncated).
                     // Decided before the file cap: a bundle without text is
                     // no file, so it never makes the listing "truncated".
-                    guard entriesRead <= limits.maxEntriesRead else {
+                    if isCancelled() {
+                        cancelled = true
+                        return
+                    }
+                    guard foldersRead < limits.maxFolders, entriesRead <= limits.maxEntriesRead else {
                         truncated = true
                         break
                     }
-                    guard let children = TextBundle.topLevelChildren(of: entry.url) else { continue }
-                    entriesRead += children.count
-                    guard TextBundle.textFileName(among: children) != nil else { continue }
+                    foldersRead += 1
+                    guard let top = TextBundle.textFileCandidates(of: entry.url) else { continue }
+                    entriesRead += top.entryCount
+                    guard TextBundle.textFileName(among: top.candidates) != nil else { continue }
                 }
                 guard count < limits.maxFiles else {
                     truncated = true

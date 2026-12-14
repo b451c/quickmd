@@ -512,6 +512,41 @@ final class FolderListingTests: XCTestCase {
         XCTAssertEqual(bare?.isTruncated, false)
     }
 
+    /// A bundle's listing is a directory read like a folder's: it counts
+    /// against `maxFolders` (the root is one), cut in display order, and the
+    /// result says it was cut (rev-b3 finding 4).
+    func testABundleListingCountsAsAFolderRead() throws {
+        try make("A.textbundle/text.md", "B.textbundle/text.md", "C.textbundle/text.md")
+        let capped = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 3))
+        XCTAssertEqual(shape(capped), ["/: A.textbundle B.textbundle"], "root + A + B = 3 reads")
+        XCTAssertEqual(capped?.isTruncated, true, "C was not looked at: the listing says it is cut")
+        let room = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 4))
+        XCTAssertEqual(shape(room), ["/: A.textbundle B.textbundle C.textbundle"])
+        XCTAssertEqual(room?.isTruncated, false)
+        // Bundles and folders share the total, in display order.
+        try make("sub/x.md")
+        var visited: [String] = []
+        let shared = listed(FolderListing.scan(root, limits: .init(maxDepth: 8, maxFiles: 100, maxFolders: 4),
+                                               didVisit: { visited.append($0) }))
+        XCTAssertEqual(shape(shared), ["/: A.textbundle B.textbundle C.textbundle"])
+        XCTAssertEqual(visited, [], "the bundles took the folder reads")
+        XCTAssertEqual(shared?.isTruncated, true)
+    }
+
+    /// A scan is asked whether to stop before each bundle's listing, as
+    /// before each folder's: cancelled among many bundles, it lists no more
+    /// of them.
+    func testAScanStopsWhenCancelledAmongBundles() throws {
+        try make("A.textbundle/text.md", "B.textbundle/text.md", "C.textbundle/text.md", "D.textbundle/text.md")
+        var asked = 0
+        let outcome = FolderListing.scan(root, isCancelled: {
+            asked += 1
+            return asked >= 2
+        })
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(asked, 2, "asked before each bundle's listing, stopped at the first yes")
+    }
+
     /// The watcher re-scans for what can change a bundle's row and for
     /// nothing written into it: a picture or an editor's temporary file in
     /// a bundle is a non-Markdown file event; its text file created,

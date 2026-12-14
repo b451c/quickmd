@@ -56,6 +56,13 @@ enum TextBundle {
         return best?.name
     }
 
+    /// `name` is one THE rule could pick (`text.<ext>`, any case of an
+    /// extension in `textFileExtensions`): the only names whose kind a
+    /// listing has to stat (`textFileCandidates(of:)`).
+    static func isTextFileCandidate(_ name: String) -> Bool {
+        extensionRank(ofTextFileNamed: name) != nil
+    }
+
     /// The position of `name`'s extension in `textFileExtensions` when the
     /// name is exactly `text.<ext>`. A name with any non-ASCII character
     /// never matches: the format's names are ASCII, and Unicode lowercasing

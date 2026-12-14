@@ -100,16 +100,30 @@ extension TextBundle {
         url.pathExtension.lowercased() == fileExtension
     }
 
-    /// The bundle's TOP-LEVEL children, names and kinds only, for picking the
-    /// text file again. `lstat` (`attributesOfItem` does not follow links): a
-    /// symbolic link is not a regular file, as for FileWrapper. Nothing is
-    /// read and nothing below the top level is listed: `assets/` is one
-    /// entry. Nil when the folder cannot be listed.
-    static func topLevelChildren(of url: URL, fileManager: FileManager = .default) -> [(name: String, isRegularFile: Bool)]? {
+    /// One top-level listing of a bundle, as picking its text file needs it.
+    struct TopLevel {
+        /// Entries at the top level, all of them (what a scan counts as read).
+        let entryCount: Int
+        /// The names THE rule could pick (`isTextFileCandidate`) with their
+        /// kinds: the input of `textFileName(among:)`.
+        let candidates: [(name: String, isRegularFile: Bool)]
+    }
+
+    /// The bundle's TOP LEVEL for picking the text file (again): one listing,
+    /// and a kind only for the names THE rule could pick (`text.<ext>`).
+    /// `lstat` (`attributesOfItem` does not follow links): a symbolic link is
+    /// not a regular file, as for FileWrapper. Only candidates are stat'ed:
+    /// a bundle with 20 000 pictures beside its text took 1.6 s when every
+    /// entry was (rev-b3), and the scan, the watcher, a link click and the
+    /// PDF's links all list bundles. Nothing is read and nothing below the
+    /// top level is listed: `assets/` is one entry. Nil when the folder
+    /// cannot be listed.
+    static func textFileCandidates(of url: URL, fileManager: FileManager = .default) -> TopLevel? {
         guard let names = try? fileManager.contentsOfDirectory(atPath: url.path) else { return nil }
-        return names.map { name in
+        let candidates = names.filter(isTextFileCandidate).map { name in
             let type = (try? fileManager.attributesOfItem(atPath: url.appendingPathComponent(name).path))?[.type]
             return (name: name, isRegularFile: (type as? FileAttributeType) == .typeRegular)
         }
+        return TopLevel(entryCount: names.count, candidates: candidates)
     }
 }
