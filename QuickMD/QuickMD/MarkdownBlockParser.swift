@@ -4013,9 +4013,16 @@ struct MarkdownBlockParser: Sendable {
         }
 
         /// Whether a paragraph is open after `last` (before the first line
-        /// that may be an item), asked of a nesting that reads it alone.
+        /// that may be an item), asked of a nesting that reads it alone —
+        /// unless `last` was told to `read` and `mayEndParagraph` clears it:
+        /// a line no block, item, blank or indented line can start like is
+        /// paragraph text to the nesting (`ListNesting.read`), so it opens a
+        /// paragraph or goes on with the one before it, and one is open after
+        /// it either way. A quote alternating lone tags and text (`> <br>⏎>
+        /// text`) asked a fresh nesting per text line (1.18).
         private func paragraphOpenAfterLast() -> Bool {
-            guard last != nil else { return false }
+            guard let last else { return false }
+            if last.read == .read, !MarkdownBlockParser.mayEndParagraph(last.line) { return true }
             var probe = QuoteBodyItems()
             probe.reading = true
             probe.last = last
@@ -4036,31 +4043,26 @@ struct MarkdownBlockParser: Sendable {
         /// alone on its line, `<span>`, `</pre>`, `<br>`), the one line
         /// `ListNesting.read` reads by whether a paragraph is open
         /// (`startsNoBlock`'s `underParagraph`: kind 7 cannot interrupt one).
-        /// Asked of `startsHTMLBlock` itself, never a tag rule of its own,
-        /// after the byte looks (`mayBeLoneTag`): a line that starts with an
-        /// autolink or a tag and goes on with text costs no pattern.
+        /// Asked ONCE of `startsLoneTag`, the reading behind
+        /// `startsHTMLBlock`, never a tag rule of its own, after the byte
+        /// looks (`mayBeLoneTag`): a line that starts with an autolink or a
+        /// tag and goes on with text costs no reading.
         private static func isLoneTag(_ line: String) -> Bool {
             guard mayBeLoneTag(line) else { return false }
-            let marker = MarkdownBlockParser.markerLine(line)
-            return MarkdownBlockParser.startsHTMLBlock(line, marker: marker)
-                && !MarkdownBlockParser.startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
+            return MarkdownBlockParser.startsLoneTag(line, marker: MarkdownBlockParser.markerLine(line))
         }
 
         /// The byte looks of `isLoneTag`: `<` first and `>` last, "last"
         /// past the spaces and tabs at the end and at most ONE line
         /// terminator (VT, FF, CR, NEL, U+2028, U+2029; never LF, the lines
-        /// are split at it) with spaces and tabs on either side. That holds
-        /// for every line the kind-7 pattern (`…/?>[ \t]*$`) matches on ANY
-        /// regex engine: the pattern reads `markerLine(line)`, the line
-        /// without the spaces and tabs around it, and an ICU `$`
-        /// (`NSRegularExpression`, and `String.range(of:options:
-        /// .regularExpression)` where the OS runs it there) also matches
-        /// before one final line terminator, where another engine's
-        /// matches only at the end. Narrower than either, `> text⏎> <span>
-        /// ⟨U+2028⟩⏎>     x` drew text and a code box on ICU, where the whole
-        /// body reads as one text; wider only costs a pattern, which then
-        /// decides (anchoring it with `\z` would change what is an HTML
-        /// block on ICU). Not private: the tests pin it without the pattern.
+        /// are split at it) with spaces and tabs on either side. That passes
+        /// every lone tag, and what the regular expression kind 7 was read
+        /// with until 1.18 matched on any engine (an ICU `$` also matched
+        /// before one final terminator). Kind 7 is one byte reading now
+        /// (`HTMLBlockSyntax.isCompleteTag`), which takes no terminator after
+        /// the tag on any system; a look wider than it only costs a reading,
+        /// which then decides. Not private: the tests pin it without the
+        /// reading.
         static func mayBeLoneTag(_ line: String) -> Bool {
             guard startsWithTag(line) else { return false }
             let scalars = line.unicodeScalars
@@ -6748,7 +6750,8 @@ struct MarkdownBlockParser: Sendable {
 
     /// CommonMark's HTML block starts (kinds 1-7), as far as a lazy line needs
     /// them: `<!X…`/`<?…`/`<![CDATA[` (`declarationBlock`), a block-level or
-    /// raw tag (`<div`, `</p>`, `<pre`), or a line that is one complete tag.
+    /// raw tag (`<div`, `</p>`, `<pre`), or a line that is one complete tag
+    /// (`HTMLBlockSyntax.isCompleteTag`, one byte reading).
     /// `<span>text` and `<!x>` are inline text.
     /// `marker` is `markerLine(line)`, which the callers have.
     ///
@@ -6766,24 +6769,51 @@ struct MarkdownBlockParser: Sendable {
     /// paragraph at `</pre>` on the page and drew "text" and the text
     /// "</pre> ===", where the quote drew the heading "text </pre>".
     static func startsHTMLBlock(_ line: String, marker: String, interruptingParagraph: Bool = false) -> Bool {
-        guard marker.hasPrefix("<") else { return false }
+        htmlBlockKind(line, marker: marker, readsLoneTag: !interruptingParagraph) != nil
+    }
+
+    /// Whether `line` is a lone tag: HTML block kind 7 (one complete tag
+    /// alone on its line: `<span>`, `</pre>`, `<br>`) and no kind that may
+    /// interrupt a paragraph — `startsHTMLBlock(line, marker: marker)` and
+    /// not `startsHTMLBlock(line, marker: marker, interruptingParagraph:
+    /// true)`, in ONE reading of the line (1.18: a quote's items ask it of
+    /// every line that may be one, `QuoteBodyItems`, and asked twice it was
+    /// read twice). `marker` is `markerLine(line)`.
+    static func startsLoneTag(_ line: String, marker: String) -> Bool {
+        htmlBlockKind(line, marker: marker, readsLoneTag: true) == .loneTag
+    }
+
+    /// The HTML blocks a line may start, as `startsHTMLBlock` tells them apart.
+    private enum HTMLBlockKind {
+        /// Kinds 1-6: a raw or block-level tag, a comment, a declaration.
+        /// They may interrupt a paragraph.
+        case interrupting
+        /// Kind 7: a line that is one complete tag. It cannot.
+        case loneTag
+    }
+
+    /// The one reading behind `startsHTMLBlock` and `startsLoneTag`: the
+    /// kind of HTML block `line` starts, nil for none; kind 7 is read only
+    /// when `readsLoneTag` (under a paragraph it starts nothing).
+    private static func htmlBlockKind(_ line: String, marker: String, readsLoneTag: Bool) -> HTMLBlockKind? {
+        guard marker.hasPrefix("<") else { return nil }
         #if DEBUG
         htmlBlockStartReads.add()
         #endif
-        if HTMLBlockSyntax.opensComment(marker[...]) { return HTMLBlockSyntax.commentStart(in: line) != nil }
+        if HTMLBlockSyntax.opensComment(marker[...]) {
+            return HTMLBlockSyntax.commentStart(in: line) != nil ? .interrupting : nil
+        }
         // Kinds 3-5 (`<?`, `<!X`, `<![CDATA[`): the one reading.
-        if declarationBlock(marker) != nil { return true }
+        if declarationBlock(marker) != nil { return .interrupting }
         let afterBracket = marker.dropFirst().drop(while: { $0 == "/" })
         let closing = afterBracket.startIndex != marker.dropFirst().startIndex
         let name = afterBracket.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" }).lowercased()
-        guard !name.isEmpty, name.first!.isLetter else { return false }
+        guard !name.isEmpty, name.first!.isLetter else { return nil }
         let rest = afterBracket.dropFirst(name.count)
         let ends = rest.isEmpty || rest.first == " " || rest.first == "\t" || rest.first == ">" || rest.hasPrefix("/>")
-        if ends, htmlBlockTags.contains(name), !(closing && rawHTMLTags.contains(name)) { return true }
+        if ends, htmlBlockTags.contains(name), !(closing && rawHTMLTags.contains(name)) { return .interrupting }
         // Kind 7 (a line that is one complete tag) cannot interrupt a paragraph.
-        if interruptingParagraph { return false }
-        return marker.range(of: #"^</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>[ \t]*$"#,
-                            options: .regularExpression) != nil
+        return readsLoneTag && HTMLBlockSyntax.isCompleteTag(marker[...]) ? .loneTag : nil
     }
 
     /// The HTML block `line` starts, as the list nesting reads it

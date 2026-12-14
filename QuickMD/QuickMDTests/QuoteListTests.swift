@@ -1578,7 +1578,10 @@ final class QuoteListTests: XCTestCase {
     /// text. Pinned without the pattern, so it holds whatever engine this
     /// OS has: each of the six terminators after a tag (spaces or tabs
     /// before or after it) passes; two terminators, before which no `$`
-    /// stands, and a line that ends in text do not.
+    /// stands, and a line that ends in text do not. (Since 1.18 kind 7 is
+    /// one byte reading that takes no terminator on any system,
+    /// `HTMLBlockSyntax.isCompleteTag`; the look stays this wide, which
+    /// only costs a reading.)
     func testTheLoneTagLookPassesWhatThePatternMatchesOnAnyEngine() {
         let look = MarkdownBlockParser.QuoteBodyItems.mayBeLoneTag
         let terminators = ["\u{0B}", "\u{0C}", "\r", "\u{85}", "\u{2028}", "\u{2029}"]
@@ -1662,8 +1665,10 @@ final class QuoteListTests: XCTestCase {
     /// as paragraph text leaves one open). Counted, not timed: the readings
     /// of an HTML block start per lone tag (exactly one; text lines start
     /// no reading) and the lines read into a nesting (a body of 4 000 lines
-    /// as many as one of 500, at most 8); a line four columns in after them
-    /// stays text.
+    /// as many as one of 500, at most 8). Where a nesting still answers —
+    /// a line four columns in after a lone tag (is it code?), a lone tag
+    /// after a line that may end a paragraph (`[a] …`) — it is asked (the
+    /// counter moves) and the line four columns in stays the paragraph's.
     func testAQuoteThatAlternatesLoneTagsAndTextReadsEachTagOnce() {
         let savedReads = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
         defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedReads }
@@ -1687,19 +1692,21 @@ final class QuoteListTests: XCTestCase {
             let small = linesRead(shape(250)), large = linesRead(shape(2_000))
             XCTAssertEqual(large, small, "\(tag): 500 lines read \(small), 4 000 read \(large)")
             XCTAssertLessThanOrEqual(large, 8, tag)
-            // Where the answer matters it is still asked (the counter moves),
-            // and the line four columns in goes on with the text: no code.
-            let control = shape(3) + [">     x"]
-            XCTAssertGreaterThan(linesRead(control), 0, tag)
-            let blocks = parse(control.joined(separator: "\n"))
-            guard blocks.count == 1, case .blockquote(let body, _) = blocks[0].content else {
-                return XCTFail("\(tag): \(blocks.map(\.content))")
+            // Where a nesting still answers it is asked (the counter moves),
+            // and the line four columns in goes on with the paragraph: no
+            // code (a paragraph open after the text, and after `[a] …`).
+            for control in [shape(3) + ["> \(tag)", ">     x"], shape(3) + ["> [a] text", "> \(tag)", ">     x"]] {
+                XCTAssertGreaterThan(linesRead(control), 0, "\(tag): \(control)")
+                let blocks = parse(control.joined(separator: "\n"))
+                guard blocks.count == 1, case .blockquote(let body, _) = blocks[0].content else {
+                    return XCTFail("\(tag): \(blocks.map(\.content))")
+                }
+                let code = MarkdownRenderer.quotedBodyLines(body, definitions: .none).filter {
+                    if case .code = $0 { return true }
+                    return false
+                }
+                XCTAssertEqual(code.count, 0, "\(tag): \(body)")
             }
-            let code = MarkdownRenderer.quotedBodyLines(body, definitions: .none).filter {
-                if case .code = $0 { return true }
-                return false
-            }
-            XCTAssertEqual(code.count, 0, "\(tag): \(body)")
         }
     }
 

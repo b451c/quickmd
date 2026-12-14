@@ -248,8 +248,13 @@ final class HTMLBlockParsingTests: XCTestCase {
     func testALoneTagIsOneCompleteTagByOneReadingOnEverySystem() {
         func isLoneTag(_ line: String) -> Bool {
             let marker = MarkdownBlockParser.markerLine(line)
-            return MarkdownBlockParser.startsHTMLBlock(line, marker: marker)
+            let lone = MarkdownBlockParser.startsHTMLBlock(line, marker: marker)
                 && !MarkdownBlockParser.startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
+            // The one reading a quote's items ask (`QuoteBodyItems`) answers the same.
+            XCTAssertEqual(MarkdownBlockParser.startsLoneTag(line, marker: marker), lone,
+                           line.unicodeScalars.map { $0.isASCII ? String($0) : "\\u{\(String($0.value, radix: 16))}" }
+                               .joined())
+            return lone
         }
         var lone = ["<a>", "</a>", "<a/>", "<a />", "</a >", "<A>", "<x-1>", "<h1x>", "<a-->", "<span>", "<br>",
                     "<br/>", "<br />", "</pre>", "</script>", "<img src=\"x.png\">", "<a href=\"u\" title='t'>",
