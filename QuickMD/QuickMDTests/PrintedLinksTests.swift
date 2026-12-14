@@ -548,6 +548,67 @@ final class PrintedLinksTests: XCTestCase {
         }
     }
 
+    /// rev-b2 finding 3: a TextBundle's text file is handed to the export,
+    /// the window knows the bundle as the document. A link to the bundle
+    /// (`../X.textbundle#h`, its absolute path) jumps in the PDF as in the
+    /// window; another bundle, another file of the bundle, or a text file the
+    /// rule does not pick (so the document is no bundle's text) does not.
+    func testALinkToTheOwnTextBundleJumpsInThePDF() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PrintedLinksTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let bundle = folder.appendingPathComponent("Moje notatki.textbundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle.appendingPathComponent("assets"),
+                                                withIntermediateDirectories: true)
+        let text = bundle.appendingPathComponent("text.md")
+        try Data("# x\n".utf8).write(to: text)
+        try Data("# y\n".utf8).write(to: bundle.appendingPathComponent("text.markdown"))
+        let bundlePath = bundle.standardizedFileURL.path
+        XCTAssertEqual(PrintedLinks.bundlePath(ofTextFileAt: text), bundlePath)
+        XCTAssertNil(PrintedLinks.bundlePath(ofTextFileAt: bundle.appendingPathComponent("text.markdown")),
+                     "not the rule's pick (md comes first): no bundle's text")
+        XCTAssertNil(PrintedLinks.bundlePath(ofTextFileAt: folder.appendingPathComponent("doc.md")))
+        XCTAssertNil(PrintedLinks.bundlePath(ofTextFileAt: nil))
+        let path = text.standardizedFileURL.path
+        func fragment(_ link: String) -> String? {
+            PrintedLinks.sameDocumentFragment(of: URL(string: link)!, documentPath: path, bundlePath: bundlePath)
+        }
+        XCTAssertEqual(fragment("../Moje%20notatki.textbundle#h"), "h")
+        XCTAssertEqual(fragment("../Moje%20notatki.textbundle/#h"), "h")
+        XCTAssertEqual(fragment("file://" + bundlePath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)! + "#h"),
+                       "h", "by its path")
+        XCTAssertEqual(fragment("text.md#h"), "h")
+        XCTAssertNil(fragment("../Other.textbundle#h"))
+        XCTAssertNil(fragment("text.markdown#h"))
+        XCTAssertNil(fragment("Moje%20notatki.textbundle#h"), "relative to the bundle's own folder, as the window")
+        XCTAssertNil(PrintedLinks.sameDocumentFragment(of: URL(string: "../Moje%20notatki.textbundle#h")!,
+                                                       documentPath: path), "control: without the bundle path")
+
+        let filler = (1...50).map { "Filler line \($0)." }.joined(separator: "\n\n")
+        let markdown = """
+            # Start
+
+            [bundle](../Moje%20notatki.textbundle#the-end), [other](../Other.textbundle#the-end) and \
+            [sibling](text.markdown#the-end).
+
+            \(filler)
+
+            ## The end
+
+            Done.
+            """
+        let document = await PrintPreparation.prepare(documentText: markdown, options: exportOptions()) { _ in
+            DiagramPictures.Collected()
+        }
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document, documentURL: text))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.words), ["bundle"])
+        let end = try line(of: "The end", in: pdf)
+        XCTAssertEqual(found.first?.jump?.page, end.page, "jumps to The end")
+        XCTAssertNil(found.first?.url)
+    }
+
     // MARK: - A long table's pages
 
     /// A table longer than a page draws each page's rows as a table of its

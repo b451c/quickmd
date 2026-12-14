@@ -83,8 +83,17 @@ enum PrintedLinks {
         let notes: Set<Int>
         /// The document's own path (standardized), nil for an untitled one.
         let documentPath: String?
+        /// The TextBundle whose text file the document is
+        /// (`PrintedLinks.bundlePath(ofTextFileAt:)`), nil otherwise: a link
+        /// to the bundle is this document too, as in the window.
+        let bundlePath: String?
 
         init(blocks: [MarkdownBlock], renderer: MarkdownRenderer, documentURL: URL? = nil) {
+            self.init(blocks: blocks, renderer: renderer, documentPath: documentURL?.standardizedFileURL.path,
+                      bundlePath: PrintedLinks.bundlePath(ofTextFileAt: documentURL))
+        }
+
+        init(blocks: [MarkdownBlock], renderer: MarkdownRenderer, documentPath: String?, bundlePath: String?) {
             #if DEBUG
             PrintedLinks.anchorsBuilt.record()
             #endif
@@ -98,8 +107,27 @@ enum PrintedLinks {
                 }
             }
             self.notes = notes
-            documentPath = documentURL?.standardizedFileURL.path
+            self.documentPath = documentPath
+            self.bundlePath = bundlePath
         }
+    }
+
+    /// The bundle's path (standardized) when `documentURL` is the text file
+    /// a TextBundle's rule picks at its top level (`TextBundle.textFileName(among:)`,
+    /// one listing), else nil. Print and Export as PDF are handed the TEXT
+    /// FILE (the disk side of `DocumentLocation`), the window knows the
+    /// bundle as the document's identity: with this a link to the bundle
+    /// (`../X.textbundle#h` from its text, `X.textbundle#h` by its path)
+    /// jumps in the PDF as it does in the window (rev-b2 finding 3). One
+    /// difference stays, by what the export is handed: a `text.md` opened on
+    /// its own from inside a bundle counts the bundle as itself here, while
+    /// the window opens the bundle.
+    static func bundlePath(ofTextFileAt documentURL: URL?) -> String? {
+        guard let file = documentURL?.standardizedFileURL else { return nil }
+        let bundle = file.deletingLastPathComponent()
+        guard TextBundle.isTextBundle(bundle), let children = TextBundle.topLevelChildren(of: bundle),
+              TextBundle.textFileName(among: children) == file.lastPathComponent else { return nil }
+        return bundle.path
     }
 
     /// What `url` becomes in the PDF; nil: no annotation. The window's rules
@@ -137,18 +165,19 @@ enum PrintedLinks {
     /// a relative path resolved against the document's folder, an absolute
     /// one as written, the same standardized path. Nil for any other link.
     static func sameDocumentFragment(of url: URL, anchors: Anchors) -> String? {
-        sameDocumentFragment(of: url, documentPath: anchors.documentPath)
+        sameDocumentFragment(of: url, documentPath: anchors.documentPath, bundlePath: anchors.bundlePath)
     }
 
     /// `sameDocumentFragment(of:anchors:)` for the document at
-    /// `documentPath` (standardized).
-    static func sameDocumentFragment(of url: URL, documentPath: String?) -> String? {
+    /// `documentPath` (standardized), known also as `bundlePath` when it is
+    /// a TextBundle's text file (`bundlePath(ofTextFileAt:)`).
+    static func sameDocumentFragment(of url: URL, documentPath: String?, bundlePath: String? = nil) -> String? {
         guard let documentPath, let fragment = url.fragment(percentEncoded: false),
               url.scheme == nil || url.scheme?.lowercased() == "file" else { return nil }
         let folder = URL(fileURLWithPath: documentPath).deletingLastPathComponent()
-        let resolved = url.path.hasPrefix("/") ? URL(fileURLWithPath: url.path)
-            : folder.appendingPathComponent(url.path)
-        return resolved.standardizedFileURL.path == documentPath ? fragment : nil
+        let resolved = (url.path.hasPrefix("/") ? URL(fileURLWithPath: url.path)
+            : folder.appendingPathComponent(url.path)).standardizedFileURL.path
+        return resolved == documentPath || (bundlePath != nil && resolved == bundlePath) ? fragment : nil
     }
 
     // MARK: - Units: the Text views a printed block draws
@@ -333,10 +362,10 @@ enum PrintedLinks {
     /// without the headings): http, https, mailto; a fragment of this
     /// document — `#x`, or this document's own name with one. Never a local
     /// file, another scheme or a toggle.
-    static func mayBeTarget(_ url: URL, documentPath: String?) -> Bool {
+    static func mayBeTarget(_ url: URL, documentPath: String?, bundlePath: String? = nil) -> Bool {
         if HTMLBlockSyntax.toggledContainer(url) != nil { return false }
         if HeadingAnchors.inDocumentFragment(of: url) != nil { return true }
-        if sameDocumentFragment(of: url, documentPath: documentPath) != nil { return true }
+        if sameDocumentFragment(of: url, documentPath: documentPath, bundlePath: bundlePath) != nil { return true }
         switch url.scheme?.lowercased() {
         case "http", "https", "mailto": return true
         default: return false
@@ -349,14 +378,14 @@ enum PrintedLinks {
     /// destinations), a quote's, an alert's, a heading's and a table's source
     /// (`mayLink`), a picture its link (`mayBeTarget`). A paragraph whose only
     /// link is local, a picture linked to a file: no.
-    static func mayHaveLinks(_ block: MarkdownBlock, documentPath: String? = nil) -> Bool {
+    static func mayHaveLinks(_ block: MarkdownBlock, documentPath: String? = nil, bundlePath: String? = nil) -> Bool {
         func mayBe(_ link: URL?) -> Bool {
-            link.map { mayBeTarget($0, documentPath: documentPath) } ?? false
+            link.map { mayBeTarget($0, documentPath: documentPath, bundlePath: bundlePath) } ?? false
         }
         switch block.content {
         case .text(let attributed):
             return block.isFootnoteList
-                || attributed.runs[\.link].contains { $0.0.map { mayBeTarget($0, documentPath: documentPath) } ?? false }
+                || attributed.runs[\.link].contains { mayBe($0.0) }
         case .heading(_, let title, _):
             return mayLink(title)
         case .blockquote(let content, _), .alert(_, let content):
@@ -385,7 +414,8 @@ enum PrintedLinks {
     /// `block`'s text units and pictures; nil when it draws no link and no
     /// note.
     static func links(of block: MarkdownBlock, renderer: MarkdownRenderer, anchors: Anchors) -> BlockLinks? {
-        guard mayHaveLinks(block, documentPath: anchors.documentPath) || mayHoldQuotedHeading(block) else { return nil }
+        guard mayHaveLinks(block, documentPath: anchors.documentPath, bundlePath: anchors.bundlePath)
+                || mayHoldQuotedHeading(block) else { return nil }
         var links = BlockLinks(units: units(of: block, renderer: renderer, anchors: anchors))
         switch block.content {
         case .image(let url, let alt, _, let link):
@@ -1524,10 +1554,13 @@ struct PrintedLinkPlan {
         // A document no block of which can draw a link (`mayHaveLinks`)
         // builds nothing — not even its headings' ids (`Anchors`).
         let documentPath = documentURL?.standardizedFileURL.path
+        let bundlePath = PrintedLinks.bundlePath(ofTextFileAt: documentURL)
         guard blocks.contains(where: {
-            PrintedLinks.mayHaveLinks($0, documentPath: documentPath) || PrintedLinks.mayHoldQuotedHeading($0)
+            PrintedLinks.mayHaveLinks($0, documentPath: documentPath, bundlePath: bundlePath)
+                || PrintedLinks.mayHoldQuotedHeading($0)
         }) else { return }
-        let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer, documentURL: documentURL)
+        let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer, documentPath: documentPath,
+                                           bundlePath: bundlePath)
         var found: [Int: PrintedLinks.BlockLinks] = [:]
         var referenced: Set<Int> = []          // notes a reference jumps to
         var backTo: Set<Int> = []              // notes a `#fnref:N` link jumps back from
