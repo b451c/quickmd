@@ -23,6 +23,8 @@
 		A1B2C3D401000D87 /* ColumnFloor.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000D86 /* ColumnFloor.swift */; };
 		A1B2C3D401000001 /* QuickMDApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000001 /* QuickMDApp.swift */; };
 		A1B2C3D401000002 /* MarkdownDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000002 /* MarkdownDocument.swift */; };
+		A1B2C3D401008202 /* DocumentLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008202 /* DocumentLocation.swift */; };
+		A1B2C3D401008203 /* DocumentLocation.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008202 /* DocumentLocation.swift */; };
 		A1B2C3D401000003 /* MarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000003 /* MarkdownView.swift */; };
 		A1B2C3D401000004 /* MarkdownRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000004 /* MarkdownRenderer.swift */; };
 		A1B2C3D401000005 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000005 /* Assets.xcassets */; };
@@ -135,6 +137,7 @@
 		A1B2C3D40100003F /* SectionExtractorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000044 /* SectionExtractorTests.swift */; };
 		A1B2C3D401000040 /* DocumentAndThemeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000045 /* DocumentAndThemeTests.swift */; };
 		A1B2C3D401008201 /* TextBundleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008201 /* TextBundleTests.swift */; };
+		A1B2C3D401008204 /* DocumentLocationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008204 /* DocumentLocationTests.swift */; };
 		A1B2C3D401000041 /* SearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000046 /* SearchTests.swift */; };
 		A1B2C3D401000042 /* MarkdownBlockParser.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000E /* MarkdownBlockParser.swift */; };
 		A1B2C3D401000043 /* MarkdownRenderer.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000004 /* MarkdownRenderer.swift */; };
@@ -460,6 +463,7 @@
 		A1B2C3D4000000F0 /* HeadingLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeadingLayoutTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000001 /* QuickMDApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickMDApp.swift; sourceTree = "<group>"; };
 		A1B2C3D400000002 /* MarkdownDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownDocument.swift; sourceTree = "<group>"; };
+		A1B2C3D400008202 /* DocumentLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentLocation.swift; sourceTree = "<group>"; };
 		A1B2C3D400000003 /* MarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownView.swift; sourceTree = "<group>"; };
 		A1B2C3D400000004 /* MarkdownRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownRenderer.swift; sourceTree = "<group>"; };
 		A1B2C3D400000005 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -563,6 +567,7 @@
 		A1B2C3D400000044 /* SectionExtractorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SectionExtractorTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000045 /* DocumentAndThemeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentAndThemeTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400008201 /* TextBundleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextBundleTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400008204 /* DocumentLocationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentLocationTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000046 /* SearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000047 /* TextBlockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextBlockView.swift; sourceTree = "<group>"; };
 		A1B2C3D400000048 /* InlineMathSegmenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineMathSegmenter.swift; sourceTree = "<group>"; };
@@ -637,6 +642,7 @@
 				A1B2C3D400000044 /* SectionExtractorTests.swift */,
 				A1B2C3D400000045 /* DocumentAndThemeTests.swift */,
 				A1B2C3D400008201 /* TextBundleTests.swift */,
+				A1B2C3D400008204 /* DocumentLocationTests.swift */,
 				A1B2C3D400000046 /* SearchTests.swift */,
 				A1B2C3D40000004D /* FileWatcherTests.swift */,
 				A1B2C3D400000064 /* FontTests.swift */,
@@ -726,6 +732,7 @@
 			children = (
 				A1B2C3D400000001 /* QuickMDApp.swift */,
 				A1B2C3D400000002 /* MarkdownDocument.swift */,
+				A1B2C3D400008202 /* DocumentLocation.swift */,
 				A1B2C3D400000003 /* MarkdownView.swift */,
 				A1B2C3D400000004 /* MarkdownRenderer.swift */,
 				A1B2C3D400000008 /* MarkdownTheme.swift */,
@@ -1014,6 +1021,7 @@
 			files = (
 				A1B2C3D401000001 /* QuickMDApp.swift in Sources */,
 				A1B2C3D401000002 /* MarkdownDocument.swift in Sources */,
+				A1B2C3D401008202 /* DocumentLocation.swift in Sources */,
 				A1B2C3D401000003 /* MarkdownView.swift in Sources */,
 				A1B2C3D401000004 /* MarkdownRenderer.swift in Sources */,
 				A1B2C3D401000006 /* MarkdownTheme.swift in Sources */,
@@ -1160,6 +1168,7 @@
 				A1B2C3D40100003F /* SectionExtractorTests.swift in Sources */,
 				A1B2C3D401000040 /* DocumentAndThemeTests.swift in Sources */,
 				A1B2C3D401008201 /* TextBundleTests.swift in Sources */,
+				A1B2C3D401008204 /* DocumentLocationTests.swift in Sources */,
 				A1B2C3D401000041 /* SearchTests.swift in Sources */,
 				A1B2C3D401000042 /* MarkdownBlockParser.swift in Sources (Tests) */,
 				A1B2C3D401000043 /* MarkdownRenderer.swift in Sources (Tests) */,
@@ -1167,6 +1176,7 @@
 				A1B2C3D401000045 /* MarkdownBlock.swift in Sources (Tests) */,
 				A1B2C3D401000046 /* CustomThemeStore.swift in Sources (Tests) */,
 				A1B2C3D401000047 /* MarkdownDocument.swift in Sources (Tests) */,
+				A1B2C3D401008203 /* DocumentLocation.swift in Sources (Tests) */,
 				A1B2C3D401000048 /* SectionExtractor.swift in Sources (Tests) */,
 				A1B2C3D401000049 /* DocumentSearch.swift in Sources (Tests) */,
 				A1B2C3D40100004C /* InlineMathSegmenter.swift in Sources (Tests) */,

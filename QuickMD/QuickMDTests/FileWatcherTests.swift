@@ -265,6 +265,54 @@ final class FileWatcherTests: XCTestCase {
         wait(for: [settle], timeout: Self.timeout)
     }
 
+    /// A callback that stops the watcher (a TextBundle's text file picked
+    /// again replaces it) leaves no poll running: the poll starts BEFORE the
+    /// callback, so the callback's `stop()` cancels it.
+    func testStopInsideTheMissingCallbackLeavesNoPoll() throws {
+        let missing = expectation(description: "onFileMissing after delete")
+        watcher.onFileMissing = { [unowned self] in
+            self.watcher.stop()
+            self.watcher.onChange = { XCTFail("a watcher stopped in its callback must not report the recreated file") }
+            missing.fulfill()
+        }
+        watcher.start(watching: fileURL)
+        try FileManager.default.removeItem(at: fileURL)
+        wait(for: [missing], timeout: Self.timeout)
+        try "recreated".write(to: fileURL, atomically: false, encoding: .utf8)
+        // Longer than one poll interval plus the debounce.
+        let settle = expectation(description: "settle")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { settle.fulfill() }
+        wait(for: [settle], timeout: Self.timeout)
+    }
+
+    /// The mask is the caller's: content events by default (as always), the
+    /// identity events for a TextBundle's package, where a write reads nothing.
+    func testTheWatcherArmsTheEventsItIsGiven() throws {
+        watcher.start(watching: fileURL)
+        XCTAssertEqual(watcher.events, FileWatcher.contentEvents)
+        XCTAssertEqual(watcher.url, fileURL)
+        watcher.stop()
+
+        watcher.start(watching: fileURL, events: FileWatcher.identityEvents)
+        XCTAssertEqual(watcher.events, FileWatcher.identityEvents)
+        watcher.onChange = { XCTFail("an identity watcher does not read a write") }
+        let handle = try FileHandle(forWritingTo: fileURL)
+        handle.seekToEndOfFile()
+        handle.write(Data(" appended".utf8))
+        try handle.close()
+        let settle = expectation(description: "settle")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { settle.fulfill() }
+        wait(for: [settle], timeout: Self.timeout)
+
+        // The same watcher sees a rename.
+        let renamed = expectation(description: "a rename is seen")
+        renamed.assertForOverFulfill = false
+        watcher.onChange = nil
+        watcher.onFileMissing = { renamed.fulfill() }
+        try FileManager.default.moveItem(at: fileURL, to: tempDir.appendingPathComponent("moved.md"))
+        wait(for: [renamed], timeout: Self.timeout)
+    }
+
     // MARK: - ExternalEditorManager
 
     func testKnownEditorBundleIDsAreUnique() {

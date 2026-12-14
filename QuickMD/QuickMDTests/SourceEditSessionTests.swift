@@ -34,6 +34,8 @@ final class SourceEditSessionTests: XCTestCase {
         var copyCalls = 0
         var copyModalURLs: [URL?] = []
         var copyModalCalls = 0
+        /// What both copy panels were offered: the name and the folder.
+        var copyOffers: [(name: String, folder: String?)] = []
         /// The unsaved-changes prompt stays "on screen": its completion is
         /// kept in `heldUnsaved` instead of being called.
         var holdUnsaved = false
@@ -78,13 +80,15 @@ final class SourceEditSessionTests: XCTestCase {
                     self.windows.append(window)
                     completion(self.saveFailedAnswer)
                 },
-                copyDestination: { window, _, _, completion in
+                copyDestination: { window, name, folder, completion in
                     self.copyCalls += 1
+                    self.copyOffers.append((name, folder?.standardizedFileURL.path))
                     self.windows.append(window)
                     completion(self.copyURL)
                 },
-                copyDestinationModal: { _, _ in
+                copyDestinationModal: { name, folder in
                     self.copyModalCalls += 1
+                    self.copyOffers.append((name, folder?.standardizedFileURL.path))
                     return self.copyModalURLs.isEmpty ? nil : self.copyModalURLs.removeFirst()
                 }
             )
@@ -106,6 +110,9 @@ final class SourceEditSessionTests: XCTestCase {
     private var savedDisable: ((String) -> Void)!
     private var savedEnable: ((String) -> Void)!
     private var savedBeep: (() -> Void)!
+    private var savedReadForEnter: ((URL) throws -> Data)!
+    /// Every file `enter` read, in order (`SourceEditSession.readForEnter`).
+    private var enterReads: [String] = []
     private var beeps = 0
 
     override func setUpWithError() throws {
@@ -123,6 +130,13 @@ final class SourceEditSessionTests: XCTestCase {
         EditCloseGuard.disableAutomaticTermination = { _ in }
         EditCloseGuard.enableAutomaticTermination = { _ in }
         savedBeep = SourceEditSession.beep
+        savedReadForEnter = SourceEditSession.readForEnter
+        enterReads = []
+        let read = SourceEditSession.readForEnter
+        SourceEditSession.readForEnter = { [unowned self] url in
+            self.enterReads.append(url.lastPathComponent)
+            return try read(url)
+        }
         beeps = 0
         SourceEditSession.beep = { [weak self] in self?.beeps += 1 }
     }
@@ -134,6 +148,7 @@ final class SourceEditSessionTests: XCTestCase {
         EditCloseGuard.disableAutomaticTermination = savedDisable
         EditCloseGuard.enableAutomaticTermination = savedEnable
         SourceEditSession.beep = savedBeep
+        SourceEditSession.readForEnter = savedReadForEnter
         if let enumerator = FileManager.default.enumerator(atPath: directory.path) {
             for case let path as String in enumerator {
                 chmod(directory.appendingPathComponent(path).path, 0o644)
@@ -159,7 +174,8 @@ final class SourceEditSessionTests: XCTestCase {
 
     /// A session whose editor is hosted in an offscreen window, wired to the
     /// recorders. The environment captures the window weakly, as the view's must.
-    private func makeSession(_ url: URL?, rendered: String? = nil) -> (SourceEditSession, NSWindow) {
+    private func makeSession(_ url: URL?, rendered: String? = nil,
+                             location: DocumentLocation? = nil) -> (SourceEditSession, NSWindow) {
         let session = SourceEditSession()
         session.editor.undoManager.groupsByEvent = false
         let style = SourceEditorController.Style(theme: MarkdownTheme.cached(for: .light),
@@ -176,7 +192,7 @@ final class SourceEditSessionTests: XCTestCase {
         view.rendered = rendered
         let recorder = view
         session.environment = SourceEditSession.Environment(
-            documentURL: url,
+            location: location ?? url.map { DocumentLocation(documentURL: $0) },
             window: { [weak window] in window },
             renderedText: { [weak recorder] in recorder?.rendered },
             commitText: { [weak recorder] text in
@@ -530,6 +546,8 @@ final class SourceEditSessionTests: XCTestCase {
         let error = try XCTUnwrap(prompts.saveFailedErrors.first as? LocalizedError)
         XCTAssertEqual(error.errorDescription, "“doc.md” is read-only.")
         XCTAssertEqual(prompts.copyCalls, 1)
+        XCTAssertEqual(prompts.copyOffers.map(\.name), ["doc copy.md"], "the name the panel always offered")
+        XCTAssertEqual(prompts.copyOffers.map(\.folder), [directory.standardizedFileURL.path])
         XCTAssertEqual(bytes(copy), Data("xabc\n".utf8))
         XCTAssertEqual(bytes(url), Data("abc\n".utf8))
         XCTAssertEqual(view.toasts, ["Copy saved"])
@@ -1439,6 +1457,101 @@ final class SourceEditSessionTests: XCTestCase {
         let noAccess = try fixture(big, name: "none-big.md")
         chmod(noAccess.path, 0o000)
         XCTAssertEqual(makeSession(noAccess).0.enter(atLine: 0), .unreadable(fileName: "none-big.md"))
+    }
+
+    // MARK: - A TextBundle (#73): its text file, in place
+
+    private func makeBundle(_ text: String, name: String = "X.textbundle") throws -> DocumentLocation {
+        let bundle = directory.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle.appendingPathComponent("assets"),
+                                                withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: bundle.appendingPathComponent("text.md"))
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: bundle.appendingPathComponent("assets/a.png"))
+        return DocumentLocation(documentURL: bundle, textFileName: "text.md")
+    }
+
+    /// Source Edit edits `X.textbundle/text.md` in place: the same inode, the
+    /// package still a folder with nothing added, its assets untouched.
+    func testABundleIsEditedInPlaceInItsTextFile() throws {
+        let location = try makeBundle("abc\n")
+        let text = location.contentURL
+        let before = inode(text)
+        let (session, _) = makeSession(location.documentURL, location: location)
+        XCTAssertNil(session.enter(atLine: 0))
+        XCTAssertTrue(session.isActive)
+        XCTAssertEqual(enterReads, ["text.md"], "control: the regular file is read")
+        type(session, "x", at: 0)
+        XCTAssertEqual(save(session), true)
+        XCTAssertEqual(bytes(text), Data("xabc\n".utf8))
+        XCTAssertEqual(inode(text).ino, before.ino, "written in place")
+        var isFolder: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: location.documentURL.path, isDirectory: &isFolder))
+        XCTAssertTrue(isFolder.boolValue)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: location.documentURL.path).sorted(),
+                       ["assets", "text.md"])
+        XCTAssertEqual(bytes(location.documentURL.appendingPathComponent("assets/a.png")), Data([0x89, 0x50, 0x4E, 0x47]))
+        XCTAssertEqual(view.toasts, ["Saved"])
+    }
+
+    /// Control: the identity URL handed as the file (what T1 left) is a
+    /// folder, refused as unreadable.
+    func testTheBundleURLAsTheFileIsRefused() throws {
+        let location = try makeBundle("abc\n")
+        let (session, _) = makeSession(location.documentURL)
+        XCTAssertEqual(session.enter(atLine: 0), .unreadable(fileName: "X.textbundle"))
+        XCTAssertEqual(enterReads, [], "refused by its kind, unread")
+    }
+
+    /// A refusal names the document the reader opened, not its inner file.
+    func testARefusalInABundleNamesTheBundle() throws {
+        let location = try makeBundle("abc\n", name: "Zażółć notes.textbundle")
+        try FileManager.default.removeItem(at: location.contentURL)
+        let (session, _) = makeSession(location.documentURL, location: location)
+        let refusal = session.enter(atLine: 0)
+        XCTAssertEqual(refusal, .missing(fileName: "Zażółć notes.textbundle"))
+        XCTAssertFalse(session.isActive)
+    }
+
+    /// Save a Copy of a bundle offers "X copy.md" in the folder that holds
+    /// the bundle, never a folder inside the package.
+    func testSaveACopyOfABundleStartsBesideTheBundle() throws {
+        let location = try makeBundle("abc\n")
+        let (session, _) = makeSession(location.documentURL, location: location)
+        XCTAssertNil(session.enter(atLine: 0))
+        type(session, "x", at: 0)
+        chmod(location.contentURL.path, 0o444)
+        let copy = directory.appendingPathComponent("X copy.md")
+        prompts.saveFailedAnswer = .saveCopy
+        prompts.copyURL = copy
+        XCTAssertEqual(save(session), false)
+        XCTAssertEqual(prompts.copyOffers.map(\.name), ["X copy.md"])
+        XCTAssertEqual(prompts.copyOffers.map(\.folder), [directory.standardizedFileURL.path])
+        XCTAssertEqual(bytes(copy), Data("xabc\n".utf8))
+        XCTAssertEqual(bytes(location.contentURL), Data("abc\n".utf8))
+    }
+
+    /// Anything but a regular file is refused BEFORE it is read, whatever the
+    /// Foundation in use does with one (macOS 27's `Data(contentsOf:)` refuses
+    /// a FIFO itself: only the recorded reads show the session's check). The
+    /// writer thread keeps a read that should not happen from hanging.
+    func testAFIFOIsRefusedWithoutBeingRead() throws {
+        let fifo = directory.appendingPathComponent("pipe.md")
+        XCTAssertEqual(mkfifo(fifo.path, 0o644), 0)
+        let writerDone = DispatchSemaphore(value: 0)
+        let path = fifo.path
+        Thread.detachNewThread {
+            let descriptor = open(path, O_WRONLY)
+            if descriptor >= 0 { close(descriptor) }
+            writerDone.signal()
+        }
+        let (session, _) = makeSession(fifo)
+        XCTAssertEqual(session.enter(atLine: 0), .unreadable(fileName: "pipe.md"))
+        XCTAssertFalse(session.isActive)
+        XCTAssertEqual(enterReads, [], "refused by its kind, unread")
+        // Let the writer's open finish (a reader appears), then close.
+        let reader = open(path, O_RDONLY | O_NONBLOCK)
+        XCTAssertEqual(writerDone.wait(timeout: .now() + 15), .success)
+        if reader >= 0 { close(reader) }
     }
 
     // MARK: - Lifetime

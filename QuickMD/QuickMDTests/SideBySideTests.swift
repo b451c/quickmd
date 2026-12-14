@@ -398,7 +398,7 @@ final class SideBySideTests: XCTestCase {
         host.session = session
         host.rendered = try String(contentsOf: url, encoding: .utf8)
         session.environment = SourceEditSession.Environment(
-            documentURL: url,
+            location: DocumentLocation(documentURL: url),
             window: { [weak window] in window },
             renderedText: { [weak host] in host?.rendered },
             commitText: { [weak host] text in

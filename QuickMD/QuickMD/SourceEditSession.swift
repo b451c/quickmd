@@ -53,7 +53,11 @@ final class SourceEditSession: ObservableObject {
     /// window nor the view: window → close guard → handlers → session must not
     /// lead back to the window (every closed document would stay alive).
     struct Environment {
-        var documentURL: URL?
+        /// The document (#73): the session reads, writes and compares its
+        /// TEXT FILE (`contentURL`: the file itself, or `X.textbundle/text.md`)
+        /// and names the document by `displayName` (`X.textbundle`). Save a
+        /// Copy starts beside the document, never inside a package.
+        var location: DocumentLocation?
         /// The document window (weakly held by whoever provides it).
         var window: () -> NSWindow? = { nil }
         /// The text the rendered view currently shows, so entering only
@@ -205,6 +209,12 @@ final class SourceEditSession: ObservableObject {
     /// test run).
     static var beep: () -> Void = { NSSound.beep() }
 
+    /// How `enter` reads the file. Replaced in tests to prove that a file of
+    /// the wrong kind is refused UNREAD: on current macOS `Data(contentsOf:)`
+    /// itself refuses a FIFO or a device, so only a recorded read shows that
+    /// the session's own kind check ran first (it holds on every Foundation).
+    static var readForEnter: (URL) throws -> Data = { try Data(contentsOf: $0) }
+
     init() {
         editor.onChange = { [weak self] in
             self?.bufferDidChange()
@@ -219,8 +229,11 @@ final class SourceEditSession: ObservableObject {
     }
 
     private var fileName: String {
-        environment.documentURL?.lastPathComponent ?? "Untitled"
+        environment.location?.displayName ?? "Untitled"
     }
+
+    /// The file the session reads and writes (`DocumentLocation.contentURL`).
+    private var fileURL: URL? { environment.location?.contentURL }
 
     private var window: NSWindow? {
         environment.window() ?? editor.textView.window
@@ -282,20 +295,26 @@ final class SourceEditSession: ObservableObject {
     @discardableResult
     func enter(atLine line: Int?, selection: (() -> SelectionHint?)? = nil) -> EnterRefusal? {
         guard !isActive, !isPrompting else { return .alreadyEditing }
-        guard let url = environment.documentURL else { return .noFile }
-        let name = url.lastPathComponent
+        guard let location = environment.location else { return .noFile }
+        let url = location.contentURL
+        let name = location.displayName
         let path = url.path
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: path) else { return .missing(fileName: name) }
         guard fileManager.isReadableFile(atPath: path) else { return .unreadable(fileName: name) }
         guard fileManager.isWritableFile(atPath: path) else { return .readOnly(fileName: name) }
+        let attributes = try? fileManager.attributesOfItem(atPath: path)
+        // The KIND, before any read: a folder passes all three checks above
+        // (a TextBundle handed over as the file did), and a FIFO or a device
+        // is no document; never left to how a Foundation version reads one.
+        // The writer refuses anything but a regular file too (`DocumentFileWriter`).
+        guard attributes?[.type] as? FileAttributeType == .typeRegular else { return .unreadable(fileName: name) }
         // Size from the attributes first: a huge file is refused unread.
-        if let size = (try? fileManager.attributesOfItem(atPath: path))?[.size] as? NSNumber,
-           size.intValue > Self.maximumEditableBytes {
+        if let size = attributes?[.size] as? NSNumber, size.intValue > Self.maximumEditableBytes {
             return .tooLarge(fileName: name)
         }
         // Fresh from disk, not the rendered text: the watcher's debounce may lag.
-        guard let data = try? Data(contentsOf: url) else { return .unreadable(fileName: name) }
+        guard let data = try? Self.readForEnter(url) else { return .unreadable(fileName: name) }
         guard data.count <= Self.maximumEditableBytes else { return .tooLarge(fileName: name) }
         guard let decoded = DocumentFileFormat.decode(data) else { return .unreadable(fileName: name) }
         guard decoded.isLosslessDecode else { return .unsafe(fileName: name) }
@@ -467,7 +486,7 @@ final class SourceEditSession: ObservableObject {
     /// goes — the one the chain started on (the guard's `confirm` hands its
     /// own: a sheet elsewhere, or none, would look like a lost confirmation).
     private func performSave(window: NSWindow?, finish: @escaping (Bool) -> Void) {
-        guard isActive, environment.documentURL != nil else { return finish(false) }
+        guard isActive, environment.location != nil else { return finish(false) }
         let text = editor.text
         // Nothing to write — unless the banner is up: then the disk is not
         // what the buffer holds, and the conflict flow decides.
@@ -494,7 +513,7 @@ final class SourceEditSession: ObservableObject {
     /// NEW version; nothing is ever overwritten (or "restored" over) unseen.
     private func saveCheckingDisk(text: String, data: Data, format target: DocumentFileFormat,
                                   window: NSWindow?, finish: @escaping (Bool) -> Void) {
-        guard let url = environment.documentURL else { return finish(false) }
+        guard let url = fileURL else { return finish(false) }
         // Unreadable / missing: nothing to conflict with — the write reports it.
         guard let disk = try? Data(contentsOf: url), disk != baseBytes else {
             return write(text: text, data: data, format: target, restoring: baseBytes,
@@ -524,14 +543,14 @@ final class SourceEditSession: ObservableObject {
     /// Steps 3 and 4.
     private func write(text: String, data: Data, format target: DocumentFileFormat, restoring: Data,
                        window: NSWindow?, finish: @escaping (Bool) -> Void) {
-        guard let url = environment.documentURL else { return finish(false) }
+        guard let location = environment.location else { return finish(false) }
         do {
-            try DocumentFileWriter.write(data, to: url, restoring: restoring)
+            try DocumentFileWriter.write(data, to: location.contentURL, restoring: restoring)
         } catch {
             // The buffer stays dirty; the user can keep a copy of it.
             prompts.saveFailed(window, error) { [self] choice in
                 guard choice == .saveCopy else { return finish(false) }
-                prompts.copyDestination(window, Self.copyName(for: url), url.deletingLastPathComponent()) { [self] destination in
+                prompts.copyDestination(window, location.copyName, location.copyFolder) { [self] destination in
                     if let destination { writeCopy(data, to: destination) }
                     finish(false)
                 }
@@ -576,12 +595,6 @@ final class SourceEditSession: ObservableObject {
             environment.toast("The copy could not be saved: \(error.localizedDescription)")
             return false
         }
-    }
-
-    static func copyName(for url: URL) -> String {
-        let base = url.deletingPathExtension().lastPathComponent
-        let ext = url.pathExtension
-        return ext.isEmpty ? "\(base) copy" : "\(base) copy.\(ext)"
     }
 
     static func displayName(of encoding: DocumentFileFormat.Encoding) -> String {
@@ -684,7 +697,7 @@ final class SourceEditSession: ObservableObject {
     }
 
     private func handleDiskChange(adoptingEmpty: Bool) {
-        guard isActive, let url = environment.documentURL,
+        guard isActive, let url = fileURL,
               let data = try? Data(contentsOf: url) else { return }
         guard data != baseBytes else {
             // Our own save's echo, a touch — or the file went back to the
@@ -740,7 +753,7 @@ final class SourceEditSession: ObservableObject {
     /// Reads the disk for a banner action. Nil (after a toast saying why) when
     /// it cannot be read or this session could not have entered it.
     private func readDiskForAdoption() -> (decoded: DocumentFileFormat.Decoded, bytes: Data)? {
-        guard let url = environment.documentURL else { return nil }
+        guard let url = fileURL else { return nil }
         guard FileManager.default.fileExists(atPath: url.path) else {
             environment.toast(EnterRefusal.missing(fileName: fileName).message)
             return nil
@@ -833,7 +846,8 @@ final class SourceEditSession: ObservableObject {
     /// encoding cannot hold the text, over a changed disk (the user said
     /// Save), and a copy through an app-modal panel if the write fails.
     private func resolveSynchronously() {
-        guard checkDirty(), let url = environment.documentURL else { return }
+        guard checkDirty(), let location = environment.location else { return }
+        let url = location.contentURL
         guard prompts.unsavedChangesModal(fileName) == .save else { return revertToSaved() }
         let text = editor.text
         let target = format.encode(text) != nil ? format : format.utf8Fallback
@@ -844,8 +858,7 @@ final class SourceEditSession: ObservableObject {
             didSave(text: text, data: data, format: target)
         } catch {
             // Until a copy is written or the user gives up on the panel.
-            while let destination = prompts.copyDestinationModal(Self.copyName(for: url),
-                                                                 url.deletingLastPathComponent()) {
+            while let destination = prompts.copyDestinationModal(location.copyName, location.copyFolder) {
                 if writeCopy(data, to: destination) { break }
             }
         }

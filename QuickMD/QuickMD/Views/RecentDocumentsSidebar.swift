@@ -114,7 +114,7 @@ struct RecentDocumentsSidebar: View {
                         ForEach(store.documents, id: \.absoluteString) { url in
                             DocumentRow(
                                 url: url,
-                                isCurrent: currentURL?.standardizedFileURL == url.standardizedFileURL,
+                                isCurrent: RecentDocumentsStore.isSameDocument(currentURL, url),
                                 theme: theme,
                                 onOpen: { openDocument(url) },
                                 onRemove: { store.remove(url) }
@@ -202,7 +202,7 @@ struct RecentDocumentsSidebar: View {
     }
 
     private func isCurrent(_ url: URL) -> Bool {
-        currentURL?.standardizedFileURL == url.standardizedFileURL
+        RecentDocumentsStore.isSameDocument(currentURL, url)
     }
 
     /// Listing URLs are canonical (see `canonicalCurrentPath`).

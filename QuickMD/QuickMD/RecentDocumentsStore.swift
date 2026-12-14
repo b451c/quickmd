@@ -245,6 +245,15 @@ final class RecentDocumentsStore: ObservableObject {
         URL(fileURLWithPath: lexicalPath(url.path), isDirectory: false)
     }
 
+    /// The window's document is this row's: by standardized PATH, not URL
+    /// equality, which also compares a trailing slash (AppKit may hand a
+    /// TextBundle package's `fileURL` with one; the rows have none). The
+    /// sidebar's test, as it compared before #73 apart from the slash.
+    nonisolated static func isSameDocument(_ current: URL?, _ row: URL) -> Bool {
+        guard let current else { return false }
+        return current.standardizedFileURL.path == row.standardizedFileURL.path
+    }
+
     /// Steps 1 and 2 of `fileKey`.
     private nonisolated static func lexicalPath(_ text: String) -> String {
         let segments = text.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
