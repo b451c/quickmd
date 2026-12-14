@@ -2,7 +2,8 @@
 //  InlineHTMLTests.swift
 //  QuickMDTests
 //
-//  Inline HTML tags are drawn (1.18, #68 T1).
+//  Inline HTML tags in text: a tag of the vocabulary that is half of a pair
+//  is markup, every other tag is text.
 //
 
 import XCTest
@@ -10,10 +11,13 @@ import SwiftUI
 import AppKit
 
 /// `<b>`, `<strong>`, `<i>`, `<em>`, `<code>`, `<kbd>`, `<a href>` and
-/// `<span>` in running text are drawn as formatting, by the one linear
-/// inline pass (`HTMLInlineTag`: one vocabulary, one byte lexer; a tag is a
-/// span boundary, never a node). Before 1.18 they showed as raw markup.
-/// Cases marked "GitHub" quote `gh api markdown -f mode=gfm` (ids:
+/// `<span>` in running text are drawn as formatting by the one linear
+/// inline pass (`HTMLInlineTag`: one vocabulary, one byte lexer) — but only
+/// as half of a PAIR inside their own text: an opening tag acts when a
+/// closing tag of its name follows it there, a closing tag when it closes
+/// one. Every other tag is text, drawn as the same characters written as
+/// text (`&lt;`) are: half a tag never hides or restyles a word of prose
+/// (`if x<b and y>z then done`). Cases marked "GitHub" quote `gh api markdown -f mode=gfm` (ids:
 /// `-f mode=markdown`), run 2026-12-14. Pins describe ROLES (traits, the
 /// code chip's theme role, the link and its URL), never fonts or colours:
 /// `InlineSyntaxTests.structure` (B bold, I italic, C code, `<url>{…}` a
@@ -99,12 +103,13 @@ final class InlineHTMLTests: XCTestCase {
         check([("<B>x</B> <Strong>y</Strong> <EM>z</EM> <Code>c</CODE>", "B{x} B{y} I{z} C{c}")])
     }
 
-    /// The layout tags met inside text draw nothing and keep their content;
-    /// `<sub>`, `<sup>` and unknown names are no tags of the vocabulary (text,
-    /// as before 1.18), and neither are autolinks or generics.
+    /// The layout tags' pairs met inside text draw nothing and keep their
+    /// content; `<hr>` has no closing tag, so it is half of no pair: text.
+    /// `<sub>`, `<sup>` and unknown names are no tags of the vocabulary
+    /// (text), and neither are autolinks or generics.
     func testWhatIsNotDrawnAndWhatStaysText() {
         check([
-            ("x <div>y</div> <center>z</center> <p>w</p> <h2>h</h2> a<hr>b", "x y z w h ab"),
+            ("x <div>y</div> <center>z</center> <p>w</p> <h2>h</h2> a<hr>b", "x y z w h a<hr>b"),
             ("H<sub>2</sub>O and x<sup>2</sup>", "H<sub>2</sub>O and x<sup>2</sup>"),
             ("Vec<T> and <foo>bar</foo> and <details>", "Vec<T> and <foo>bar</foo> and <details>"),
             ("<https://e.example/> and <a@b.example>", "<https://e.example/>{https://e.example/} and <mailto:a@b.example>{a@b.example}"),
@@ -122,36 +127,80 @@ final class InlineHTMLTests: XCTestCase {
         ])
     }
 
-    /// GitHub: `<b>xy</b>` for `<b>x</strong>y` — `</strong>` closes no
-    /// `<b>`: one open-tag stack per NAME, not per look.
+    /// A closing tag closes only its own name's opener: `<b>x</strong>y` and
+    /// `<i>x</em>y</i> z` hold no pair of `<b>` / `<em>`, so those tags are
+    /// text. An opener pairs with the NEAREST closer of its name: `<b>x<b>y</b>`
+    /// is one pair, around "y".
     func testAClosingTagClosesOnlyItsOwnName() {
-        check([("<b>x</strong>y", "B{xy}"), ("<i>x</em>y</i> z", "I{xy} z")])
+        check([
+            ("<b>x</strong>y", "<b>x</strong>y"),
+            ("<i>x</em>y</i> z", "I{x</em>y} z"),
+            ("<b>x<b>y</b>", "<b>xB{y}"),
+        ])
     }
 
-    /// An unclosed tag ends with its paragraph: never carried into the next
-    /// block (GitHub's browser would: `un <b>closed</b></p><b><p>next`).
-    func testAnUnclosedTagEndsWithItsParagraph() {
-        let blocks = parse("un <b>closed\n\nnext <code>c\n\n- item")
-        let texts = blocks.compactMap { block -> String? in
-            guard case .text(let attributed) = block.content else { return nil }
-            return InlineSyntaxTests.structure(of: attributed)
+    /// Half a tag never hides or restyles the author's words: every tag
+    /// that is half of no pair in its text is drawn exactly as the same
+    /// characters written as text (`&lt;`) — the three prose lines GitHub
+    /// would hide ("pr holds", "if x" + bold, italic to the end), an opener
+    /// without its closer, a closer without its opener, a self-closed
+    /// `<b/>`, a lone `<span>` or `<hr>`, the tag a CDATA section holds, an
+    /// opener the lexer refuses with its closer after it.
+    func testHalfATagIsDrawnAsText() {
+        let inputs = [
+            "p<a or q>r holds", "if x<b and y>z then done", "List<i> of items, Pair<b> too",
+            "<b>open only", "x </b> y", "stray </b> closer </i> and </a> here </code>", "a <b/>b c", "x<span/>y",
+            "a <b/>b</b> c", "<span>", "</b>", "a <hr> b", "<hr>", "<hr/>", "a <hr>b</hr> c", "x <![CDATA[<b>]]> y",
+            "<b title=\"$\">y</b>", "< b>y</b>", "<b>x</strong>y", "un <b>closed\n\nnext <code>c\n\n- item",
+        ]
+        for input in inputs {
+            XCTAssertEqual(RendererTests.runDump(input),
+                           RendererTests.runDump(input.replacingOccurrences(of: "<", with: "&lt;")), input)
         }
-        XCTAssertEqual(texts.first, "un B{closed}")
-        XCTAssertEqual(texts.dropFirst().first, "next C{c}")
-        XCTAssertTrue(texts.last?.hasSuffix("item") == true && !(texts.last?.contains("C{") ?? true), "\(texts)")
+        // A code span or a formula took the opener: its closer is text.
+        for (input, asText) in [("`<b>`y</b>", "`<b>`y&lt;/b>"), ("$<b>$ y</b>", "$<b>$ y&lt;/b>")] {
+            XCTAssertEqual(RendererTests.runDump(input), RendererTests.runDump(asText), input)
+        }
+        check([
+            ("p<a or q>r holds", "p<a or q>r holds"),
+            ("if x<b and y>z then done", "if x<b and y>z then done"),
+            ("x <![CDATA[<b>]]> y", "x <![CDATA[<b>]]> y"),
+            ("x <b title=\"$\">y</b>", "x <b title=\"$\">y</b>"),
+            // An unmatched opener's characters are ONE text node: Markdown in
+            // its attribute values is not read (no bold from the `**` pair,
+            // no link from the URL), as a browser reads a tag as one unit.
+            ("**<a title=\"**\">x", "**<a title=\"**\">x"),
+            ("see <a href=\"https://e.example/a_b\">here", "see <a href=\"https://e.example/a_b\">here"),
+        ])
     }
 
-    /// A stray closer draws nothing (a browser ignores it), and the spaces
-    /// around it read as one, as a browser shows them.
-    func testAStrayCloserDrawsNothing() {
-        check([("stray </b> closer </i> and </a> here </code>", "stray closer and here")])
-    }
-
-    /// GitHub: `a <b>b c</b>` for `a <b/>b c` — on an element with content
-    /// the `/` means nothing, so it opens. Void `<br/>` and `<hr/>` stay
-    /// what they were.
-    func testASelfClosingTagOpens() {
-        check([("a <b/>b c", "a B{b c}"), ("x<span/>y", "xy")])
+    /// A pair is a pair inside ONE text: an opener and a closer split by a
+    /// paragraph, a list item, a table cell or the cut of a long
+    /// hard-broken paragraph into rows (`textChunkLineLimit`) are text on
+    /// both sides.
+    func testAPairSplitByABlockBoundaryIsTextOnBothSides() {
+        func texts(_ markdown: String) -> [String] {
+            parse(markdown).compactMap { block -> String? in
+                guard case .text(let attributed) = block.content else { return nil }
+                return InlineSyntaxTests.structure(of: attributed)
+            }
+        }
+        XCTAssertEqual(texts("a <b>x\n\ny</b> z"), ["a <b>x", "y</b> z"])
+        let items = texts("- a <b>x\n- y</b> z").joined(separator: "\n")
+        XCTAssertTrue(items.contains("a <b>x") && items.contains("y</b> z") && !items.contains("B{"), items)
+        guard case .table(_, let rows, _, _)? = parse("| h | i |\n|---|---|\n| <b>a | b</b> |").first?.content else {
+            return XCTFail("a table")
+        }
+        XCTAssertEqual(rows[0].map { InlineSyntaxTests.structure(of: renderer.renderInline($0)) }, ["<b>a", "b</b>"])
+        let limit = MarkdownBlockParser.textChunkLineLimit
+        let lines = (1...limit + 5).map { line -> String in
+            line == limit ? "l\(line) <b>x" : line == limit + 1 ? "y</b> l\(line)" : "l\(line)"
+        }
+        let rowTexts = texts(lines.joined(separator: "\\\n"))
+        XCTAssertEqual(rowTexts.count, 2, "\(rowTexts)")
+        XCTAssertTrue(rowTexts.first?.hasSuffix("l\(limit) <b>x") == true, "\(rowTexts)")
+        XCTAssertTrue(rowTexts.last?.hasPrefix("y</b> l\(limit + 1)") == true, "\(rowTexts)")
+        XCTAssertFalse(rowTexts.joined().contains("B{"), "\(rowTexts)")
     }
 
     // MARK: - Spaces
@@ -165,8 +214,13 @@ final class InlineHTMLTests: XCTestCase {
             ("<span> </span> <b>x</b>", "B{x}"),
             ("a <span></span> b", "a b"),
             ("a <b> x</b>", "a B{x}"),
-            ("x </b>", "x"),
             ("x <b>y </b>", "x B{y}"),
+            ("a <span></span>", "a"),
+            ("x <b>y</b> <span></span>", "x B{y}"),
+            ("a <b>x </b><br>y", "a B{x}\u{2028}y"),
+            ("x<b> y</b> z", "xB{ y} z"),
+            ("<b>open </b>", "B{open}"),
+            ("x </b>", "x </b>"),
         ])
     }
 
@@ -196,13 +250,17 @@ final class InlineHTMLTests: XCTestCase {
         check([("<a name=\"top\"></a>anchor <a id=\"x\">plain</a>", "anchor plain")])
     }
 
-    /// GitHub: `a <a href=one>one </a><a href=two>two</a> three` — an `<a>`
-    /// while one is open closes it; an unclosed one ends with the paragraph.
-    func testANewAnchorClosesTheOpenOne() {
+    /// `<a>` pairs as every other name does: with the nearest `</a>` after
+    /// it, so an anchor inside an anchor links its own text and the outer
+    /// one keeps the rest; an `<a>` whose `</a>` another one took, or that
+    /// has none, is text.
+    func testAnAnchorPairsWithItsOwnCloser() {
         check([
             ("a <a href=\"https://one.example/\">one <a href=\"https://two.example/\">two</a> three",
-             "a <https://one.example/>{one }<https://two.example/>{two} three"),
-            ("x <a href=\"https://e.example/\">to the end", "x <https://e.example/>{to the end}"),
+             "a <a href=\"https://one.example/\">one <https://two.example/>{two} three"),
+            ("x <a href=\"https://e.example/\">to the end", "x <a href=\"https://e.example/\">to the end"),
+            ("<a href=\"https://one.example/\">x <a href=\"https://two.example/\">y</a> z</a>",
+             "<https://one.example/>{x }<https://two.example/>{y}<https://one.example/>{ z}"),
         ])
     }
 
@@ -253,7 +311,8 @@ final class InlineHTMLTests: XCTestCase {
             let drawn = structure(markdown)
             XCTAssertFalse(drawn.contains("{t}") || drawn.contains("B{u}"), "\(byte): \(drawn)")
         }
-        XCTAssertEqual(structure("x <a href=\"docs/(x).md\">t</a>"), "x <a href=\"docs/(x).md\">t")
+        // The refused opener is text, so its closer is half of no pair: text too.
+        XCTAssertEqual(structure("x <a href=\"docs/(x).md\">t</a>"), "x <a href=\"docs/(x).md\">t</a>")
     }
 
     /// A formula is decided first, on the source, and is one opaque atom: a
@@ -290,14 +349,15 @@ final class InlineHTMLTests: XCTestCase {
 
     // MARK: - Where tags are not read
 
-    /// A table cell is cut at its pipes before the inline pass (GFM): a tag
-    /// split by one is a tag only where it is whole.
+    /// A table cell is cut at its pipes before the inline pass (GFM): a pair
+    /// split by one is text on both sides, a pair inside one cell is drawn.
     func testATableCellWithAPipeNearATag() {
-        guard case .table(_, let rows, _, _)? = parse("| h | i |\n|---|---|\n| <b>a|b</b> |").first?.content else {
+        guard case .table(_, let rows, _, _)? = parse("| h | i |\n|---|---|\n| <b>a|b</b> |\n| <b>c</b> | d |")
+            .first?.content else {
             return XCTFail("a table")
         }
-        let cells = rows[0].map { InlineSyntaxTests.structure(of: renderer.renderInline($0)) }
-        XCTAssertEqual(cells, ["B{a}", "b"])
+        XCTAssertEqual(rows.map { $0.map { InlineSyntaxTests.structure(of: renderer.renderInline($0)) } },
+                       [["<b>a", "b</b>"], ["B{c}", "d"]])
     }
 
     /// Front matter is shown as written (GitHub shows it as text): no tag
@@ -308,7 +368,7 @@ final class InlineHTMLTests: XCTestCase {
         XCTAssertEqual(InlineSyntaxTests.structure(of: value), "<b>x</b> <a href=\"docs/x.md\">l</a> a\u{2028}b")
     }
 
-    /// A `<details>` summary keeps what it drew before 1.18: its caption
+    /// A `<details>` summary keeps its own conversion: its caption
     /// is a toggle link (an `<a>` would compete), and `summaryText` writes
     /// `<b>` / `<code>` as Markdown and every other tag as a space.
     func testASummaryIsUnchanged() throws {
@@ -338,55 +398,95 @@ final class InlineHTMLTests: XCTestCase {
 
     // MARK: - Linear
 
+    /// The shapes whose cost the work pins measure, each at a size `count`:
+    /// half tags (openers with no closer, closers with no opener, unfinished
+    /// tags, glued unquoted values the refused `<` ends), pairs (N openers
+    /// then N closers, eight names in turn, nested N deep, anchors nested N
+    /// deep) and links (`<a>` around N Markdown links).
+    private static let costShapes: [(String, (Int) -> String)] = {
+        let eight = ["b", "strong", "i", "em", "code", "kbd", "span", "div"]
+        return [
+            ("N openers, no closer", { String(repeating: "<b>x ", count: $0) }),
+            ("N closers, no opener", { String(repeating: "</b>x ", count: $0) }),
+            ("unclosed quote", { String(repeating: "<a href=\"x ", count: $0) }),
+            ("<a href=x> unclosed", { String(repeating: "<a href=x>t ", count: $0) }),
+            ("one <a> around links", { "<a href=y>" + String(repeating: "[t](u) ", count: $0) + "</a>" }),
+            ("<b without >", { String(repeating: "<b x ", count: $0) }),
+            ("<b x=y glued", { String(repeating: "<b x=y", count: $0) }),
+            ("N openers then N closers", {
+                String(repeating: "<b>", count: $0) + "x" + String(repeating: "</b>", count: $0)
+            }),
+            ("eight names in turn", { count in
+                (0..<count).map { "<\(eight[$0 % 8])>x" }.joined() + (0..<count).map { "</\(eight[$0 % 8])> " }.joined()
+            }),
+            ("a pair nested N deep", {
+                String(repeating: "<code><i>", count: $0) + "x" + String(repeating: "</i></code>", count: $0)
+            }),
+            ("anchors nested N deep", {
+                String(repeating: "<a href=x>t ", count: $0) + "x" + String(repeating: " u</a>", count: $0)
+            }),
+        ]
+    }()
+
     /// Thousands of `<` cost linear work: the bytes the tag lexer looks at,
-    /// the open-tag stack operations and the link fill, counted
-    /// (`MarkdownRenderer.inlineTagWorkForTesting`, DEBUG) at N and 4N,
-    /// never timed.
+    /// the open-tag stack operations, the link fill and the spaces pass,
+    /// counted (`MarkdownRenderer.inlineTagWorkForTesting`, DEBUG, per
+    /// thread) at N and 4N, never timed: 4N costs 4 times N (within 8 %).
+    /// `<b x=y` glued is the shape the refused `<` keeps linear (without it
+    /// every scan runs to the end of the line: x16).
     func testThousandsOfTagsAreLinear() {
         #if DEBUG
-        let saved = MarkdownRenderer.inlineTagWorkForTesting
-        defer { MarkdownRenderer.inlineTagWorkForTesting = saved }
         let renderer = self.renderer
         func work(_ line: String) -> Int {
             MarkdownRenderer.inlineTagWorkForTesting = 0
             _ = renderer.renderInline(line)
             return MarkdownRenderer.inlineTagWorkForTesting
         }
-        let inputs: [(String, (Int) -> String)] = [
-            ("unclosed <b>", { String(repeating: "<b>x ", count: $0) }),
-            ("stray </b>", { String(repeating: "</b>x ", count: $0) }),
-            ("unclosed quote", { String(repeating: "<a href=\"x ", count: $0) }),
-            ("<a href=x>", { String(repeating: "<a href=x>t ", count: $0) }),
-            ("one <a> around links", { "<a href=y>" + String(repeating: "[t](u) ", count: $0) + "</a>" }),
-            ("<b without >", { String(repeating: "<b x ", count: $0) }),
-            ("nested <code>", { String(repeating: "<code><i>", count: $0) + "x" }),
-        ]
-        for (name, make) in inputs {
+        for (name, make) in Self.costShapes {
             let line = make(500)
             let small = work(line)
             let large = work(make(2000))
             XCTAssertGreaterThan(small, 0, name)
-            XCTAssertLessThanOrEqual(small, 4 * line.utf8.count, "\(name): \(small) for \(line.utf8.count) bytes")
-            XCTAssertLessThanOrEqual(large, 4 * small + 2_000, "\(name): N \(small), 4N \(large)")
+            XCTAssertLessThanOrEqual(small, 8 * line.utf8.count, "\(name): \(small) for \(line.utf8.count) bytes")
+            let ratio = Double(large) / Double(max(small, 1))
+            XCTAssertEqual(ratio, 4, accuracy: 0.32, "\(name): N \(small), 4N \(large)")
         }
+        MarkdownRenderer.inlineTagWorkForTesting = 0
         #endif
     }
 
-    /// The same inputs through the whole pass and its drawing, by CPU cost
+    /// The work counter is the calling thread's (as the parser's
+    /// `ScanCounter`): tests run in parallel and parses run off-main, so a
+    /// render on another thread never adds to this thread's count
+    /// (constraint 28).
+    func testTheTagWorkCounterCountsThisThreadOnly() {
+        #if DEBUG
+        let renderer = self.renderer
+        MarkdownRenderer.inlineTagWorkForTesting = 0
+        final class Count: @unchecked Sendable { var value = 0 }
+        let done = DispatchSemaphore(value: 0), there = Count()
+        Thread.detachNewThread {
+            MarkdownRenderer.inlineTagWorkForTesting = 0
+            _ = renderer.renderInline("x <b>y</b> z")
+            there.value = MarkdownRenderer.inlineTagWorkForTesting
+            done.signal()
+        }
+        done.wait()
+        XCTAssertGreaterThan(there.value, 0, "the other thread counted its own work")
+        XCTAssertEqual(MarkdownRenderer.inlineTagWorkForTesting, 0, "nothing counted on this thread")
+        #endif
+    }
+
+    /// The same shapes through the whole pass and its drawing, by CPU cost
     /// at n and 8n (`CostScaling`: linear ~8x, quadratic ~64x).
     func testTheInlinePassOverThousandsOfTagsIsLinear() {
         let renderer = self.renderer
-        for unit in ["<b>x ", "</b>x ", "<a href=\"x ", "<a href=x>t ", "<b x ", "<code><i>"] {
+        for (name, make) in Self.costShapes {
             let cost = CostScaling.compare(small: 300, limit: 24) { count in
-                let line = String(repeating: unit, count: count)
+                let line = make(count)
                 return { _ = renderer.renderInline(line) }
             }
-            XCTAssertLessThan(cost.ratio, 24, "\(unit): \(cost)")
+            XCTAssertLessThan(cost.ratio, 24, "\(name): \(cost)")
         }
-        let links = CostScaling.compare(small: 300, limit: 24) { count in
-            let line = "<a href=y>" + String(repeating: "[t](u) ", count: count) + "</a>"
-            return { _ = renderer.renderInline(line) }
-        }
-        XCTAssertLessThan(links.ratio, 24, "one <a> around links: \(links)")
     }
 }

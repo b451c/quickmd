@@ -273,8 +273,8 @@ final class HTMLImageTests: XCTestCase {
     }
 
     func testOtherHTMLStaysLiteralText() {
-        // Tags of the inline vocabulary (`HTMLInlineTag`, 1.18, #68) are no
-        // pictures either; they draw nothing and their text stays.
+        // Pairs of the inline vocabulary (`HTMLInlineTag`) are no pictures
+        // either; their tags draw nothing and their text stays.
         for (line, shown) in [("<span>x</span>", "x"), ("<p>Some text</p>", "Some text"), ("<div>text</div>", "text")] {
             let blocks = parse(line)
             XCTAssertTrue(images(blocks).isEmpty, line)
