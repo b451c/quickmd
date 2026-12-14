@@ -46,8 +46,9 @@ struct DocumentLocation: Equatable {
     /// so its descriptor sees nothing). Nil for a plain file.
     var packageURL: URL? { isTextBundle ? documentURL : nil }
 
-    /// How prompts and refusals name the document: `X.textbundle`, never `text.md`.
-    var displayName: String { documentURL.lastPathComponent }
+    /// How Source Edit's refusals, prompts and save alerts name the file:
+    /// “doc.md”, or “text.md” in “X.textbundle” (`SavedFileName`).
+    var savedFileName: SavedFileName { SavedFileName(textFileAt: contentURL) }
 
     /// Where Save a Copy starts: the folder that holds the DOCUMENT, never the
     /// inside of a package.
@@ -87,6 +88,45 @@ struct DocumentLocation: Equatable {
     where Children.Element == (name: String, isRegularFile: Bool) {
         guard isTextBundle, let name = TextBundle.textFileName(among: children), name != textFileName else { return nil }
         return DocumentLocation(documentURL: documentURL, textFileName: name)
+    }
+}
+
+/// How every message of the save family names the file it is about:
+/// entering Source Edit (a refusal), the unsaved-changes prompt, the conflict
+/// and encoding prompts, a failed save (`DocumentFileWriter.WriteError`). A
+/// plain file is “notes.md”, as always; a TextBundle's text file (its folder
+/// named `*.textbundle`) is “text.md” in “X.textbundle” (#73, K14): the
+/// reader opened the bundle, and what is missing, read-only or changed is
+/// the file inside it. ONE rule, by the file's URL, so no two messages about
+/// one document name it two ways (a refusal used to name the bundle alone
+/// while the failed save named both).
+struct SavedFileName: Equatable, ExpressibleByStringLiteral {
+    /// The file's name as written on disk.
+    let file: String
+    /// The bundle that holds the file; nil for a plain file.
+    let bundle: String?
+
+    init(file: String, bundle: String? = nil) {
+        self.file = file
+        self.bundle = bundle
+    }
+
+    /// A plain file's name ("Untitled"; tests).
+    init(stringLiteral value: String) {
+        self.init(file: value)
+    }
+
+    init(textFileAt url: URL) {
+        let folder = url.deletingLastPathComponent()
+        self.init(file: url.lastPathComponent,
+                  bundle: TextBundle.isTextBundle(folder) ? folder.lastPathComponent : nil)
+    }
+
+    /// The name as the messages write it, in curly quotes.
+    var quoted: String {
+        let file = "\u{201C}\(self.file)\u{201D}"
+        guard let bundle else { return file }
+        return "\(file) in \u{201C}\(bundle)\u{201D}"
     }
 }
 

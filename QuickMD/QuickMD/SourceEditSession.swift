@@ -55,8 +55,8 @@ final class SourceEditSession: ObservableObject {
     struct Environment {
         /// The document (#73): the session reads, writes and compares its
         /// TEXT FILE (`contentURL`: the file itself, or `X.textbundle/text.md`)
-        /// and names the document by `displayName` (`X.textbundle`). Save a
-        /// Copy starts beside the document, never inside a package.
+        /// and names it by `savedFileName` (“text.md” in “X.textbundle”). Save
+        /// a Copy starts beside the document, never inside a package.
         var location: DocumentLocation?
         /// The document window (weakly held by whoever provides it).
         var window: () -> NSWindow? = { nil }
@@ -91,14 +91,14 @@ final class SourceEditSession: ObservableObject {
     /// follow-up sheet must be up before the previous handler returns.
     /// A nil window (the view not in a window yet) falls back to app-modal.
     struct Prompts {
-        var unsavedChanges: (_ window: NSWindow?, _ fileName: String,
+        var unsavedChanges: (_ window: NSWindow?, _ fileName: SavedFileName,
                              _ completion: @escaping (UnsavedChangesAlert.Choice) -> Void) -> Void
         /// No Cancel: the window is already closing. `.save` or `.discard`.
-        var unsavedChangesModal: (_ fileName: String) -> UnsavedChangesAlert.Choice
-        var saveConflict: (_ window: NSWindow?, _ fileName: String,
+        var unsavedChangesModal: (_ fileName: SavedFileName) -> UnsavedChangesAlert.Choice
+        var saveConflict: (_ window: NSWindow?, _ fileName: SavedFileName,
                            _ completion: @escaping (ConflictChoice) -> Void) -> Void
         /// True = save as UTF-8.
-        var encodingFallback: (_ window: NSWindow?, _ fileName: String, _ encodingName: String,
+        var encodingFallback: (_ window: NSWindow?, _ fileName: SavedFileName, _ encodingName: String,
                                _ completion: @escaping (Bool) -> Void) -> Void
         var saveFailed: (_ window: NSWindow?, _ error: Error,
                          _ completion: @escaping (SaveFailedChoice) -> Void) -> Void
@@ -131,14 +131,14 @@ final class SourceEditSession: ObservableObject {
     enum EnterRefusal: Equatable {
         case alreadyEditing
         case noFile
-        case missing(fileName: String)
-        case unreadable(fileName: String)
-        case tooLarge(fileName: String)
-        case readOnly(fileName: String)
+        case missing(fileName: SavedFileName)
+        case unreadable(fileName: SavedFileName)
+        case tooLarge(fileName: SavedFileName)
+        case readOnly(fileName: SavedFileName)
         /// Re-encoding the unchanged text would not reproduce the file's
         /// bytes (the decoder repaired something): a save would rewrite bytes
         /// the user never touched (S-D8 entry check).
-        case unsafe(fileName: String)
+        case unsafe(fileName: SavedFileName)
 
         var message: String {
             switch self {
@@ -147,15 +147,15 @@ final class SourceEditSession: ObservableObject {
             case .noFile:
                 return "This document has no file to edit."
             case .missing(let name):
-                return "“\(name)” no longer exists."
+                return "\(name.quoted) no longer exists."
             case .unreadable(let name):
-                return "“\(name)” could not be read."
+                return "\(name.quoted) could not be read."
             case .tooLarge(let name):
-                return "“\(name)” is too large to edit here (the limit is 2 MB)."
+                return "\(name.quoted) is too large to edit here (the limit is 2 MB)."
             case .readOnly(let name):
-                return "“\(name)” is read-only."
+                return "\(name.quoted) is read-only."
             case .unsafe(let name):
-                return "“\(name)” can’t be edited safely: saving would change parts of the file you did not edit."
+                return "\(name.quoted) can’t be edited safely: saving would change parts of the file you did not edit."
             }
         }
     }
@@ -228,8 +228,8 @@ final class SourceEditSession: ObservableObject {
         emptyFileRecheck?.cancel()
     }
 
-    private var fileName: String {
-        environment.location?.displayName ?? "Untitled"
+    private var fileName: SavedFileName {
+        environment.location?.savedFileName ?? "Untitled"
     }
 
     /// The file the session reads and writes (`DocumentLocation.contentURL`).
@@ -297,7 +297,7 @@ final class SourceEditSession: ObservableObject {
         guard !isActive, !isPrompting else { return .alreadyEditing }
         guard let location = environment.location else { return .noFile }
         let url = location.contentURL
-        let name = location.displayName
+        let name = location.savedFileName
         let path = url.path
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: path) else { return .missing(fileName: name) }
@@ -935,10 +935,10 @@ extension SourceEditSession.Prompts {
     )
 
     /// Built separately so the tests can check the buttons without a sheet.
-    static func makeConflictAlert(fileName: String) -> NSAlert {
+    static func makeConflictAlert(fileName: SavedFileName) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "“\(fileName)” has been changed by another application."
+        alert.messageText = "\(fileName.quoted) has been changed by another application."
         alert.informativeText = "Save Anyway replaces the other version with yours. Load Disk Version "
             + "shows the file as it is on disk; Undo brings your text back."
         // No default button: Return must not overwrite another application's
@@ -952,10 +952,10 @@ extension SourceEditSession.Prompts {
     /// Says nothing about line endings: a mixed file has them unified by the
     /// same save, a uniform one keeps them — one sentence true for both is
     /// the one about the characters.
-    static func makeEncodingAlert(fileName: String, encodingName: String) -> NSAlert {
+    static func makeEncodingAlert(fileName: SavedFileName, encodingName: String) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "“\(fileName)” uses \(encodingName), which cannot store some of the characters you typed."
+        alert.messageText = "\(fileName.quoted) uses \(encodingName), which cannot store some of the characters you typed."
         alert.informativeText = "Saving as UTF-8 keeps every character you typed."
         addButton(to: alert, "Save as UTF-8", identifier: encodingUTF8Identifier)
         addButton(to: alert, "Cancel", identifier: encodingCancelIdentifier, key: "\u{1b}")

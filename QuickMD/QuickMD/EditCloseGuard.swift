@@ -380,10 +380,10 @@ enum UnsavedChangesAlert {
     static let discardIdentifier = "source-unsaved-discard"
     static let cancelIdentifier = "source-unsaved-cancel"
 
-    static func makeAlert(fileName: String, allowsCancel: Bool) -> NSAlert {
+    static func makeAlert(fileName: SavedFileName, allowsCancel: Bool) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Do you want to save the changes you made to “\(fileName)”?"
+        alert.messageText = "Do you want to save the changes you made to \(fileName.quoted)?"
         alert.informativeText = "Your changes will be lost if you don’t save them."
 
         let save = alert.addButton(withTitle: "Save")
@@ -420,7 +420,7 @@ enum UnsavedChangesAlert {
     }
 
     /// Window-modal sheet with Cancel.
-    static func beginSheet(on window: NSWindow, fileName: String,
+    static func beginSheet(on window: NSWindow, fileName: SavedFileName,
                            completion: @escaping (Choice) -> Void) {
         let alert = makeAlert(fileName: fileName, allowsCancel: true)
         alert.beginSheetModal(for: window) { response in
@@ -430,7 +430,7 @@ enum UnsavedChangesAlert {
 
     /// App-modal, Save / Don't Save only — for the willClose fallback, where
     /// the window is going away regardless. Returns `.save` or `.discard`.
-    static func runModal(fileName: String) -> Choice {
+    static func runModal(fileName: SavedFileName) -> Choice {
         let alert = makeAlert(fileName: fileName, allowsCancel: false)
         return modalChoice(for: alert.runModal())
     }

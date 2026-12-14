@@ -50,15 +50,10 @@ enum DocumentFileWriter {
             }
         }
 
-        /// How the messages name the file written: “notes.md”, as always, or
-        /// for a TextBundle's text file (its folder named `*.textbundle`)
-        /// “text.md” in “X.textbundle” (#73): the reader opened the bundle,
-        /// and what is read-only, missing or failed is the file inside it.
+        /// How the messages name the file written: the save family's one
+        /// rule (`SavedFileName`): “notes.md”, or “text.md” in “X.textbundle”.
         static func quotedName(_ url: URL) -> String {
-            let file = "\u{201C}\(url.lastPathComponent)\u{201D}"
-            let folder = url.deletingLastPathComponent()
-            guard TextBundle.isTextBundle(folder) else { return file }
-            return "\(file) in \u{201C}\(folder.lastPathComponent)\u{201D}"
+            SavedFileName(textFileAt: url).quoted
         }
 
         var failureReason: String? {

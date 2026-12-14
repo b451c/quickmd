@@ -121,7 +121,7 @@ final class DocumentLocationTests: XCTestCase {
             XCTAssertFalse(location.isTextBundle, label)
             XCTAssertNil(location.packageURL, "one watcher, as before: \(label)")
             same(location.baseFolder, row.base, "base")
-            XCTAssertEqual(location.displayName, row.name, label)
+            XCTAssertEqual(location.savedFileName.quoted, "\u{201C}\(row.name)\u{201D}", label)
             XCTAssertEqual(location.copyName, row.copyName, label)
             XCTAssertEqual(location.copyFolder.path, row.copyFolder, label)
             for (raw, expected) in zip(["img/a b.png", "a%20b.png", "../up.png", "/abs/x.png"], row.pictures) {
@@ -217,7 +217,8 @@ final class DocumentLocationTests: XCTestCase {
             XCTAssertEqual(location.contentURL.lastPathComponent, name, "the name as on disk: \(label)")
             XCTAssertEqual(location.baseFolder.standardizedFileURL.path, bundlePath, label)
             XCTAssertEqual(location.packageURL, bundle, label)
-            XCTAssertEqual(location.displayName, bundle.lastPathComponent, "prompts name the bundle: \(label)")
+            XCTAssertEqual(location.savedFileName, SavedFileName(file: name, bundle: bundle.lastPathComponent),
+                           "messages name the text file in the bundle: \(label)")
             XCTAssertEqual(location.copyFolder.standardizedFileURL.path, parent, "never inside the package: \(label)")
             XCTAssertEqual(location.copyName, copyName, label)
             // Pictures and links resolve from the bundle.

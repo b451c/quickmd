@@ -24,6 +24,8 @@ final class SourceEditSessionTests: XCTestCase {
         /// must not write into a fixture then.
         var modalAnswer: UnsavedChangesAlert.Choice = .discard
         var modalCalls = 0
+        /// The name every unsaved-changes, conflict or encoding prompt was given.
+        var promptNames: [SavedFileName] = []
         var conflictAnswer: SourceEditSession.ConflictChoice = .cancel
         var conflictCalls = 0
         var encodingAnswer = false
@@ -50,7 +52,8 @@ final class SourceEditSessionTests: XCTestCase {
 
         var prompts: SourceEditSession.Prompts {
             SourceEditSession.Prompts(
-                unsavedChanges: { window, _, completion in
+                unsavedChanges: { window, fileName, completion in
+                    self.promptNames.append(fileName)
                     self.unsavedCalls += 1
                     self.windows.append(window)
                     self.onUnsaved?()
@@ -60,17 +63,20 @@ final class SourceEditSessionTests: XCTestCase {
                     }
                     completion(self.unsavedAnswers.isEmpty ? .cancel : self.unsavedAnswers.removeFirst())
                 },
-                unsavedChangesModal: { _ in
+                unsavedChangesModal: { fileName in
+                    self.promptNames.append(fileName)
                     self.modalCalls += 1
                     return self.modalAnswer
                 },
-                saveConflict: { window, _, completion in
+                saveConflict: { window, fileName, completion in
+                    self.promptNames.append(fileName)
                     self.conflictCalls += 1
                     self.windows.append(window)
                     self.beforeConflictAnswer?(self.conflictCalls)
                     completion(self.conflictAnswers.isEmpty ? self.conflictAnswer : self.conflictAnswers.removeFirst())
                 },
-                encodingFallback: { window, _, name, completion in
+                encodingFallback: { window, fileName, name, completion in
+                    self.promptNames.append(fileName)
                     self.encodingNames.append(name)
                     self.windows.append(window)
                     completion(self.encodingAnswer)
@@ -1502,14 +1508,70 @@ final class SourceEditSessionTests: XCTestCase {
         XCTAssertEqual(enterReads, [], "refused by its kind, unread")
     }
 
-    /// A refusal names the document the reader opened, not its inner file.
+    /// A refusal names the text file AND the bundle the reader opened, as
+    /// the failed save does (K14: one way across the save family).
     func testARefusalInABundleNamesTheBundle() throws {
         let location = try makeBundle("abc\n", name: "Zażółć notes.textbundle")
         try FileManager.default.removeItem(at: location.contentURL)
         let (session, _) = makeSession(location.documentURL, location: location)
         let refusal = session.enter(atLine: 0)
-        XCTAssertEqual(refusal, .missing(fileName: "Zażółć notes.textbundle"))
+        XCTAssertEqual(refusal, .missing(fileName: SavedFileName(file: "text.md", bundle: "Zażółć notes.textbundle")))
+        XCTAssertEqual(refusal?.message, "\u{201C}text.md\u{201D} in \u{201C}Zażółć notes.textbundle\u{201D} no longer exists.")
         XCTAssertFalse(session.isActive)
+    }
+
+    /// Every message of the save family names a bundle's text file one way,
+    /// the failed save's (K14); a plain file's strings are as they were,
+    /// byte for byte.
+    func testTheSaveFamilyNamesABundlesFileOneWay() throws {
+        let inBundle = SavedFileName(textFileAt: URL(fileURLWithPath: "/r/X.textbundle/text.md"))
+        let plain = SavedFileName(textFileAt: URL(fileURLWithPath: "/r/notes.md"))
+        XCTAssertEqual(plain, "notes.md")
+        let both = "\u{201C}text.md\u{201D} in \u{201C}X.textbundle\u{201D}"
+        let refusals: [(SourceEditSession.EnterRefusal, String)] = [
+            (.missing(fileName: inBundle), " no longer exists."),
+            (.unreadable(fileName: inBundle), " could not be read."),
+            (.tooLarge(fileName: inBundle), " is too large to edit here (the limit is 2 MB)."),
+            (.readOnly(fileName: inBundle), " is read-only."),
+            (.unsafe(fileName: inBundle),
+             " can\u{2019}t be edited safely: saving would change parts of the file you did not edit."),
+        ]
+        for (refusal, tail) in refusals {
+            XCTAssertEqual(refusal.message, both + tail)
+        }
+        XCTAssertEqual(UnsavedChangesAlert.makeAlert(fileName: inBundle, allowsCancel: true).messageText,
+                       "Do you want to save the changes you made to \(both)?")
+        XCTAssertEqual(SourceEditSession.Prompts.makeConflictAlert(fileName: inBundle).messageText,
+                       both + " has been changed by another application.")
+        XCTAssertEqual(SourceEditSession.Prompts.makeEncodingAlert(fileName: inBundle, encodingName: "UTF-16").messageText,
+                       both + " uses UTF-16, which cannot store some of the characters you typed.")
+        XCTAssertEqual(DocumentFileWriter.WriteError.readOnly(URL(fileURLWithPath: "/r/X.textbundle/text.md"))
+            .errorDescription, both + " is read-only.")
+        // A plain file, byte for byte the strings before K14.
+        XCTAssertEqual(SourceEditSession.EnterRefusal.readOnly(fileName: plain).message,
+                       "\u{201C}notes.md\u{201D} is read-only.")
+        XCTAssertEqual(UnsavedChangesAlert.makeAlert(fileName: plain, allowsCancel: false).messageText,
+                       "Do you want to save the changes you made to \u{201C}notes.md\u{201D}?")
+        XCTAssertEqual(SourceEditSession.Prompts.makeConflictAlert(fileName: plain).messageText,
+                       "\u{201C}notes.md\u{201D} has been changed by another application.")
+    }
+
+    /// The prompts a bundle's session raises carry the same name: the
+    /// unsaved-changes sheet and the app-modal fallback, the conflict.
+    func testABundlesPromptsNameTheTextFileInTheBundle() throws {
+        let location = try makeBundle("abc\n")
+        let (session, window) = makeSession(location.documentURL, location: location)
+        XCTAssertNil(session.enter(atLine: 0))
+        type(session, "x", at: 0)
+        var result: Bool?
+        try guardHandlers(window).confirm(window) { result = $0 }
+        XCTAssertEqual(result, false, "the fake answers Cancel")
+        try Data("changed meanwhile\n".utf8).write(to: location.contentURL)
+        XCTAssertEqual(save(session), false, "the fake answers Cancel to the conflict")
+        prompts.modalAnswer = .discard
+        try guardHandlers(window).resolveSynchronously(window)
+        let expected = SavedFileName(file: "text.md", bundle: "X.textbundle")
+        XCTAssertEqual(prompts.promptNames, [expected, expected, expected])
     }
 
     /// Save a Copy of a bundle offers "X copy.md" in the folder that holds
