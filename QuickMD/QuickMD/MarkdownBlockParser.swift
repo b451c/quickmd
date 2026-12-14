@@ -4042,12 +4042,17 @@ struct MarkdownBlockParser: Sendable {
         /// starts with an autolink or a tag and goes on with text costs no
         /// pattern.
         private static func isLoneTag(_ line: String) -> Bool {
-            guard startsWithTag(line),
-                  line.utf8.last(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }) == UInt8(ascii: ">")
-            else { return false }
+            guard mayBeLoneTag(line) else { return false }
             let marker = MarkdownBlockParser.markerLine(line)
             return MarkdownBlockParser.startsHTMLBlock(line, marker: marker)
                 && !MarkdownBlockParser.startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
+        }
+
+        /// The byte looks of `isLoneTag`: `<` first, `>` last after spaces
+        /// and tabs. Not private: the tests pin it without the pattern.
+        static func mayBeLoneTag(_ line: String) -> Bool {
+            startsWithTag(line)
+                && line.utf8.last(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }) == UInt8(ascii: ">")
         }
 
         private mutating func apply(_ line: String, _ read: Reading) {

@@ -1533,11 +1533,13 @@ final class QuoteListTests: XCTestCase {
     /// block kind 7: `<span>`, `</pre>`, `<br>` alone on the line — the one
     /// line the nesting reads otherwise under paragraph text) and carries
     /// the answer along a run of them (1.18, `QuoteBodyItems`). The set above
-    /// holds `<div>` and `<br>` only: here bodies of lone tags, autolinks,
-    /// tags inside text and HTML blocks among text, code, items and
-    /// underlines are drawn bounded and whole, and must be equal. A gate too
-    /// narrow (one lone tag left out) or a carry past a line that changes the
-    /// paragraph reads the indented line after `text⏎<span>` as code.
+    /// holds `<div>` and `<br>` only: here bodies of lone tags (some with
+    /// spaces or tabs after them), autolinks, tags inside text and HTML
+    /// blocks among text, code, items and underlines are drawn bounded and
+    /// whole, and must be equal. A gate too narrow (one lone tag left out,
+    /// or a byte look that reads only the last byte, so `<br>  ` is left
+    /// out) or a carry past a line that changes the paragraph reads the
+    /// indented line after `text⏎<span>` as code.
     func testABoundedQuoteBodyWithHTMLLinesReadsAsTheWholeBody() {
         let saved = MarkdownBlockParser.quoteBodyReadWholeForTesting
         defer { MarkdownBlockParser.quoteBodyReadWholeForTesting = saved }
@@ -1551,7 +1553,7 @@ final class QuoteListTests: XCTestCase {
         let shapes = ["> <span>", "> </pre>", "> <br>", "> <br><br>", "> <https://e.com>", "> <https://e.com> x",
                       "> <b>x</b> t", "> <pre>x</pre>", "> <div>", "> <!-- c -->", "> text", ">", ">     code",
                       ">      x", ">\tcode", "> 2. b", "> - a", "> ===", "> ---", "===", "lazy",
-                      ">     <span>", "> <img src=\"x.png\">"]
+                      ">     <span>", "> <img src=\"x.png\">", "> <br>  ", "> <span>\t"]
         var random = SeededGenerator(state: 0x4854_4D4C_5155_4F54)
         for _ in 0..<1_500 {
             var lines = (0..<(2 + random.next(below: 10))).map { _ in shapes[random.next(below: shapes.count)] }
@@ -1564,15 +1566,53 @@ final class QuoteListTests: XCTestCase {
                        "\(differing.count) of \(framed.count) bodies with HTML lines read otherwise when bounded")
     }
 
+    /// `QuoteBodyItems` asks the kind-7 pattern only of a line its byte
+    /// looks pass (`mayBeLoneTag`), so they must pass every line the
+    /// pattern matches on ANY regex engine: the pattern reads the line
+    /// without the spaces and tabs around it (`markerLine`), and an ICU `$`
+    /// (`NSRegularExpression`, and `String.range(of:options:
+    /// .regularExpression)` where the OS runs it there) also matches before
+    /// ONE final line terminator. A look that wanted `>` as the last byte
+    /// after spaces and tabs drew `> text⏎> <span>⟨U+2028⟩⏎>     x` as text
+    /// and a code box on such an engine, where the whole body reads as one
+    /// text. Pinned without the pattern, so it holds whatever engine this
+    /// OS has: each of the six terminators after a tag (spaces or tabs
+    /// before or after it) passes; two terminators, before which no `$`
+    /// stands, and a line that ends in text do not.
+    func testTheLoneTagLookPassesWhatThePatternMatchesOnAnyEngine() {
+        let look = MarkdownBlockParser.QuoteBodyItems.mayBeLoneTag
+        let terminators = ["\u{0B}", "\u{0C}", "\r", "\u{85}", "\u{2028}", "\u{2029}"]
+        var passing: [String] = [], failing: [String] = []
+        for tag in ["<span>", "<span>  ", "<br>\t", "</pre>"] {
+            passing += [tag, "  " + tag]
+            for terminator in terminators {
+                passing += [tag + terminator, tag + terminator + "  ", tag + terminator + " \t"]
+                failing += terminators.map { tag + terminator + $0 }
+            }
+        }
+        failing += ["<span> x", "<b>x</b> t", "<https://e.com> x", "<span>\u{2028}x", "<span>x\u{2028}", "text <span>"]
+        func shown(_ line: String) -> String { line.unicodeScalars.map { $0.escaped(asASCII: true) }.joined() }
+        XCTAssertEqual(passing.filter { !look($0) }.map(shown), [])
+        XCTAssertEqual(failing.filter(look).map(shown), [])
+        // And this OS's engine finds no lone tag among the lines the look
+        // turns away (true of both engines).
+        let loneTags = failing.filter { line in
+            let marker = MarkdownBlockParser.markerLine(line)
+            return MarkdownBlockParser.startsHTMLBlock(line, marker: marker)
+                && !MarkdownBlockParser.startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
+        }
+        XCTAssertEqual(loneTags.map(shown), [])
+    }
+
     /// A quote whose lines start with `<` — autolinks, a tag leading its
     /// text, `<br>` runs — is not read line by line for its items: the
     /// bounded reading asks whether a paragraph is open only before a lone
-    /// tag, once per run of them (`QuoteBodyItems`). 1.17 asked it before
-    /// EVERY such line, each time reading the line before it on a fresh
-    /// nesting, in every reader of the body: such a quote opened 2.0-2.7
-    /// times slower than a plain one. Counted, not timed (a constant
-    /// factor; `CostScaling` cannot see it): a body of 4 000 lines reads as
-    /// many as one of 500, a handful.
+    /// tag, once per run of them (`QuoteBodyItems`). Pinned for each of the
+    /// four shapes: a body of 4 000 lines reads as many lines into the
+    /// nesting as one of 500, and at most 8; and where the answer matters
+    /// (a lone tag under text, before a line four columns in) it is still
+    /// asked, and that line stays text. Counted, not timed (a constant
+    /// factor; `CostScaling` cannot see it).
     func testAQuoteOfTagLinesIsNotReadLineByLineForItsItems() {
         let saved = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
         defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = saved }
