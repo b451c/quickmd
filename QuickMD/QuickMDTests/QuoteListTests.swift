@@ -1652,6 +1652,57 @@ final class QuoteListTests: XCTestCase {
         XCTAssertEqual(code.count, 0, "\(body)")
     }
 
+    /// A quote whose lines alternate a lone tag and a text line (`> <br>⏎>
+    /// text`, `> <span>⏎> text`) costs its bounded reading no more than
+    /// 1.17 did (1.18 had made it 26-32 % slower): each lone tag's HTML
+    /// block start is read ONCE (`MarkdownBlockParser.startsLoneTag`; it
+    /// was asked twice, the first time through a regular expression), and
+    /// whether a paragraph is open after the text line before it needs no
+    /// nesting (`paragraphOpenAfterLast`: a line the nesting can only read
+    /// as paragraph text leaves one open). Counted, not timed: the readings
+    /// of an HTML block start per lone tag (exactly one; text lines start
+    /// no reading) and the lines read into a nesting (a body of 4 000 lines
+    /// as many as one of 500, at most 8); a line four columns in after them
+    /// stays text.
+    func testAQuoteThatAlternatesLoneTagsAndTextReadsEachTagOnce() {
+        let savedReads = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
+        defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedReads }
+        let renderer = MarkdownRenderer(theme: theme)
+        func linesRead(_ lines: [String]) -> Int {
+            MarkdownBlockParser.quoteBodyItemLinesReadForTesting = 0
+            for block in parse(lines.joined(separator: "\n")) {
+                if case .blockquote(let body, _) = block.content { _ = renderer.renderQuotedBody(body) }
+            }
+            return MarkdownBlockParser.quoteBodyItemLinesReadForTesting
+        }
+        for tag in ["<br>", "<span>"] {
+            func shape(_ count: Int) -> [String] { (0..<count).flatMap { ["> \(tag)", "> text \($0)"] } }
+            // Each lone tag's HTML block start read once, by the items alone.
+            var items = MarkdownBlockParser.QuoteBodyItems()
+            let before = MarkdownBlockParser.htmlBlockStartReads.count
+            for line in shape(1_000) { items.read(String(line.dropFirst(2))) }
+            XCTAssertEqual(MarkdownBlockParser.htmlBlockStartReads.count - before, 1_000,
+                           "\(tag): readings of 1 000 lone tags' HTML block starts")
+            // No nesting read per text line.
+            let small = linesRead(shape(250)), large = linesRead(shape(2_000))
+            XCTAssertEqual(large, small, "\(tag): 500 lines read \(small), 4 000 read \(large)")
+            XCTAssertLessThanOrEqual(large, 8, tag)
+            // Where the answer matters it is still asked (the counter moves),
+            // and the line four columns in goes on with the text: no code.
+            let control = shape(3) + [">     x"]
+            XCTAssertGreaterThan(linesRead(control), 0, tag)
+            let blocks = parse(control.joined(separator: "\n"))
+            guard blocks.count == 1, case .blockquote(let body, _) = blocks[0].content else {
+                return XCTFail("\(tag): \(blocks.map(\.content))")
+            }
+            let code = MarkdownRenderer.quotedBodyLines(body, definitions: .none).filter {
+                if case .code = $0 { return true }
+                return false
+            }
+            XCTAssertEqual(code.count, 0, "\(tag): \(body)")
+        }
+    }
+
     /// The quote path's checks for ```` ``` ````, `~~~` and `$$` read bytes
     /// (`containsRun`): a run of exactly that many, anywhere, longer runs too.
     func testTheBodysFenceAndFormulaChecksReadRuns() {

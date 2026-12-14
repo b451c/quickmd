@@ -4291,12 +4291,37 @@ struct MarkdownBlockParser: Sendable {
     /// a glossary with a note per entry re-read the rest of the run
     /// once per entry).
     static let definitionListReads = ScanCounter(key: "QuickMD.ScanCounter.definitionLists")
+    /// Readings of a line's HTML block start past its `<`
+    /// (`startsHTMLBlock`), per thread as `imageParagraphLineScans`: a
+    /// quote's lone-tag question (`QuoteBodyItems`) reads a line once.
+    /// A `ThreadCounter`, not a `ScanCounter`: it is added to several times
+    /// per line that starts with `<`.
+    static let htmlBlockStartReads = ThreadCounter()
 
     final class ScanCounter: Sendable {
         private let key: String
         init(key: String = "QuickMD.ScanCounter") { self.key = key }
         func add() { Thread.current.threadDictionary[key] = count + 1 }
         var count: Int { Thread.current.threadDictionary[key] as? Int ?? 0 }
+    }
+
+    /// A per-thread count as `ScanCounter`'s, kept in a pthread key instead
+    /// of the thread dictionary: for a counter on a path taken several
+    /// times per line (`htmlBlockStartReads`: the block loop, the list
+    /// nesting and a quote's items each ask a `<` line), where the
+    /// dictionary's get and set — about 350 ns per add — made a Debug
+    /// build's quote of 4 000 lone tags and text lines parse 14-25 %
+    /// slower than 1.17's for the counting alone. The count is the key's
+    /// value itself (no allocation, nothing to free when the thread ends).
+    final class ThreadCounter: Sendable {
+        private let key: pthread_key_t
+        init() {
+            var key = pthread_key_t()
+            pthread_key_create(&key, nil)
+            self.key = key
+        }
+        func add() { pthread_setspecific(key, UnsafeRawPointer(bitPattern: count + 1)) }
+        var count: Int { Int(bitPattern: pthread_getspecific(key)) }
     }
 
     /// The open list items of the definitions pre-pass's `ListNesting` and
@@ -6742,6 +6767,9 @@ struct MarkdownBlockParser: Sendable {
     /// "</pre> ===", where the quote drew the heading "text </pre>".
     static func startsHTMLBlock(_ line: String, marker: String, interruptingParagraph: Bool = false) -> Bool {
         guard marker.hasPrefix("<") else { return false }
+        #if DEBUG
+        htmlBlockStartReads.add()
+        #endif
         if HTMLBlockSyntax.opensComment(marker[...]) { return HTMLBlockSyntax.commentStart(in: line) != nil }
         // Kinds 3-5 (`<?`, `<!X`, `<![CDATA[`): the one reading.
         if declarationBlock(marker) != nil { return true }

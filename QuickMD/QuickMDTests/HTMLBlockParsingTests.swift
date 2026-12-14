@@ -223,6 +223,63 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(quoted(parse("> a\n<!-- c -->")), "a")
     }
 
+    /// A lone tag — HTML block kind 7, a line that is ONE complete tag, the
+    /// only kind that cannot interrupt a paragraph — is read by one rule
+    /// with one answer on every system (1.18, `HTMLBlockSyntax
+    /// .isCompleteTag`): the language QuickMD always read, the pattern
+    /// `^</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>[ \t]*$` on the line without
+    /// the spaces and tabs around it, read over code points with the end of
+    /// the line as its end. The pattern's answer depended on the regex
+    /// engine behind `String.range(of:options:.regularExpression)`; where
+    /// this Mac's two engines (that and `NSRegularExpression`) disagreed the
+    /// one answer is CommonMark's reading, pinned here with literal answers:
+    /// - a line terminator after the tag (VT, FF, CR, NEL, U+2028, U+2029;
+    ///   spaces or tabs around it) makes no lone tag (ICU's `$` matched
+    ///   before one, the other engine's did not);
+    /// - a `<` or `>` is one even where it shares a Character with its
+    ///   neighbour: a combining mark after it (`<a x>◌́>` is no tag), a
+    ///   prepended concatenation mark before it (`<a x؀>` is one; `String`
+    ///   read the pair as one Character that is no `>`).
+    /// White space after the name is the 25 scalars both engines read as
+    /// `\s` (Unicode White_Space: no-break and ideographic spaces too, never
+    /// a zero-width space). Kinds 1-6 (`<div>`, `<pre>`, a comment) are no
+    /// lone tags: they interrupt a paragraph. Each alternative of the pattern
+    /// and both sides of each boundary are here.
+    func testALoneTagIsOneCompleteTagByOneReadingOnEverySystem() {
+        func isLoneTag(_ line: String) -> Bool {
+            let marker = MarkdownBlockParser.markerLine(line)
+            return MarkdownBlockParser.startsHTMLBlock(line, marker: marker)
+                && !MarkdownBlockParser.startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
+        }
+        var lone = ["<a>", "</a>", "<a/>", "<a />", "</a >", "<A>", "<x-1>", "<h1x>", "<a-->", "<span>", "<br>",
+                    "<br/>", "<br />", "</pre>", "</script>", "<img src=\"x.png\">", "<a href=\"u\" title='t'>",
+                    "<a\tx>", "<a x/>", "<a x/ >", "<a x=1 y>", "<span>  ", "<span>\t", "  <span>", "\t</pre> ",
+                    "<a x\u{600}>", "<a x\u{6DD}>", "<a x\u{110BD}>", "<a x\u{301}>", "<a \u{301}>",
+                    "<div\u{A0}x>", "<div \u{301}x>"]
+        // White space after the name: every scalar both engines read as `\s`.
+        let tagSpaces: [UInt32] = [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x85, 0xA0, 0x1680]
+            + Array(0x2000...0x200A) + [0x2028, 0x2029, 0x202F, 0x205F, 0x3000]
+        XCTAssertEqual(tagSpaces.count, 25)
+        lone += tagSpaces.map { "<a\(Character(Unicode.Scalar($0)!))x>" }
+        var notLone = ["<>", "</>", "<1a>", "<-a>", "< a>", "</ a>", "<//a>", "<a", "<a x", "<a/ >", "<a/x>",
+                       "<a=b>", "<a_b>", "<a.b>", "<a:b>", "<é>", "<aé>", "<a x<y>", "<a x>>", "<a x> y",
+                       "<a>b</a>", "<a><b>", "<a>\u{200D}", "text <span>", "<https://e.com>",
+                       "<a x>\u{301}>", "<a x<\u{301}>", "<a\u{20DD} x>", "<a x\u{600}>y>", "<a x\u{600}<>",
+                       "<div>", "<DIV>", "<div >", "<pre>", "<p>", "<details>", "<hr/>", "<!-- c -->", "<!X>",
+                       "<?x?>", "<![CDATA[x]]>"]
+        notLone += [0x200B, 0x180E, 0x2060, 0xFEFF, 0x1F, 0x7F].map { "<a\(Character(Unicode.Scalar($0)!))x>" }
+        // A line terminator after the tag.
+        for terminator in ["\u{0B}", "\u{0C}", "\r", "\u{85}", "\u{2028}", "\u{2029}"] {
+            for tag in ["<span>", "</pre>", "<br/>", "<a x=1>"] {
+                notLone += [tag + terminator, tag + terminator + "  ", tag + "  " + terminator,
+                            tag + "\t" + terminator + " ", tag + terminator + terminator]
+            }
+        }
+        func shown(_ line: String) -> String { line.unicodeScalars.map { $0.escaped(asASCII: true) }.joined() }
+        XCTAssertEqual(lone.filter { !isLoneTag($0) }.map(shown), [], "read as no lone tag")
+        XCTAssertEqual(notLone.filter(isLoneTag).map(shown), [], "read as a lone tag")
+    }
+
     /// `<!--⏎[a]: http://x⏎-->⏎See [a]` → GitHub `<p>See [a]</p>`.
     func testADefinitionInsideACommentBlockIsNotTaken() {
         let blocks = parse("<!--\n[a]: http://x\n-->\nSee [a]")
