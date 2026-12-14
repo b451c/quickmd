@@ -109,6 +109,14 @@ final class SandboxAccessManager {
                                    mayAsk: explicit || !isEditing(documentURL))
     }
 
+    /// The same request for a picture, with what it shows when refused
+    /// (`FolderAccessBroker.pictureAccess`).
+    func pictureAccess(forFileAt file: URL, documentURL: URL?,
+                       explicit: Bool) async -> FolderAccessBroker.PictureAccess {
+        await broker.pictureAccess(forFileAt: file, documentURL: documentURL, explicit: explicit,
+                                   mayAsk: explicit || !isEditing(documentURL))
+    }
+
     /// File ▸ Open Folder: the folder the reader picked in the chooser is
     /// also a folder grant — bookmark saved, access started, the broker's
     /// bookkeeping told, `folderAccessGranted` posted — so pictures and links

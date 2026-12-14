@@ -482,23 +482,26 @@ struct PictureView: View {
         }
         let first = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
         if case .failure(let loadFailure) = first,
-           let fileURL = loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed),
-           FolderAccessBroker.folderToAsk(forFileAt: fileURL, documentURL: documentURL) != nil {
+           let fileURL = loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed) {
             // Sandboxed, and the file exists but couldn't be read: request
-            // access and retry. (Unsandboxed, or a file in a TextBundle the
-            // app already reads, `folderToAsk` nil: the plain error below — no
-            // Grant affordance a folder panel could not honour.)
-            let granted = await SandboxAccessManager.shared.requestAccess(
+            // access (a saved grant is restored even where no panel could
+            // help) and retry. Refused: the Grant card, or the plain error
+            // when no folder a panel could grant helps (a file in a TextBundle
+            // the app already reads) — no affordance a panel could not honour.
+            let access = await SandboxAccessManager.shared.pictureAccess(
                 forFileAt: fileURL, documentURL: documentURL, explicit: explicitAccess)
-            guard granted else {
+            guard !Task.isCancelled else { return }
+            switch access {
+            case .granted:
+                let retry = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
                 guard !Task.isCancelled else { return }
+                apply(retry)
+            case .grantCard:
                 image = nil
                 accessDeniedURL = fileURL
-                return
+            case .plainError:
+                apply(first)
             }
-            let retry = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
-            guard !Task.isCancelled else { return }
-            apply(retry)
             return
         }
         guard !Task.isCancelled else { return }
