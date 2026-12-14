@@ -2563,8 +2563,9 @@ struct MarkdownView: View {
             DispatchQueue.main.async { showToast(LocalLinkOpening.message(for: .openFailed, name: name)) }
         }
 
-        if MarkdownFileKind.isMarkdown(finalURL) {
-            // `other.md#section`: the window that shows other.md scrolls there.
+        if LocalLinkOpening.opensInQuickMD(finalURL) {
+            // `other.md#section`: the window that shows other.md scrolls there
+            // (`Other.textbundle#section`: the bundle's window, by its key).
             if let fragment = CrossDocumentAnchors.fragment(of: url) {
                 CrossDocumentAnchors.shared.request(fragment, for: finalURL)
             }

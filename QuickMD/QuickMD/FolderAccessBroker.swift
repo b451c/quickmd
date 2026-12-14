@@ -198,11 +198,45 @@ final class FolderAccessBroker {
     }
 
     /// The folder the panel asks for: the document's when the file is in
-    /// its subtree, else the file's own.
-    nonisolated static func folderToAsk(forFileAt file: URL, documentURL: URL?) -> URL {
+    /// its subtree, else the file's own. Nil: no folder a panel could grant
+    /// helps (see below), so nothing is asked.
+    ///
+    /// A TextBundle (#73) is a PACKAGE: an open panel shows it as a file, so
+    /// neither it nor a folder inside it can be chosen ("Grant" would stay
+    /// greyed). A folder in a bundle is lifted to the folder that holds the
+    /// bundle (the outermost one: the answer is never inside a package):
+    /// `../x.png` beside a bundle asks for that folder as for a `.md` there,
+    /// a picture in ANOTHER bundle asks for the folder holding it, and a
+    /// `text.md` opened on its own from inside a bundle (the app has only
+    /// that file) asks for the bundle's folder. But when the app can already
+    /// read the bundle (`isReadable`: `access(2)`, which the sandbox answers)
+    /// it has the bundle, as it has every document it opened, and a file in
+    /// it that still cannot be read is a POSIX permission no panel fixes:
+    /// nil. ASSUMED, to be checked in the App Store build: the sandbox
+    /// extension of an opened package covers everything inside it (as for a
+    /// TextEdit `.rtfd`), so such pictures load with no question at all.
+    nonisolated static func folderToAsk(forFileAt file: URL, documentURL: URL?,
+                                        isReadable: (String) -> Bool = { access($0, R_OK) == 0 }) -> URL? {
         let parent = file.deletingLastPathComponent()
-        guard let documentFolder = documentURL?.deletingLastPathComponent() else { return parent }
-        return covers(canonicalPath(documentFolder), canonicalPath(file)) ? documentFolder : parent
+        var folder = parent
+        if let documentFolder = documentURL?.deletingLastPathComponent(),
+           covers(canonicalPath(documentFolder), canonicalPath(file)) {
+            folder = documentFolder
+        }
+        guard let bundle = outermostTextBundle(containing: folder) else { return folder }
+        return isReadable(bundle.path) ? nil : bundle.deletingLastPathComponent()
+    }
+
+    /// `folder` itself or its outermost ancestor named `*.textbundle`, nil
+    /// when there is none. By name, lexically (the standardized path), as
+    /// `TextBundle.isTextBundle` decides it everywhere.
+    private nonisolated static func outermostTextBundle(containing folder: URL) -> URL? {
+        var current = URL(fileURLWithPath: "/", isDirectory: true)
+        for component in folder.standardizedFileURL.pathComponents.dropFirst() {
+            current.appendPathComponent(component, isDirectory: true)
+            if TextBundle.isTextBundle(current) { return current }
+        }
+        return nil
     }
 
     // MARK: Decisions
@@ -249,7 +283,9 @@ final class FolderAccessBroker {
             }
         }
         if !explicit, declinedFolders.contains(where: { Self.covers($0, path) }) { return .declined }
-        return .ask(folder: Self.folderToAsk(forFileAt: file, documentURL: documentURL))
+        // Nothing a panel could grant: never asked, nothing marked declined.
+        guard let folder = Self.folderToAsk(forFileAt: file, documentURL: documentURL) else { return .declined }
+        return .ask(folder: folder)
     }
 
     /// The reader chose `folder` in File ▸ Open Folder's chooser. In the

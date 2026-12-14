@@ -482,9 +482,11 @@ struct PictureView: View {
         }
         let first = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
         if case .failure(let loadFailure) = first,
-           let fileURL = loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed) {
+           let fileURL = loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed),
+           FolderAccessBroker.folderToAsk(forFileAt: fileURL, documentURL: documentURL) != nil {
             // Sandboxed, and the file exists but couldn't be read: request
-            // access and retry. (Unsandboxed: the plain error below — no
+            // access and retry. (Unsandboxed, or a file in a TextBundle the
+            // app already reads, `folderToAsk` nil: the plain error below — no
             // Grant affordance a folder panel could not honour.)
             let granted = await SandboxAccessManager.shared.requestAccess(
                 forFileAt: fileURL, documentURL: documentURL, explicit: explicitAccess)

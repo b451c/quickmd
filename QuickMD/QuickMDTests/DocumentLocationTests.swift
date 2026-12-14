@@ -72,6 +72,10 @@ final class DocumentLocationTests: XCTestCase {
                 XCTAssertEqual(location.isSameDocument(before),
                                before.standardizedFileURL.path == url.standardizedFileURL.path, "\(label) \(raw)")
             }
+            // The folder to ask for.
+            let picture = folder.appendingPathComponent("img/a.png")
+            XCTAssertEqual(FolderAccessBroker.folderToAsk(forFileAt: picture, documentURL: location.contentURL),
+                           FolderAccessBroker.folderToAsk(forFileAt: picture, documentURL: url), label)
         }
     }
 
@@ -191,6 +195,8 @@ final class DocumentLocationTests: XCTestCase {
         XCTAssertTrue(source.contains("SourceEditSession.Environment(\n            location: location,"))
         XCTAssertTrue(source.contains("SourceEditSession.Environment(location: location)"))
         XCTAssertFalse(source.contains("documentURL.deletingLastPathComponent()"), "no base folder of its own")
+        XCTAssertFalse(source.contains("MarkdownFileKind.isMarkdown(finalURL)"))
+        XCTAssertTrue(source.contains("LocalLinkOpening.opensInQuickMD(finalURL)"))
     }
 
     /// `QuickMD/QuickMD`, the app's sources.
@@ -387,6 +393,20 @@ final class DocumentLocationTests: XCTestCase {
     }
 
     // MARK: - Links and the editing registry
+
+    /// Row 11: a link to another TextBundle opens in QuickMD like Markdown;
+    /// a link INTO one is the Markdown file it names.
+    func testATextBundleLinkOpensInQuickMD() {
+        for path in ["/a/Other.textbundle", "/a/Other.TextBundle", "/a/Y.textbundle/text.md", "/a/b.md", "/a/c.MKD"] {
+            XCTAssertTrue(LocalLinkOpening.opensInQuickMD(URL(fileURLWithPath: path)), path)
+        }
+        XCTAssertTrue(LocalLinkOpening.opensInQuickMD(URL(fileURLWithPath: "/a/Other.textbundle/", isDirectory: true)))
+        for path in ["/a/b.txt", "/a/b.textpack", "/a/Calculator.app", "/a/b.textbundle.zip", "/a/textbundle", "/a/b.rtfd"] {
+            XCTAssertFalse(LocalLinkOpening.opensInQuickMD(URL(fileURLWithPath: path)), path)
+        }
+        XCTAssertFalse(MarkdownFileKind.extensions.contains("textbundle"), "the listing's predicate is not widened")
+        XCTAssertFalse(MarkdownFileKind.isMarkdown(URL(fileURLWithPath: "/a/Other.textbundle")))
+    }
 
     /// Row 13: the URL the view registers for "being edited" is the URL its
     /// pictures and links ask with; the identity would not match.

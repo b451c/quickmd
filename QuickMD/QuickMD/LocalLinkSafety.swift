@@ -235,6 +235,17 @@ enum LocalLinkOpening {
         return .open
     }
 
+    /// A target QuickMD opens itself (`withApplicationAt` our bundle), with no
+    /// program check: Markdown (`MarkdownFileKind`, the listing's predicate)
+    /// and a TextBundle (#73). Decided HERE only: `textbundle` is never added
+    /// to `MarkdownFileKind.extensions`, which the folder listing and its
+    /// watcher share. A link INTO a bundle (`Y.textbundle/text.md`) is
+    /// Markdown and opens as that file. Nothing a TextBundle holds is run:
+    /// QuickMD only reads its text file.
+    static func opensInQuickMD(_ target: URL) -> Bool {
+        MarkdownFileKind.isMarkdown(target) || TextBundle.isTextBundle(target)
+    }
+
     /// The toast for a failure, naming the target (cleaned for display).
     static func message(for failure: Failure, name: String) -> String {
         let shown = "\u{201C}\(LocalLinkSafety.displayName(name))\u{201D}"
