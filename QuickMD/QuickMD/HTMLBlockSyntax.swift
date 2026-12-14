@@ -838,104 +838,15 @@ enum HTMLBlockSyntax {
     /// browsers read it as `<br>` and GitHub draws one; a closing tag takes
     /// no attributes and no `/`, so `</br x>` and `</br/>` stay text.
     ///
-    /// A tag holding a byte another inline scanner has already read on the
-    /// line — `[` `]` `(` `)` a backtick, `$`, `\`, `<` — is text as well
-    /// (GitHub would take `<br title="[x]">`): the pair table, the code-span
-    /// table and the formulas were cut on the line with those characters, and
-    /// an atom must not hide one of them (constraint 23).
-    ///
-    /// Linear: no tag reaches past the next `<`, so the scans a line of
-    /// unfinished tags starts never overlap. `reach` counts the bytes looked at.
+    /// The tag is read by THE inline tag lexer, `HTMLInlineTag.scan` (one
+    /// grammar for every inline tag, since 1.18): a tag holding a byte
+    /// another inline scanner has already read on the line — `[` `]` `(`
+    /// `)` a backtick, `$`, `\`, `<` — is text (constraint 23), and no scan
+    /// reaches past the next `<`, so a line of unfinished tags is linear.
+    /// `reach` counts the bytes looked at.
     static func lineBreakEnd(_ text: Substring, reach: inout Int) -> Substring.Index? {
-        let bytes = text.utf8
-        var i = bytes.startIndex
-        func peek() -> UInt8? {
-            guard i < bytes.endIndex else { return nil }
-            reach += 1
-            return bytes[i]
-        }
-        func advance() { i = bytes.index(after: i) }
-        func isSpace(_ byte: UInt8) -> Bool { byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") }
-        func isLetter(_ byte: UInt8) -> Bool { (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte | 0x20) }
-        func isNameByte(_ byte: UInt8) -> Bool {
-            isLetter(byte) || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
-                || byte == UInt8(ascii: "_") || byte == UInt8(ascii: ".") || byte == UInt8(ascii: ":")
-                || byte == UInt8(ascii: "-")
-        }
-        func isRefused(_ byte: UInt8) -> Bool {
-            switch byte {
-            case UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: "("), UInt8(ascii: ")"),
-                 UInt8(ascii: "`"), UInt8(ascii: "$"), UInt8(ascii: "\\"), UInt8(ascii: "<"),
-                 UInt8(ascii: "\n"), UInt8(ascii: "\r"):
-                return true
-            default:
-                return false
-            }
-        }
-        guard peek() == UInt8(ascii: "<") else { return nil }
-        advance()
-        let isClosing = peek() == UInt8(ascii: "/")
-        if isClosing { advance() }
-        guard let b = peek(), b | 0x20 == UInt8(ascii: "b") else { return nil }
-        advance()
-        guard let r = peek(), r | 0x20 == UInt8(ascii: "r") else { return nil }
-        advance()
-        if isClosing {
-            while let byte = peek(), isSpace(byte) { advance() }
-            guard peek() == UInt8(ascii: ">") else { return nil }
-            advance()
-            return i
-        }
-        while true {
-            var spaced = false
-            while let byte = peek(), isSpace(byte) {
-                spaced = true
-                advance()
-            }
-            guard let byte = peek() else { return nil }
-            if byte == UInt8(ascii: ">") {
-                advance()
-                return i
-            }
-            if byte == UInt8(ascii: "/") {
-                advance()
-                guard peek() == UInt8(ascii: ">") else { return nil }
-                advance()
-                return i
-            }
-            // An attribute, after white space: a name, then perhaps `=` and a value.
-            guard spaced, isLetter(byte) || byte == UInt8(ascii: "_") || byte == UInt8(ascii: ":") else {
-                return nil
-            }
-            while let byte = peek(), isNameByte(byte) { advance() }
-            let afterName = i
-            while let byte = peek(), isSpace(byte) { advance() }
-            guard peek() == UInt8(ascii: "=") else {
-                i = afterName
-                continue
-            }
-            advance()
-            while let byte = peek(), isSpace(byte) { advance() }
-            guard let first = peek(), !isRefused(first) else { return nil }
-            if first == UInt8(ascii: "\"") || first == UInt8(ascii: "'") {
-                advance()
-                while let byte = peek(), byte != first {
-                    guard !isRefused(byte) else { return nil }
-                    advance()
-                }
-                guard peek() == first else { return nil }
-                advance()
-            } else {
-                var length = 0
-                while let byte = peek(), !isSpace(byte), byte != UInt8(ascii: "\""), byte != UInt8(ascii: "'"),
-                      byte != UInt8(ascii: "="), byte != UInt8(ascii: ">") {
-                    guard !isRefused(byte) else { return nil }
-                    length += 1
-                    advance()
-                }
-                guard length > 0 else { return nil }
-            }
-        }
+        guard let tag = HTMLInlineTag.scan(text, reach: &reach), tag.meaning == .lineBreak else { return nil }
+        return tag.end
     }
 
     /// How many `<br>` tags (`lineBreakEnd`'s) `line` holds when it holds
