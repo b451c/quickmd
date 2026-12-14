@@ -196,7 +196,10 @@ final class DocumentLocationTests: XCTestCase {
         XCTAssertTrue(source.contains("SourceEditSession.Environment(location: location)"))
         XCTAssertFalse(source.contains("documentURL.deletingLastPathComponent()"), "no base folder of its own")
         XCTAssertFalse(source.contains("MarkdownFileKind.isMarkdown(finalURL)"))
-        XCTAssertTrue(source.contains("LocalLinkOpening.opensInQuickMD(finalURL)"))
+        XCTAssertTrue(source.contains("LocalLinkOpening.opening(for: finalURL)"))
+        XCTAssertTrue(source.contains("CrossDocumentAnchors.shared.request(fragment, for: document)"))
+        XCTAssertTrue(source.contains("DocumentOpener.open(document)"))
+        XCTAssertFalse(source.contains("DocumentOpener.open(finalURL)"), "never the unchecked bundle")
         // Leaving Source Edit hands the file back to the watch (rev-b2 finding 1).
         XCTAssertTrue(source.contains("if !active { fileWatcher?.ownershipEnded() }"))
     }

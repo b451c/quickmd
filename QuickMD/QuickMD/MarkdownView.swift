@@ -2566,15 +2566,21 @@ struct MarkdownView: View {
             DispatchQueue.main.async { showToast(LocalLinkOpening.message(for: .openFailed, name: name)) }
         }
 
-        if LocalLinkOpening.opensInQuickMD(finalURL) {
+        // Ours (Markdown, a TextBundle: decided on the checked target), a
+        // bundle that cannot open (a toast, never AppKit's alert), or not ours.
+        let opening = LocalLinkOpening.opening(for: finalURL)
+        if case .unopenable = opening {
+            showToast(LocalLinkOpening.message(for: .openFailed, name: name))
+        } else if case .document(let document) = opening {
             // `other.md#section`: the window that shows other.md scrolls there
-            // (`Other.textbundle#section`: the bundle's window, by its key).
+            // (`Other.textbundle#section`, `Other.textbundle/text.md#section`:
+            // the bundle's window, by its key).
             if let fragment = CrossDocumentAnchors.fragment(of: url) {
-                CrossDocumentAnchors.shared.request(fragment, for: finalURL)
+                CrossDocumentAnchors.shared.request(fragment, for: document)
             }
             // Force open with our own app, through the one open path (it also
             // tells the recent list about an already open document).
-            DocumentOpener.open(finalURL) { _ in
+            DocumentOpener.open(document) { _ in
                 showToast(LocalLinkOpening.message(for: .openFailed, name: name))
             }
         } else {

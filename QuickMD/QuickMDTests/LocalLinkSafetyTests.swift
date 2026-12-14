@@ -218,4 +218,77 @@ final class LocalLinkSafetyTests: XCTestCase {
         XCTAssertEqual(LocalLinkOpening.message(for: .openFailed, name: "a\u{202E}b.pdf"),
                        "Couldn\u{2019}t open \u{201C}ab.pdf\u{201D}")
     }
+
+    /// rev-b2 finding 6 and the lead's K16: what a link that passed the
+    /// existence and access steps opens, decided on the CHECKED target.
+    /// A TextBundle opens (resolved) when it holds a text file by the rule,
+    /// else a toast (`unopenable`); the rule's own text file at the top level
+    /// of a bundle opens the BUNDLE; anything deeper or else stays a file.
+    func testWhatALocalLinkOpensIsDecidedOnTheCheckedTarget() throws {
+        let fm = FileManager.default
+        let good = try directory("Good.textbundle")
+        try Data("# G\n".utf8).write(to: good.appendingPathComponent("text.md"))
+        try Data("# other\n".utf8).write(to: good.appendingPathComponent("other.md"))
+        try fm.createDirectory(at: good.appendingPathComponent("assets"), withIntermediateDirectories: true)
+        try Data("# deep\n".utf8).write(to: good.appendingPathComponent("assets/text.md"))
+        let upper = try directory("Upper.TEXTBUNDLE")
+        try Data("# U\n".utf8).write(to: upper.appendingPathComponent("Text.MD"))
+        let both = try directory("Both.textbundle")
+        try Data("# md\n".utf8).write(to: both.appendingPathComponent("text.md"))
+        try Data("# markdown\n".utf8).write(to: both.appendingPathComponent("text.markdown"))
+        let empty = try directory("Empty.textbundle")
+        try fm.createDirectory(at: empty.appendingPathComponent("assets"), withIntermediateDirectories: true)
+        let fake = try file("File.textbundle")
+        // A link named like a bundle that resolves to one: the resolved one.
+        let alias = folder.appendingPathComponent("Alias.textbundle")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: good)
+        // One that resolves to a plain folder holding a text.md: not a bundle.
+        let plain = try directory("plain")
+        try Data("# p\n".utf8).write(to: plain.appendingPathComponent("text.md"))
+        let disguised = folder.appendingPathComponent("Disguised.textbundle")
+        try fm.createSymbolicLink(at: disguised, withDestinationURL: plain)
+        let notes = try file("notes.md", "# n\n")
+        let canonical = { (url: URL) in url.resolvingSymlinksInPath().standardizedFileURL.path }
+        func opens(_ url: URL) -> String? {
+            if case .document(let document) = LocalLinkOpening.opening(for: url) { return canonical(document) }
+            return nil
+        }
+
+        XCTAssertEqual(opens(good), canonical(good))
+        XCTAssertEqual(opens(upper), canonical(upper), "Text.MD in any case")
+        XCTAssertEqual(opens(alias), canonical(good), "the CHECKED bundle, never the link")
+        for unopenable in [empty, fake, disguised] {
+            XCTAssertEqual(LocalLinkOpening.opening(for: unopenable), .unopenable, unopenable.lastPathComponent)
+        }
+        // K16: the rule's text file opens the bundle.
+        XCTAssertEqual(opens(good.appendingPathComponent("text.md")), canonical(good))
+        XCTAssertEqual(opens(upper.appendingPathComponent("Text.MD")), canonical(upper))
+        XCTAssertEqual(opens(both.appendingPathComponent("text.md")), canonical(both), "md is the rule's pick")
+        XCTAssertEqual(opens(alias.appendingPathComponent("text.md")), canonical(good), "through a linked bundle")
+        // Another file, a deeper one, the one the rule does not pick: files.
+        for file in [good.appendingPathComponent("other.md"), good.appendingPathComponent("assets/text.md"),
+                     both.appendingPathComponent("text.markdown"), plain.appendingPathComponent("text.md")] {
+            XCTAssertEqual(opens(file), canonical(file), file.path)
+        }
+        // A plain Markdown file opens as written (the URL itself, unresolved).
+        XCTAssertEqual(LocalLinkOpening.opening(for: notes), .document(notes))
+        // Not ours: the program check.
+        XCTAssertEqual(LocalLinkOpening.opening(for: try file("paper.pdf")), .elsewhere)
+        XCTAssertEqual(LocalLinkOpening.opening(for: try directory("docs")), .elsewhere)
+    }
+
+    /// The rule's file decided by the file, not by the spelling: on a
+    /// case-insensitive disk `TEXT.md` names `text.md` (skipped where the
+    /// disk is case-sensitive: then it is another name, not the same file).
+    func testTheRulesTextFileInAnotherSpellingOpensTheBundle() throws {
+        let bundle = try directory("Case.textbundle")
+        try Data("# c\n".utf8).write(to: bundle.appendingPathComponent("text.md"))
+        let other = bundle.appendingPathComponent("TEXT.md")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: other.path), "a case-sensitive disk")
+        guard case .document(let document) = LocalLinkOpening.opening(for: other) else {
+            return XCTFail("TEXT.md opens a document")
+        }
+        XCTAssertEqual(document.resolvingSymlinksInPath().standardizedFileURL.path,
+                       bundle.resolvingSymlinksInPath().standardizedFileURL.path)
+    }
 }
