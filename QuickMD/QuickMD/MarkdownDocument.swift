@@ -144,11 +144,28 @@ struct MarkdownDocument: FileDocument, Sendable {
             throw CocoaError(.fileReadCorruptFile)
         }
         let data = child.regularFileContents
+        // A text file the reader may not read (`chmod 000`) gives no contents;
+        // its own recorded mode says why, so the open fails with the
+        // permission error a locked plain file gives (FileWrapper(url:)
+        // throws that one for a plain file before we are asked), not with
+        // "isn't in the correct format". Any other missing contents (the file
+        // went away after the package was listed) stays a corrupt file.
+        if data == nil, Self.ownerMayNotRead(child) { throw CocoaError(.fileReadNoPermission) }
         let text = try text(of: data)
         #if DEBUG
         TextBundle.recordPackageRead(textFileName: name, bytes: data?.count ?? 0)
         #endif
         return MarkdownDocument(text: text, textFileName: name)
+    }
+
+    /// The wrapper's own recorded POSIX mode has no read bit for its owner.
+    /// Only metadata the wrapper already holds (it was read with the package
+    /// listing); nothing is opened.
+    private static func ownerMayNotRead(_ wrapper: FileWrapper) -> Bool {
+        guard let mode = wrapper.fileAttributes[FileAttributeKey.posixPermissions.rawValue] as? NSNumber else {
+            return false
+        }
+        return mode.intValue & 0o400 == 0
     }
 
     /// Decode + normalize, the one path for a plain file and a bundle's text.
@@ -225,10 +242,31 @@ struct MarkdownDocument: FileDocument, Sendable {
             .replacingOccurrences(of: "\r", with: "\n")
     }
 
+    /// What AppKit may write through this document: the plain types only,
+    /// exactly what 1.17 had (FileDocument's default would be every READABLE
+    /// type, the TextBundle package included). The app never writes through
+    /// it at all (constraint 16); this is the second wall.
+    static var writableContentTypes: [UTType] { [.markdown, .plainText] }
+
+    /// Dead code by design (constraint 16): the viewer shell's NSDocument is
+    /// never edited, and Source Edit writes the file itself
+    /// (`DocumentFileWriter`). Kept because `FileDocument` requires it; the
+    /// body is the static seam below so a test can reach it.
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        try Self.fileWrapper(text: text, textFileName: textFileName)
+    }
+
+    /// The wrapper AppKit would write for this document. For a document read
+    /// from a TextBundle it THROWS: a wrapper made from the text alone is ONE
+    /// regular file, and AppKit writing it at `X.textbundle` (an autosave in
+    /// place, a Duplicate) replaces the package folder with that file, its
+    /// `assets/` gone (reproduced in review on scratch bundles, both with
+    /// `FileWrapper.write(.atomic)` and with a temp file + `replaceItemAt`).
+    static func fileWrapper(text: String, textFileName: String?) throws -> FileWrapper {
+        guard textFileName == nil else { throw CocoaError(.fileWriteNoPermission) }
         guard let data = text.data(using: .utf8) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        return .init(regularFileWithContents: data)
+        return FileWrapper(regularFileWithContents: data)
     }
 }

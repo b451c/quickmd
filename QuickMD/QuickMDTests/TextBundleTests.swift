@@ -150,6 +150,17 @@ final class TextBundleTests: XCTestCase {
         }
     }
 
+    /// An empty text file is an empty document, from a bundle as from a plain
+    /// file (a `guard !data.isEmpty` in either branch fails here).
+    func testAnEmptyTextFileIsAnEmptyDocumentInBothForms() throws {
+        let plain = try MarkdownDocument.read(FileWrapper(regularFileWithContents: Data()))
+        XCTAssertEqual(plain.text, "")
+        XCTAssertNil(plain.textFileName)
+        let bundled = try MarkdownDocument.read(package(["text.md": FileWrapper(regularFileWithContents: Data())]))
+        XCTAssertEqual(bundled.text, "")
+        XCTAssertEqual(bundled.textFileName, "text.md")
+    }
+
     func testAPlainFileStillOpensAsBefore() throws {
         let document = try MarkdownDocument.read(file("# Plain\r\n"))
         XCTAssertEqual(document.text, "# Plain\n")
@@ -198,7 +209,7 @@ final class TextBundleTests: XCTestCase {
         let document = try MarkdownDocument.read(bundle)
 
         XCTAssertEqual(document.text, "# Chosen\n")
-        XCTAssertGreaterThan(text.contentRequests, 0, "control: the recorder sees the one read it must see")
+        XCTAssertEqual(text.contentRequests, 1, "the text file is read exactly once (control: the recorder sees it)")
         XCTAssertEqual(picture.contentRequests, 0, "a picture in assets/ is never read")
         XCTAssertEqual(assets.childRequests, 0, "assets/ is never listed")
         XCTAssertEqual(assets.contentRequests, 0)
@@ -217,6 +228,86 @@ final class TextBundleTests: XCTestCase {
         XCTAssertEqual(source.components(separatedBy: "configuration.file").count - 1, 1,
                        "configuration.file is touched once")
         XCTAssertTrue(source.contains("self = try Self.read(configuration.file)"))
+    }
+
+    // MARK: - Never written as one file over a package (constraint 16's second wall)
+
+    /// A write through the document would put ONE regular file at
+    /// `X.textbundle` and lose `assets/`: for a document read from a package
+    /// the wrapper is refused; a plain file's is the UTF-8 text as in 1.17.
+    func testAWrapperForABundleDocumentIsRefusedAndAPlainOneIsTheText() throws {
+        XCTAssertThrowsError(try MarkdownDocument.fileWrapper(text: "# A\n", textFileName: "text.md")) { error in
+            XCTAssertEqual((error as? CocoaError)?.code, .fileWriteNoPermission)
+        }
+        let plain = try MarkdownDocument.fileWrapper(text: "# Zażółć\n", textFileName: nil)
+        XCTAssertTrue(plain.isRegularFile)
+        XCTAssertEqual(plain.regularFileContents, Data("# Zażółć\n".utf8))
+    }
+
+    /// `fileWrapper(configuration:)` cannot be called in a test (no public
+    /// `WriteConfiguration`): pinned on the source, it is the seam and nothing else.
+    func testTheDocumentWriteGoesOnlyThroughTheSeam() throws {
+        let source = try String(contentsOf: Self.sources.appendingPathComponent("MarkdownDocument.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {"))
+        let body = source[start.upperBound...].prefix { $0 != "}" }
+        XCTAssertEqual(body.trimmingCharacters(in: .whitespacesAndNewlines),
+                       "try Self.fileWrapper(text: text, textFileName: textFileName)")
+    }
+
+    /// AppKit may write only the plain types (exactly 1.17's set): never the package.
+    func testThePackageTypeIsNotWritable() {
+        XCTAssertEqual(MarkdownDocument.writableContentTypes.map(\.identifier),
+                       ["net.daringfireball.markdown", "public.plain-text"])
+        XCTAssertFalse(MarkdownDocument.writableContentTypes.contains(.textBundle))
+        XCTAssertTrue(MarkdownDocument.readableContentTypes.contains(.textBundle), "control: it is readable")
+    }
+
+    // MARK: - A locked text file says so
+
+    /// A `chmod 000` text.md fails with the permission error a locked plain
+    /// file gives (FileWrapper(url:) throws it for the plain file), not with
+    /// "isn't in the correct format". Real files: the mode comes from disk.
+    func testALockedTextFileFailsWithThePermissionError() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TextBundleTests-\(UUID().uuidString)", isDirectory: true)
+        let bundle = folder.appendingPathComponent("Locked.textbundle", isDirectory: true)
+        let text = bundle.appendingPathComponent("text.md")
+        let plain = folder.appendingPathComponent("locked.md")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try Data("# Locked\n".utf8).write(to: text)
+        try Data("# Locked\n".utf8).write(to: plain)
+        defer {
+            for url in [text, plain] { chmod(url.path, 0o644) }
+            try? FileManager.default.removeItem(at: folder)
+        }
+        // Control: readable, it opens.
+        XCTAssertEqual(try MarkdownDocument.read(FileWrapper(url: bundle, options: [])).text, "# Locked\n")
+
+        chmod(text.path, 0)
+        chmod(plain.path, 0)
+        XCTAssertThrowsError(try FileWrapper(url: plain, options: [])) { error in
+            XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoPermission, "what a locked plain file gives")
+        }
+        let wrapper = try FileWrapper(url: bundle, options: [])
+        XCTAssertThrowsError(try MarkdownDocument.read(wrapper)) { error in
+            XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoPermission)
+        }
+    }
+
+    /// The text file went away after the package was listed (its mode still
+    /// says readable): a corrupt file, as before; the permission error is
+    /// only for a mode that says so.
+    func testATextFileGoneAfterTheListingStaysACorruptFile() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TextBundleTests-\(UUID().uuidString)", isDirectory: true)
+        let bundle = folder.appendingPathComponent("Gone.textbundle", isDirectory: true)
+        let text = bundle.appendingPathComponent("text.md")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try Data("# Gone\n".utf8).write(to: text)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let wrapper = try FileWrapper(url: bundle, options: [])
+        try FileManager.default.removeItem(at: text)
+        assertOpenFails(wrapper, "deleted after the listing")
     }
 
     func testTheReadableTypesAddTheTextBundleAfterThePlainFileTypes() {
@@ -258,7 +349,8 @@ final class TextBundleTests: XCTestCase {
         XCTAssertEqual(declarations.count, 1)
         let declaration = try XCTUnwrap(declarations.first)
         let conforms = try XCTUnwrap(declaration["UTTypeConformsTo"] as? [String])
-        XCTAssertTrue(conforms.contains("com.apple.package"), "Finder and the open panel see one document")
+        XCTAssertEqual(conforms, ["com.apple.package"],
+                       "Finder and the open panel see one document; nothing else (textbundle.org/spec)")
         let tags = try XCTUnwrap(declaration["UTTypeTagSpecification"] as? [String: Any])
         XCTAssertEqual(tags["public.filename-extension"] as? [String], ["textbundle"])
 
