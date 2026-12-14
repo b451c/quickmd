@@ -29,54 +29,160 @@ final class DocumentLocationTests: XCTestCase {
 
     // MARK: - The value: a plain file is what it always was
 
-    /// Every disk consumer of a plain `.md` gets exactly the URL it got before
-    /// #73: the watcher, Source Edit (read, write, names, Save a Copy), the
-    /// image loader, Print / PDF, the external editor, the link base and the
-    /// self-link check, the editing registry and the folder to ask for.
+    /// What a plain file handed every consumer at `eff1ebc` (the last commit
+    /// before the location existed), WRITTEN HERE as literals: computed once
+    /// with that commit's expressions (`documentURL` itself; the folder of
+    /// relative paths `deletingLastPathComponent`; `ImageSource.resolve`; the
+    /// link base and self check of `handleLinkActivation`; `folderToAsk`;
+    /// `SourceEditSession.copyName`), never with the code under test.
+    /// `exact`: compared byte for byte (`absoluteString`); the Polish row by
+    /// its decoded text (the bytes depend on the normalization the source
+    /// file was saved in; String equality is canonical).
+    private struct PlainRow {
+        let path: String
+        let exact: Bool
+        let content: String
+        let base: String
+        let name: String
+        let copyName: String
+        let copyFolder: String
+        /// For "img/a b.png", "a%20b.png", "../up.png", "/abs/x.png".
+        let pictures: [String]
+        /// For "other.md", "img/a.pdf", "../up.md", "/abs/x.md", "doc.md#install", "#top".
+        let links: [String]
+        let selfLink: [Bool]
+        /// `folderToAsk` for `img/a.png` beside the document.
+        let ask: String
+    }
+
+    private static let plainRows: [PlainRow] = [
+        PlainRow(path: "/Users/reader/Notes/doc.md", exact: true,
+                 content: "file:///Users/reader/Notes/doc.md", base: "file:///Users/reader/Notes/",
+                 name: "doc.md", copyName: "doc copy.md", copyFolder: "/Users/reader/Notes",
+                 pictures: ["file:///Users/reader/Notes/img/a%20b.png", "file:///Users/reader/Notes/a%20b.png",
+                            "file:///Users/reader/Notes/../up.png", "file:///abs/x.png"],
+                 links: ["file:///Users/reader/Notes/other.md", "file:///Users/reader/Notes/img/a.pdf",
+                         "file:///Users/reader/Notes/../up.md", "file:///abs/x.md",
+                         "file:///Users/reader/Notes/doc.md", "file:///Users/reader/Notes/"],
+                 selfLink: [false, false, false, false, true, false],
+                 ask: "file:///Users/reader/Notes/"),
+        PlainRow(path: "/Users/reader/Moje notatki/zażółć gęślą.md", exact: false,
+                 content: "file:///Users/reader/Moje notatki/zażółć gęślą.md", base: "file:///Users/reader/Moje notatki/",
+                 name: "zażółć gęślą.md", copyName: "zażółć gęślą copy.md", copyFolder: "/Users/reader/Moje notatki",
+                 pictures: ["file:///Users/reader/Moje notatki/img/a b.png", "file:///Users/reader/Moje notatki/a b.png",
+                            "file:///Users/reader/Moje notatki/../up.png", "file:///abs/x.png"],
+                 links: ["file:///Users/reader/Moje notatki/other.md", "file:///Users/reader/Moje notatki/img/a.pdf",
+                         "file:///Users/reader/Moje notatki/../up.md", "file:///abs/x.md",
+                         "file:///Users/reader/Moje notatki/doc.md", "file:///Users/reader/Moje notatki/"],
+                 selfLink: [false, false, false, false, false, false],
+                 ask: "file:///Users/reader/Moje notatki/"),
+        PlainRow(path: "/Users/reader/README", exact: true,
+                 content: "file:///Users/reader/README", base: "file:///Users/reader/",
+                 name: "README", copyName: "README copy", copyFolder: "/Users/reader",
+                 pictures: ["file:///Users/reader/img/a%20b.png", "file:///Users/reader/a%20b.png",
+                            "file:///Users/reader/../up.png", "file:///abs/x.png"],
+                 links: ["file:///Users/reader/other.md", "file:///Users/reader/img/a.pdf",
+                         "file:///Users/reader/../up.md", "file:///abs/x.md",
+                         "file:///Users/reader/doc.md", "file:///Users/reader/"],
+                 selfLink: [false, false, false, false, false, false],
+                 ask: "file:///Users/reader/"),
+        PlainRow(path: "/Volumes/Disk/a/b/../c.markdown", exact: true,
+                 content: "file:///Volumes/Disk/a/b/../c.markdown", base: "file:///Volumes/Disk/a/b/../",
+                 name: "c.markdown", copyName: "c copy.markdown", copyFolder: "/Volumes/Disk/a/b/..",
+                 pictures: ["file:///Volumes/Disk/a/b/../img/a%20b.png", "file:///Volumes/Disk/a/b/../a%20b.png",
+                            "file:///Volumes/Disk/a/b/../../up.png", "file:///abs/x.png"],
+                 links: ["file:///Volumes/Disk/a/b/../other.md", "file:///Volumes/Disk/a/b/../img/a.pdf",
+                         "file:///Volumes/Disk/a/b/../../up.md", "file:///abs/x.md",
+                         "file:///Volumes/Disk/a/b/../doc.md", "file:///Volumes/Disk/a/b/../"],
+                 selfLink: [false, false, false, false, false, false],
+                 ask: "file:///Volumes/Disk/a/b/../"),
+    ]
+
+    /// Every disk consumer of a plain `.md` gets exactly the URL it got
+    /// before #73 (`plainRows`): Source Edit's names and Save a Copy, the
+    /// image loader, Print / PDF, the link base and the self-link check, the
+    /// folder to ask for (the picture's access step). `enter`, the watch
+    /// `reloadManually` starts and the sidebar row are walked in
+    /// `testAPlainFileIsEnteredWatchedAndListedAsBefore`.
     func testAPlainFileHandsEveryConsumerTheURLItHadBefore() throws {
-        let paths = ["/Users/reader/Notes/doc.md", "/Users/reader/Moje notatki/zażółć gęślą.md",
-                     "/Users/reader/README", "/Volumes/Disk/a/b/../c.markdown"]
-        for path in paths {
-            let url = URL(fileURLWithPath: path)
+        for row in Self.plainRows {
+            let url = URL(fileURLWithPath: row.path)
             let location = DocumentLocation(documentURL: url)
-            let label = path
-            // The file itself, byte for byte.
-            XCTAssertEqual(location.contentURL, url, label)
-            XCTAssertEqual(location.contentURL.absoluteString, url.absoluteString, label)
+            let label = row.path
+            func same(_ value: URL?, _ expected: String, _ what: String) {
+                if row.exact {
+                    XCTAssertEqual(value?.absoluteString, expected, "\(label) \(what)")
+                } else {
+                    XCTAssertEqual(value?.absoluteString.removingPercentEncoding, expected, "\(label) \(what)")
+                }
+            }
+            same(location.contentURL, row.content, "content")
+            same(location.documentURL, row.content, "identity")
             XCTAssertFalse(location.isTextBundle, label)
             XCTAssertNil(location.packageURL, "one watcher, as before: \(label)")
-            // Folder of relative paths: what ImageSource.resolve, the link
-            // base and folderToAsk derived from the document URL.
-            XCTAssertEqual(location.baseFolder, url.deletingLastPathComponent(), label)
-            XCTAssertEqual(location.baseFolder.absoluteString, url.deletingLastPathComponent().absoluteString, label)
-            // Source Edit's names and Save a Copy, as the session made them.
-            XCTAssertEqual(location.displayName, url.lastPathComponent, label)
-            XCTAssertEqual(location.copyFolder, url.deletingLastPathComponent(), label)
-            let base = url.deletingPathExtension().lastPathComponent
-            XCTAssertEqual(location.copyName, url.pathExtension.isEmpty ? "\(base) copy" : "\(base) copy.\(url.pathExtension)",
-                           label)
-            // Pictures: the same resolved file as with the document URL.
-            for raw in ["img/a b.png", "a%20b.png", "../up.png", "/abs/x.png"] {
-                XCTAssertEqual(Self.describe(ImageSource.resolve(raw, documentURL: location.contentURL)),
-                               Self.describe(ImageSource.resolve(raw, documentURL: url)), "\(label) \(raw)")
+            same(location.baseFolder, row.base, "base")
+            XCTAssertEqual(location.displayName, row.name, label)
+            XCTAssertEqual(location.copyName, row.copyName, label)
+            XCTAssertEqual(location.copyFolder.path, row.copyFolder, label)
+            for (raw, expected) in zip(["img/a b.png", "a%20b.png", "../up.png", "/abs/x.png"], row.pictures) {
+                guard case .file(let picture)? = ImageSource.resolve(raw, documentURL: location.contentURL) else {
+                    XCTFail("\(label) \(raw)")
+                    continue
+                }
+                same(picture, expected, raw)
             }
-            // Print / PDF.
-            XCTAssertEqual(ExportDocumentLocation(url: location.contentURL).url, url, label)
-            // Links: the window's old expression, and its self check.
-            let folder = url.deletingLastPathComponent()
-            for raw in ["other.md", "img/a.pdf", "../up.md", "/abs/x.md", "doc.md#install", "#top"] {
-                let link = try XCTUnwrap(URL(string: raw.replacingOccurrences(of: " ", with: "%20")))
-                let before = link.path.hasPrefix("/") ? URL(fileURLWithPath: link.path)
-                    : folder.appendingPathComponent(link.path)
-                XCTAssertEqual(location.resolvedLinkTarget(link), before, "\(label) \(raw)")
-                XCTAssertEqual(location.isSameDocument(before),
-                               before.standardizedFileURL.path == url.standardizedFileURL.path, "\(label) \(raw)")
+            same(ExportDocumentLocation(url: location.contentURL).url, row.content, "print")
+            for (index, raw) in ["other.md", "img/a.pdf", "../up.md", "/abs/x.md", "doc.md#install", "#top"].enumerated() {
+                let target = location.resolvedLinkTarget(try XCTUnwrap(URL(string: raw)))
+                same(target, row.links[index], raw)
+                XCTAssertEqual(location.isSameDocument(target), row.selfLink[index], "\(label) \(raw)")
             }
-            // The folder to ask for.
-            let picture = folder.appendingPathComponent("img/a.png")
-            XCTAssertEqual(FolderAccessBroker.folderToAsk(forFileAt: picture, documentURL: location.contentURL),
-                           FolderAccessBroker.folderToAsk(forFileAt: picture, documentURL: url), label)
+            let folder = URL(fileURLWithPath: row.path).deletingLastPathComponent()
+            same(FolderAccessBroker.folderToAsk(forFileAt: folder.appendingPathComponent("img/a.png"),
+                                                documentURL: location.contentURL), row.ask, "folder to ask")
         }
+    }
+
+    /// The rest of the walk on a real plain file: `enter` reads the file
+    /// itself (its read recorded, then refused, so nothing is entered); the
+    /// watch `reloadManually` starts watches it and hands it back as the file
+    /// to read; the sidebar marks its row as before (`standardizedFileURL`
+    /// equality at `eff1ebc`: literal answers).
+    func testAPlainFileIsEnteredWatchedAndListedAsBefore() throws {
+        let file = directory.appendingPathComponent("doc.md")
+        try Data("# Doc\n".utf8).write(to: file)
+        let location = DocumentLocation(documentURL: file)
+
+        let savedRead = SourceEditSession.readForEnter
+        defer { SourceEditSession.readForEnter = savedRead }
+        var read: [String] = []
+        SourceEditSession.readForEnter = { url in
+            read.append(url.absoluteString)
+            throw CocoaError(.fileReadUnknown)
+        }
+        let session = SourceEditSession()
+        session.environment = SourceEditSession.Environment(location: location)
+        XCTAssertEqual(session.enter(atLine: nil), .unreadable(fileName: "doc.md"))
+        XCTAssertEqual(read, [file.absoluteString], "enter read the document's own file")
+        XCTAssertFalse(session.isActive)
+
+        let watch = DocumentFileWatch()
+        watches.append(watch)
+        watch.start(location)
+        XCTAssertEqual(watch.watched.map(\.path), [file.path])
+        XCTAssertEqual((watch.location ?? location).contentURL.absoluteString, file.absoluteString,
+                       "reloadManually reads `fileWatcher?.location ?? location`: the file")
+        let view = try String(contentsOf: Self.sources.appendingPathComponent("MarkdownView.swift"), encoding: .utf8)
+        XCTAssertTrue(view.contains("let current = fileWatcher?.location ?? location"))
+        XCTAssertTrue(view.contains("guard FileManager.default.fileExists(atPath: current.contentURL.path) else { return }"))
+        XCTAssertTrue(view.contains("switch reloadFromDisk(current) {"))
+
+        let doc = URL(fileURLWithPath: "/Users/reader/Notes/doc.md")
+        XCTAssertTrue(RecentDocumentsStore.isSameDocument(doc, URL(fileURLWithPath: "/Users/reader/Notes/doc.md")))
+        XCTAssertFalse(RecentDocumentsStore.isSameDocument(doc, URL(fileURLWithPath: "/Users/reader/Notes/other.md")))
+        XCTAssertTrue(RecentDocumentsStore.isSameDocument(URL(fileURLWithPath: "/Volumes/Disk/a/b/../c.markdown"),
+                                                          URL(fileURLWithPath: "/Volumes/Disk/a/c.markdown")))
+        XCTAssertFalse(RecentDocumentsStore.isSameDocument(nil, doc))
     }
 
     /// The watcher of a plain file: one, on the file, for the four events it always had.
