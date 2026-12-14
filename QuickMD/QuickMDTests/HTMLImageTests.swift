@@ -273,12 +273,23 @@ final class HTMLImageTests: XCTestCase {
     }
 
     func testOtherHTMLStaysLiteralText() {
-        for line in ["<span>x</span>", "<p>Some text</p>",
-                     "<div>text</div>", "</img>", "<img src=\"a.png\"> caption", "<img src=a.png>text",
+        // Tags of the inline vocabulary (`HTMLInlineTag`, 1.18, #68) are no
+        // pictures either; they draw nothing and their text stays.
+        for (line, shown) in [("<span>x</span>", "x"), ("<p>Some text</p>", "Some text"), ("<div>text</div>", "text")] {
+            let blocks = parse(line)
+            XCTAssertTrue(images(blocks).isEmpty, line)
+            XCTAssertEqual(kinds(blocks), ["text"], line)
+            XCTAssertEqual(plainText(blocks[0]), shown, line)
+        }
+        let wrapped = parse("<p align=center>![a](x.png)</p>")
+        XCTAssertTrue(images(wrapped).isEmpty)
+        XCTAssertEqual(kinds(wrapped), ["text"])
+        XCTAssertEqual(plainText(wrapped[0])?.contains("<"), false, "the wrapper's tags draw nothing")
+        for line in ["</img>", "<img src=\"a.png\"> caption", "<img src=a.png>text",
                      "<p", "<>", "< img src=a.png>", "<imgsrc=a.png>",
                      // `</br>` left this list in 1.17: it is a line break,
                      // as `<br>` is (`LineBreakTagTests.testAClosingBrIsABreakToo`).
-                     "<img src=\"a.png\" alt=\"x\" <b>", "<table>", "<p align=center>![a](x.png)</p>"] {
+                     "<img src=\"a.png\" alt=\"x\" <b>", "<table>"] {
             let blocks = parse(line)
             XCTAssertTrue(images(blocks).isEmpty, line)
             XCTAssertEqual(kinds(blocks), ["text"], line)
