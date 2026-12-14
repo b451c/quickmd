@@ -106,6 +106,31 @@ final class PictureViewTests: XCTestCase {
         }
     }
 
+    /// A reload that picked a bundle's text file again (`text.md` ->
+    /// `text.markdown`) names the bundle, not the new text file, so the rows
+    /// rendered from `text.md` look again (rev-b3 finding 5).
+    @MainActor
+    func testALookAgainAfterARepickReachesTheRows() throws {
+        let bundle = dir.appendingPathComponent("X.textbundle")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let old = Date(timeIntervalSinceNow: -3600)
+        let file = bundle.appendingPathComponent("a.png")
+        try Self.png(width: 40, height: 40).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+        let rendered = DocumentLocation(documentURL: bundle, textFileName: "text.md")
+        var ends: [End] = []
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2)) }
+        defer { PictureView.loadDidEndForTesting = nil }
+        let (window, _) = host(picture("a.png", documentURL: rendered.contentURL))
+        defer { close(window) }
+        spin(until: { ends.last?.shown?.size == NSSize(width: 40, height: 40) }, "the picture shown")
+        try Self.png(width: 100, height: 400).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: old.addingTimeInterval(60)], ofItemAtPath: file.path)
+        let repicked = DocumentLocation(documentURL: bundle, textFileName: "text.markdown")
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: repicked.baseFolder)
+        spin(until: { ends.last?.shown?.size == NSSize(width: 100, height: 400) }, "the new picture after the re-pick")
+    }
+
     // MARK: - The sequence
 
     /// A (40×40) shown; A rewritten in place (100×400) and the window
@@ -128,7 +153,8 @@ final class PictureViewTests: XCTestCase {
                                               ofItemAtPath: fixture.a.path)
         let gate = ImageLoader.fileDecodes.hold(fixture.a)
         let before = ends.count
-        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: fixture.document)
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged,
+                                        object: fixture.document.deletingLastPathComponent())
         switch swap {
         case .atOnce:
             break
@@ -196,8 +222,13 @@ final class PictureViewTests: XCTestCase {
 
     @MainActor
     private func picture(_ raw: String, _ fixture: Fixture) -> PictureView {
+        picture(raw, documentURL: fixture.document)
+    }
+
+    @MainActor
+    private func picture(_ raw: String, documentURL: URL) -> PictureView {
         PictureView(url: raw, alt: raw, width: nil, link: nil, theme: MarkdownTheme.cached(for: .light),
-                    documentURL: fixture.document, fontScale: 1, contentWidth: 400, heightCache: nil,
+                    documentURL: documentURL, fontScale: 1, contentWidth: 400, heightCache: nil,
                     style: .block, onEnlarge: { _ in }, onLink: { _ in })
     }
 

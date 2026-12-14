@@ -1473,10 +1473,13 @@ struct MarkdownView: View {
     /// text file); else this view's.
     @discardableResult
     private func reloadFromDisk(_ location: DocumentLocation? = nil) -> DiskReload {
-        guard let url = (location ?? self.location)?.contentURL else { return .unreadable }
+        guard let reloaded = location ?? self.location else { return .unreadable }
+        let url = reloaded.contentURL
         // Every reload: this window's local pictures look again (one `stat`
-        // each when nothing changed; `ImageLoader.picturesMayHaveChanged`).
-        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: url)
+        // each when nothing changed; `ImageLoader.picturesMayHaveChanged`),
+        // addressed by the folder they resolve from (a re-picked text file
+        // keeps it).
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)
         if editSession.isActive {
             // The session reads the disk itself and keeps the rendered text
             // equal to it through `commitText` (S-D9) — or shows the banner

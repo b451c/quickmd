@@ -254,21 +254,27 @@ enum ImageLoader {
 
     /// Posted by a window that re-read its document from disk
     /// (`MarkdownView.reloadFromDisk`: the watcher, a package swap, ⌘R);
-    /// `object` is the URL its pictures resolve against (the document's text
-    /// file). Every loaded local picture of THAT document looks again
-    /// (`PictureView`, `isSameDocument(_:as:)`): one `stat` and a cache hit
-    /// when the file is unchanged (nothing redrawn), the new picture when it
-    /// changed, what a fresh open shows when it is gone. The table reuses
+    /// `object` is the FOLDER its pictures resolve from
+    /// (`DocumentLocation.baseFolder`: the bundle, or the plain file's
+    /// folder). Every loaded local picture resolved from that folder looks
+    /// again (`PictureView`, `isBaseFolder(_:of:)`): one `stat` and a cache
+    /// hit when the file is unchanged (nothing redrawn), the new picture when
+    /// it changed, what a fresh open shows when it is gone. The table reuses
     /// cells and `.task(id:)` is keyed by the link as written, so without
-    /// this a reload kept showing the old picture.
+    /// this a reload kept showing the old picture. The folder, not the text
+    /// file: a reload that picked a bundle's text file again (`text.md` ->
+    /// `text.markdown`) names the new file while the rows still hold the one
+    /// they were rendered with (rev-b3). Another window whose document shares
+    /// the folder looks again too: one `stat` per picture.
     static let picturesMayHaveChanged = Notification.Name("QuickMD.ImageLoader.picturesMayHaveChanged")
 
     /// A `picturesMayHaveChanged` notification is for the pictures of the
-    /// document at `documentURL`: the same standardized path. Never for an
-    /// untitled document or a notification without a URL.
-    static func isSameDocument(_ object: Any?, as documentURL: URL?) -> Bool {
-        guard let changed = object as? URL, let documentURL else { return false }
-        return changed.standardizedFileURL.path == documentURL.standardizedFileURL.path
+    /// document at `documentURL` (its text file): the folder it names is
+    /// that file's folder, by standardized path. Never for an untitled
+    /// document or a notification without a URL.
+    static func isBaseFolder(_ object: Any?, of documentURL: URL?) -> Bool {
+        guard let folder = object as? URL, let documentURL else { return false }
+        return folder.standardizedFileURL.path == documentURL.deletingLastPathComponent().standardizedFileURL.path
     }
 
     #if DEBUG

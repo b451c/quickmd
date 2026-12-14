@@ -777,14 +777,25 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertFalse(ImageLoader.isCurrent(cached: stamp, now: ImageLoader.FileStamp(path: file.path)),
                        "rewritten (another size)")
 
-        let document = URL(fileURLWithPath: "/Users/reader/Notes/X.textbundle/text.md")
-        XCTAssertTrue(ImageLoader.isSameDocument(document, as: document))
-        XCTAssertTrue(ImageLoader.isSameDocument(URL(fileURLWithPath: "/Users/reader/Notes/../Notes/X.textbundle/text.md"),
-                                                 as: document))
-        XCTAssertFalse(ImageLoader.isSameDocument(URL(fileURLWithPath: "/Users/reader/Notes/other.md"), as: document))
-        XCTAssertFalse(ImageLoader.isSameDocument(nil, as: document))
-        XCTAssertFalse(ImageLoader.isSameDocument(document.path, as: document), "a URL, never a string")
-        XCTAssertFalse(ImageLoader.isSameDocument(document, as: nil), "an untitled window looks at nothing")
+        // Addressed by the folder pictures resolve from: a bundle's rows hold
+        // the text file they were rendered with, and a reload that picked
+        // the text file again (text.md -> text.markdown) still reaches them.
+        let bundle = URL(fileURLWithPath: "/Users/reader/Notes/X.textbundle")
+        let document = DocumentLocation(documentURL: bundle, textFileName: "text.md").contentURL
+        let repicked = DocumentLocation(documentURL: bundle, textFileName: "text.markdown")
+        XCTAssertTrue(ImageLoader.isBaseFolder(repicked.baseFolder, of: document), "after a re-pick")
+        XCTAssertTrue(ImageLoader.isBaseFolder(DocumentLocation(documentURL: bundle, textFileName: "text.md").baseFolder,
+                                               of: document))
+        XCTAssertTrue(ImageLoader.isBaseFolder(URL(fileURLWithPath: "/Users/reader/Notes/../Notes/X.textbundle"),
+                                               of: document))
+        let plain = URL(fileURLWithPath: "/Users/reader/Notes/doc.md")
+        XCTAssertTrue(ImageLoader.isBaseFolder(DocumentLocation(documentURL: plain).baseFolder, of: plain))
+        XCTAssertFalse(ImageLoader.isBaseFolder(DocumentLocation(documentURL: plain).baseFolder, of: document),
+                       "the folder that holds the bundle is not the bundle")
+        XCTAssertFalse(ImageLoader.isBaseFolder(document, of: document), "a text file is no folder")
+        XCTAssertFalse(ImageLoader.isBaseFolder(nil, of: document))
+        XCTAssertFalse(ImageLoader.isBaseFolder(bundle.path, of: document), "a URL, never a string")
+        XCTAssertFalse(ImageLoader.isBaseFolder(bundle, of: nil), "an untitled window looks at nothing")
 
         // The window posts it on every reload, before anything else; the
         // picture listens for its own document (pinned on the sources: the
@@ -793,13 +804,13 @@ final class ImageLoadingTests: XCTestCase {
             .appendingPathComponent("QuickMD")
         let view = try String(contentsOf: sources.appendingPathComponent("MarkdownView.swift"), encoding: .utf8)
         let reload = try XCTUnwrap(view.range(of: "private func reloadFromDisk("))
-        let post = try XCTUnwrap(view.range(of: "NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: url)"))
+        let post = try XCTUnwrap(view.range(of: "NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)"))
         let owned = try XCTUnwrap(view.range(of: "if editSession.isActive {", range: reload.upperBound..<view.endIndex))
         XCTAssertTrue(reload.upperBound < post.lowerBound && post.upperBound < owned.lowerBound,
                       "posted in reloadFromDisk, before its branches")
         let picture = try String(contentsOf: sources.appendingPathComponent("Views/ImageBlockView.swift"), encoding: .utf8)
         XCTAssertTrue(picture.contains(".onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged))"))
-        XCTAssertTrue(picture.contains("guard ImageLoader.isSameDocument(note.object, as: documentURL),"))
+        XCTAssertTrue(picture.contains("guard ImageLoader.isBaseFolder(note.object, of: documentURL),"))
         XCTAssertTrue(picture.contains("ask(.lookAgain)"))
     }
 

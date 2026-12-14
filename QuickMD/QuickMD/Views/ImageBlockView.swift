@@ -243,7 +243,7 @@ struct PictureView: View {
         // the reload (`ImageLoader.picturesMayHaveChanged`). A row waiting on
         // its Grant card stays as it is: the grant reloads it.
         .onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged)) { note in
-            guard ImageLoader.isSameDocument(note.object, as: documentURL),
+            guard ImageLoader.isBaseFolder(note.object, of: documentURL),
                   case .file? = source, accessDeniedURL == nil else { return }
             ask(.lookAgain)
         }
