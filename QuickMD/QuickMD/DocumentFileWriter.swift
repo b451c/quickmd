@@ -38,16 +38,27 @@ enum DocumentFileWriter {
         var errorDescription: String? {
             switch self {
             case .missing(let url):
-                return "“\(url.lastPathComponent)” no longer exists."
+                return "\(Self.quotedName(url)) no longer exists."
             case .readOnly(let url):
-                return "“\(url.lastPathComponent)” is read-only."
+                return "\(Self.quotedName(url)) is read-only."
             case .notRegularFile(let url):
-                return "“\(url.lastPathComponent)” is not a regular file and cannot be saved in place."
+                return "\(Self.quotedName(url)) is not a regular file and cannot be saved in place."
             case .writeFailed(let url, _, _):
-                return "“\(url.lastPathComponent)” could not be saved."
+                return "\(Self.quotedName(url)) could not be saved."
             case .verificationFailed(let url, _):
-                return "“\(url.lastPathComponent)” could not be saved: the file did not contain the saved text when read back."
+                return "\(Self.quotedName(url)) could not be saved: the file did not contain the saved text when read back."
             }
+        }
+
+        /// How the messages name the file written: “notes.md”, as always, or
+        /// for a TextBundle's text file (its folder named `*.textbundle`)
+        /// “text.md” in “X.textbundle” (#73): the reader opened the bundle,
+        /// and what is read-only, missing or failed is the file inside it.
+        static func quotedName(_ url: URL) -> String {
+            let file = "\u{201C}\(url.lastPathComponent)\u{201D}"
+            let folder = url.deletingLastPathComponent()
+            guard TextBundle.isTextBundle(folder) else { return file }
+            return "\(file) in \u{201C}\(folder.lastPathComponent)\u{201D}"
         }
 
         var failureReason: String? {
