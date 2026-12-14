@@ -3908,10 +3908,17 @@ struct MarkdownBlockParser: Sendable {
         #endif
         private var last: (line: String, read: Reading)?
         /// Whether a paragraph is open before `last`, kept only when `last`
-        /// starts with a tag: such a line may go on with an open paragraph
-        /// (`ListNesting.lazyLinesGoOn`, kind 7), so it alone does not say
-        /// whether one is open after it. Every other line does.
+        /// is a lone tag the nesting reads (`isLoneTag`): it goes on with an
+        /// open paragraph (`ListNesting.lazyLinesGoOn`, kind 7) and is a
+        /// block where none is open, so it alone does not say whether one is
+        /// open after it. Every other line leaves the nesting answering the
+        /// same whatever stood before it: false (no stand-in).
         private var openBeforeLast = false
+        /// `last` is a lone tag the nesting reads: it leaves a paragraph open
+        /// or closed as it found it, so a lone tag after it keeps
+        /// `openBeforeLast` as it stands — a run of lone tags (`<br>` lines)
+        /// asks `paragraphOpenAfterLast` once, at its first.
+        private var lastIsLoneTag = false
 
         /// A quote body's nesting: its lazy lines go on with its paragraph,
         /// as the join reads them (`ListNesting.lazyLinesGoOn`).
@@ -3983,7 +3990,9 @@ struct MarkdownBlockParser: Sendable {
         private mutating func take(_ line: String, _ read: Reading) {
             if !reading {
                 guard Self.mayBeItem(line) else {
-                    openBeforeLast = Self.startsWithTag(line) && paragraphOpenAfterLast()
+                    let loneTag = read == .read && Self.isLoneTag(line)
+                    openBeforeLast = loneTag && (lastIsLoneTag ? openBeforeLast : paragraphOpenAfterLast())
+                    lastIsLoneTag = loneTag
                     last = (line, read)
                     return
                 }
@@ -4021,6 +4030,24 @@ struct MarkdownBlockParser: Sendable {
         /// Whether `line` starts with `<` after its spaces and tabs.
         private static func startsWithTag(_ line: String) -> Bool {
             line.utf8.first { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") } == UInt8(ascii: "<")
+        }
+
+        /// Whether `line` is a lone tag (HTML block kind 7: one complete tag
+        /// alone on its line, `<span>`, `</pre>`, `<br>`), the one line
+        /// `ListNesting.read` reads by whether a paragraph is open
+        /// (`startsNoBlock`'s `underParagraph`: kind 7 cannot interrupt one).
+        /// Asked of `startsHTMLBlock` itself, never a tag rule of its own; the
+        /// byte looks first (`<` first, `>` last after spaces and tabs) are
+        /// what its kind-7 pattern needs of `markerLine(line)`, so a line that
+        /// starts with an autolink or a tag and goes on with text costs no
+        /// pattern.
+        private static func isLoneTag(_ line: String) -> Bool {
+            guard startsWithTag(line),
+                  line.utf8.last(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }) == UInt8(ascii: ">")
+            else { return false }
+            let marker = MarkdownBlockParser.markerLine(line)
+            return MarkdownBlockParser.startsHTMLBlock(line, marker: marker)
+                && !MarkdownBlockParser.startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
         }
 
         private mutating func apply(_ line: String, _ read: Reading) {
