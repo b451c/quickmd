@@ -556,7 +556,11 @@ enum PrintedFormula {
             followsUnderlined = start > text.startIndex && underlined(text.characters.index(before: start)..<start)
             precedesUnderlined = end < text.endIndex && underlined(end..<text.characters.index(after: end))
             // The rest of its paragraph (to its newline), and how it and
-            // the words around it read: from the paragraph's one pass.
+            // the words around it read: from the paragraph's one pass —
+            // made of this very text (another paragraph's would answer
+            // wrongly without a sign; the same storage, checked in Debug only).
+            assert(surroundings.map { PrintedLineBox.isSameStorage($0.text, text) } ?? true,
+                   "LinkUnderline: surroundings made of another text")
             let surroundings = surroundings ?? Surroundings(text)
             let following = surroundings.following(end)
             breakFollows = following.breaks
@@ -724,10 +728,19 @@ enum PrintedFormula {
             }()
 
             /// The text's own direction: its first strong character's,
-            /// formulas left out.
-            private lazy var textIsRightToLeft: Bool =
-                PrintedText.firstStrongIsRightToLeft(self.text[self.text.startIndex..<self.text.endIndex],
-                                                     skipping: PrintedText.isFormula) == true
+            /// formulas left out. Read once per paragraph like the rest: the
+            /// scalars that scan reads count as `readingSteps` (tests), so a
+            /// scan per formula (1.17's) shows in the count.
+            private lazy var textIsRightToLeft: Bool = {
+                var scalarsRead = 0
+                let rightToLeft = PrintedText.firstStrongIsRightToLeft(
+                    self.text[self.text.startIndex..<self.text.endIndex], skipping: PrintedText.isFormula,
+                    scalarsRead: &scalarsRead) == true
+                #if DEBUG
+                PrintedFormula.work.readingSteps.record(scalarsRead)
+                #endif
+                return rightToLeft
+            }()
 
             /// Whether the formula `start..<end` of `text` reads right to left
             /// (`formula`), by the bidi rule for a neutral (a picture is one: N1, N2): the

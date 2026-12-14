@@ -3183,6 +3183,14 @@ final class PrintedLinePitchTests: XCTestCase {
     /// (and SwiftUI may build the rows more than once), and each ask read
     /// the text again — four reads per item, 0.8 s of a 381-page export.
     /// The answers stay the ones the text gives (`PrintedLineBox.measured`).
+    ///
+    /// The bound is what the memo guarantees whatever order SwiftUI builds
+    /// the rows in: the two asks of one build of an item come one right
+    /// after the other (the marker's box, then its text, in one piece), so
+    /// the second is never read — at most half the asks read, plus the
+    /// heading's, asked alone. This macOS builds each row twice in a row
+    /// (one read per item); another may build all the rows and then all
+    /// again (two). Without the memo every ask reads.
     func testAListItemsFaceIsReadOncePerTextNotOncePerAsk() async throws {
         let items = 40
         let markdown = "# Items\n\n" + (0..<items).map {
@@ -3192,11 +3200,13 @@ final class PrintedLinePitchTests: XCTestCase {
         PrintedLineBox.facesAsked.reset()
         PrintedLineBox.facesRead.reset()
         _ = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
-        XCTAssertGreaterThanOrEqual(PrintedLineBox.facesAsked.count, 2 * items,
-                                    "every item's text asked for its marker's box and its own")
-        XCTAssertLessThanOrEqual(PrintedLineBox.facesRead.count, items + 2,
-                                 "one read per item and the heading: \(PrintedLineBox.facesRead.count) of "
-                                    + "\(PrintedLineBox.facesAsked.count) asks")
+        let asked = PrintedLineBox.facesAsked.count, read = PrintedLineBox.facesRead.count
+        XCTAssertGreaterThanOrEqual(asked, 2 * items,
+                                    "every item's text asked for its marker's box and its own: \(asked) asks, "
+                                        + "\(items) items")
+        XCTAssertLessThanOrEqual(read * 2, asked + 4,
+                                 "at most one read per pair of asks, plus the heading's: \(read) reads of "
+                                    + "\(asked) asks, \(items) items")
         // The same text, asked again, gives the same face and lines.
         var item = AttributedString("item 1 with a link — and words")
         item.setDualFont(size: Self.bodySize, fonts: .system)

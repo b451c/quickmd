@@ -2894,9 +2894,12 @@ final class PrintedFormulaTests: XCTestCase {
     /// What the page reads of a paragraph for its linked formulas' underlines
     /// grows with the paragraph, never with the paragraph times its formulas:
     /// four times the formulas, about four times the characters and scalars
-    /// read (each formula walked the rest of its paragraph and all the text
-    /// before it until 1.18: sixteen times; 2,000 linked formulas in one
-    /// paragraph took 21 s of a 22 s export).
+    /// read (each formula walked the rest of its paragraph, all the text
+    /// before it and the paragraph for its first strong character until
+    /// 1.18: sixteen times; 2,000 linked formulas in one paragraph took 21 s
+    /// of a 22 s export). `readingSteps` holds that first-strong scan too
+    /// (here it finds none and reads every scalar outside the formulas):
+    /// that scan made once per formula again fails this test.
     func testALinkedFormulaReadsItsParagraphOnceNotOncePerFormula() throws {
         let palette = options().palette
         func steps(_ count: Int) throws -> (following: Int, reading: Int) {

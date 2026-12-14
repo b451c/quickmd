@@ -575,12 +575,22 @@ enum PrintedText {
     /// The direction of the FIRST STRONG character of `text` by the Unicode
     /// bidi rules P2/P3 (`FirstStrongScan`), the runs `skipping` says are
     /// neutral left out whole: true right to left, false left to right, nil
-    /// when it has none. Reads the scalars of `text` itself, run by run.
+    /// when it has none. Reads the scalars of `text` itself, run by run;
+    /// `scalarsRead` counts those it read (a linked formula's paragraph
+    /// reads its own once, `PrintedFormula.LinkUnderline.Surroundings`).
     static func firstStrongIsRightToLeft(_ text: AttributedSubstring,
                                          skipping: (AttributedString.Runs.Run) -> Bool) -> Bool? {
+        var scalarsRead = 0
+        return firstStrongIsRightToLeft(text, skipping: skipping, scalarsRead: &scalarsRead)
+    }
+
+    static func firstStrongIsRightToLeft(_ text: AttributedSubstring,
+                                         skipping: (AttributedString.Runs.Run) -> Bool,
+                                         scalarsRead: inout Int) -> Bool? {
         var scan = FirstStrongScan()
         for run in text.runs where !skipping(run) {
             for scalar in text[run.range].unicodeScalars {
+                scalarsRead += 1
                 if let rightToLeft = scan.feed(scalar) { return rightToLeft }
             }
         }
@@ -819,9 +829,9 @@ struct PrintedLineBox: Hashable {
     /// handed on unchanged. Not to an equal one: `==` takes canonically
     /// equivalent strings for equal (a precomposed "é" and "e" + U+0301), while
     /// a face is chosen by scalar counts and its line by its own characters;
-    /// and `==` with a scalar check cost README-sized documents more than the
-    /// reads it saved (+1.3 % and +3.2 % instructions, measured). A text built
-    /// apart is simply read again.
+    /// and `==` with a scalar check cost README-sized documents more
+    /// instructions than the reads it saved (measured). A text built apart
+    /// is simply read again.
     static func measured(_ attributed: AttributedString) -> Measured? {
         guard Thread.isMainThread else { return read(attributed) }
         #if DEBUG
@@ -852,8 +862,10 @@ struct PrintedLineBox: Hashable {
     /// storage, so the same characters and attributes. The memo keeps its
     /// copy, so that storage is shared and never changed in place (a change
     /// to either copy copies it first) nor freed and reused while it is kept.
-    /// Two equal texts built apart are not the same: read again.
-    private static func isSameStorage(_ a: AttributedString, _ b: AttributedString) -> Bool {
+    /// Two equal texts built apart are not the same: read again. (Also how
+    /// `PrintedFormula.LinkUnderline` checks, in Debug, that the paragraph
+    /// it is handed is its own.)
+    static func isSameStorage(_ a: AttributedString, _ b: AttributedString) -> Bool {
         withUnsafeBytes(of: a) { left in withUnsafeBytes(of: b) { right in left.elementsEqual(right) } }
     }
 
