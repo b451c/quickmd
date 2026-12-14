@@ -1964,8 +1964,9 @@ enum PrintableMath {
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
         // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
         let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
-        let dominant = inWindowsBox ? PrintedLineBox.dominant(attributed) : nil
-        var face = dominant.flatMap { PrintedLineBox.lines(appKit: $0.appKit, swiftUI: $0.swiftUI, text: $0.text) }
+        let measured = inWindowsBox ? PrintedLineBox.measured(attributed) : nil
+        let dominant = measured?.dominant
+        var face = measured?.lines
         // A script written without spaces keeps SwiftUI's own box, as before
         // 1.17: with more room between its lines (the window's box, or a
         // `Text` per line) PDFKit ends a line at every wrap, and a copy or a
@@ -1989,6 +1990,9 @@ enum PrintableMath {
         var holdsRightToLeft: Bool?   // read once, for a source (`printedSource`)
         let pieces = InlineMathSegmenter.pieces(of: attributed)
         var leads: PrintedSourceLeads?   // read once, for a source in right-to-left text
+        // What every linked formula reads of the paragraph around it: one
+        // pass for all of them, on the first (1.18).
+        var surroundings: PrintedFormula.LinkUnderline.Surroundings?
         for (number, piece) in pieces.enumerated() {
             switch piece.segment {
             case .text:
@@ -2015,8 +2019,10 @@ enum PrintableMath {
                     if let run = attributed[index..<end].runs.first {
                         if run.link != nil {
                             linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                            let around = surroundings ?? PrintedFormula.LinkUnderline.Surroundings(attributed)
+                            surroundings = around
                             underline = PrintedFormula.LinkUnderline(run: run, in: attributed, from: index, to: end,
-                                                                    palette: palette)
+                                                                    palette: palette, surroundings: around)
                         }
                         textSize = run[FormulaTextSizeAttribute.self]
                         textInk = BlockTextConverter.printedInk(of: run)
