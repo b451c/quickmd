@@ -303,14 +303,17 @@ final class SourceEditSession: ObservableObject {
         guard fileManager.fileExists(atPath: path) else { return .missing(fileName: name) }
         guard fileManager.isReadableFile(atPath: path) else { return .unreadable(fileName: name) }
         guard fileManager.isWritableFile(atPath: path) else { return .readOnly(fileName: name) }
-        let attributes = try? fileManager.attributesOfItem(atPath: path)
         // The KIND, before any read: a folder passes all three checks above
         // (a TextBundle handed over as the file did), and a FIFO or a device
         // is no document; never left to how a Foundation version reads one.
-        // The writer refuses anything but a regular file too (`DocumentFileWriter`).
-        guard attributes?[.type] as? FileAttributeType == .typeRegular else { return .unreadable(fileName: name) }
-        // Size from the attributes first: a huge file is refused unread.
-        if let size = attributes?[.size] as? NSNumber, size.intValue > Self.maximumEditableBytes {
+        // `stat`, not `lstat` (`attributesOfItem`): like the writer
+        // (`DocumentFileWriter`, which refuses anything but a regular file
+        // too), a symbolic link to a regular file is edited through the link.
+        var info = stat()
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .unreadable(fileName: name) }
+        // Size from the same `stat` first (the target's, never the link's):
+        // a huge file is refused unread.
+        if info.st_size > Int64(Self.maximumEditableBytes) {
             return .tooLarge(fileName: name)
         }
         // Fresh from disk, not the rendered text: the watcher's debounce may lag.

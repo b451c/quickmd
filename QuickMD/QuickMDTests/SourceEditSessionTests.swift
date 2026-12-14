@@ -1554,6 +1554,41 @@ final class SourceEditSessionTests: XCTestCase {
         if reader >= 0 { close(reader) }
     }
 
+    /// A symbolic link to a regular `.md` is edited THROUGH the link, as at
+    /// `eff1ebc` (the writer follows it on purpose, constraints "Source
+    /// Edit"): entered, saved into its target in place, the link still a
+    /// link. The kind and the size come from what the link points at: a
+    /// link to a folder is refused unread, and so is a link to a file over
+    /// the limit (a link's own size is a few bytes).
+    func testASymlinkedFileIsEditedThroughTheLink() throws {
+        let real = try fixture("abc\n", name: "real.md")
+        let link = directory.appendingPathComponent("link.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let (session, _) = makeSession(link)
+        XCTAssertNil(session.enter(atLine: 0))
+        XCTAssertTrue(session.isActive)
+        XCTAssertEqual(enterReads, ["link.md"])
+        type(session, "x", at: 0)
+        XCTAssertEqual(save(session), true)
+        XCTAssertEqual(bytes(real), Data("xabc\n".utf8))
+        let kind = try FileManager.default.attributesOfItem(atPath: link.path)[.type] as? FileAttributeType
+        XCTAssertEqual(kind, .typeSymbolicLink, "the link stays a link")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), real.path)
+
+        enterReads = []
+        let folder = directory.appendingPathComponent("folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folderLink = directory.appendingPathComponent("folder.md")
+        try FileManager.default.createSymbolicLink(at: folderLink, withDestinationURL: folder)
+        XCTAssertEqual(makeSession(folderLink).0.enter(atLine: 0), .unreadable(fileName: "folder.md"))
+
+        let big = try fixture(Data(repeating: 0x61, count: SourceEditSession.maximumEditableBytes + 1), name: "big.md")
+        let bigLink = directory.appendingPathComponent("big-link.md")
+        try FileManager.default.createSymbolicLink(at: bigLink, withDestinationURL: big)
+        XCTAssertEqual(makeSession(bigLink).0.enter(atLine: 0), .tooLarge(fileName: "big-link.md"))
+        XCTAssertEqual(enterReads, [], "both refused by what the link points at, unread")
+    }
+
     // MARK: - Lifetime
 
     func testSessionDeallocatesWithAGuardInstalled() throws {
