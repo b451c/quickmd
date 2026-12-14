@@ -3177,6 +3177,54 @@ final class PrintedLinePitchTests: XCTestCase {
         }
         return try XCTUnwrap(PDFDocument(data: data as Data))
     }
+
+    /// An item's face and lines are read once for its text, not once per
+    /// ask (1.18): its text is asked for its marker's box and for its own
+    /// (and SwiftUI may build the rows more than once), and each ask read
+    /// the text again — four reads per item, 0.8 s of a 381-page export.
+    /// The answers stay the ones the text gives (`PrintedLineBox.measured`).
+    func testAListItemsFaceIsReadOncePerTextNotOncePerAsk() async throws {
+        let items = 40
+        let markdown = "# Items\n\n" + (0..<items).map {
+            "- item \($0) with [a link](https://example.com/\($0)) — and words"
+        }.joined(separator: "\n") + "\n"
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard())
+        PrintedLineBox.facesAsked.reset()
+        PrintedLineBox.facesRead.reset()
+        _ = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))
+        XCTAssertGreaterThanOrEqual(PrintedLineBox.facesAsked.count, 2 * items,
+                                    "every item's text asked for its marker's box and its own")
+        XCTAssertLessThanOrEqual(PrintedLineBox.facesRead.count, items + 2,
+                                 "one read per item and the heading: \(PrintedLineBox.facesRead.count) of "
+                                    + "\(PrintedLineBox.facesAsked.count) asks")
+        // The same text, asked again, gives the same face and lines.
+        var item = AttributedString("item 1 with a link — and words")
+        item.setDualFont(size: Self.bodySize, fonts: .system)
+        let first = try XCTUnwrap(PrintedLineBox.measured(item)), again = try XCTUnwrap(PrintedLineBox.measured(item))
+        XCTAssertEqual(first.dominant.text, again.dominant.text)
+        XCTAssertEqual(first.dominant.appKit, again.dominant.appKit)
+        XCTAssertEqual(first.lines?.box, again.lines?.box)
+        XCTAssertEqual(PrintedLineBox.of(item), first.lines?.box)
+    }
+
+    /// A text equal to the last one asked but for its scalars (a precomposed
+    /// letter where the last had a letter and a combining accent) is read
+    /// again: its face is chosen by scalar counts and its line by its own
+    /// characters.
+    func testATextWithOtherScalarsIsReadAgain() throws {
+        var precomposed = AttributedString("caf\u{E9} au lait")
+        precomposed.setDualFont(size: Self.bodySize, fonts: .system)
+        var decomposed = AttributedString("cafe\u{301} au lait")
+        decomposed.setDualFont(size: Self.bodySize, fonts: .system)
+        PrintedLineBox.facesRead.reset()
+        let one = try XCTUnwrap(PrintedLineBox.measured(precomposed))
+        let other = try XCTUnwrap(PrintedLineBox.measured(decomposed))
+        XCTAssertEqual(PrintedLineBox.facesRead.count, 2, "both read")
+        XCTAssertEqual(Array(one.dominant.text.unicodeScalars), Array("caf\u{E9} au lait".unicodeScalars))
+        XCTAssertEqual(Array(other.dominant.text.unicodeScalars), Array("cafe\u{301} au lait".unicodeScalars))
+        _ = PrintedLineBox.measured(decomposed)
+        XCTAssertEqual(PrintedLineBox.facesRead.count, 2, "the same text again: not read")
+    }
 }
 
 // MARK: - A mixed paragraph, line by line (1.17)

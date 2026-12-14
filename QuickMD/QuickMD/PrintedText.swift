@@ -795,8 +795,86 @@ struct PrintedLineBox: Hashable {
     /// run: the typed key of a font that is not Sendable costs a warning per
     /// use.
     static func of(_ attributed: AttributedString) -> PrintedLineBox {
-        dominant(attributed).map { of(appKit: $0.appKit, swiftUI: $0.swiftUI, text: $0.text) } ?? .none
+        measured(attributed)?.lines?.box ?? .none
     }
+
+    /// A text's face (`dominant(_:)`) and its two lines (`lines(appKit:
+    /// swiftUI:text:)`): what `of(_:)` and `PrintableMath.text` read.
+    struct Measured {
+        let dominant: Dominant
+        let lines: Lines?
+    }
+
+    /// `attributed`'s face and lines; nil when no run carries both fonts.
+    /// The last text asked is answered again without reading it (1.18): an
+    /// item's text is asked for its marker's box and for its own, and SwiftUI
+    /// builds a list's rows twice per page, so each item's face was read four
+    /// times in a row (45,701 reads for 11,500 texts in a 381-page document).
+    /// The answer depends on the text alone — its characters and its runs'
+    /// fonts in both scopes — and on the thread (`lines` measures on the main
+    /// one only): it is kept on the main thread only, ONE text at a time, let
+    /// go when the main thread's current turn ends (no document's text kept
+    /// after its export), and given only to the SAME text — the same storage
+    /// (`isSameStorage`), as every one of those repeats is: the item's text
+    /// handed on unchanged. Not to an equal one: `==` takes canonically
+    /// equivalent strings for equal (a precomposed "é" and "e" + U+0301), while
+    /// a face is chosen by scalar counts and its line by its own characters;
+    /// and `==` with a scalar check cost README-sized documents more than the
+    /// reads it saved (+1.3 % and +3.2 % instructions, measured). A text built
+    /// apart is simply read again.
+    static func measured(_ attributed: AttributedString) -> Measured? {
+        guard Thread.isMainThread else { return read(attributed) }
+        #if DEBUG
+        facesAsked.record()
+        #endif
+        cacheLock.lock()
+        let last = lastMeasured
+        cacheLock.unlock()
+        if let last, isSameStorage(last.text, attributed) {
+            return last.answer
+        }
+        let answer = read(attributed)
+        cacheLock.lock()
+        let forgetLater = lastMeasured == nil
+        lastMeasured = (attributed, answer)
+        cacheLock.unlock()
+        if forgetLater {
+            DispatchQueue.main.async {
+                cacheLock.lock()
+                lastMeasured = nil
+                cacheLock.unlock()
+            }
+        }
+        return answer
+    }
+
+    /// Whether `a` and `b` are one value bit for bit: they hold the same
+    /// storage, so the same characters and attributes. The memo keeps its
+    /// copy, so that storage is shared and never changed in place (a change
+    /// to either copy copies it first) nor freed and reused while it is kept.
+    /// Two equal texts built apart are not the same: read again.
+    private static func isSameStorage(_ a: AttributedString, _ b: AttributedString) -> Bool {
+        withUnsafeBytes(of: a) { left in withUnsafeBytes(of: b) { right in left.elementsEqual(right) } }
+    }
+
+    private static func read(_ attributed: AttributedString) -> Measured? {
+        #if DEBUG
+        facesRead.record()
+        #endif
+        guard let dominant = dominant(attributed) else { return nil }
+        return Measured(dominant: dominant,
+                        lines: lines(appKit: dominant.appKit, swiftUI: dominant.swiftUI, text: dominant.text))
+    }
+
+    /// `measured(_:)`'s one text (main thread only).
+    private static var lastMeasured: (text: AttributedString, answer: Measured?)?
+
+    #if DEBUG
+    /// Tests: texts whose face and lines were asked for on the main thread
+    /// (`measured(_:)`), and those read (`dominant(_:)` and `lines`).
+    static let facesAsked = PrintedLayout.Count()
+    static let facesRead = PrintedLayout.Count()
+    #endif
 
     /// The face most of a text's characters are set in, as `of(_:)` reads
     /// it: its SwiftUI font, the same run's AppKit font, and its characters

@@ -1964,8 +1964,9 @@ enum PrintableMath {
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
         // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
         let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
-        let dominant = inWindowsBox ? PrintedLineBox.dominant(attributed) : nil
-        var face = dominant.flatMap { PrintedLineBox.lines(appKit: $0.appKit, swiftUI: $0.swiftUI, text: $0.text) }
+        let measured = inWindowsBox ? PrintedLineBox.measured(attributed) : nil
+        let dominant = measured?.dominant
+        var face = measured?.lines
         // A script written without spaces keeps SwiftUI's own box, as before
         // 1.17: with more room between its lines (the window's box, or a
         // `Text` per line) PDFKit ends a line at every wrap, and a copy or a
