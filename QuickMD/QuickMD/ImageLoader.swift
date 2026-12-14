@@ -193,12 +193,22 @@ enum ImageLoader {
     /// carries the same date (a package swap, a copy that keeps dates); the
     /// size most writes within one timestamp tick. Links followed (`stat`):
     /// the stamp is the picture's, not the link's.
+    ///
+    /// Equal = the same file in the same state (device, inode, size, date);
+    /// `isRacy` says how far the stamp can be trusted and is no part of it.
     struct FileStamp: Equatable, Sendable {
         let device: Int64
         let inode: UInt64
         let size: Int64
         let seconds: Int
         let nanoseconds: Int
+        /// Taken within `racyWindow` of the file's date (or before it): a
+        /// write in the same timestamp tick, after the stamp, would leave the
+        /// date as it is — on a volume with whole-second or two-second dates
+        /// (HFS+, exFAT) even a write of the same size. Such a stamp is never
+        /// trusted (`isCurrent`): the next look decodes again and stamps
+        /// anew, until the file's date is old enough. Git's "racy" rule.
+        let isRacy: Bool
 
         /// Nil when there is nothing to stat (gone, or a folder above it may
         /// not be searched).
@@ -210,15 +220,35 @@ enum ImageLoader {
             size = Int64(info.st_size)
             seconds = info.st_mtimespec.tv_sec
             nanoseconds = info.st_mtimespec.tv_nsec
+            isRacy = Self.isRacy(modified: TimeInterval(seconds) + TimeInterval(nanoseconds) / 1e9,
+                                 takenAt: Date().timeIntervalSince1970)
+        }
+
+        /// How close to the file's date a stamp may be taken and still not
+        /// be trusted: exFAT's two-second dates, plus a margin for a clock
+        /// that differs from the volume's (a network share).
+        static let racyWindow: TimeInterval = 3
+
+        /// A stamp taken at `takenAt` of a file dated `modified` (both Unix
+        /// seconds) is racy when less than `racyWindow` lies between them, or
+        /// the date is later than the stamp (another clock, or a date set).
+        static func isRacy(modified: TimeInterval, takenAt: TimeInterval) -> Bool {
+            takenAt - modified < racyWindow
+        }
+
+        static func == (lhs: FileStamp, rhs: FileStamp) -> Bool {
+            lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.size == rhs.size
+                && lhs.seconds == rhs.seconds && lhs.nanoseconds == rhs.nanoseconds
         }
     }
 
     /// The "look again" decision for a cached picture: shown again only
     /// when the file it was decoded from is that file, unchanged (its stamp
-    /// now equal to the one taken before the decode). Anything unknown on
-    /// either side (gone now, no stamp recorded) decodes again.
+    /// now equal to the one taken before the decode), and that stamp was
+    /// taken safely after the file's date (`FileStamp.isRacy`). Anything
+    /// unknown on either side (gone now, no stamp recorded) decodes again.
     static func isCurrent(cached: FileStamp?, now: FileStamp?) -> Bool {
-        guard let cached, let now else { return false }
+        guard let cached, let now, !cached.isRacy else { return false }
         return cached == now
     }
 

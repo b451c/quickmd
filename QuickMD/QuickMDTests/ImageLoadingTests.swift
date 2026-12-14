@@ -632,6 +632,9 @@ final class ImageLoadingTests: XCTestCase {
         }
         let file = dir.appendingPathComponent("pic.png")
         try pngData.write(to: file)
+        // Dated well before the stamps (`FileStamp.isRacy`): trusted.
+        let old = Date(timeIntervalSinceNow: -7200)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
         let raw = "pic.png"
         let source = ImageSource.file(file)
         func load() async throws -> NSImage {
@@ -667,6 +670,54 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertEqual(gone.failureValue, .notFound)
         XCTAssertNil(ImageLoader.cachedImage(for: raw, source: source, maxPixel: ImageLoader.displayMaxPixel),
                      "a gone picture is seeded by no row (what a fresh open shows)")
+    }
+
+    /// A stamp taken within the racy window of its file's date is never
+    /// trusted (git's rule): a file written in the same timestamp tick as a
+    /// decode, after its stamp, would look unchanged. Such a picture decodes
+    /// again on every look, stamping anew, until its date is old: then one
+    /// `stat` and no decode, as for every unchanged old file. A date in the
+    /// future is racy whatever the delay, so no clock decides this test.
+    func testAJustWrittenPictureIsNotTrustedUntilItsDateIsOld() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-racy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let file = dir.appendingPathComponent("pic.png")
+        try pngData.write(to: file)
+        let source = ImageSource.file(file)
+        func load() async throws -> NSImage {
+            try await ImageLoader.load(raw: "pic.png", source: source, maxPixel: ImageLoader.displayMaxPixel).get()
+        }
+        func decodes() -> Int { ImageLoader.fileDecodes.decodes(in: dir) }
+        let racyDate = Date(timeIntervalSinceNow: 3600)
+        try FileManager.default.setAttributes([.modificationDate: racyDate], ofItemAtPath: file.path)
+        _ = try await load()
+        _ = try await load()
+        XCTAssertEqual(decodes(), 2, "a racy stamp is not trusted: the second look decodes again")
+        _ = try await load()
+        XCTAssertEqual(decodes(), 3, "and the third: each look stamps anew while the date is racy")
+
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)],
+                                              ofItemAtPath: file.path)
+        let settled = try await load()
+        XCTAssertEqual(decodes(), 4, "the date moved: decoded, stamped safely after it")
+        let again = try await load()
+        XCTAssertEqual(decodes(), 4, "an unchanged old file: one stat, no decode")
+        XCTAssertTrue(again === settled)
+    }
+
+    /// The racy window itself, on numbers.
+    func testTheRacyWindow() {
+        let taken: TimeInterval = 1_000_000
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken, takenAt: taken), "the same tick")
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken - 2.5, takenAt: taken), "within exFAT's 2 s and the margin")
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken + 60, takenAt: taken), "dated after the stamp")
+        XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken - 3, takenAt: taken), "old enough")
+        XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken - 3600, takenAt: taken))
     }
 
     /// A decode count is the test's own (constraint 28): only files under the
@@ -707,8 +758,17 @@ final class ImageLoadingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("a.png")
         try pngData.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 3600)],
+                                              ofItemAtPath: file.path)
+        let racy = ImageLoader.FileStamp(path: file.path)
+        XCTAssertEqual(racy?.isRacy, true)
+        XCTAssertFalse(ImageLoader.isCurrent(cached: racy, now: ImageLoader.FileStamp(path: file.path)),
+                       "dated after its stamp: not trusted (racy), equal or not")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)],
+                                              ofItemAtPath: file.path)
         let stamp = ImageLoader.FileStamp(path: file.path)
         XCTAssertNotNil(stamp)
+        XCTAssertEqual(stamp?.isRacy, false)
         XCTAssertTrue(ImageLoader.isCurrent(cached: stamp, now: ImageLoader.FileStamp(path: file.path)))
         XCTAssertFalse(ImageLoader.isCurrent(cached: stamp, now: nil), "gone now")
         XCTAssertFalse(ImageLoader.isCurrent(cached: nil, now: stamp), "no stamp recorded")
