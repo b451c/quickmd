@@ -451,4 +451,94 @@ final class FolderListingTests: XCTestCase {
         XCTAssertTrue(FolderListing.isSkippedName("node_modules"))
         XCTAssertFalse(FolderListing.isSkippedName("docs"))
     }
+
+    // MARK: - TextBundles (#73, O3): one document row
+
+    /// A directory named `*.textbundle` holding a text file by THE rule (one
+    /// top-level listing) is ONE row with its bundle name; nothing inside it
+    /// is listed or walked. Without a top-level text file (only a deeper
+    /// one, a link, other files) it is skipped; a bundle in a skipped folder
+    /// or a package is never reached; a FILE or a symbolic link named like a
+    /// bundle is no row.
+    func testATextBundleIsOneDocumentRow() throws {
+        try make("a.md", "Notes.textbundle/text.md", "Notes.textbundle/sub.md", "Notes.textbundle/assets/inner.md",
+                 "Upper.TEXTBUNDLE/Text.MD", "Deep.textbundle/assets/text.md", "NoText.textbundle/info.json",
+                 "docs/Nested.textbundle/text.markdown", "docs/Nested.textbundle/In.textbundle/text.md",
+                 "node_modules/Skipped.textbundle/text.md", ".git/Hidden.textbundle/text.md",
+                 "Tool.app/Contents/Inside.textbundle/text.md", "real/text.md")
+        let fm = FileManager.default
+        try Data("x".utf8).write(to: root.appendingPathComponent("File.textbundle"))
+        let linked = root.appendingPathComponent("Linked.textbundle", isDirectory: true)
+        try fm.createDirectory(at: linked, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: linked.appendingPathComponent("text.md"),
+                                  withDestinationURL: root.appendingPathComponent("a.md"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent("Alias.textbundle"),
+                                  withDestinationURL: root.appendingPathComponent("Notes.textbundle"))
+        var visited: [String] = []
+        let result = listed(FolderListing.scan(root, didVisit: { visited.append($0) }))
+        XCTAssertEqual(shape(result), ["/: a.md Notes.textbundle Upper.TEXTBUNDLE", "docs: Nested.textbundle",
+                                       "real: text.md"])
+        XCTAssertEqual(visited, ["docs", "real"], "no bundle is walked")
+        let row = try XCTUnwrap(result?.files.first { $0.lastPathComponent == "Notes.textbundle" })
+        XCTAssertEqual(row.path, root.appendingPathComponent("Notes.textbundle").path, "the bundle opens")
+        XCTAssertFalse(row.hasDirectoryPath, "spelled as a recent document's URL, no trailing slash")
+        XCTAssertEqual(result?.isTruncated, false)
+    }
+
+    /// A bundle row counts as a file (`maxFiles`, cut in display order) and
+    /// its listing as entries read (`maxEntriesRead`); a bundle without text
+    /// is no file.
+    func testATextBundleCountsAgainstTheLimitsLikeAFile() throws {
+        try make("a.md", "B.textbundle/text.md", "c.md", "D.textbundle/text.md")
+        let capped = scan(.init(maxDepth: 8, maxFiles: 3))
+        XCTAssertEqual(shape(capped), ["/: a.md B.textbundle c.md"])
+        XCTAssertEqual(capped?.isTruncated, true)
+        XCTAssertEqual(scan(.init(maxDepth: 8, maxFiles: 4))?.isTruncated, false)
+        // The root's read is 4 entries; each bundle's listing 1 more.
+        var limits = FolderListing.Limits()
+        limits.maxEntriesRead = 4
+        let starved = scan(limits)
+        XCTAssertEqual(shape(starved), ["/: a.md B.textbundle c.md"], "D's listing would pass the total")
+        XCTAssertEqual(starved?.isTruncated, true)
+        limits.maxEntriesRead = 5
+        XCTAssertEqual(shape(scan(limits)), ["/: a.md B.textbundle c.md D.textbundle"])
+        XCTAssertEqual(scan(limits)?.isTruncated, false)
+
+        try make("E.textbundle/info.json", "F.textbundle/assets/x.png")
+        try FileManager.default.removeItem(at: root.appendingPathComponent("B.textbundle"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("D.textbundle"))
+        let bare = scan(.init(maxDepth: 8, maxFiles: 2))
+        XCTAssertEqual(shape(bare), ["/: a.md c.md"], "textless bundles take no place")
+        XCTAssertEqual(bare?.isTruncated, false)
+    }
+
+    /// The watcher re-scans for what can change a bundle's row and for
+    /// nothing written into it: a picture or an editor's temporary file in
+    /// a bundle is a non-Markdown file event; its text file created,
+    /// removed or renamed, and the bundle itself, are relevant; a content
+    /// write to the text file is not (the listing holds names).
+    func testTheWatcherJudgesEventsInsideABundleAsToday() {
+        let roots = ["/r/Notes", "/private/r/Notes"]
+        let filter = FolderListing.ChangeFilter(roots: roots)
+        func check(_ path: String, _ flags: UInt32, _ expected: Bool, line: UInt = #line) {
+            let reference = FolderListing.isRelevantChange(.init(path: path, flags: flags), roots: roots)
+            let fast = Array(path.utf8).withUnsafeBufferPointer { filter.isRelevant(flags: flags, path: $0) }
+            XCTAssertEqual(reference, expected, "reference: \(path)", line: line)
+            XCTAssertEqual(fast, expected, "byte rule: \(path)", line: line)
+        }
+        let file = kFSEventStreamEventFlagItemIsFile, dir = kFSEventStreamEventFlagItemIsDir
+        let bundle = "/private/r/Notes/docs/X.textbundle"
+        for flags in [kFSEventStreamEventFlagItemCreated, kFSEventStreamEventFlagItemRemoved,
+                      kFSEventStreamEventFlagItemRenamed, kFSEventStreamEventFlagItemModified] {
+            check(bundle + "/assets/photo.png", UInt32(flags | file), false)
+            check(bundle + "/text.md.sb-1a2b3c", UInt32(flags | file), false)
+            check(bundle + "/info.json", UInt32(flags | file), false)
+        }
+        check(bundle + "/text.md", UInt32(kFSEventStreamEventFlagItemCreated | file), true)
+        check(bundle + "/text.md", UInt32(kFSEventStreamEventFlagItemRemoved | file), true)
+        check(bundle + "/Text.MARKDOWN", UInt32(kFSEventStreamEventFlagItemRenamed | file), true)
+        check(bundle + "/text.md", UInt32(kFSEventStreamEventFlagItemModified | file), false)
+        check(bundle, UInt32(kFSEventStreamEventFlagItemCreated | dir), true)
+        check(bundle, UInt32(kFSEventStreamEventFlagItemRenamed | dir), true)
+    }
 }
