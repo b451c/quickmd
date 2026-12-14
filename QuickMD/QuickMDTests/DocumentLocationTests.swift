@@ -197,6 +197,8 @@ final class DocumentLocationTests: XCTestCase {
         XCTAssertFalse(source.contains("documentURL.deletingLastPathComponent()"), "no base folder of its own")
         XCTAssertFalse(source.contains("MarkdownFileKind.isMarkdown(finalURL)"))
         XCTAssertTrue(source.contains("LocalLinkOpening.opensInQuickMD(finalURL)"))
+        // Leaving Source Edit hands the file back to the watch (rev-b2 finding 1).
+        XCTAssertTrue(source.contains("if !active { fileWatcher?.ownershipEnded() }"))
     }
 
     /// `QuickMD/QuickMD`, the app's sources.
@@ -363,6 +365,80 @@ final class DocumentLocationTests: XCTestCase {
                                          to: bundle.appendingPathComponent("text.markdown"))
         wait(for: [missing], timeout: Self.timeout)
         XCTAssertEqual(recorder.watch.location?.textFileName, "text.md")
+    }
+
+    /// rev-b2 finding 1, the reviewer's sequence: Source Edit owns the text
+    /// file, another app renames it (the banner, nothing picked), Source Edit
+    /// ends: the file is picked again AT ONCE (read, so the banner goes), and
+    /// a later write to the new name is seen. No wait for "nothing happens":
+    /// the pick and the read happen inside `ownershipEnded`.
+    func testATextFileRenamedWhileOwnedIsPickedWhenEditingEnds() throws {
+        let bundle = try makeBundle("R.textbundle", text: "# R\n")
+        var owned = true
+        let recorder = Recorder(watch: DocumentFileWatch())
+        recorder.attach()
+        recorder.watch.mayRepick = { !owned }
+        recorders.append(recorder)
+        watches.append(recorder.watch)
+        recorder.watch.start(DocumentLocation(documentURL: bundle, textFileName: "text.md"))
+        let missing = expectation(description: "missing while owned")
+        recorder.onMissing = { missing.fulfill() }
+        let renamed = bundle.appendingPathComponent("text.markdown")
+        try FileManager.default.moveItem(at: bundle.appendingPathComponent("text.md"), to: renamed)
+        wait(for: [missing], timeout: Self.timeout)
+        XCTAssertEqual(recorder.watch.location?.textFileName, "text.md", "nothing picked while owned")
+
+        recorder.onMissing = {}
+        var picked: [String?] = []
+        var read: [String?] = []
+        recorder.onLocationChange = { picked.append($0.textFileName) }
+        recorder.onChange = { read.append($0.textFileName) }
+        owned = false
+        recorder.watch.ownershipEnded()
+        XCTAssertEqual(picked, ["text.markdown"], "picked at once")
+        XCTAssertEqual(read, ["text.markdown"], "and read: the banner goes")
+        XCTAssertEqual(recorder.missing, 1, "no second banner")
+        XCTAssertEqual(recorder.watch.watched.first?.path, renamed.path)
+
+        let written = expectation(description: "a write to the new name")
+        written.assertForOverFulfill = false
+        recorder.onChange = { location in
+            if (try? String(contentsOf: location.contentURL, encoding: .utf8)) == "# R\nmore\n" { written.fulfill() }
+        }
+        let handle = try FileHandle(forWritingTo: renamed)
+        handle.seekToEndOfFile()
+        handle.write(Data("more\n".utf8))
+        try handle.close()
+        wait(for: [written], timeout: Self.timeout)
+    }
+
+    /// `ownershipEnded` starts nothing over for a plain file (its banner is
+    /// true) or a text file that is there. A start over would report a
+    /// missing plain file again at once (inside the call): counted.
+    func testOwnershipEndedLeavesAPlainFileAndAPresentTextFileAlone() throws {
+        let file = directory.appendingPathComponent("plain.md")
+        try Data("# P\n".utf8).write(to: file)
+        let recorder = Recorder(watch: DocumentFileWatch())
+        recorder.attach()
+        recorders.append(recorder)
+        watches.append(recorder.watch)
+        recorder.watch.start(DocumentLocation(documentURL: file))
+        let missing = expectation(description: "missing")
+        recorder.onMissing = { missing.fulfill() }
+        try FileManager.default.removeItem(at: file)
+        wait(for: [missing], timeout: Self.timeout)
+        recorder.onMissing = {}
+        recorder.watch.ownershipEnded()
+        XCTAssertEqual(recorder.missing, 1, "a plain file is not started over")
+
+        let bundle = try makeBundle("S.textbundle", text: "# S\n")
+        let present = watch(bundle)
+        var events = 0
+        present.onChange = { _ in events += 1 }
+        present.onLocationChange = { _ in events += 1 }
+        present.watch.ownershipEnded()
+        XCTAssertEqual(events, 0, "a text file that is there is not read again")
+        XCTAssertEqual(present.missing, 0)
     }
 
     func testADeletedBundleIsMissing() throws {

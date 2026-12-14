@@ -267,50 +267,73 @@ final class FileWatcherTests: XCTestCase {
 
     /// A callback that stops the watcher (a TextBundle's text file picked
     /// again replaces it) leaves no poll running: the poll starts BEFORE the
-    /// callback, so the callback's `stop()` cancels it.
+    /// callback, so the callback's `stop()` cancels it. Read from the
+    /// watcher's state, not by waiting for "nothing happens" (constraint
+    /// 28): the callback runs inside the event handler, so whatever the
+    /// handler does after it is done when the wait returns.
     func testStopInsideTheMissingCallbackLeavesNoPoll() throws {
         let missing = expectation(description: "onFileMissing after delete")
+        var missingInsideTheCallback: Bool?
         watcher.onFileMissing = { [unowned self] in
             self.watcher.stop()
-            self.watcher.onChange = { XCTFail("a watcher stopped in its callback must not report the recreated file") }
+            missingInsideTheCallback = self.watcher.isMissing
             missing.fulfill()
         }
         watcher.start(watching: fileURL)
         try FileManager.default.removeItem(at: fileURL)
         wait(for: [missing], timeout: Self.timeout)
-        try "recreated".write(to: fileURL, atomically: false, encoding: .utf8)
-        // Longer than one poll interval plus the debounce.
-        let settle = expectation(description: "settle")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { settle.fulfill() }
-        wait(for: [settle], timeout: Self.timeout)
+        XCTAssertEqual(missingInsideTheCallback, false)
+        XCTAssertFalse(watcher.isMissing, "no poll outlives a stop made in the callback")
+
+        // Control: without the stop, the watcher is waiting for the file.
+        let second = expectation(description: "onFileMissing again")
+        watcher.onFileMissing = { second.fulfill() }
+        try "back".write(to: fileURL, atomically: false, encoding: .utf8)
+        watcher.start(watching: fileURL)
+        try FileManager.default.removeItem(at: fileURL)
+        wait(for: [second], timeout: Self.timeout)
+        XCTAssertTrue(watcher.isMissing)
     }
 
     /// The mask is the caller's: content events by default (as always), the
-    /// identity events for a TextBundle's package, where a write reads nothing.
+    /// identity events for a TextBundle's package, where a write reads
+    /// nothing. Proved by what the kernel DELIVERED (`deliveredEvents`), not
+    /// by waiting: a write and then a rename land on the same descriptor,
+    /// so when the rename has been handled every earlier event has been
+    /// delivered (or came with it). The control watcher, armed for content
+    /// events, receives the same write.
     func testTheWatcherArmsTheEventsItIsGiven() throws {
         watcher.start(watching: fileURL)
         XCTAssertEqual(watcher.events, FileWatcher.contentEvents)
         XCTAssertEqual(watcher.url, fileURL)
         watcher.stop()
 
+        let controlURL = tempDir.appendingPathComponent("control.md")
+        try "initial".write(to: controlURL, atomically: false, encoding: .utf8)
+        let control = FileWatcher()
+        defer { control.stop() }
+        control.start(watching: controlURL)
         watcher.start(watching: fileURL, events: FileWatcher.identityEvents)
         XCTAssertEqual(watcher.events, FileWatcher.identityEvents)
-        watcher.onChange = { XCTFail("an identity watcher does not read a write") }
-        let handle = try FileHandle(forWritingTo: fileURL)
-        handle.seekToEndOfFile()
-        handle.write(Data(" appended".utf8))
-        try handle.close()
-        let settle = expectation(description: "settle")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { settle.fulfill() }
-        wait(for: [settle], timeout: Self.timeout)
 
-        // The same watcher sees a rename.
         let renamed = expectation(description: "a rename is seen")
-        renamed.assertForOverFulfill = false
-        watcher.onChange = nil
+        let controlRenamed = expectation(description: "the control's rename is seen")
         watcher.onFileMissing = { renamed.fulfill() }
-        try FileManager.default.moveItem(at: fileURL, to: tempDir.appendingPathComponent("moved.md"))
-        wait(for: [renamed], timeout: Self.timeout)
+        control.onFileMissing = { controlRenamed.fulfill() }
+        for url in [fileURL!, controlURL] {
+            let handle = try FileHandle(forWritingTo: url)
+            handle.seekToEndOfFile()
+            handle.write(Data(" appended".utf8))
+            try handle.close()
+            try FileManager.default.moveItem(at: url, to: url.deletingPathExtension().appendingPathExtension("moved"))
+        }
+        wait(for: [renamed, controlRenamed], timeout: Self.timeout)
+        XCTAssertTrue(watcher.deliveredEvents.contains(.rename))
+        XCTAssertFalse(watcher.deliveredEvents.contains(.write), "an identity watcher is never handed a write")
+        XCTAssertFalse(watcher.deliveredEvents.contains(.extend))
+        XCTAssertTrue(control.deliveredEvents.contains(.rename))
+        XCTAssertTrue(control.deliveredEvents.contains(.write) || control.deliveredEvents.contains(.extend),
+                      "control: a content watcher is handed the same write")
     }
 
     // MARK: - ExternalEditorManager

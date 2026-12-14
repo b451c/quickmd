@@ -63,6 +63,18 @@ final class FileWatcher {
     /// Non-nil only while the file is missing (see the type comment).
     private var missingPoll: DispatchSourceTimer?
 
+    /// The file went missing and the watcher waits for it (the poll runs):
+    /// what a TextBundle's watch asks when Source Edit lets go of the file
+    /// (`DocumentFileWatch.ownershipEnded`).
+    var isMissing: Bool { missingPoll != nil }
+
+    #if DEBUG
+    /// Every event the kernel delivered since `start` (tests: a watcher
+    /// armed for identity events never receives a write, proved without
+    /// waiting for "nothing happens").
+    private(set) var deliveredEvents: DispatchSource.FileSystemEvent = []
+    #endif
+
     private static let debounceInterval: TimeInterval = 0.25
     private static let missingPollInterval: TimeInterval = 1
 
@@ -72,6 +84,9 @@ final class FileWatcher {
         stop()
         self.url = url
         self.events = events
+        #if DEBUG
+        deliveredEvents = []
+        #endif
         let error = arm()
         if error != 0 { fileWentMissing(error) }
     }
@@ -101,6 +116,9 @@ final class FileWatcher {
         src.setCancelHandler { close(fd) }
         src.setEventHandler { [weak self] in
             guard let self, let current = self.source else { return }
+            #if DEBUG
+            self.deliveredEvents.formUnion(current.data)
+            #endif
             self.handle(events: current.data)
         }
         source = src
@@ -235,7 +253,8 @@ final class FileWatcher {
 /// with THE rule over the package's top-level names and kinds
 /// (`DocumentLocation.repicked`); the window follows it (`onLocationChange`)
 /// without a "missing" banner. Not while `mayRepick` says no (Source Edit
-/// owns the file): then the banner, as for a plain file.
+/// owns the file): then the banner, as for a plain file, until Source Edit
+/// lets go (`ownershipEnded`), which picks again at once.
 ///
 /// Main-thread by convention, like `FileWatcher`. The callbacks capture what
 /// the caller gives them; this type holds no window.
@@ -277,6 +296,18 @@ final class DocumentFileWatch {
         text = nil
         package?.stop()
         package = nil
+    }
+
+    /// Source Edit let go of the text file (`mayRepick` says yes again). A
+    /// TextBundle's text file that went missing while it was owned (another
+    /// app renamed `text.md` to `text.markdown`) is picked again NOW, by
+    /// starting over as ⌘R does (`start` picks): before, the window kept a
+    /// false "no longer exists" banner and followed nothing until ⌘R.
+    /// Nothing for a plain file (its banner is true) or a text file that is
+    /// there.
+    func ownershipEnded() {
+        guard let location, location.isTextBundle, text?.isMissing == true else { return }
+        start(location)
     }
 
     /// What is watched, for the tests: path and event mask per watcher, the

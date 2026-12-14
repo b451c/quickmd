@@ -768,6 +768,9 @@ struct MarkdownView: View {
             // The text file: the URL the pictures and links of this window
             // ask with (one URL, or "never automatic while editing" breaks).
             SandboxAccessManager.shared.setEditing(location?.contentURL, window: editAccessToken, active)
+            // Source Edit let go: a TextBundle's text file another app renamed
+            // meanwhile is picked again now (no false "missing" banner).
+            if !active { fileWatcher?.ownershipEnded() }
         }
         .onChange(of: graphicPreview == nil) { closed in
             // Opened from the side-by-side preview while editing: the keyboard
