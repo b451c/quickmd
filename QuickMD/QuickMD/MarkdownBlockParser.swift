@@ -4036,11 +4036,9 @@ struct MarkdownBlockParser: Sendable {
         /// alone on its line, `<span>`, `</pre>`, `<br>`), the one line
         /// `ListNesting.read` reads by whether a paragraph is open
         /// (`startsNoBlock`'s `underParagraph`: kind 7 cannot interrupt one).
-        /// Asked of `startsHTMLBlock` itself, never a tag rule of its own; the
-        /// byte looks first (`<` first, `>` last after spaces and tabs) are
-        /// what its kind-7 pattern needs of `markerLine(line)`, so a line that
-        /// starts with an autolink or a tag and goes on with text costs no
-        /// pattern.
+        /// Asked of `startsHTMLBlock` itself, never a tag rule of its own,
+        /// after the byte looks (`mayBeLoneTag`): a line that starts with an
+        /// autolink or a tag and goes on with text costs no pattern.
         private static func isLoneTag(_ line: String) -> Bool {
             guard mayBeLoneTag(line) else { return false }
             let marker = MarkdownBlockParser.markerLine(line)
@@ -4048,11 +4046,39 @@ struct MarkdownBlockParser: Sendable {
                 && !MarkdownBlockParser.startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
         }
 
-        /// The byte looks of `isLoneTag`: `<` first, `>` last after spaces
-        /// and tabs. Not private: the tests pin it without the pattern.
+        /// The byte looks of `isLoneTag`: `<` first and `>` last, "last"
+        /// past the spaces and tabs at the end and at most ONE line
+        /// terminator (VT, FF, CR, NEL, U+2028, U+2029; never LF, the lines
+        /// are split at it) with spaces and tabs on either side. That holds
+        /// for every line the kind-7 pattern (`…/?>[ \t]*$`) matches on ANY
+        /// regex engine: the pattern reads `markerLine(line)`, the line
+        /// without the spaces and tabs around it, and an ICU `$`
+        /// (`NSRegularExpression`, and `String.range(of:options:
+        /// .regularExpression)` where the OS runs it there) also matches
+        /// before one final line terminator, where another engine's
+        /// matches only at the end. Narrower than either, `> text⏎> <span>
+        /// ⟨U+2028⟩⏎>     x` drew text and a code box on ICU, where the whole
+        /// body reads as one text; wider only costs a pattern, which then
+        /// decides (anchoring it with `\z` would change what is an HTML
+        /// block on ICU). Not private: the tests pin it without the pattern.
         static func mayBeLoneTag(_ line: String) -> Bool {
-            startsWithTag(line)
-                && line.utf8.last(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }) == UInt8(ascii: ">")
+            guard startsWithTag(line) else { return false }
+            let scalars = line.unicodeScalars
+            var end = scalars.endIndex
+            var passedTerminator = false
+            while end > scalars.startIndex {
+                end = scalars.index(before: end)
+                switch scalars[end].value {
+                case 0x20, 0x09:
+                    continue
+                case 0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029:
+                    guard !passedTerminator else { return false }
+                    passedTerminator = true
+                default:
+                    return scalars[end] == ">"
+                }
+            }
+            return false
         }
 
         private mutating func apply(_ line: String, _ read: Reading) {
