@@ -1,6 +1,91 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "" : {
+
+    },
+    "%@ (not installed)" : {
+
+    },
+    "%lld/%lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld/%2$lld"
+          }
+        }
+      }
+    },
+    "0 results" : {
+
+    },
+    "Acknowledgements" : {
+
+    },
+    "Actual Size" : {
+
+    },
+    "Also in the sidebar's context menu." : {
+
+    },
+    "Applies to the document, print and PDF export — the app's own controls keep the system font. A custom theme can override these with bodyFontFamily / codeFontFamily in its JSON." : {
+
+    },
+    "Back" : {
+
+    },
+    "Bigger" : {
+
+    },
+    "Body text" : {
+
+    },
+    "Built-in" : {
+
+    },
+    "Buy Me a Coffee" : {
+
+    },
+    "Can’t load “%@”" : {
+
+    },
+    "Can’t load “%@” — click to grant folder access" : {
+
+    },
+    "Check for Updates…" : {
+
+    },
+    "Clear list" : {
+
+    },
+    "Click to enlarge diagram" : {
+
+    },
+    "Click to enlarge image" : {
+
+    },
+    "Close" : {
+
+    },
+    "Close Folder" : {
+
+    },
+    "Close Tab" : {
+
+    },
+    "Close search (Esc)" : {
+
+    },
+    "Code" : {
+
+    },
+    "Contents" : {
+
+    },
+    "Contents Sidebar" : {
+
+    },
     "Copied %lld commands" : {
       "localizations" : {
         "en" : {
@@ -22,6 +107,330 @@
           }
         }
       }
+    },
+    "Copy Markdown" : {
+
+    },
+    "Copy code" : {
+
+    },
+    "Copy section" : {
+
+    },
+    "Copy selected text automatically" : {
+
+    },
+    "Custom" : {
+
+    },
+    "Custom theme" : {
+
+    },
+    "Default zoom" : {
+
+    },
+    "Discard Changes" : {
+
+    },
+    "Documents" : {
+
+    },
+    "Documents already open stay as they are. Takes full effect after restarting QuickMD." : {
+
+    },
+    "Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact." : {
+
+    },
+    "Done" : {
+
+    },
+    "Done Editing" : {
+
+    },
+    "Edit Side by Side" : {
+
+    },
+    "Edit Source" : {
+
+    },
+    "Editor" : {
+
+    },
+    "Editor Only" : {
+
+    },
+    "Enlarge SVG image" : {
+
+    },
+    "Enlarge diagram" : {
+
+    },
+    "Enlarge image" : {
+
+    },
+    "Enlarge image: %@" : {
+
+    },
+    "Exit Reading Mode" : {
+
+    },
+    "Export as PDF…" : {
+
+    },
+    "External editor" : {
+
+    },
+    "Find..." : {
+
+    },
+    "Fit diagram to window" : {
+
+    },
+    "Fold All Sections" : {
+
+    },
+    "Fonts" : {
+
+    },
+    "Forward" : {
+
+    },
+    "General" : {
+
+    },
+    "Go" : {
+
+    },
+    "Grant Folder Access" : {
+
+    },
+    "Grant Folder Access…" : {
+
+    },
+    "H" : {
+
+    },
+    "H\nH" : {
+
+    },
+    "Hide recent documents" : {
+
+    },
+    "Hide recent documents (⇧⌘D)" : {
+
+    },
+    "Hide table of contents" : {
+
+    },
+    "Hide table of contents (⇧⌘T)" : {
+
+    },
+    "Import Theme…" : {
+
+    },
+    "Keep My Version" : {
+
+    },
+    "Ko-fi" : {
+
+    },
+    "Link" : {
+
+    },
+    "Link: %@" : {
+
+    },
+    "Load Disk Version" : {
+
+    },
+    "Loading..." : {
+
+    },
+    "Mermaid Diagram" : {
+
+    },
+    "Next match" : {
+
+    },
+    "No documents opened yet" : {
+
+    },
+    "No headings up to H%lld" : {
+
+    },
+    "Open Folder…" : {
+
+    },
+    "Open Themes Folder" : {
+
+    },
+    "Open documents in separate windows" : {
+
+    },
+    "Open in External Editor" : {
+
+    },
+    "Open in External Editor (⌘E)" : {
+
+    },
+    "Other…" : {
+
+    },
+    "Parsing…" : {
+
+    },
+    "Paste" : {
+
+    },
+    "Previous match" : {
+
+    },
+    "Print…" : {
+
+    },
+    "Processing..." : {
+
+    },
+    "QuickMD Help" : {
+
+    },
+    "QuickMD is free and always will be. If you find it useful, consider leaving a tip!" : {
+
+    },
+    "Reading Mode" : {
+
+    },
+    "Recent" : {
+
+    },
+    "Recent Documents" : {
+
+    },
+    "Reload" : {
+
+    },
+    "Remove from list" : {
+
+    },
+    "Rendering…" : {
+
+    },
+    "SVG could not be decoded" : {
+
+    },
+    "Save" : {
+
+    },
+    "Search..." : {
+
+    },
+    "Selected text is copied to the clipboard as soon as you finish selecting. Off by default because it replaces whatever you copied in another app." : {
+
+    },
+    "Selection" : {
+
+    },
+    "Show" : {
+
+    },
+    "Show All Headings" : {
+
+    },
+    "Show Headings" : {
+
+    },
+    "Show recent documents (⇧⌘D)" : {
+
+    },
+    "Size and spacing" : {
+
+    },
+    "Smaller" : {
+
+    },
+    "Spacing" : {
+
+    },
+    "Support" : {
+
+    },
+    "Support QuickMD" : {
+
+    },
+    "Support QuickMD development" : {
+
+    },
+    "Support QuickMD ☕" : {
+
+    },
+    "System Default" : {
+
+    },
+    "Table of Contents" : {
+
+    },
+    "Thank you for your support!" : {
+
+    },
+    "Theme" : {
+
+    },
+    "Themes" : {
+
+    },
+    "This file changed on disk while you were editing." : {
+
+    },
+    "Tip Jar" : {
+
+    },
+    "Tip Jar 💝" : {
+
+    },
+    "Tip: enable auto-save in your editor and QuickMD becomes a live preview — it reloads automatically whenever the file changes on disk." : {
+
+    },
+    "Tips are one-time purchases. Thank you!" : {
+
+    },
+    "Try Again" : {
+
+    },
+    "Unable to load tip options" : {
+
+    },
+    "Unfold All Sections" : {
+
+    },
+    "Update Available — v%@" : {
+
+    },
+    "Visit qmd.app" : {
+
+    },
+    "Windows" : {
+
+    },
+    "Zoom diagram" : {
+
+    },
+    "Zoom in" : {
+
+    },
+    "Zoom out" : {
+
+    },
+    "collapsed" : {
+
+    },
+    "expanded" : {
+
+    },
+    "⌘E opens the document at the line you are reading (%@)." : {
+
+    },
+    "☕" : {
+
     }
   },
   "version" : "1.0"
