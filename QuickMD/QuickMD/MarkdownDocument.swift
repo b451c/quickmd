@@ -1,28 +1,162 @@
 import SwiftUI
 import UniformTypeIdentifiers
+#if DEBUG
+import os
+#endif
 
 extension UTType {
     static var markdown: UTType {
         UTType(importedAs: "net.daringfireball.markdown")
     }
+
+    /// A TextBundle (textbundle.org, #73): a package folder `Name.textbundle`
+    /// holding `text.md` and `assets/`. IMPORTED in Info.plist, never
+    /// exported: we do not own the format, so the declaration of the reader's
+    /// own TextBundle app wins where there is one, and ours is only the
+    /// fallback that makes Finder and the open panel see one document.
+    static var textBundle: UTType {
+        UTType(importedAs: TextBundle.typeIdentifier)
+    }
 }
+
+/// THE rule for which file of a TextBundle is its text, written once: the
+/// document read uses it on the wrapper's children, and the view (#73 T2)
+/// uses the same rule, so the two can never pick different files.
+///
+/// Among the package's TOP-LEVEL children, the regular file named
+/// `text.<ext>` (ASCII case-insensitive) whose extension is one the app
+/// already treats as Markdown (`MarkdownFileKind.extensions`, read, never
+/// added to: no `txt`, no `textbundle`). `text.html` / `text.rtf` are not
+/// Markdown: a bundle with only those does not open. `info.json` is not read.
+enum TextBundle {
+    static let typeIdentifier = "org.textbundle.package"
+
+    /// `md` first (the format's own name), then the rest in sorted order:
+    /// `MarkdownFileKind.extensions` is a Set and has no order of its own
+    /// (its iteration order changes from run to run), and sorted gives md,
+    /// markdown, mdown, mkd: the order Info.plist lists them.
+    static let textFileExtensions: [String] = MarkdownFileKind.extensions.sorted {
+        ($0 == "md" ? 0 : 1, $0) < ($1 == "md" ? 0 : 1, $1)
+    }
+
+    /// The name of the text file among `children` (name as written on disk,
+    /// and whether it is a regular file), or nil when there is none. Only
+    /// names and kinds are looked at; nothing is read. A folder or a symbolic
+    /// link named `text.md` is skipped. Two spellings of one extension (only
+    /// a case-sensitive volume can hold both) go by name order, so the choice
+    /// is the same on every run.
+    static func textFileName<Children: Sequence>(among children: Children) -> String?
+    where Children.Element == (name: String, isRegularFile: Bool) {
+        var best: (rank: Int, name: String)?
+        for child in children where child.isRegularFile {
+            guard let rank = extensionRank(ofTextFileNamed: child.name) else { continue }
+            if let current = best, (current.rank, current.name) <= (rank, child.name) { continue }
+            best = (rank, child.name)
+        }
+        return best?.name
+    }
+
+    /// The position of `name`'s extension in `textFileExtensions` when the
+    /// name is exactly `text.<ext>`. A name with any non-ASCII character
+    /// never matches: the format's names are ASCII, and Unicode lowercasing
+    /// would let a lookalike in (the Kelvin sign U+212A lowercases to "k").
+    private static func extensionRank(ofTextFileNamed name: String) -> Int? {
+        guard name.utf8.allSatisfy({ $0 < 0x80 }) else { return nil }
+        let lowercased = name.lowercased()
+        let stem = "text."
+        guard lowercased.hasPrefix(stem) else { return nil }
+        return textFileExtensions.firstIndex(of: String(lowercased.dropFirst(stem.count)))
+    }
+}
+
+#if DEBUG
+/// Measurement for #73 T0 (Debug only, CLAUDE.md item 12): how often a
+/// document is read from a package (SwiftUI may read it again when the
+/// package changes on disk), with one log line per read. Console / `log`
+/// filter: subsystem == "pl.falami.studio.QuickMD" AND category == "TextBundle".
+extension TextBundle {
+    private static let readLock = NSLock()
+    private static var packageReadCount = 0
+    private static let readLog = Logger(subsystem: "pl.falami.studio.QuickMD", category: "TextBundle")
+
+    /// Successful reads from a package since launch.
+    static var packageReads: Int {
+        readLock.lock()
+        defer { readLock.unlock() }
+        return packageReadCount
+    }
+
+    static func recordPackageRead(textFileName: String, bytes: Int) {
+        readLock.lock()
+        packageReadCount += 1
+        let count = packageReadCount
+        readLock.unlock()
+        // Notice, not debug: kept in the log store, so `log show` finds it
+        // after the run.
+        readLog.notice("package read #\(count, privacy: .public): \(textFileName, privacy: .public), \(bytes, privacy: .public) bytes of text")
+    }
+}
+#endif
 
 struct MarkdownDocument: FileDocument, Sendable {
     var text: String
 
-    static var readableContentTypes: [UTType] { [.markdown, .plainText] }
+    /// The name of the text file inside a TextBundle (`text.md`, as written
+    /// on disk), nil for a plain file. Kept for #73 T2: the view derives the
+    /// file it watches, edits and resolves pictures against from it, without
+    /// reading the package again.
+    let textFileName: String?
 
-    init(text: String = "") {
+    static var readableContentTypes: [UTType] { [.markdown, .plainText, .textBundle] }
+
+    init(text: String = "", textFileName: String? = nil) {
         self.text = text
+        self.textFileName = textFileName
     }
 
     init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents,
-              let string = Self.decode(data)
-        else {
+        self = try Self.read(configuration.file)
+    }
+
+    /// THE read of a document from the wrapper the system hands over, a
+    /// static seam because a `ReadConfiguration` cannot be built in a test.
+    ///
+    /// A plain file: its contents, as always. A directory can only be a
+    /// TextBundle (the one package type QuickMD declares): its top-level
+    /// children are judged by name and kind (`TextBundle.textFileName`), and
+    /// ONLY the chosen child's contents are asked for. No other child is
+    /// read, `assets/` is never listed and the wrapper is never copied: a
+    /// bundle may hold hundreds of MB of pictures. Both go through the same
+    /// decode and the same line-ending normalization (CLAUDE.md item 14); a
+    /// bundle without a Markdown text file fails as a corrupt file does.
+    ///
+    /// The kind is checked BEFORE contents are asked for: `regularFileContents`
+    /// of a folder or a symbolic link raises an Objective-C exception (it does
+    /// not return nil), which no `catch` can stop.
+    static func read(_ wrapper: FileWrapper) throws -> MarkdownDocument {
+        if wrapper.isRegularFile {
+            return MarkdownDocument(text: try text(of: wrapper.regularFileContents))
+        }
+        guard wrapper.isDirectory else { throw CocoaError(.fileReadCorruptFile) }
+        let children = wrapper.fileWrappers ?? [:]
+        let kinds = children.lazy.map { (name: $0.key, isRegularFile: $0.value.isRegularFile) }
+        guard let name = TextBundle.textFileName(among: kinds), let child = children[name] else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        text = Self.normalizeLineEndings(string)
+        let data = child.regularFileContents
+        let text = try text(of: data)
+        #if DEBUG
+        TextBundle.recordPackageRead(textFileName: name, bytes: data?.count ?? 0)
+        #endif
+        return MarkdownDocument(text: text, textFileName: name)
+    }
+
+    /// Decode + normalize, the one path for a plain file and a bundle's text.
+    private static func text(of data: Data?) throws -> String {
+        guard let data, let string = decode(data) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return normalizeLineEndings(string)
     }
 
     /// Decode file data: UTF-8 first (also covers plain ASCII), then UTF-16
