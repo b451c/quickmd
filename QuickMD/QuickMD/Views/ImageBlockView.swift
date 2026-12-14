@@ -203,6 +203,13 @@ struct PictureView: View {
                                             FolderAccessBroker.canonicalPath(deniedURL)) else { return }
             Task { await loadImage() }
         }
+        // This window re-read its document (watcher, package swap, ⌘R): a
+        // local picture looks again — the cell and its `.task(id:)` outlive
+        // the reload (`ImageLoader.picturesMayHaveChanged`).
+        .onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged)) { note in
+            guard ImageLoader.isSameDocument(note.object, as: documentURL) else { return }
+            Task { await lookAgain() }
+        }
     }
 
     /// What stands in for the picture until it shows (or for good).
@@ -518,6 +525,32 @@ struct PictureView: View {
             // failed fell back to the initial state and re-ran the load forever.)
             image = nil
             failure = loadFailure
+        }
+    }
+
+    /// A local picture after a reload: the same load, but the row keeps what
+    /// it shows until the answer is in (no spinner, no placeholder height in
+    /// between) and changes only when the answer differs: an unchanged file
+    /// is one `stat` and the cached instance (nothing redrawn), a changed one
+    /// shows the new picture, a gone or broken one the error a fresh open
+    /// shows. A file the sandbox does not let us read takes the whole
+    /// `loadImage` path (access, card). A row waiting on its Grant card stays
+    /// as it is: the grant reloads it (`folderAccessGranted`).
+    @MainActor
+    private func lookAgain() async {
+        guard let source, case .file = source, accessDeniedURL == nil else { return }
+        let result = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
+        guard !Task.isCancelled else { return }
+        switch result {
+        case .success:
+            if failure != nil { failure = nil }
+            apply(result)
+        case .failure(let loadFailure):
+            if loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed) != nil {
+                await loadImage()
+            } else if image != nil || failure != loadFailure {
+                apply(result)
+            }
         }
     }
 

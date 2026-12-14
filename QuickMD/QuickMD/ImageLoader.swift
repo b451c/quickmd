@@ -166,20 +166,86 @@ enum ImageLoader {
     static let maxRemoteBytes = 64 * 1024 * 1024
 
     /// What the caches hold: the image, plus — for local files — which file was
-    /// decoded and its modification date, so an image edited on disk is
-    /// re-decoded the next time its row loads (the behaviour before the cache,
-    /// when every row re-creation decoded from disk).
+    /// decoded and its `FileStamp` taken before the decode, so an image edited
+    /// or replaced on disk is re-decoded the next time its row loads (the
+    /// behaviour before the cache, when every row re-creation decoded from
+    /// disk) or looks again (`picturesMayHaveChanged`).
     final class Entry {
         let image: NSImage
         let fileURL: URL?
-        let fileDate: Date?
+        let fileStamp: FileStamp?
 
-        init(image: NSImage, fileURL: URL? = nil, fileDate: Date? = nil) {
+        init(image: NSImage, fileURL: URL? = nil, fileStamp: FileStamp? = nil) {
             self.image = image
             self.fileURL = fileURL
-            self.fileDate = fileDate
+            self.fileStamp = fileStamp
         }
     }
+
+    /// The file a picture was decoded from, as `stat(2)` sees it: device,
+    /// inode, size and modification time to the nanosecond. Read fresh every
+    /// time, NEVER through a URL's resource values: a stored `URL` instance
+    /// keeps the values it read once, and off the main thread (the decode
+    /// tasks) no run-loop turn ever flushes them — probed 2026-12-14: the
+    /// stored entry URL kept answering the old date after the file's date
+    /// moved an hour, so an edited picture was never decoded again while it
+    /// was cached. Device and inode catch a file REPLACED by another that
+    /// carries the same date (a package swap, a copy that keeps dates); the
+    /// size most writes within one timestamp tick. Links followed (`stat`):
+    /// the stamp is the picture's, not the link's.
+    struct FileStamp: Equatable, Sendable {
+        let device: Int64
+        let inode: UInt64
+        let size: Int64
+        let seconds: Int
+        let nanoseconds: Int
+
+        /// Nil when there is nothing to stat (gone, or a folder above it may
+        /// not be searched).
+        init?(path: String) {
+            var info = stat()
+            guard stat(path, &info) == 0 else { return nil }
+            device = Int64(info.st_dev)
+            inode = UInt64(info.st_ino)
+            size = Int64(info.st_size)
+            seconds = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+        }
+    }
+
+    /// The "look again" decision for a cached picture: shown again only
+    /// when the file it was decoded from is that file, unchanged (its stamp
+    /// now equal to the one taken before the decode). Anything unknown on
+    /// either side (gone now, no stamp recorded) decodes again.
+    static func isCurrent(cached: FileStamp?, now: FileStamp?) -> Bool {
+        guard let cached, let now else { return false }
+        return cached == now
+    }
+
+    /// Posted by a window that re-read its document from disk
+    /// (`MarkdownView.reloadFromDisk`: the watcher, a package swap, ⌘R);
+    /// `object` is the URL its pictures resolve against (the document's text
+    /// file). Every loaded local picture of THAT document looks again
+    /// (`PictureView`, `isSameDocument(_:as:)`): one `stat` and a cache hit
+    /// when the file is unchanged (nothing redrawn), the new picture when it
+    /// changed, what a fresh open shows when it is gone. The table reuses
+    /// cells and `.task(id:)` is keyed by the link as written, so without
+    /// this a reload kept showing the old picture.
+    static let picturesMayHaveChanged = Notification.Name("QuickMD.ImageLoader.picturesMayHaveChanged")
+
+    /// A `picturesMayHaveChanged` notification is for the pictures of the
+    /// document at `documentURL`: the same standardized path. Never for an
+    /// untitled document or a notification without a URL.
+    static func isSameDocument(_ object: Any?, as documentURL: URL?) -> Bool {
+        guard let changed = object as? URL, let documentURL else { return false }
+        return changed.standardizedFileURL.path == documentURL.standardizedFileURL.path
+    }
+
+    #if DEBUG
+    /// Local files decoded (`decodeFile`), for tests: an unchanged file that
+    /// looks again decodes nothing (constraint 28: a work counter, not a clock).
+    static let fileDecodes = PrintedLayout.Count()
+    #endif
 
     /// `NSCache` keyed by `NSString`: a lookup bridges the caller's String
     /// without copying it, and when that String is the parser's own storage
@@ -365,16 +431,20 @@ enum ImageLoader {
         let key = url.path as NSString
         let tierCache = cache(for: maxPixel)
         if let entry = tierCache?.object(forKey: key), let loadedURL = entry.fileURL,
-           let date = entry.fileDate, modificationDate(of: loadedURL) == date {
+           isCurrent(cached: entry.fileStamp, now: FileStamp(path: loadedURL.path)) {
             return .success(entry.image)
         }
-
+        // Not served: what is cached under this path is stale or absent. A
+        // success below replaces it; a failure drops it, so no later row
+        // seeds a picture that is gone or changed (`cachedImage`).
         var existing: URL?
         var readableButNotAnImage = false
         for candidate in fileCandidates(for: url, raw: raw) {
+            // Before the decode: bytes written during it make the next look
+            // decode again, never cache new bytes under an old stamp.
+            let stamp = FileStamp(path: candidate.path)
             if let image = decodeFile(candidate, maxPixel: maxPixel) {
-                store(Entry(image: image, fileURL: candidate, fileDate: modificationDate(of: candidate)),
-                      key: key, maxPixel: maxPixel)
+                store(Entry(image: image, fileURL: candidate, fileStamp: stamp), key: key, maxPixel: maxPixel)
                 return .success(image)
             }
             // A FOLDER is no picture and no reason to ask for access: an
@@ -394,6 +464,7 @@ enum ImageLoader {
         // A file that exists but could not be READ is the sandbox (or a
         // permission) — the view turns `.unreadable` into the folder-access
         // request (`FolderAccessBroker`).
+        tierCache?.removeObject(forKey: key)
         if let existing { return .failure(.unreadable(existing)) }
         return .failure(readableButNotAnImage ? .undecodable : .notFound)
     }
@@ -402,6 +473,9 @@ enum ImageLoader {
     /// to `NSImage(contentsOf:)` — the fallback is what renders `.svg` links
     /// (CoreSVG through NSImage) and anything else ImageIO declines.
     private nonisolated static func decodeFile(_ url: URL, maxPixel: Int) -> NSImage? {
+        #if DEBUG
+        fileDecodes.record()
+        #endif
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
            let image = downsampledBitmap(from: source, maxPixel: maxPixel) {
             return image
@@ -460,10 +534,6 @@ enum ImageLoader {
             kCGImageSourceShouldCacheImmediately: true
         ]
         return options as CFDictionary
-    }
-
-    private nonisolated static func modificationDate(of url: URL) -> Date? {
-        try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
     // MARK: data: URLs
@@ -600,6 +670,13 @@ final class ImageCache<Value: AnyObject> {
         cache.removeAllObjects()
     }
 
+    func removeObject(forKey key: NSString) {
+        #if DEBUG
+        if let retained { return retained.removeObject(forKey: key) }
+        #endif
+        cache.removeObject(forKey: key)
+    }
+
     #if DEBUG
     private var retained: RetainingStore?
 
@@ -630,6 +707,11 @@ final class ImageCache<Value: AnyObject> {
         func removeAll() {
             lock.lock(); defer { lock.unlock() }
             entries.removeAll()
+        }
+
+        func removeObject(forKey key: NSString) {
+            lock.lock(); defer { lock.unlock() }
+            entries[key] = nil
         }
     }
     #endif

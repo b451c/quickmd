@@ -613,6 +613,103 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertTrue(urlText.hasSuffix(".png"))
     }
 
+    // MARK: - Looking again after a reload (1.18 item 71)
+
+    /// A cached local picture is served again only when its file is that
+    /// file, unchanged (`FileStamp`, read fresh with `stat`): untouched, no
+    /// decode and the same instance (nothing for the row to redraw); its date
+    /// moved (an edit within the same size and inode), or the file replaced by
+    /// another one carrying the SAME date (a package swap): decoded again;
+    /// gone: the error, and no later row seeds the old picture. Counted by
+    /// `fileDecodes` (constraint 28), never timed.
+    func testAPictureLooksAgainByItsFileStamp() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-71-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("pic.png")
+        try pngData.write(to: file)
+        let raw = "pic.png"
+        let source = ImageSource.file(file)
+        func load() async throws -> NSImage {
+            try await ImageLoader.load(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel).get()
+        }
+        ImageLoader.fileDecodes.reset()
+        let first = try await load()
+        XCTAssertEqual(ImageLoader.fileDecodes.count, 1)
+        let again = try await load()
+        XCTAssertTrue(again === first, "unchanged: the cached instance")
+        XCTAssertEqual(ImageLoader.fileDecodes.count, 1, "unchanged: no decode")
+
+        let later = Date(timeIntervalSinceNow: 3600)
+        try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: file.path)
+        let edited = try await load()
+        XCTAssertFalse(edited === first, "the date moved: decoded again")
+        XCTAssertEqual(ImageLoader.fileDecodes.count, 2)
+        let editedAgain = try await load()
+        XCTAssertTrue(editedAgain === edited)
+        XCTAssertEqual(ImageLoader.fileDecodes.count, 2)
+
+        let other = dir.appendingPathComponent("other.png")
+        try makeImageData(width: 2, height: 2, type: "public.png").write(to: other)
+        try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: other.path)
+        _ = try FileManager.default.replaceItemAt(file, withItemAt: other)
+        let swapped = try await load()
+        XCTAssertEqual(swapped.size, NSSize(width: 2, height: 2), "replaced with the same date: the new picture")
+        XCTAssertEqual(ImageLoader.fileDecodes.count, 3)
+
+        XCTAssertNotNil(ImageLoader.cachedImage(for: raw, source: source, maxPixel: ImageLoader.displayMaxPixel))
+        try FileManager.default.removeItem(at: file)
+        let gone = await ImageLoader.load(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel)
+        XCTAssertEqual(gone.failureValue, .notFound)
+        XCTAssertNil(ImageLoader.cachedImage(for: raw, source: source, maxPixel: ImageLoader.displayMaxPixel),
+                     "a gone picture is seeded by no row (what a fresh open shows)")
+    }
+
+    /// The pure parts of the decision: equal stamps of one untouched file
+    /// are current, anything unknown is not; a notification is for the
+    /// document whose standardized path it names, nothing else.
+    func testTheLookAgainDecision() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-71-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("a.png")
+        try pngData.write(to: file)
+        let stamp = ImageLoader.FileStamp(path: file.path)
+        XCTAssertNotNil(stamp)
+        XCTAssertTrue(ImageLoader.isCurrent(cached: stamp, now: ImageLoader.FileStamp(path: file.path)))
+        XCTAssertFalse(ImageLoader.isCurrent(cached: stamp, now: nil), "gone now")
+        XCTAssertFalse(ImageLoader.isCurrent(cached: nil, now: stamp), "no stamp recorded")
+        XCTAssertNil(ImageLoader.FileStamp(path: dir.appendingPathComponent("none.png").path))
+        try Data(pngData + [0]).write(to: file)
+        XCTAssertFalse(ImageLoader.isCurrent(cached: stamp, now: ImageLoader.FileStamp(path: file.path)),
+                       "rewritten (another size)")
+
+        let document = URL(fileURLWithPath: "/Users/reader/Notes/X.textbundle/text.md")
+        XCTAssertTrue(ImageLoader.isSameDocument(document, as: document))
+        XCTAssertTrue(ImageLoader.isSameDocument(URL(fileURLWithPath: "/Users/reader/Notes/../Notes/X.textbundle/text.md"),
+                                                 as: document))
+        XCTAssertFalse(ImageLoader.isSameDocument(URL(fileURLWithPath: "/Users/reader/Notes/other.md"), as: document))
+        XCTAssertFalse(ImageLoader.isSameDocument(nil, as: document))
+        XCTAssertFalse(ImageLoader.isSameDocument(document.path, as: document), "a URL, never a string")
+        XCTAssertFalse(ImageLoader.isSameDocument(document, as: nil), "an untitled window looks at nothing")
+
+        // The window posts it on every reload, before anything else; the
+        // picture listens for its own document (pinned on the sources: the
+        // views cannot run in a test).
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD")
+        let view = try String(contentsOf: sources.appendingPathComponent("MarkdownView.swift"), encoding: .utf8)
+        let reload = try XCTUnwrap(view.range(of: "private func reloadFromDisk("))
+        let post = try XCTUnwrap(view.range(of: "NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: url)"))
+        let owned = try XCTUnwrap(view.range(of: "if editSession.isActive {", range: reload.upperBound..<view.endIndex))
+        XCTAssertTrue(reload.upperBound < post.lowerBound && post.upperBound < owned.lowerBound,
+                      "posted in reloadFromDisk, before its branches")
+        let picture = try String(contentsOf: sources.appendingPathComponent("Views/ImageBlockView.swift"), encoding: .utf8)
+        XCTAssertTrue(picture.contains(".onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged))"))
+        XCTAssertTrue(picture.contains("guard ImageLoader.isSameDocument(note.object, as: documentURL) else { return }"))
+        XCTAssertTrue(picture.contains("Task { await lookAgain() }"))
+    }
+
     // MARK: - Helpers
 
     /// A solid-colour bitmap encoded with ImageIO, optionally tagged with an
