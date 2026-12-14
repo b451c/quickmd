@@ -1989,6 +1989,9 @@ enum PrintableMath {
         var holdsRightToLeft: Bool?   // read once, for a source (`printedSource`)
         let pieces = InlineMathSegmenter.pieces(of: attributed)
         var leads: PrintedSourceLeads?   // read once, for a source in right-to-left text
+        // What every linked formula reads of the paragraph around it: one
+        // pass for all of them, on the first (1.18).
+        var surroundings: PrintedFormula.LinkUnderline.Surroundings?
         for (number, piece) in pieces.enumerated() {
             switch piece.segment {
             case .text:
@@ -2015,8 +2018,10 @@ enum PrintableMath {
                     if let run = attributed[index..<end].runs.first {
                         if run.link != nil {
                             linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
+                            let around = surroundings ?? PrintedFormula.LinkUnderline.Surroundings(attributed)
+                            surroundings = around
                             underline = PrintedFormula.LinkUnderline(run: run, in: attributed, from: index, to: end,
-                                                                    palette: palette)
+                                                                    palette: palette, surroundings: around)
                         }
                         textSize = run[FormulaTextSizeAttribute.self]
                         textInk = BlockTextConverter.printedInk(of: run)

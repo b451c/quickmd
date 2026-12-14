@@ -2872,6 +2872,164 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertEqual(count(#"PrintedFormula\.display\("#, in: code), 1, "every display formula a placeholder")
         XCTAssertEqual(count(#"MathFormula\.(render|rendered)\("#, in: code), 0, "no formula picture in print")
     }
+
+    // MARK: - A paragraph's linked formulas read it once (1.18)
+
+    /// `markdown`'s first block, a paragraph, as the renderer gives it.
+    private func paragraphText(_ markdown: String) throws -> AttributedString {
+        let options = ExportOptions.standard(fonts: .system)
+        let block = try XCTUnwrap(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(markdown).first)
+        guard case .text(let attributed) = block.content else {
+            XCTFail("not a paragraph: \(markdown)")
+            throw CancellationError()
+        }
+        return attributed
+    }
+
+    /// One paragraph of `count` linked formulas, each its own link.
+    private func linkedFormulas(_ count: Int) -> String {
+        (0..<count).map { "[$x_{\($0)}$](https://example.com/\($0))" }.joined(separator: " ") + "\n"
+    }
+
+    /// What the page reads of a paragraph for its linked formulas' underlines
+    /// grows with the paragraph, never with the paragraph times its formulas:
+    /// four times the formulas, about four times the characters and scalars
+    /// read (each formula walked the rest of its paragraph and all the text
+    /// before it until 1.18: sixteen times; 2,000 linked formulas in one
+    /// paragraph took 21 s of a 22 s export).
+    func testALinkedFormulaReadsItsParagraphOnceNotOncePerFormula() throws {
+        let palette = options().palette
+        func steps(_ count: Int) throws -> (following: Int, reading: Int) {
+            let paragraph = PrintedText.naturalLines(try paragraphText(linkedFormulas(count)))
+            PrintedFormula.work.reset()
+            _ = PrintableMath.text(from: paragraph, palette: palette, column: PrintableMath.columnWidth)
+            return (PrintedFormula.work.followingSteps.count, PrintedFormula.work.readingSteps.count)
+        }
+        let small = try steps(40), large = try steps(160)
+        XCTAssertGreaterThan(small.following, 0, "the paragraph's characters are read")
+        XCTAssertGreaterThan(small.reading, 0, "the paragraph's scalars are read")
+        XCTAssertLessThan(Double(large.following) / Double(small.following), 6,
+                          "characters read for what follows: \(small.following) -> \(large.following)")
+        XCTAssertLessThan(Double(large.reading) / Double(small.reading), 6,
+                          "scalars read for the words' direction: \(small.reading) -> \(large.reading)")
+    }
+
+    /// Every linked formula's reading of its paragraph is the walks' own
+    /// (1.17's, written out here): what follows it to its paragraph's end,
+    /// a hard break after it, and the direction of it and of the words and
+    /// runs on each side — in left-to-right and right-to-left text, with
+    /// digits, combining marks, hard breaks, formulas side by side and words
+    /// in the link — read once per paragraph or alone.
+    func testEveryLinkedFormulaReadsItsParagraphAsTheWalksDid() throws {
+        let palette = options().palette
+        let paragraphs = [
+            "a [$x$](https://e.com/1) b [$y$](https://e.com/2) c",
+            "[$x_1$](https://e.com/1) [$x_2$](https://e.com/2)[$x_3$](https://e.com/3)",
+            "שלום [$x^2$](https://e.com/1) עוד [$y$](https://e.com/2) end",
+            "שלום [$x^2$١٢](https://e.com/1) עוד.",
+            "- שלום [$x^2$ hello](https://e.com/1) עוד.",
+            "טקסט [$y^2$ שלום](https://e.com/1) עוד [$z$](https://e.com/2)",
+            "line one [$a$](https://e.com/1)\\\nline two [$b$](https://e.com/2) more\\\n[$c$](https://e.com/3)",
+            "שָׁלוֹם [$x$](https://e.com/1) é́ [$y$](https://e.com/2) 12 [$z$](https://e.com/3) ٣",
+            "[see $x$ here](https://e.com/1) and [$y$ there](https://e.com/2), then $w$ and [$v$](https://e.com/3)",
+            "مرحبا [$x$](https://e.com/1)",
+            "[$x$](https://e.com/1) 🙂 [$y$](https://e.com/2) \u{200E} [$z$](https://e.com/3) \u{2067}abc\u{2069}",
+        ]
+        var checked = 0
+        for markdown in paragraphs {
+            let text = try paragraphText(markdown + "\n")
+            let shared = PrintedFormula.LinkUnderline.Surroundings(text)
+            var index = text.startIndex
+            for piece in InlineMathSegmenter.pieces(of: text) {
+                guard let end = text.characters.index(index, offsetBy: piece.length, limitedBy: text.endIndex) else {
+                    break
+                }
+                defer { index = end }
+                guard case .math = piece.segment, let run = text[index..<end].runs.first, run.link != nil else {
+                    continue
+                }
+                let expected = try XCTUnwrap(Walked(run: run, in: text, from: index, to: end), markdown)
+                for surroundings in [shared, nil] {
+                    let link = try XCTUnwrap(PrintedFormula.LinkUnderline(run: run, in: text, from: index, to: end,
+                                                                          palette: palette,
+                                                                          surroundings: surroundings), markdown)
+                    let got = Walked(breakFollows: link.breakFollows, charactersFollowing: link.charactersFollowing,
+                                     reading: PrintedFormula.LinkUnderline.Reading(
+                                        formula: link.rightToLeft, before: link.wordsBeforeRightToLeft,
+                                        after: link.wordsAfterRightToLeft, runBefore: link.runBeforeRightToLeft,
+                                        runAfter: link.runAfterRightToLeft))
+                    XCTAssertEqual(got, expected, "\(markdown), formula \(checked)")
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 2 * 24, "every paragraph's linked formulas were asked, shared and alone")
+    }
+
+    /// 1.17's walks, per formula (`LinkUnderline.init` and `reading`): the
+    /// reference the one pass per paragraph is held to.
+    private struct Walked: Equatable {
+        var breakFollows: Bool
+        var charactersFollowing: Int
+        var reading: PrintedFormula.LinkUnderline.Reading
+
+        init(breakFollows: Bool, charactersFollowing: Int, reading: PrintedFormula.LinkUnderline.Reading) {
+            self.breakFollows = breakFollows
+            self.charactersFollowing = charactersFollowing
+            self.reading = reading
+        }
+
+        init?(run: AttributedString.Runs.Run, in text: AttributedString, from start: AttributedString.Index,
+              to end: AttributedString.Index) {
+            var breaks = false, follows = 0
+            for character in text.characters[end...] {
+                if character == "\n" || character == "\r\n" || character == "\u{2029}" { break }
+                if character == "\u{2028}" { breaks = true; break }
+                if !character.isWhitespace && character != "\u{FFFC}" { follows += 1 }
+            }
+            let embedded = run[TextDirectionAttribute.self] != nil
+            let base = embedded
+                || PrintedText.firstStrongIsRightToLeft(text[text.startIndex..<text.endIndex],
+                                                        skipping: PrintedText.isFormula) == true
+            func strong(_ scalar: Unicode.Scalar) -> Bool? {
+                if PrintedText.isStrongRightToLeft(scalar) { return true }
+                if scalar.value == 0x200E || PrintedText.isLeftToRightLetter(scalar) { return false }
+                return nil
+            }
+            let lineBreak = Unicode.Scalar(0x2028)!
+            var before: Bool?
+            var touchingBefore: Bool?
+            for run in text[text.startIndex..<start].runs where !PrintedText.isFormula(run) {
+                for scalar in text[run.range].unicodeScalars {
+                    if scalar == lineBreak { before = nil; touchingBefore = nil; continue }
+                    if PrintedFormula.LinkUnderline.isCombiningMark(scalar) { continue }
+                    let found = strong(scalar)
+                    touchingBefore = found ?? (PrintedFormula.LinkUnderline.isDigit(scalar) ? false : nil)
+                    if let found { before = found }
+                }
+            }
+            var after: Bool?
+            var touchingAfter: Bool?
+            var first = true
+            search: for run in text[end..<text.endIndex].runs where !PrintedText.isFormula(run) {
+                for scalar in text[run.range].unicodeScalars {
+                    if scalar == lineBreak { break search }
+                    let found = strong(scalar)
+                    if first {
+                        touchingAfter = found ?? (PrintedFormula.LinkUnderline.isDigit(scalar) ? false : nil)
+                        first = false
+                    }
+                    if let found { after = found; break search }
+                }
+            }
+            let left = before ?? base, right = after ?? base
+            self.init(breakFollows: breaks, charactersFollowing: follows,
+                      reading: PrintedFormula.LinkUnderline.Reading(
+                        formula: left == right ? left : base, before: left, after: right,
+                        runBefore: touchingBefore ?? (before == false ? false : base),
+                        runAfter: touchingAfter ?? (after == false ? false : base)))
+        }
+    }
 }
 
 private extension PDFDocument {
