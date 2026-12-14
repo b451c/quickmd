@@ -138,6 +138,8 @@
 		A1B2C3D401000040 /* DocumentAndThemeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000045 /* DocumentAndThemeTests.swift */; };
 		A1B2C3D401008201 /* TextBundleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008201 /* TextBundleTests.swift */; };
 		A1B2C3D401008204 /* DocumentLocationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008204 /* DocumentLocationTests.swift */; };
+		A1B2C3D40100B410 /* ImageBlockView.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000012 /* ImageBlockView.swift */; };
+		A1B2C3D40100B411 /* PictureViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000B411 /* PictureViewTests.swift */; };
 		A1B2C3D401000041 /* SearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000046 /* SearchTests.swift */; };
 		A1B2C3D401000042 /* MarkdownBlockParser.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000000E /* MarkdownBlockParser.swift */; };
 		A1B2C3D401000043 /* MarkdownRenderer.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000004 /* MarkdownRenderer.swift */; };
@@ -568,6 +570,7 @@
 		A1B2C3D400000045 /* DocumentAndThemeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentAndThemeTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400008201 /* TextBundleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextBundleTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400008204 /* DocumentLocationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentLocationTests.swift; sourceTree = "<group>"; };
+		A1B2C3D40000B411 /* PictureViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureViewTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000046 /* SearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000047 /* TextBlockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextBlockView.swift; sourceTree = "<group>"; };
 		A1B2C3D400000048 /* InlineMathSegmenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineMathSegmenter.swift; sourceTree = "<group>"; };
@@ -643,6 +646,7 @@
 				A1B2C3D400000045 /* DocumentAndThemeTests.swift */,
 				A1B2C3D400008201 /* TextBundleTests.swift */,
 				A1B2C3D400008204 /* DocumentLocationTests.swift */,
+				A1B2C3D40000B411 /* PictureViewTests.swift */,
 				A1B2C3D400000046 /* SearchTests.swift */,
 				A1B2C3D40000004D /* FileWatcherTests.swift */,
 				A1B2C3D400000064 /* FontTests.swift */,
@@ -1284,6 +1288,8 @@
 				A1B2C3D401000081 /* DataImageURI.swift in Sources (Tests) */,
 				A1B2C3D401000083 /* ImageLoader.swift in Sources (Tests) */,
 				A1B2C3D401000084 /* ImageLoadingTests.swift in Sources */,
+				A1B2C3D40100B410 /* ImageBlockView.swift in Sources (Tests) */,
+				A1B2C3D40100B411 /* PictureViewTests.swift in Sources */,
 				A1B2C3D4010000E2 /* HTMLImageTests.swift in Sources */,
 				A1B2C3D4010009E2 /* HTMLBlockTests.swift in Sources */,
 				A1B2C3D401000C02 /* ContainerPresentationTests.swift in Sources */,

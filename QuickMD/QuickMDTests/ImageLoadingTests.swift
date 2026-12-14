@@ -739,8 +739,8 @@ final class ImageLoadingTests: XCTestCase {
                       "posted in reloadFromDisk, before its branches")
         let picture = try String(contentsOf: sources.appendingPathComponent("Views/ImageBlockView.swift"), encoding: .utf8)
         XCTAssertTrue(picture.contains(".onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged))"))
-        XCTAssertTrue(picture.contains("guard ImageLoader.isSameDocument(note.object, as: documentURL) else { return }"))
-        XCTAssertTrue(picture.contains("Task { await lookAgain() }"))
+        XCTAssertTrue(picture.contains("guard ImageLoader.isSameDocument(note.object, as: documentURL),"))
+        XCTAssertTrue(picture.contains("ask(.lookAgain)"))
     }
 
     // MARK: - Helpers
