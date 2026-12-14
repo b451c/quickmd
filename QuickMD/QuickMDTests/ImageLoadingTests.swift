@@ -625,7 +625,11 @@ final class ImageLoadingTests: XCTestCase {
     func testAPictureLooksAgainByItsFileStamp() async throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-71-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            try? FileManager.default.removeItem(at: dir)
+        }
         let file = dir.appendingPathComponent("pic.png")
         try pngData.write(to: file)
         let raw = "pic.png"
@@ -633,21 +637,21 @@ final class ImageLoadingTests: XCTestCase {
         func load() async throws -> NSImage {
             try await ImageLoader.load(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel).get()
         }
-        ImageLoader.fileDecodes.reset()
+        func decodes() -> Int { ImageLoader.fileDecodes.decodes(in: dir) }
         let first = try await load()
-        XCTAssertEqual(ImageLoader.fileDecodes.count, 1)
+        XCTAssertEqual(decodes(), 1)
         let again = try await load()
         XCTAssertTrue(again === first, "unchanged: the cached instance")
-        XCTAssertEqual(ImageLoader.fileDecodes.count, 1, "unchanged: no decode")
+        XCTAssertEqual(decodes(), 1, "unchanged: no decode")
 
-        let later = Date(timeIntervalSinceNow: 3600)
+        let later = Date(timeIntervalSinceNow: -3600)
         try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: file.path)
         let edited = try await load()
         XCTAssertFalse(edited === first, "the date moved: decoded again")
-        XCTAssertEqual(ImageLoader.fileDecodes.count, 2)
+        XCTAssertEqual(decodes(), 2)
         let editedAgain = try await load()
         XCTAssertTrue(editedAgain === edited)
-        XCTAssertEqual(ImageLoader.fileDecodes.count, 2)
+        XCTAssertEqual(decodes(), 2)
 
         let other = dir.appendingPathComponent("other.png")
         try makeImageData(width: 2, height: 2, type: "public.png").write(to: other)
@@ -655,7 +659,7 @@ final class ImageLoadingTests: XCTestCase {
         _ = try FileManager.default.replaceItemAt(file, withItemAt: other)
         let swapped = try await load()
         XCTAssertEqual(swapped.size, NSSize(width: 2, height: 2), "replaced with the same date: the new picture")
-        XCTAssertEqual(ImageLoader.fileDecodes.count, 3)
+        XCTAssertEqual(decodes(), 3)
 
         XCTAssertNotNil(ImageLoader.cachedImage(for: raw, source: source, maxPixel: ImageLoader.displayMaxPixel))
         try FileManager.default.removeItem(at: file)
@@ -663,6 +667,35 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertEqual(gone.failureValue, .notFound)
         XCTAssertNil(ImageLoader.cachedImage(for: raw, source: source, maxPixel: ImageLoader.displayMaxPixel),
                      "a gone picture is seeded by no row (what a fresh open shows)")
+    }
+
+    /// A decode count is the test's own (constraint 28): only files under the
+    /// folder the test watches count, so a decode another test left running
+    /// elsewhere (a detached decode outlives its test) never moves it — not
+    /// even in a sibling folder whose name starts like the watched one.
+    func testADecodeCountCountsOnlyTheWatchedFolder() throws {
+        let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-dc-\(UUID().uuidString)")
+        let mine = base.appendingPathComponent("mine"), sibling = base.appendingPathComponent("mine-2")
+        let elsewhere = base.appendingPathComponent("other")
+        for folder in [mine, sibling, elsewhere] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try pngData.write(to: folder.appendingPathComponent("p.png"))
+        }
+        ImageLoader.fileDecodes.watch(mine)
+        defer {
+            ImageLoader.fileDecodes.unwatch(mine)
+            try? FileManager.default.removeItem(at: base)
+        }
+        func decode(_ folder: URL) {
+            let file = folder.appendingPathComponent("p.png")
+            XCTAssertNotNil(ImageLoader.loadSync(raw: "p.png", source: .file(file), maxPixel: ImageLoader.previewMaxPixel))
+        }
+        decode(elsewhere)
+        decode(sibling)
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: mine), 0, "decodes elsewhere are not this test's")
+        decode(mine)
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: mine), 1, "control: its own decode counts")
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: elsewhere), 0, "an unwatched folder counts nothing")
     }
 
     /// The pure parts of the decision: equal stamps of one untouched file

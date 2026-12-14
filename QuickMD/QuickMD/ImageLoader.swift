@@ -243,8 +243,9 @@ enum ImageLoader {
 
     #if DEBUG
     /// Local files decoded (`decodeFile`), for tests: an unchanged file that
-    /// looks again decodes nothing (constraint 28: a work counter, not a clock).
-    static let fileDecodes = PrintedLayout.Count()
+    /// looks again decodes nothing (constraint 28: a work counter, not a
+    /// clock). Counted per test folder (`FileDecodeCounter`).
+    static let fileDecodes = FileDecodeCounter()
     #endif
 
     /// `NSCache` keyed by `NSString`: a lookup bridges the caller's String
@@ -474,7 +475,7 @@ enum ImageLoader {
     /// (CoreSVG through NSImage) and anything else ImageIO declines.
     private nonisolated static func decodeFile(_ url: URL, maxPixel: Int) -> NSImage? {
         #if DEBUG
-        fileDecodes.record()
+        fileDecodes.willDecode(url)
         #endif
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
            let image = downsampledBitmap(from: source, maxPixel: maxPixel) {
@@ -716,6 +717,116 @@ final class ImageCache<Value: AnyObject> {
     }
     #endif
 }
+
+#if DEBUG
+// MARK: - Decode counts for tests
+
+/// What the loader did with local files, counted PER TEST (constraint 28):
+/// only files under a folder a test watches (its own temporary folder) are
+/// counted. A process-wide count was disturbed by any decode another test
+/// left running — a detached decode outlives the test that started it.
+/// A test can also HOLD the decodes of one file (`hold`), so "a load is in
+/// flight" is a state the test waits for, never a timing it hopes for.
+final class FileDecodeCounter: @unchecked Sendable {
+    /// The decodes of one held file wait in `pass()` until `open()` (or 30 s,
+    /// so a failing test can never hang the run).
+    final class Gate: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var isOpen = false
+        private var count = 0
+
+        /// Decodes that reached the gate so far.
+        var arrivals: Int {
+            condition.lock(); defer { condition.unlock() }
+            return count
+        }
+
+        func open() {
+            condition.lock()
+            isOpen = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        fileprivate func pass() {
+            let deadline = Date(timeIntervalSinceNow: 30)
+            condition.lock()
+            count += 1
+            while !isOpen, condition.wait(until: deadline) {}
+            condition.unlock()
+        }
+    }
+
+    private let lock = NSLock()
+    /// Watched folder path ending in "/" -> decodes / shared loads joined.
+    private var decodeCounts: [String: Int] = [:]
+    private var joinCounts: [String: Int] = [:]
+    /// Held file path -> its gate.
+    private var gates: [String: Gate] = [:]
+
+    private static func prefix(_ folder: URL) -> String {
+        let path = folder.standardizedFileURL.path
+        return path.hasSuffix("/") ? path : path + "/"
+    }
+
+    /// Counts from zero what happens to files under `folder`.
+    func watch(_ folder: URL) {
+        lock.lock(); defer { lock.unlock() }
+        decodeCounts[Self.prefix(folder)] = 0
+        joinCounts[Self.prefix(folder)] = 0
+    }
+
+    /// Stops counting under `folder` and opens its gates.
+    func unwatch(_ folder: URL) {
+        let prefix = Self.prefix(folder)
+        lock.lock()
+        decodeCounts[prefix] = nil
+        joinCounts[prefix] = nil
+        let opened = gates.filter { $0.key.hasPrefix(prefix) }
+        for path in opened.keys { gates[path] = nil }
+        lock.unlock()
+        opened.values.forEach { $0.open() }
+    }
+
+    /// Local files under `folder` decoded since `watch`.
+    func decodes(in folder: URL) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return decodeCounts[Self.prefix(folder)] ?? 0
+    }
+
+    /// Loads of files under `folder` that joined a load already running.
+    func joins(in folder: URL) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return joinCounts[Self.prefix(folder)] ?? 0
+    }
+
+    /// From now on every decode of `file` waits at the returned gate.
+    func hold(_ file: URL) -> Gate {
+        let gate = Gate()
+        lock.lock()
+        gates[file.standardizedFileURL.path] = gate
+        lock.unlock()
+        return gate
+    }
+
+    /// `decodeFile`, on the decoding thread, before it reads the file.
+    func willDecode(_ file: URL) {
+        let path = file.standardizedFileURL.path
+        lock.lock()
+        for (prefix, count) in decodeCounts where path.hasPrefix(prefix) { decodeCounts[prefix] = count + 1 }
+        let gate = gates[path]
+        lock.unlock()
+        gate?.pass()
+    }
+
+    /// A load of `file` joined the one already running for it.
+    func didJoin(_ file: URL) {
+        let path = file.standardizedFileURL.path
+        lock.lock(); defer { lock.unlock() }
+        for (prefix, count) in joinCounts where path.hasPrefix(prefix) { joinCounts[prefix] = count + 1 }
+    }
+}
+#endif
 
 // MARK: - Labels
 
