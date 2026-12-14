@@ -390,12 +390,16 @@ enum ImageLoader {
     /// this function being `nonisolated async` (which today also runs off the
     /// caller's actor): a future language mode where nonisolated async code
     /// inherits the caller's actor must not quietly move decoding onto main.
-    static func load(raw: String, source: ImageSource, maxPixel: Int) async -> Result<NSImage, ImageLoadFailure> {
+    ///
+    /// A local file goes through `FileLoads`: one load of a file at a time,
+    /// shared by every look asked before it looked at the file
+    /// (`requestedAt`, `now()`: a look after a reload passes the moment the
+    /// reload asked, so rows that heard it together share one decode).
+    static func load(raw: String, source: ImageSource, maxPixel: Int,
+                     requestedAt: UInt64 = now()) async -> Result<NSImage, ImageLoadFailure> {
         switch source {
         case .file(let url):
-            return await Task.detached(priority: .userInitiated) {
-                Handoff(loadFile(raw: raw, url: url, maxPixel: maxPixel))
-            }.value.value
+            return await FileLoads.shared.load(raw: raw, url: url, maxPixel: maxPixel, requestedAt: requestedAt).value
 
         case .data(let uri):
             if let known = knownFailure(for: raw, source: source) { return .failure(known) }
@@ -427,6 +431,70 @@ enum ImageLoader {
             }
             store(Entry(image: image), key: key, maxPixel: maxPixel)
             return .success(image)
+        }
+    }
+
+    /// The loader's clock for `load(requestedAt:)`: monotonic nanoseconds.
+    static func now() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+    }
+
+    /// One load of a local file at a time (per link and tier): a look at a
+    /// file whose load is running — two rows of one picture, two windows of
+    /// one document after a reload — waits for that load and takes its
+    /// answer, when that load began looking at the file at or after the
+    /// moment this look was asked: the answer is then as fresh as its own
+    /// would be. A load that began before (the file may have changed since)
+    /// is waited for and not taken: this look loads itself, which is one
+    /// `stat` and the cached picture when the file did not change. An
+    /// actor, so the main thread never waits on a lock: a row's load hops
+    /// here and back, as it hopped to a detached task before.
+    private actor FileLoads {
+        static let shared = FileLoads()
+
+        private struct Key: Hashable {
+            let path: String
+            let raw: String
+            let maxPixel: Int
+        }
+
+        /// A load's answer and when it began looking at the file.
+        private struct Shared {
+            let checkedAt: UInt64
+            let result: Result<NSImage, ImageLoadFailure>
+        }
+
+        private struct Running {
+            let token: UInt64
+            let task: Task<Handoff<Shared>, Never>
+        }
+
+        private var running: [Key: Running] = [:]
+        private var lastToken: UInt64 = 0
+
+        func load(raw: String, url: URL, maxPixel: Int,
+                  requestedAt: UInt64) async -> Handoff<Result<NSImage, ImageLoadFailure>> {
+            let key = Key(path: url.path, raw: raw, maxPixel: maxPixel)
+            // At most twice: a load registered after the one waited for
+            // began after this look was asked, so its answer is taken.
+            while let joined = running[key] {
+                #if DEBUG
+                ImageLoader.fileDecodes.didJoin(url)
+                #endif
+                let shared = await joined.task.value.value
+                if shared.checkedAt >= requestedAt { return Handoff(shared.result) }
+                if running[key]?.token == joined.token { running[key] = nil }
+            }
+            lastToken &+= 1
+            let token = lastToken
+            let task = Task.detached(priority: .userInitiated) {
+                let checkedAt = ImageLoader.now()
+                return Handoff(Shared(checkedAt: checkedAt, result: ImageLoader.loadFile(raw: raw, url: url, maxPixel: maxPixel)))
+            }
+            running[key] = Running(token: token, task: task)
+            let shared = await task.value.value
+            if running[key]?.token == token { running[key] = nil }
+            return Handoff(shared.result)
         }
     }
 

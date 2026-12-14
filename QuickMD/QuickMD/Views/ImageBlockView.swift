@@ -164,6 +164,9 @@ struct PictureView: View {
 
         var serial = 0
         var kind = Kind.load
+        /// When it was asked for (`ImageLoader.now()`): a look again shares a
+        /// decode that began after it (`ImageLoader.load(requestedAt:)`).
+        var requestedAt: UInt64 = 0
     }
 
     private struct LoadKey: Equatable {
@@ -251,7 +254,7 @@ struct PictureView: View {
 
     /// Hands the load task a new request (`LoadRequest`).
     private func ask(_ kind: LoadRequest.Kind) {
-        request = LoadRequest(serial: request.serial &+ 1, kind: kind)
+        request = LoadRequest(serial: request.serial &+ 1, kind: kind, requestedAt: ImageLoader.now())
     }
 
     #if DEBUG
@@ -273,7 +276,7 @@ struct PictureView: View {
             if takenSerial != request.serial { takenSerial = request.serial }
             switch kind {
             case .load: await loadImage()
-            case .lookAgain: await lookAgain()
+            case .lookAgain: await lookAgain(requestedAt: request.requestedAt)
             case .explicitAccess: await loadImage(explicitAccess: true)
             }
         }
@@ -607,11 +610,13 @@ struct PictureView: View {
     /// shows the new picture, a gone or broken one the error a fresh open
     /// shows. A file the sandbox does not let us read takes the whole
     /// `loadImage` path (access, card). A row waiting on its Grant card stays
-    /// as it is: the grant reloads it (`folderAccessGranted`).
+    /// as it is: the grant reloads it (`folderAccessGranted`). `requestedAt`:
+    /// when the reload asked (rows that heard it together share one decode).
     @MainActor
-    private func lookAgain() async {
+    private func lookAgain(requestedAt: UInt64) async {
         guard let source, case .file = source, accessDeniedURL == nil else { return }
-        let result = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
+        let result = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel,
+                                            requestedAt: requestedAt)
         guard !Task.isCancelled else { return }
         switch result {
         case .success:

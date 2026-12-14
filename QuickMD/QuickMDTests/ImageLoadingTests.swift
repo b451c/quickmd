@@ -710,6 +710,50 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertTrue(again === settled)
     }
 
+    /// Two looks at one file while its decode runs: one decode, and both
+    /// get the same picture — the second waits for the running load, which
+    /// looked at the file after the second look was asked. The decode is
+    /// held at a gate, so "running" is a state, not a timing (constraint 28).
+    func testTwoLooksAtOneFileShareOneDecode() async throws {
+        let (dir, file) = try heldPictureFolder()
+        defer { ImageLoader.fileDecodes.unwatch(dir); try? FileManager.default.removeItem(at: dir) }
+        let gate = ImageLoader.fileDecodes.hold(file)
+        let asked = ImageLoader.now()
+        let first = look(file, requestedAt: asked)
+        try await waitUntil("the first decode running") { gate.arrivals == 1 }
+        let second = look(file, requestedAt: asked)
+        try await waitUntil("the second look waiting") { ImageLoader.fileDecodes.joins(in: dir) == 1 }
+        gate.open()
+        let (a, b) = (try await first.value.image, try await second.value.image)
+        XCTAssertTrue(a === b, "both get the one decode's picture")
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: dir), 1)
+        XCTAssertEqual(gate.arrivals, 1)
+    }
+
+    /// A look asked after the running load looked at the file (the file was
+    /// rewritten meanwhile) waits for it but does not take its answer: it
+    /// loads itself — its own decode, another instance — and gets the new
+    /// picture. (The running load decodes whatever the file holds once its
+    /// gate opens, so its size proves nothing; the decode count does.)
+    func testALookAskedAfterTheRunningLoadLookedLoadsItself() async throws {
+        let (dir, file) = try heldPictureFolder()
+        defer { ImageLoader.fileDecodes.unwatch(dir); try? FileManager.default.removeItem(at: dir) }
+        let gate = ImageLoader.fileDecodes.hold(file)
+        let first = look(file)
+        try await waitUntil("the first decode running") { gate.arrivals == 1 }
+        try makeImageData(width: 2, height: 2, type: "public.png").write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3000)],
+                                              ofItemAtPath: file.path)
+        let second = look(file)
+        try await waitUntil("the second look waiting") { ImageLoader.fileDecodes.joins(in: dir) == 1 }
+        gate.open()
+        let (older, newer) = (try await first.value.image, try await second.value.image)
+        XCTAssertFalse(newer === older, "not the running load's answer")
+        XCTAssertEqual(newer.size, NSSize(width: 2, height: 2))
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: dir), 2, "the second look's own decode")
+        XCTAssertEqual(gate.arrivals, 2)
+    }
+
     /// The racy window itself, on numbers.
     func testTheRacyWindow() {
         let taken: TimeInterval = 1_000_000
@@ -815,6 +859,44 @@ final class ImageLoadingTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// A watched folder holding `p.png` (1×1), dated long ago (its stamps
+    /// are trusted, `FileStamp.isRacy`).
+    private func heldPictureFolder() throws -> (URL, URL) {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-share-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("p.png")
+        try pngData.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)],
+                                              ofItemAtPath: file.path)
+        ImageLoader.fileDecodes.watch(dir)
+        return (dir, file)
+    }
+
+    /// A picture handed out of a test's task (`NSImage` is `Sendable` only
+    /// from macOS 14 on).
+    private struct Loaded: @unchecked Sendable {
+        let image: NSImage
+    }
+
+    /// `p.png` in `file`'s folder, loaded at the window's tier in a task of
+    /// its own, asked at `requestedAt` (by default when called).
+    private func look(_ file: URL, requestedAt: UInt64 = ImageLoader.now()) -> Task<Loaded, Error> {
+        Task {
+            Loaded(image: try await ImageLoader.load(raw: "p.png", source: .file(file),
+                                                     maxPixel: ImageLoader.displayMaxPixel, requestedAt: requestedAt).get())
+        }
+    }
+
+    /// Waits until `condition` holds (15 s at most: a bound for a failing
+    /// test, never a measurement).
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date(timeIntervalSinceNow: 15)
+        while !condition(), Date() < deadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertTrue(condition(), "timed out waiting for: \(what)")
+    }
 
     /// A solid-colour bitmap encoded with ImageIO, optionally tagged with an
     /// EXIF orientation.
