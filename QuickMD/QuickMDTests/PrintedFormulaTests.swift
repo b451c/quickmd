@@ -610,7 +610,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// (a placeholder is ink to the line cuts), never lost at a page end,
     /// never twice.
     func testFormulasOnLinesAtAPageCutPrintOnceEachWhole() async throws {
-        let count = 90
+        let count = 150
         let sentences = (1...count).map { "Line \($0) holds $\\dfrac{a_{\($0 % 10)}}{\\dfrac{b}{c}}$ in it." }
         let data = try await export(sentences.joined(separator: " "), options())
         let printed = try pages(data)
@@ -1679,6 +1679,7 @@ final class PrintedFormulaTests: XCTestCase {
         var checked = 0
         var compared = 0
         var lineHighBoxes = 0
+        var unreadable = 0
         for family in families {
             let options = ExportOptions.standard(fonts: DocumentFonts(body: family))
             for latex in [#"\binom{n}{k}"#, #"\sum_i"#] {
@@ -1692,6 +1693,14 @@ final class PrintedFormulaTests: XCTestCase {
                 let formula = try XCTUnwrap(placeholders(page).first, label)
                 let string = (text.string ?? "") as NSString
                 let below = string.range(of: "below")
+                // A symbol face whose glyphs PDFKit reads back as private-use
+                // characters (Webdings, printed line by line for its formula
+                // since 1.18) has no "below" in the page's text: its next line
+                // is not found, not looked at.
+                guard below.location != NSNotFound else {
+                    unreadable += 1
+                    continue
+                }
                 let word: [CGRect] = (below.location..<NSMaxRange(below)).map { text.characterBounds(at: $0) }
                     .filter { !$0.isEmpty }
                 // The next line's ink is placed by PDFKit's character boxes, which must be the glyphs' own
@@ -1773,7 +1782,8 @@ final class PrintedFormulaTests: XCTestCase {
         guard checked > 0 else {
             throw XCTSkip(lineHighBoxes > 0
                 ? "PDFKit's character boxes are a line high on this system (\(lineHighBoxes) pages): they do not place the next line's ink"
-                : "no installed face sets the next line close under a linked formula")
+                : "no installed face sets the next line close under a linked formula"
+                  + (unreadable > 0 ? " (\(unreadable) pages whose text PDFKit cannot read back)" : ""))
         }
         XCTAssertGreaterThan(compared, 0, "a page compared with its unlinked twin")
     }

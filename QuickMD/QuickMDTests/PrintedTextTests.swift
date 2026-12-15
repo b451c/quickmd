@@ -3508,8 +3508,10 @@ extension PrintedLinePitchTests {
     }
 
     /// Line by line only where one `Text` in the box cannot give the
-    /// window's lines, and never for the system face (its PDFs stay as they
-    /// were), for right-to-left script (its own path) or without a column.
+    /// window's lines; in the system face only with a formula (1.18: one
+    /// `Text` gives its other lines the window's pitch); never for
+    /// right-to-left script (its own path), a soft hyphen, a script written
+    /// without spaces or without a column.
     func testOnlyAParagraphOneBoxCannotPrintGoesLineByLine() throws {
         let face = try Self.fewMore()
         let formula = Self.words("Hlx", 30) + " $x^2$ " + Self.words("Hlx", 30)
@@ -3523,10 +3525,20 @@ extension PrintedLinePitchTests {
                      "\(face.label): its own words only, one Text in the box")
         XCTAssertNil(try Self.printedParagraph(formula + " שלום " + mixed, fonts: face.fonts).printedLines,
                      "\(face.label): right-to-left script keeps its path")
-        XCTAssertNil(try Self.printedParagraph(formula, fonts: .system).printedLines,
-                     "the system face: a formula, one Text as before")
+        XCTAssertGreaterThan(try Self.printedParagraph(formula, fonts: .system).printedLines?.count ?? 0, 1,
+                             "the system face: a paragraph with a formula, line by line (1.18)")
+        let formulaFree = Self.mixedContents.filter { $0 != "f" && $0 != "j" }
+            .map { Self.mixedPiece($0, "Hlx") + " " + Self.words("Hlx", 6) }.joined(separator: " ")
+        XCTAssertNil(try Self.printedParagraph(formulaFree, fonts: .system).printedLines,
+                     "the system face: code, a link, bold, an emoji, one Text as before")
         XCTAssertNil(try Self.printedParagraph(mixed, fonts: .system).printedLines,
-                     "the system face: code, a link, bold, an emoji, Chinese, one Text as before")
+                     "the system face: a formula beside Chinese, one Text as before")
+        XCTAssertNil(try Self.printedParagraph(formula + " שלום", fonts: .system).printedLines,
+                     "the system face: a formula in right-to-left text keeps its path")
+        XCTAssertNil(try Self.printedParagraph(formula + " extra\u{AD}ordinary", fonts: .system).printedLines,
+                     "the system face: a formula beside a soft hyphen, one Text")
+        XCTAssertNil(try Self.printedParagraph(formula, fonts: .system, column: nil).printedLines,
+                     "the system face: without a column, one Text")
     }
 
     /// A paragraph holding a script written without spaces between words

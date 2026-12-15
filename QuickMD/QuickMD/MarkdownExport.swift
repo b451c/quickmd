@@ -1967,16 +1967,20 @@ enum PrintableMath {
         let measured = inWindowsBox ? PrintedLineBox.measured(attributed) : nil
         let dominant = measured?.dominant
         var face = measured?.lines
+        let holdsMath = BlockTextConverter.containsInlineMath(attributed)
         // A script written without spaces keeps SwiftUI's own box, as before
         // 1.17: with more room between its lines (the window's box, or a
         // `Text` per line) PDFKit ends a line at every wrap, and a copy or a
-        // search breaks inside its words ("漢字⏎かな漢字").
-        if face.map({ $0.box != .none }) == true,
+        // search breaks inside its words ("漢字⏎かな漢字"). A face whose box is
+        // `none` (the system face) is printed line by line only for a formula
+        // (1.18): only then is it looked for there, so a paragraph without
+        // one reads its scalars no more than in 1.17.
+        if let lines = face, lines.box != .none || holdsMath,
            attributed.unicodeScalars.contains(where: PrintedText.isWrittenWithoutSpaces) {
             face = nil
         }
         let box = face?.box ?? .none
-        guard BlockTextConverter.containsInlineMath(attributed) else {
+        guard holdsMath else {
             return PrintedLines.windowLines(of: [.text(attributed)], in: attributed, dominant: dominant, face: face,
                                             column: column)
                 ?? PrintedLines(Text(attributed), box: box)
@@ -1984,7 +1988,10 @@ enum PrintableMath {
 
         var result = Text("")
         // The same pieces for a paragraph printed line by line: `result` is
-        // left as it was built before (one `Text`, the system face's path).
+        // left as it was built before (one `Text`: no column, right-to-left
+        // script, a soft hyphen, a table cell, a script written without
+        // spaces — `PrintedLines.windowLines`). A typeset formula is a
+        // `.picture` part: that alone sends the system face line by line.
         var parts: [PrintedLines.Part] = []
         var index = attributed.startIndex
         var holdsRightToLeft: Bool?   // read once, for a source (`printedSource`)
