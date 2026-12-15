@@ -144,7 +144,7 @@ final class FolderListingTests: XCTestCase {
         XCTAssertEqual(shape(scan()), ["/: a.md"], "an unreadable subfolder is left out of the parent's listing")
     }
 
-    /// The cost cap counts FOLDERS READ (the root is one). A huge sibling
+    /// The cost cap counts FOLDERS READ below the root. A huge sibling
     /// never starves another: a vault whose `Attachments/` holds many
     /// pictures and whose `Notes/` holds the Markdown lists `Notes/` (under
     /// the 1.16 review's entry budget it read as "No Markdown files").
@@ -154,13 +154,13 @@ final class FolderListingTests: XCTestCase {
         try fm.createDirectory(at: attachments, withIntermediateDirectories: true)
         for index in 0..<300 { fm.createFile(atPath: attachments.appendingPathComponent("p\(index).png").path, contents: nil) }
         try make("Notes/a.md", "Notes/b.md", "Zettel/c.md")
-        let whole = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 4))
+        let whole = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 3))
         XCTAssertEqual(shape(whole), ["Notes: a.md b.md", "Zettel: c.md"])
-        XCTAssertEqual(whole?.isTruncated, false, "root + three folders: exactly the cap")
-        let capped = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 3))
+        XCTAssertEqual(whole?.isTruncated, false, "three folders below the root: exactly the cap")
+        let capped = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 2))
         XCTAssertEqual(shape(capped), ["Notes: a.md b.md"], "the folders read are listed whole")
         XCTAssertEqual(capped?.isTruncated, true)
-        let starved = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 2))
+        let starved = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 1))
         XCTAssertEqual(starved?.groups, [], "only Attachments/ was read…")
         XCTAssertEqual(starved?.isTruncated, true, "…and the result says it is incomplete, never \"no files\"")
         XCTAssertEqual(FolderListing.Limits().maxFolders, 2_000)
@@ -513,24 +513,47 @@ final class FolderListingTests: XCTestCase {
     }
 
     /// A bundle's listing is a directory read like a folder's: it counts
-    /// against `maxFolders` (the root is one), cut in display order, and the
-    /// result says it was cut (rev-b3 finding 4).
+    /// against `maxFolders` (reads below the root), cut in display order,
+    /// and the result says it was cut (rev-b3 finding 4).
     func testABundleListingCountsAsAFolderRead() throws {
         try make("A.textbundle/text.md", "B.textbundle/text.md", "C.textbundle/text.md")
-        let capped = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 3))
-        XCTAssertEqual(shape(capped), ["/: A.textbundle B.textbundle"], "root + A + B = 3 reads")
+        let capped = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 2))
+        XCTAssertEqual(shape(capped), ["/: A.textbundle B.textbundle"], "A + B = 2 reads")
         XCTAssertEqual(capped?.isTruncated, true, "C was not looked at: the listing says it is cut")
-        let room = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 4))
+        let room = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 3))
         XCTAssertEqual(shape(room), ["/: A.textbundle B.textbundle C.textbundle"])
         XCTAssertEqual(room?.isTruncated, false)
         // Bundles and folders share the total, in display order.
         try make("sub/x.md")
         var visited: [String] = []
-        let shared = listed(FolderListing.scan(root, limits: .init(maxDepth: 8, maxFiles: 100, maxFolders: 4),
+        let shared = listed(FolderListing.scan(root, limits: .init(maxDepth: 8, maxFiles: 100, maxFolders: 3),
                                                didVisit: { visited.append($0) }))
         XCTAssertEqual(shape(shared), ["/: A.textbundle B.textbundle C.textbundle"])
         XCTAssertEqual(visited, [], "the bundles took the folder reads")
         XCTAssertEqual(shared?.isTruncated, true)
+    }
+
+    /// The cap is inclusive and "truncated" means something was left
+    /// unread: a root holding EXACTLY `maxFolders` bundles (or folders)
+    /// lists them all, complete; one more is cut and says so (rev-b4: the
+    /// root's own read took one of the reads, so the last bundle was left
+    /// out and the listing read "truncated").
+    func testARootHoldingExactlyTheCapListsItWhole() throws {
+        let names = ["A", "B", "C", "D", "E"]
+        try names.forEach { try make("\($0).textbundle/text.md") }
+        let exact = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 5))
+        XCTAssertEqual(shape(exact), ["/: " + names.map { "\($0).textbundle" }.joined(separator: " ")])
+        XCTAssertEqual(exact?.isTruncated, false, "five bundles, a cap of five: nothing left out")
+        try make("F.textbundle/text.md")
+        let over = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 5))
+        XCTAssertEqual(shape(over), ["/: " + names.map { "\($0).textbundle" }.joined(separator: " ")])
+        XCTAssertEqual(over?.isTruncated, true, "F was not looked at")
+
+        try FileManager.default.removeItem(at: root)
+        try make("a/x.md", "b/x.md", "c/x.md")
+        let folders = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 3))
+        XCTAssertEqual(shape(folders), ["a: x.md", "b: x.md", "c: x.md"])
+        XCTAssertEqual(folders?.isTruncated, false, "three folders, a cap of three: nothing left out")
     }
 
     /// A scan is asked whether to stop before each bundle's listing, as

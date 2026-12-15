@@ -76,7 +76,7 @@ extension URL {
 /// Rules (and why):
 /// - Recursive, but bounded in COST, not only in what is shown: at most
 ///   `Limits.maxDepth` folders deep, `Limits.maxFiles` files listed and
-///   `Limits.maxFolders` folders read (the root is one) — someone WILL open
+///   `Limits.maxFolders` folders read below the root — someone WILL open
 ///   their home folder or "/", and the scan runs again on every change in
 ///   the tree. Either count limit makes the result `isTruncated`. Folders,
 ///   not entries: an entry budget let one huge `Attachments/` (20 000
@@ -139,8 +139,9 @@ enum FolderListing {
         var maxDepth = 8
         /// Files listed at most; more makes the result truncated.
         var maxFiles = 2_000
-        /// Folders read at most, the root included; more makes the result
-        /// truncated.
+        /// Folders read at most below the root (subfolders and bundle
+        /// listings; the root's own read always happens): a root holding
+        /// exactly this many is read whole. More makes the result truncated.
         var maxFolders = 2_000
         /// Entries returned by all directory reads together (the root's
         /// included); past it no further folder is read (truncated).
@@ -382,7 +383,10 @@ enum FolderListing {
         let volume = try? root.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier
         var groups: [Group] = []
         var count = 0
-        var foldersRead = 1
+        // Reads below the root: the root's own read is not one of
+        // `maxFolders`, so a root holding exactly that many bundles or
+        // folders lists them all, and "truncated" means one was left unread.
+        var foldersRead = 0
         var truncated = false
         var cancelled = false
 
