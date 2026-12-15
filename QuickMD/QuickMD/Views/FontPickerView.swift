@@ -33,7 +33,7 @@ struct FontPickerView: View {
                 Section {
                     Picker("Default zoom", selection: defaultZoomSelection) {
                         ForEach(DefaultZoom.choices, id: \.self) { scale in
-                            Text(DefaultZoom.title(for: scale)).tag(scale)
+                            Text(verbatim: ZoomText.percent(scale)).tag(scale)
                         }
                     }
                     .pickerStyle(.menu)

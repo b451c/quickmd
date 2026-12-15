@@ -491,11 +491,11 @@ struct ZoomResetButton: View {
     let defaultScale: Double
     let action: () -> Void
 
-    private var percentText: String { DefaultZoom.title(for: fontScale) }
+    private var percentText: String { ZoomText.percent(fontScale) }
 
     var body: some View {
         ChromePill(theme: theme, title: "Reset zoom",
-                   help: "Reset zoom to \(DefaultZoom.title(for: defaultScale)) (⌘0)", action: action) {
+                   help: "Reset zoom to \(ZoomText.percent(defaultScale)) (⌘0)", action: action) {
             Text(percentText)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
         }

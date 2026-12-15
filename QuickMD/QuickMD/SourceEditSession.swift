@@ -140,22 +140,41 @@ final class SourceEditSession: ObservableObject {
         /// the user never touched (S-D8 entry check).
         case unsafe(fileName: SavedFileName)
 
+        /// One key per sentence and per form of the name (`SavedFileName.says`).
         var message: String {
             switch self {
             case .alreadyEditing:
-                return "Already editing the source."
+                return L10n.tr("Already editing the source.")
             case .noFile:
-                return "This document has no file to edit."
+                return L10n.tr("This document has no file to edit.")
             case .missing(let name):
-                return "\(name.quoted) no longer exists."
+                return name.says(
+                    { L10n.tr("\u{201C}\($0)\u{201D} no longer exists.") },
+                    inBundle: { L10n.tr("\u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} no longer exists.") })
             case .unreadable(let name):
-                return "\(name.quoted) could not be read."
+                return name.says(
+                    { L10n.tr("\u{201C}\($0)\u{201D} could not be read.") },
+                    inBundle: { L10n.tr("\u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} could not be read.") })
             case .tooLarge(let name):
-                return "\(name.quoted) is too large to edit here (the limit is 2 MB)."
+                return name.says(
+                    { L10n.tr("\u{201C}\($0)\u{201D} is too large to edit here (the limit is 2 MB).") },
+                    inBundle: { L10n.tr("""
+                        \u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} is too large to edit here (the limit is 2 MB).
+                        """) })
             case .readOnly(let name):
-                return "\(name.quoted) is read-only."
+                return name.says(
+                    { L10n.tr("\u{201C}\($0)\u{201D} is read-only.") },
+                    inBundle: { L10n.tr("\u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} is read-only.") })
             case .unsafe(let name):
-                return "\(name.quoted) can’t be edited safely: saving would change parts of the file you did not edit."
+                return name.says(
+                    { L10n.tr("""
+                        \u{201C}\($0)\u{201D} can’t be edited safely: \
+                        saving would change parts of the file you did not edit.
+                        """) },
+                    inBundle: { L10n.tr("""
+                        \u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} can’t be edited safely: \
+                        saving would change parts of the file you did not edit.
+                        """) })
             }
         }
     }
@@ -229,7 +248,7 @@ final class SourceEditSession: ObservableObject {
     }
 
     private var fileName: SavedFileName {
-        environment.location?.savedFileName ?? "Untitled"
+        environment.location?.savedFileName ?? SavedFileName(file: L10n.tr("Untitled"))
     }
 
     /// The file the session reads and writes (`DocumentLocation.contentURL`).
@@ -574,8 +593,8 @@ final class SourceEditSession: ObservableObject {
         hasMixedLineEndings = false
         commit(text)
         syncDirtyWithBuffer()
-        environment.toast(unified ? "Saved · line endings unified to \(Self.displayName(of: target.lineEnding))"
-                                  : "Saved")
+        environment.toast(unified ? L10n.tr("Saved · line endings unified to \(Self.displayName(of: target.lineEnding))")
+                                  : L10n.tr("Saved"))
     }
 
     /// The disk differs from `baseBytes` (seen by the save check): keep the
@@ -592,10 +611,10 @@ final class SourceEditSession: ObservableObject {
     private func writeCopy(_ data: Data, to destination: URL) -> Bool {
         do {
             try data.write(to: destination)
-            environment.toast("Copy saved")
+            environment.toast(L10n.tr("Copy saved"))
             return true
         } catch {
-            environment.toast("The copy could not be saved: \(error.localizedDescription)")
+            environment.toast(L10n.tr("The copy could not be saved: \(error.localizedDescription)"))
             return false
         }
     }
@@ -915,8 +934,8 @@ extension SourceEditSession.Prompts {
             alert.messageText = localized?.errorDescription ?? error.localizedDescription
             alert.informativeText = [localized?.failureReason, localized?.recoverySuggestion]
                 .compactMap { $0 }.joined(separator: "\n\n")
-            addButton(to: alert, "Save a Copy…", identifier: saveFailedCopyIdentifier)
-            addButton(to: alert, "OK", identifier: saveFailedOKIdentifier, key: "\u{1b}")
+            addButton(to: alert, L10n.tr("Save a Copy…"), identifier: saveFailedCopyIdentifier)
+            addButton(to: alert, L10n.tr("OK"), identifier: saveFailedOKIdentifier, key: "\u{1b}")
             run(alert, on: window) { completion($0 == .alertFirstButtonReturn ? .saveCopy : .ok) }
         },
         copyDestination: { window, suggestedName, directory, completion in
@@ -938,14 +957,20 @@ extension SourceEditSession.Prompts {
     static func makeConflictAlert(fileName: SavedFileName) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "\(fileName.quoted) has been changed by another application."
-        alert.informativeText = "Save Anyway replaces the other version with yours. Load Disk Version "
-            + "shows the file as it is on disk; Undo brings your text back."
+        alert.messageText = fileName.says(
+            { L10n.tr("\u{201C}\($0)\u{201D} has been changed by another application.") },
+            inBundle: { L10n.tr("\u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} has been changed by another application.") })
+        // "Save Anyway" and "Load Disk Version" name the buttons below: the
+        // translation uses the same words as their keys.
+        alert.informativeText = L10n.tr("""
+            Save Anyway replaces the other version with yours. Load Disk Version \
+            shows the file as it is on disk; Undo brings your text back.
+            """)
         // No default button: Return must not overwrite another application's
         // changes on reflex. Escape cancels.
-        addButton(to: alert, "Save Anyway", identifier: conflictSaveAnywayIdentifier, key: "")
-        addButton(to: alert, "Load Disk Version", identifier: conflictLoadDiskIdentifier)
-        addButton(to: alert, "Cancel", identifier: conflictCancelIdentifier, key: "\u{1b}")
+        addButton(to: alert, L10n.tr("Save Anyway"), identifier: conflictSaveAnywayIdentifier, key: "")
+        addButton(to: alert, L10n.tr("Load Disk Version"), identifier: conflictLoadDiskIdentifier)
+        addButton(to: alert, L10n.tr("Cancel"), identifier: conflictCancelIdentifier, key: "\u{1b}")
         return alert
     }
 
@@ -955,10 +980,16 @@ extension SourceEditSession.Prompts {
     static func makeEncodingAlert(fileName: SavedFileName, encodingName: String) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "\(fileName.quoted) uses \(encodingName), which cannot store some of the characters you typed."
-        alert.informativeText = "Saving as UTF-8 keeps every character you typed."
-        addButton(to: alert, "Save as UTF-8", identifier: encodingUTF8Identifier)
-        addButton(to: alert, "Cancel", identifier: encodingCancelIdentifier, key: "\u{1b}")
+        // `encodingName` is the encoding's own name ("UTF-16"), never translated.
+        alert.messageText = fileName.says(
+            { L10n.tr("\u{201C}\($0)\u{201D} uses \(encodingName), which cannot store some of the characters you typed.") },
+            inBundle: { L10n.tr("""
+                \u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} uses \(encodingName), \
+                which cannot store some of the characters you typed.
+                """) })
+        alert.informativeText = L10n.tr("Saving as UTF-8 keeps every character you typed.")
+        addButton(to: alert, L10n.tr("Save as UTF-8"), identifier: encodingUTF8Identifier)
+        addButton(to: alert, L10n.tr("Cancel"), identifier: encodingCancelIdentifier, key: "\u{1b}")
         return alert
     }
 
@@ -976,7 +1007,7 @@ extension SourceEditSession.Prompts {
 
     private static func copyPanel(suggestedName: String, directory: URL?) -> NSSavePanel {
         let panel = NSSavePanel()
-        panel.title = "Save a Copy"
+        panel.title = L10n.tr("Save a Copy")
         panel.nameFieldStringValue = suggestedName
         panel.directoryURL = directory
         panel.canCreateDirectories = true

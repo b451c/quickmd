@@ -134,6 +134,17 @@ extension URL {
 /// Pure (no app state), runs off the main thread; tested on temporary trees
 /// (`FolderListingTests`).
 enum FolderListing {
+    /// What File ▸ Open Folder… says when the folder gave it nothing to open
+    /// (`isTruncated`: a limit stopped the walk before any file was listed).
+    /// One whole sentence per case with the name AND its quotation marks
+    /// inside the key, so a language puts its own marks around it („…” in
+    /// Polish).
+    static func emptyFolderMessage(name: String, isTruncated: Bool) -> String {
+        let shown = LocalLinkSafety.displayName(name)
+        return isTruncated ? L10n.tr("\u{201C}\(shown)\u{201D} is too large to list")
+                           : L10n.tr("No Markdown files in \u{201C}\(shown)\u{201D}")
+    }
+
     struct Limits: Equatable, Sendable {
         /// Folders below the root that are still read (the root is 0).
         var maxDepth = 8

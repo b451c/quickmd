@@ -2691,10 +2691,11 @@ final class SelectionController: NSObject {
         }
         // Explicit target: validation then asks the table (Copy is enabled iff
         // the selection is non-empty), whatever else is first responder.
-        let copy = NSMenuItem(title: "Copy", action: #selector(BlockTableView.copy(_:)), keyEquivalent: "")
+        let copy = NSMenuItem(title: L10n.tr("Copy"), action: #selector(BlockTableView.copy(_:)), keyEquivalent: "")
         copy.target = tableView
         menu.addItem(copy)
-        let all = NSMenuItem(title: "Select All", action: #selector(BlockTableView.selectAll(_:)), keyEquivalent: "")
+        let all = NSMenuItem(title: L10n.tr("Select All"), action: #selector(BlockTableView.selectAll(_:)),
+                             keyEquivalent: "")
         all.target = tableView
         menu.addItem(all)
         return menu
@@ -2722,8 +2723,7 @@ final class SelectionController: NSObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 64,
               !text.unicodeScalars.contains(where: { $0 == "\u{FFFC}" }) else { return nil }
-        let item = NSMenuItem(title: "Look Up \u{201C}\(text)\u{201D}",
-                              action: #selector(lookUp(_:)), keyEquivalent: "")
+        let item = NSMenuItem(title: DocumentMenuText.lookUp(text), action: #selector(lookUp(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = LookUpRequest(textView: textView, range: word)
         return item

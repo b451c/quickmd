@@ -1028,7 +1028,7 @@ class PDFExportManager {
     static func exportToPDF(documentText: String, suggestedName: String = "document",
                             documentURL: URL? = nil, context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else {
-            showError("No document content to export")
+            showError(L10n.tr("No document content to export"))
             return
         }
         // One export per window at a time, as Print: from the command until
@@ -1056,8 +1056,8 @@ class PDFExportManager {
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.pdf]
         savePanel.nameFieldStringValue = "\(suggestedName).pdf"
-        savePanel.title = "Export as PDF"
-        savePanel.message = "Choose a location to save the PDF"
+        savePanel.title = L10n.tr("Export as PDF")
+        savePanel.message = L10n.tr("Choose a location to save the PDF")
         savePanel.accessoryView = accessory?.view
         savePanels[key] = savePanel
         // The box names the theme the window shows:
@@ -1105,13 +1105,13 @@ class PDFExportManager {
                 toast?.end()
                 guard let url, let document = pages else { return }
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
-                    Self.showError("Failed to generate PDF")
+                    Self.showError(L10n.tr("Failed to generate PDF"))
                     return
                 }
                 do {
                     try pdfData.write(to: url)
                 } catch {
-                    Self.showError("Failed to save PDF: \(error.localizedDescription)")
+                    Self.showError(L10n.tr("Failed to save PDF: \(error.localizedDescription)"))
                     return
                 }
                 if let message = DiagramPictures.outOfTimeMessage(count: document.diagramsOutOfTime, exported: true) {
@@ -1667,10 +1667,10 @@ class PDFExportManager {
 
     private static func showError(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "Export Error"
+        alert.messageText = L10n.tr("Export Error")
         alert.informativeText = message
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L10n.tr("OK"))
         alert.runModal()
     }
 }
@@ -1776,14 +1776,14 @@ class PrintManager {
         // Use the same multi-page PDF generation as export
         guard let pdfData = PDFExportManager.generateMultiPagePDF(document, documentURL: documentURL) else {
             slot.end()
-            showError("Failed to render document for printing")
+            showError(L10n.tr("Failed to render document for printing"))
             return
         }
 
         // Create PDFDocument from data
         guard let pdfDocument = PDFDocument(data: pdfData) else {
             slot.end()
-            showError("Failed to create PDF for printing")
+            showError(L10n.tr("Failed to create PDF for printing"))
             return
         }
 
@@ -1806,7 +1806,7 @@ class PrintManager {
             autoRotate: false
         ) else {
             slot.end()
-            showError("Failed to create print operation")
+            showError(L10n.tr("Failed to create print operation"))
             return
         }
 
@@ -1829,10 +1829,10 @@ class PrintManager {
 
     private static func showError(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "Print Error"
+        alert.messageText = L10n.tr("Print Error")
         alert.informativeText = message
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L10n.tr("OK"))
         alert.runModal()
     }
 }

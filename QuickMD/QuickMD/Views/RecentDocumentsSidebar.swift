@@ -187,17 +187,10 @@ struct RecentDocumentsSidebar: View {
                                   onOpen: { openDocument(url) })
                 }
             }
-            if folders.isTruncated {
-                folderNote(Text(verbatim: Self.truncatedNote(fileCount: folders.fileCount)))
+            if let note = folders.truncatedNote {
+                folderNote(Text(verbatim: note))
             }
         }
-    }
-
-    /// Under a listing a limit cut short. ONE key that varies by plural on
-    /// the count (Polish has three forms), looked up here rather than by
-    /// SwiftUI: the lookup groups the number as `formatted()` did ("1,234").
-    static func truncatedNote(fileCount: Int) -> String {
-        L10n.tr("Showing the first \(fileCount) files")
     }
 
     /// A quiet line in the folder section. A `Text`, never a String: the

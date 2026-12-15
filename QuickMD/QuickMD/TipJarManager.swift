@@ -76,7 +76,7 @@ class TipJarManager: ObservableObject {
                     await transaction.finish()
                     purchaseState = .purchased
                 case .unverified(_, let error):
-                    purchaseState = .failed(Self.verificationFailed(error.localizedDescription))
+                    purchaseState = .failed(TipJarText.verificationFailed(error.localizedDescription))
                 }
             case .userCancelled:
                 purchaseState = .ready
@@ -92,12 +92,6 @@ class TipJarManager: ObservableObject {
 
     func resetPurchaseState() {
         purchaseState = .ready
-    }
-
-    /// The Tip Jar's line when the App Store could not verify a purchase;
-    /// `reason` is the system's own text.
-    nonisolated static func verificationFailed(_ reason: String) -> String {
-        L10n.tr("Verification failed: \(reason)")
     }
 }
 
