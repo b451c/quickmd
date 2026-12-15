@@ -503,6 +503,22 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 807)
     }
 
+    /// A minimum read at the leave that never drops, below the grown width:
+    /// already the viewer's floor (847 beside Documents and Contents, in a
+    /// window grown from 800 to 1147), as if SwiftUI's update had come
+    /// before the leave was seen. Waiting on it alone would keep the whole
+    /// growth; the wait's last turn judges without it, so the window ends at
+    /// its true minimum and the growth is forgotten.
+    func testAMinimumReadAtTheLeaveThatNeverDropsIsWhereTheWindowEndsAfterTheWait() {
+        let window = windowSideBySideGrew(from: 800, to: 1147)
+        window.contentMinSize = NSSize(width: 847, height: 300)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        for _ in 0..<WindowSizeMemory.giveBackTurns { runOneMainQueueTurn() }
+        XCTAssertEqual(window.frame.width, 847, "the window's true minimum")
+        XCTAssertFalse(isGrown(window), "the growth is forgotten")
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 847)
+    }
+
     // MARK: - WindowSizeMemory in full screen
 
     func testApplyLeavesFullScreenWindowAlone() {

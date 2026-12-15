@@ -334,9 +334,12 @@ enum WindowSizeMemory {
     /// queued from a main-queue block runs on a later callback, after that
     /// pass (measured, macOS 27.2). So one turn more is expected to be
     /// enough; the bound only ends the wait for a minimum that never drops.
-    /// Then the window keeps its width and the state the growth (the size to
-    /// remember stays the one from before until the reader resizes, shows
-    /// side by side again or closes the window).
+    /// The last attempt takes the minimum it finds for the window's own: one
+    /// below the current width is where the window ends, and the growth is
+    /// forgotten; one still at the current width keeps the window's width
+    /// and the state the growth (the size to remember stays the one from
+    /// before until the reader resizes, shows side by side again or closes
+    /// the window).
     static let giveBackTurns = 8
 
     /// From the next turn on: after a close AppKit has selected the tab that
@@ -345,7 +348,10 @@ enum WindowSizeMemory {
     /// the next turn, at most `giveBackTurns` in all; nothing else retries.
     /// `held`: side by side's minimum, read when it was left
     /// (`sideBySideDidEnd`); nil after a close or the exit from full screen,
-    /// where the minimum read then is not side by side's.
+    /// where the minimum read then is not side by side's. The last turn
+    /// judges without it: a minimum that never dropped from the one read at
+    /// the leave is the window's own (were it read after SwiftUI's update,
+    /// waiting on it would keep the whole growth).
     private static func giveBack(toAnyOf candidates: [NSWindow], heldBy held: CGFloat? = nil) {
         giveBack(toAnyOf: candidates.map { WeakWindow(window: $0) }, heldBy: held, turnsLeft: giveBackTurns)
     }
@@ -354,7 +360,7 @@ enum WindowSizeMemory {
         DispatchQueue.main.async {
             guard let host = candidates.lazy.compactMap(\.window).first(where: { $0.isVisible })
                     ?? candidates.lazy.compactMap(\.window).first else { return }
-            if attemptGiveBack(to: host, heldBy: held) == .waiting, turnsLeft > 1 {
+            if attemptGiveBack(to: host, heldBy: turnsLeft > 1 ? held : nil) == .waiting, turnsLeft > 1 {
                 giveBack(toAnyOf: candidates, heldBy: held, turnsLeft: turnsLeft - 1)
             }
         }

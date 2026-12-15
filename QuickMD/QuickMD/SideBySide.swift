@@ -579,10 +579,11 @@ struct SideBySideGrowthState: Equatable {
     /// of the growth and forget the rest. So `sideBySideMinimum`, the minimum
     /// read when side by side was left, holds the give-back while the
     /// minimum is still within 1 pt of it and above `width`. Without it (a
-    /// close, the exit from full screen) only a minimum at the current width
-    /// is taken for side by side's. Any other minimum is the viewer's (400 +
-    /// the same sidebars) and is given back to: one above `width` is where
-    /// the window ends (`restoredFrame`), and the growth is forgotten.
+    /// close, the exit from full screen, the wait's last turn) only a minimum
+    /// at the current width is taken for side by side's. Any other minimum is
+    /// the viewer's (400 + the same sidebars) and is given back to: one above
+    /// `width` is where the window ends (`restoredFrame`), and the growth is
+    /// forgotten.
     static func minimumForbidsGiveBack(width: CGFloat, currentWidth: CGFloat, minimumWidth: CGFloat,
                                        sideBySideMinimum: CGFloat? = nil) -> Bool {
         guard width < currentWidth - 1 else { return false }
