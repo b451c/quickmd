@@ -1726,12 +1726,51 @@ struct MarkdownRenderer: Sendable {
                 return (entry.line, heading, nil)
             }
         }
+        // A paragraph that draws nothing (#68 F1: `> <b></b>`) is no line,
+        // nor is the paragraph break before it (after it, when it opens
+        // the body): the body draws as with a comment there, whose lines
+        // the parser leaves out of it.
+        if rows.contains(where: { row in
+            if case .text = row.line { return Self.drawsNothing(row.text) }
+            return false
+        }) {
+            rows = Self.droppingParagraphsThatDrawNothing(rows)
+        }
         // A display formula's air first: a heading's reads it.
         if formulas > 0 { spacingQuotedFormulas(&rows) }
         // Seam: the Spacing setting reads a row's kind here (a heading's
         // line keeps the air below, not a Comfortable line).
         if headings > 0 { spacingQuotedHeadings(&rows) }
         return rows
+    }
+
+    /// `rows` without each text line that draws nothing (`drawsNothing`)
+    /// and the paragraph break before it — the one after it when nothing
+    /// is kept before it — so a body of `a`, an empty paragraph and `b`
+    /// draws `a`, one break, `b`, and one that is only such paragraphs
+    /// draws no line at all.
+    private static func droppingParagraphsThatDrawNothing(
+        _ rows: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]
+    ) -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
+        var kept: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] = []
+        kept.reserveCapacity(rows.count)
+        var dropsNextBreak = false
+        for row in rows {
+            if case .text = row.line, drawsNothing(row.text) {
+                if kept.last?.line == .blank {
+                    kept.removeLast()
+                } else {
+                    dropsNextBreak = true
+                }
+                continue
+            }
+            if dropsNextBreak {
+                dropsNextBreak = false
+                if row.line == .blank { continue }
+            }
+            kept.append(row)
+        }
+        return kept
     }
 
     /// Each display formula's air in a quote's or an alert's body (1.17):
@@ -4891,6 +4930,42 @@ struct MarkdownRenderer: Sendable {
         leadPlainLine(&lines, .linesOfSpace)
         return lines
     }
+
+    /// Whether a rendered paragraph draws nothing a reader could see: no
+    /// character but the white space HTML collapses (space, tab, line
+    /// feed), and no run that stands for something drawn — a picture's
+    /// placeholder, a formula, a code chip even of a space
+    /// (`TextDirection.isNeutral`), a task box, a line of space
+    /// (`emptyLines`). THE one test of an empty rendering (#68 F1): a
+    /// paragraph made only of tag pairs with nothing inside
+    /// (`<span></span>`, `<b> </b> <i></i>`) is no row, as a paragraph that
+    /// is only an HTML comment never was one — the block list leaves it
+    /// out (`MarkdownBlockParser.renderPendingRows`), so does a quote's or
+    /// an alert's body (`quotedBodyRows`). A no-break or an em space
+    /// (`&nbsp;`, `&emsp;`) and a hard break (`<br>`, `lineBreak`) are
+    /// drawn: GitHub gives such a paragraph a line, and a README's
+    /// `&nbsp;` line is the space its writer asked for. Decided on what the
+    /// inline pass DREW, never by a second reading of the source: the pair
+    /// rule (K12) lives in the inline pass alone. A row of text stops at
+    /// its first other character (`drawsNothingCharactersForTesting` counts
+    /// the characters looked at): no pass over ordinary text.
+    static func drawsNothing(_ text: AttributedString) -> Bool {
+        for character in text.characters {
+            #if DEBUG
+            drawsNothingCharactersForTesting.add()
+            #endif
+            if character != " " && character != "\t" && character != "\n" { return false }
+        }
+        return !text.runs.contains { run in
+            TextDirection.isNeutral(run) || run[TaskBoxAttribute.self] != nil || run[EmptyLineAttribute.self] != nil
+        }
+    }
+
+    #if DEBUG
+    /// Characters `drawsNothing` has looked at, per thread (parses run off
+    /// the main thread, several at once): one per row of ordinary text.
+    static let drawsNothingCharactersForTesting = MarkdownBlockParser.ThreadCounter()
+    #endif
 
     /// Marks every break in `content` (an item's or a definition's text)
     /// with `lead`: the indent characters that text's first line starts

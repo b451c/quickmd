@@ -1764,6 +1764,12 @@ struct MarkdownBlockParser: Sendable {
                 // draws nothing, it still stands in the ordered-list walk, as
                 // GitHub's (empty) blockquote ends a list.
                 var runHadComment = false
+                // A group of the run had a body that draws nothing
+                // (`bodyDrawsNothing`): it stands in the same way.
+                var runDrewNothing = false
+                func bodyDrawsNothing(_ body: String) -> Bool {
+                    Self.quoteBodyDrawsNothing(body, renderer: activeRenderer)
+                }
                 let runStart = blocks.count
                 // The text after a comment's `-->` on a line without `>`
                 // (`QuoteTip.endsQuote`): drawn after the run, which ends there.
@@ -2069,24 +2075,34 @@ struct MarkdownBlockParser: Sendable {
                         // a quote after it is a quote of its own.
                         let nestedQuoteFollows = textOutside == nil && i < lines.count
                             && Self.markerLine(lines[i]).hasPrefix(">")
-                        if let kind = alertKind, let rawBody, !rawBody.body.isEmpty || nestedQuoteFollows {
+                        // A body that draws nothing (#68 F1: `> <b></b>`) is
+                        // no body, as one that is only a comment: an alert's
+                        // marker is then a plain quote "[!NOTE]", a quote no
+                        // block at all (`bodyDrawsNothing`).
+                        if let kind = alertKind, let rawBody,
+                           nestedQuoteFollows || !(rawBody.body.isEmpty || bodyDrawsNothing(rawBody.body)) {
                             let body = inlinedBody(rawBody)
                             blocks.append(.alert(index: blockIndex, kind: kind, content: body.body,
                                                  sourceLine: groupSourceLine, bodySourceLines: body.sources))
                             previousGroupWasQuote = false
+                            blockIndex += 1
                         } else {
                             let body = inlinedBody(Self.quoteBodyKept(groupLines[...], definitions: inlineDefinitions))
-                            blocks.append(.blockquote(index: blockIndex, content: body.body, level: groupLevel,
-                                                      sourceLine: groupSourceLine,
-                                                      joinsPrevious: previousGroupWasQuote,
-                                                      bodySourceLines: body.sources))
-                            previousGroupWasQuote = true
+                            if bodyDrawsNothing(body.body) {
+                                runDrewNothing = true
+                            } else {
+                                blocks.append(.blockquote(index: blockIndex, content: body.body, level: groupLevel,
+                                                          sourceLine: groupSourceLine,
+                                                          joinsPrevious: previousGroupWasQuote,
+                                                          bodySourceLines: body.sources))
+                                previousGroupWasQuote = true
+                                blockIndex += 1
+                            }
                         }
-                        blockIndex += 1
                     }
                     if textOutside != nil { break }
                 }
-                if runHadComment, blocks.count == runStart {
+                if runHadComment || runDrewNothing, blocks.count == runStart {
                     hiddenStarts.append((position: blocks.count, owner: turnOwner?.owner))
                 }
                 if let outside = textOutside {
@@ -2244,12 +2260,13 @@ struct MarkdownBlockParser: Sendable {
         if !itemDefinitionLines.isEmpty {
             pendingRows = pendingRows.map { Self.drawingItemDefinitions($0, items: itemDefinitionLines) }
         }
-        renderPendingRows(pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
-                          owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
-                                             itemLevels: itemLevels,
-                                             everyBlock: everyBlockOwner, definitionLists: definitionLists,
-                                             hidden: hiddenStarts, headingItems: headingItems,
-                                             boxlessHeadingItems: boxlessHeadingItems))
+        let drawingNothing = renderPendingRows(
+            pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
+            owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
+                               itemLevels: itemLevels,
+                               everyBlock: everyBlockOwner, definitionLists: definitionLists,
+                               hidden: hiddenStarts, headingItems: headingItems,
+                               boxlessHeadingItems: boxlessHeadingItems))
         // After the text rows are rendered (they replace their placeholders).
         if !containerBodies.isEmpty { Self.assignContainers(containerBodies, to: &blocks) }
         for (id, line) in closingLines {
@@ -2257,6 +2274,8 @@ struct MarkdownBlockParser: Sendable {
                   let opened = blocks[position].opensContainer, opened.id == id else { continue }
             blocks[position] = blocks[position].opening(opened.closed(at: line))
         }
+        // Last of all position-keyed work: rows that draw nothing go.
+        Self.removingRowsThatDrawNothing(drawingNothing, from: &blocks)
 
         // Append footnotes block at end of document if any definitions exist
         if !footnoteDefinitions.isEmpty {
@@ -7087,6 +7106,61 @@ struct MarkdownBlockParser: Sendable {
         "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
     ]
 
+    /// Whether a quote's or an alert's body draws nothing (#68 F1: `> <b></b>`,
+    /// `> [!NOTE]⏎> <span></span>`): what the one body renderer draws of it
+    /// (`MarkdownRenderer.renderedQuotedBodyLines`, which leaves out every
+    /// paragraph that draws nothing, `drawsNothing`) is no line but paragraph
+    /// breaks. Such a quote is no block and such an alert's marker a plain
+    /// quote, as with a comment there, whose lines the quote branch leaves
+    /// out of the body.
+    ///
+    /// The parser renders a body only when every line of it that is not
+    /// blank starts with a tag's `<` (`everyLineStartsWithATag`): a line
+    /// that starts with anything else draws that character — a letter, a
+    /// marker, a digit — so the body draws something, and an ordinary quote
+    /// costs one byte here (`quoteBodiesRenderedForTesting` counts the
+    /// renders). Not rendered so, a body that draws nothing for another
+    /// reason (`> []()`, an empty link, as 1.17 drew it) keeps its quote:
+    /// the body draws no line in it.
+    static func quoteBodyDrawsNothing(_ body: String, renderer: MarkdownRenderer) -> Bool {
+        guard everyLineStartsWithATag(body) else { return false }
+        #if DEBUG
+        quoteBodiesRenderedForTesting.add()
+        #endif
+        return renderer.renderedQuotedBodyLines(body).allSatisfy { $0.line == .blank }
+    }
+
+    /// Whether `body` has a line that is not blank and every such line
+    /// starts, after spaces and tabs, with `<` (`quoteBodyDrawsNothing`).
+    /// A byte scan that stops at the first line starting with anything else.
+    static func everyLineStartsWithATag(_ body: String) -> Bool {
+        var atLineStart = true
+        var sawTag = false
+        for byte in body.utf8 {
+            if atLineStart {
+                switch byte {
+                case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"):
+                    continue
+                case UInt8(ascii: "<"):
+                    atLineStart = false
+                    sawTag = true
+                default:
+                    return false
+                }
+            } else if byte == UInt8(ascii: "\n") {
+                atLineStart = true
+            }
+        }
+        return sawTag
+    }
+
+    #if DEBUG
+    /// Quote and alert bodies the parser rendered to know whether they draw
+    /// anything (`quoteBodyDrawsNothing`), per thread: none in a document
+    /// whose quotes have a line that starts with text.
+    static let quoteBodiesRenderedForTesting = ThreadCounter()
+    #endif
+
     /// A text row waiting for `renderPendingRows`: its soft-break joined lines
     /// and where its block sits in the block list.
     struct PendingTextRow {
@@ -7253,10 +7327,13 @@ struct MarkdownBlockParser: Sendable {
     /// where the item's text starts, a nested item's marker never left of it, a
     /// block of a kind `startsAtItemText` takes that x as its `listIndent` —
     /// known only now, once the item's hang (its list's widest marker) is.
+    /// Returns the positions of the rows that draw nothing
+    /// (`MarkdownRenderer.drawsNothing`), ascending, for
+    /// `removingRowsThatDrawNothing`.
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
-                                   owners: ListOwners) {
-        guard !pending.isEmpty || !owners.headingItems.isEmpty else { return }
+                                   owners: ListOwners) -> [Int] {
+        guard !pending.isEmpty || !owners.headingItems.isEmpty else { return [] }
         var lines: [String] = []
         var starts: [Int] = []
         starts.reserveCapacity(pending.count)
@@ -7324,17 +7401,23 @@ struct MarkdownBlockParser: Sendable {
         func column(ofItem owner: ListNesting.Owner) -> MarkdownRenderer.ListItemColumn? {
             layout.column(ofItem: owner)
         }
+        var drawingNothing: [Int] = []
         for (row, start) in zip(pending, starts) {
             let itemColumns = owners.paragraphs.isEmpty && owners.rules.isEmpty ? [] : row.sources.map { source in
                 (owners.paragraphs[source] ?? owners.rules[source]).flatMap(column(ofItem:))
             }
             let rows = start..<(start + row.lines.count)
-            blocks[row.position] = .text(index: row.index,
-                                         renderer.render(joined: row.lines, markers: Array(markers[rows]),
-                                                         itemColumns: itemColumns,
-                                                         parents: layout.hasParents ? rows.map(layout.parentColumn(atRow:)) : [],
-                                                         layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
-                                                         levels: Array(lineLevels[rows])),
+            let rendered = renderer.render(joined: row.lines, markers: Array(markers[rows]),
+                                           itemColumns: itemColumns,
+                                           parents: layout.hasParents ? rows.map(layout.parentColumn(atRow:)) : [],
+                                           layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
+                                           levels: Array(lineLevels[rows]))
+            // A row that draws nothing (#68 F1) is left out once every
+            // position is used (`removingRowsThatDrawNothing`); its lines
+            // have stood in the walk above as text with their owner, as a
+            // comment's stand-in does.
+            if MarkdownRenderer.drawsNothing(rendered) { drawingNothing.append(row.position) }
+            blocks[row.position] = .text(index: row.index, rendered,
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
         }
         for (position, row) in headingRows {
@@ -7351,6 +7434,37 @@ struct MarkdownBlockParser: Sendable {
             guard let column = column(ofItem: owner) else { continue }
             blocks[position] = blocks[position].withListIndent(column.textIndent)
         }
+        return drawingNothing
+    }
+
+    /// `blocks` without the text rows at `positions` (ascending), which
+    /// draw nothing (`MarkdownRenderer.drawsNothing`, #68 F1): no row, no
+    /// gap of their own — as a paragraph that is only an HTML comment,
+    /// which never made one. Called once every position-keyed record of
+    /// the parse has been applied (owners, containers, closing lines), so
+    /// nothing reads a position after it. The ids of the other blocks are
+    /// kept (positional, unique; a gap is no clash). A row that continued
+    /// a removed one (`joinsPrevious`, a long paragraph's cut) continues
+    /// what that one continued: it takes the removed row's place in the
+    /// rhythm, never joins a block of another paragraph.
+    static func removingRowsThatDrawNothing(_ positions: [Int], from blocks: inout [MarkdownBlock]) {
+        guard !positions.isEmpty else { return }
+        let removed = Set(positions)
+        var kept: [MarkdownBlock] = []
+        kept.reserveCapacity(blocks.count - removed.count)
+        // What the last removed row(s) right above continued, nil after a
+        // kept block.
+        var joins: Bool?
+        for (position, block) in blocks.enumerated() {
+            let continues = block.joinsPrevious && (joins ?? true)
+            if removed.contains(position) {
+                joins = continues
+                continue
+            }
+            kept.append(joins != nil && block.joinsPrevious ? block.joiningPrevious(continues) : block)
+            joins = nil
+        }
+        blocks = kept
     }
 
     /// Whether a block the list item owns is drawn at the item's text

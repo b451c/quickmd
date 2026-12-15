@@ -340,6 +340,16 @@ struct MarkdownBlock: Identifiable, Sendable {
                       itemHeading: itemHeading, bodySourceLines: bodySourceLines)
     }
 
+    /// This row continuing the row before it or not (`joinsPrevious`): a
+    /// long paragraph's later row after its first was left out for drawing
+    /// nothing (`MarkdownBlockParser.removingRowsThatDrawNothing`).
+    func joiningPrevious(_ joins: Bool) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joins,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
+    }
+
     /// This block with another content, everything else kept — a formula
     /// shown as its source (`MathRendering.substitutingUntypesettableMath`)
     /// stays where the formula was: in its `<details>`, under its list item,
