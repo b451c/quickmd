@@ -21,11 +21,16 @@ import AppKit
 /// number or a font name.
 ///
 /// Negative controls (run 2026-12-15): `appendGroup` appending every group
-/// without markers fails 13 of the 15 tests (all but the roles and the switch
-/// without a group); the fraction's old first-atom rule (a marker read as a
+/// without markers fails 14 of the 18 tests (all but the roles, the switch
+/// without a group and the two places to break: the drawn one fails, its
+/// leaked switch fits the formula on one line); `mathListToString` writing the
+/// markers as nothing fails `testAScopedSwitchSurvivesCopiesAndRepeatedTypesetting`;
+/// the fraction's old first-atom rule (a marker read as a
 /// switch) fails `testASwitchInAFractionStaysInItsPartAndInItsGroup`; a
 /// script's base taken without skipping the markers (`lastAtom(of:)`) fails
-/// `testAScriptAfterAGroupAttachesAsBefore`.
+/// `testAScriptAfterAGroupAttachesAsBefore`. The scope opened before the group's
+/// first atom instead of at its first own switch (`firstOwnSwitch(in:)`) fails
+/// the three line-break tests at the end (and only them).
 final class MathStyleScopeTests: XCTestCase {
 
     override class func setUp() {
@@ -325,5 +330,53 @@ final class MathStyleScopeTests: XCTestCase {
         let after = drawn.filter { !$0.text.contains("a") && !$0.text.contains("b") }
         XCTAssertTrue(after.contains { $0.text.contains("y") }, "the last line is drawn")
         XCTAssertTrue(after.allSatisfy { $0.size == plainSize }, "after the brace, every line: \(after)")
+    }
+
+    // MARK: - A group that opens with an operator (the line breaker)
+
+    /// The operators the app's line breaker may break before, in order.
+    private func breakOperators(_ latex: String, file: StaticString = #filePath, line: UInt = #line) -> [String] {
+        guard let list = MathFormula.breakableList(latex) else {
+            XCTFail("\(latex) must be breakable", file: file, line: line)
+            return []
+        }
+        return list.breaks.map { list.atoms[$0].nucleus }
+    }
+
+    /// The line breaker lets a group break only before its first atom
+    /// (`MathLineBreaking.groupedAtoms`): the scope opens at the group's first
+    /// switch, so the `=` that opens the group is still its first atom and a
+    /// place to break, as in the twin without the switch.
+    func testARelationThatOpensASwitchedGroupIsStillAPlaceToBreak() {
+        let twin = breakOperators("a {= b} + c + d")
+        XCTAssertEqual(twin.first, "=", "the twin breaks before the group's relation: \(twin)")
+        XCTAssertEqual(breakOperators(#"a {= \scriptstyle b} + c + d"#), twin)
+    }
+
+    /// The same for a binary operator that opens the group.
+    func testABinaryOperatorThatOpensASwitchedGroupIsStillAPlaceToBreak() {
+        let twin = breakOperators("a {+ b} = c + d")
+        XCTAssertEqual(twin.first, "+", "the twin breaks before the group's operator: \(twin)")
+        XCTAssertEqual(breakOperators(#"a {+ \scriptstyle b} = c + d"#), twin)
+    }
+
+    /// Drawn: in a 200 pt column the twin breaks before the `=` that opens the
+    /// group; the formula with the switch breaks there too, so its lines are no
+    /// wider than the twin's (its second line is narrower: `a` is small). With
+    /// the break lost its first line ran on to `= a` and out of the column.
+    func testABrokenFormulaWithASwitchedGroupIsNoWiderThanItsTwin() {
+        let latex = #"f(x_1, x_2, x_3, x_4, x_5, x_6) {= \scriptstyle a} + b + c + d"#
+        let twin = #"f(x_1, x_2, x_3, x_4, x_5, x_6) {= a} + b + c + d"#
+        let fontSize = BlockLayout.Math.fontSize
+        guard let layout = MathFormula.displayLayout(latex, fontSize: fontSize, textColor: .black, background: .white,
+                                                     columnWidth: 200),
+              let twinLayout = MathFormula.displayLayout(twin, fontSize: fontSize, textColor: .black,
+                                                         background: .white, columnWidth: 200) else {
+            return XCTFail("both lay out")
+        }
+        XCTAssertGreaterThan(twinLayout.lineCount, 1, "the twin breaks in the column")
+        XCTAssertEqual(layout.lineCount, twinLayout.lineCount)
+        XCTAssertLessThanOrEqual(layout.size.width, twinLayout.size.width,
+                                 "\(layout.size.width) wide, the twin \(twinLayout.size.width)")
     }
 }
