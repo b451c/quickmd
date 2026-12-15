@@ -23,6 +23,10 @@ import AppKit
 //    container today is `<details>`, whose `<summary>` becomes a header
 //    row that shows or hides the blocks inside. A new container tag is one
 //    entry in `containerTags` and one `HTMLContainerKind` case.
+//  * A line that is one complete tag (HTML block kind 7, `isCompleteTag`,
+//    1.18): one byte reading of the language QuickMD has always read it
+//    with — any text after the name's white space, not the grammar below
+//    (taking that one would change what is an HTML block).
 //
 // The tag grammar (`tags(in:)`) follows CommonMark's raw HTML: tag names
 // `[A-Za-z][A-Za-z0-9-]*`, attribute names `[A-Za-z_:][A-Za-z0-9_.:-]*`,
@@ -928,6 +932,99 @@ enum HTMLBlockSyntax {
               let end = commentCloserEnd(in: text, from: text.utf8.index(text.startIndex, offsetBy: 2))
         else { return nil }
         return text[end...]
+    }
+
+    // MARK: - A line that is one complete tag (HTML block kind 7)
+
+    /// Whether `marker` — a line without the spaces and tabs around it
+    /// (`MarkdownBlockParser.markerLine`) — is ONE complete open or closing
+    /// tag and nothing more: CommonMark's HTML block kind 7 as QuickMD has
+    /// always read it (`MarkdownBlockParser.startsHTMLBlock`). Its language
+    /// is the pattern it replaces, `^</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>
+    /// [ \t]*$`: `<`, an optional `/`, an ASCII letter, ASCII letters, digits
+    /// and `-`; then `>`, `/>`, or ONE white-space scalar followed by
+    /// anything but `<` and `>` up to the first `>`; after that `>` nothing.
+    ///
+    /// One byte reading, never the pattern (1.18), for two reasons:
+    /// - cost: a quote whose lines alternate a lone tag and text asked the
+    ///   pattern once per tag and parsed 26-32 % slower than 1.17;
+    /// - one answer on every system: the pattern's depended on the regex
+    ///   engine behind `String.range(of:options:.regularExpression)`. Where
+    ///   this Mac's two engines (that one and `NSRegularExpression`, ICU)
+    ///   agreed — every input but the two classes below, over every Unicode
+    ///   scalar in each part of a tag — this answers as both. Where they
+    ///   disagreed it is ONE reading over code points, with the end of the
+    ///   line as the end, the same on every system:
+    ///   * a line terminator after the tag (VT, FF, NEL, U+2028, U+2029;
+    ///     spaces or tabs around it) makes no lone tag, as CommonMark's
+    ///     condition 7 (4.6: nothing but spaces and tabs after the tag) and
+    ///     as 1.17 read it on macOS 27.2 (ICU's `$` matches before one final
+    ///     terminator). A CR reads so too, but no line holds one: every
+    ///     entry point normalizes line endings;
+    ///   * a `<` or `>` is one wherever it stands, also where it shares a
+    ///     Character with its neighbour (a combining mark after it, a
+    ///     prepended concatenation mark such as U+0600 before it), which
+    ///     the other engine read as one Character that is neither: `<a x>
+    ///     ◌́>` is no tag, `<a x؀>` is one. CommonMark makes `<a x؀>` no
+    ///     tag (6.6: an attribute name is ASCII), so a Prepend scalar before
+    ///     the closing `>` IS a lone tag here where it is none there: the 27
+    ///     of them could only be told apart by a table, which would follow
+    ///     the Unicode version.
+    ///   White space after the name is the 25 scalars both engines read as
+    ///   `\s` (`isTagSpace`). `HTMLBlockParsingTests
+    ///   .testALoneTagIsOneCompleteTagByOneReadingOnEverySystem` pins each
+    ///   part with literal answers.
+    static func isCompleteTag(_ marker: Substring) -> Bool {
+        let utf8 = marker.utf8
+        var index = utf8.startIndex
+        func byte(at index: Substring.UTF8View.Index) -> UInt8? { index < utf8.endIndex ? utf8[index] : nil }
+        func isNameByte(_ byte: UInt8) -> Bool {
+            (byte | 0x20) >= UInt8(ascii: "a") && (byte | 0x20) <= UInt8(ascii: "z")
+                || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || byte == UInt8(ascii: "-")
+        }
+        guard byte(at: index) == UInt8(ascii: "<") else { return false }
+        utf8.formIndex(after: &index)
+        if byte(at: index) == UInt8(ascii: "/") { utf8.formIndex(after: &index) }
+        guard let first = byte(at: index), (first | 0x20) >= UInt8(ascii: "a"), (first | 0x20) <= UInt8(ascii: "z")
+        else { return false }
+        while let next = byte(at: index), isNameByte(next) { utf8.formIndex(after: &index) }
+        guard let afterName = byte(at: index) else { return false }
+        switch afterName {
+        case UInt8(ascii: ">"):
+            break
+        case UInt8(ascii: "/"):
+            utf8.formIndex(after: &index)
+            guard byte(at: index) == UInt8(ascii: ">") else { return false }
+        default:
+            // ONE white-space scalar, then up to the first `>`, never past a
+            // `<` (neither byte occurs inside a multi-byte scalar).
+            let scalar = marker.unicodeScalars[index]
+            guard isTagSpace(scalar) else { return false }
+            index = utf8.index(index, offsetBy: UTF8.width(scalar))
+            while let next = byte(at: index), next != UInt8(ascii: ">") {
+                guard next != UInt8(ascii: "<") else { return false }
+                utf8.formIndex(after: &index)
+            }
+            guard index < utf8.endIndex else { return false }
+        }
+        utf8.formIndex(after: &index)
+        while let next = byte(at: index), next == UInt8(ascii: " ") || next == UInt8(ascii: "\t") {
+            utf8.formIndex(after: &index)
+        }
+        return index == utf8.endIndex
+    }
+
+    /// White space between a tag's name and its attributes, as
+    /// `isCompleteTag` reads it: Unicode's White_Space, listed rather than
+    /// asked of the OS's Unicode tables so the answer never moves — the
+    /// scalars both regex engines read as `\s`.
+    private static func isTagSpace(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x09...0x0D, 0x20, 0x85, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000:
+            return true
+        default:
+            return false
+        }
     }
 }
 

@@ -2633,10 +2633,10 @@ struct MarkdownBlockParser: Sendable {
         case .declaration?: return marker.contains(">")
         case nil: break
         }
-        let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
-        guard rawHTMLTags.contains(name) else { return false }
-        let after = marker.dropFirst(1 + name.count).first
-        guard after == nil || after == " " || after == "\t" || after == ">" else { return false }
+        // Kind 1: an opening raw tag's name, then a space, a tab, `>` or the
+        // line's end (bytes: `leadingTagName`, `endsTagName`).
+        guard let tag = leadingTagName(marker), !tag.closing, rawHTMLTags.contains(tag.name),
+              endsTagName(tag.rest, selfClosing: false) else { return false }
         return rawHTMLTags.contains { marker.range(of: "</\($0)>", options: .caseInsensitive) != nil }
     }
 
@@ -3907,18 +3907,43 @@ struct MarkdownBlockParser: Sendable {
         private var reading = false
         #endif
         private var last: (line: String, read: Reading)?
-        /// Whether a paragraph is open before `last`, kept only when `last`
-        /// is a lone tag the nesting reads (`isLoneTag`): it goes on with an
+        /// What is known of `last` beyond its text (`LastLine`).
+        private var lastLine = LastLine.settled
+
+        /// A line before the body's first line that may be an item, as far
+        /// as it was asked. Only a lone tag the nesting reads (`isLoneTag`)
+        /// leaves it answering by what stood before it: it goes on with an
         /// open paragraph (`ListNesting.lazyLinesGoOn`, kind 7) and is a
-        /// block where none is open, so it alone does not say whether one is
-        /// open after it. Every other line leaves the nesting answering the
-        /// same whatever stood before it: false (no stand-in).
-        private var openBeforeLast = false
-        /// `last` is a lone tag the nesting reads: it leaves a paragraph open
-        /// or closed as it found it, so a lone tag after it keeps
-        /// `openBeforeLast` as it stands — a run of lone tags (`<br>` lines)
-        /// asks `paragraphOpenAfterLast` once, at its first.
-        private var lastIsLoneTag = false
+        /// block where none is open. Every other line leaves the nesting
+        /// answering the same whatever stood before it (no stand-in).
+        ///
+        /// Both questions — is the line a lone tag, is a paragraph open
+        /// before it — are asked only where a later line needs the answer
+        /// (the next line may be a lone tag too, an item turns the reading
+        /// on, a line four columns in asks for code: `applyLast`,
+        /// `indentedCodeColumns`), each at most once, and the answer is the
+        /// one asking them at once gave. 1.18 asked both for every tag that
+        /// mayBeLoneTag passed and used neither where text followed: a quote
+        /// alternating tags and text (`> <br>⏎> _em_ text`, `> <span
+        /// title="…">⏎> text`) read 1.5-7 % slower than 1.17.
+        private enum LastLine {
+            /// No lone tag: by its looks (`mayBeLoneTag`, told to `read`),
+            /// or asked.
+            case settled
+            /// May be one, not asked yet.
+            case unasked(before: Before)
+            /// A lone tag.
+            case loneTag(before: Before)
+        }
+
+        /// Whether a paragraph is open before a line that may be a lone tag.
+        private enum Before {
+            case known(Bool)
+            /// As after `line` (nil: none), which is no lone tag, read alone
+            /// (`paragraphOpen(after:)`). A run of lone tags carries what
+            /// stood before its first: each leaves a paragraph as it found it.
+            case after((line: String, read: Reading)?)
+        }
 
         /// A quote body's nesting: its lazy lines go on with its paragraph,
         /// as the join reads them (`ListNesting.lazyLinesGoOn`).
@@ -3974,6 +3999,8 @@ struct MarkdownBlockParser: Sendable {
         mutating func indentedCodeColumns(_ line: String) -> Int? {
             guard MarkdownBlockParser.indentColumns(line) >= 4, !MarkdownRenderer.isBlankLine(line) else { return nil }
             guard reading else {
+                // Asked here, kept for the lines after (`LastLine`).
+                _ = paragraphStandsBeforeLast()
                 var probe = self
                 probe.reading = true
                 probe.applyLast()
@@ -3990,9 +4017,17 @@ struct MarkdownBlockParser: Sendable {
         private mutating func take(_ line: String, _ read: Reading) {
             if !reading {
                 guard Self.mayBeItem(line) else {
-                    let loneTag = read == .read && Self.isLoneTag(line)
-                    openBeforeLast = loneTag && (lastIsLoneTag ? openBeforeLast : paragraphOpenAfterLast())
-                    lastIsLoneTag = loneTag
+                    if read == .read, Self.mayBeLoneTag(line) {
+                        // After a lone tag, what stood before it; after any
+                        // other line, that line.
+                        if lastIsLoneTag(), case .loneTag(let before) = lastLine {
+                            lastLine = .unasked(before: before)
+                        } else {
+                            lastLine = .unasked(before: .after(last))
+                        }
+                    } else {
+                        lastLine = .settled
+                    }
                     last = (line, read)
                     return
                 }
@@ -4004,23 +4039,62 @@ struct MarkdownBlockParser: Sendable {
         }
 
         /// Before the first line that may be an item: `last` told to the
-        /// nesting, after a paragraph when one is open before it
-        /// (`openBeforeLast`; no item is open yet, so any text stands for it).
+        /// nesting, after a paragraph when one stands before it
+        /// (`paragraphStandsBeforeLast`; no item is open yet, so any text
+        /// stands for it).
         private mutating func applyLast() {
             guard let last else { return }
-            if openBeforeLast { _ = nesting.text(Self.paragraphStandIn, sourceLine: 0) }
+            if paragraphStandsBeforeLast() { _ = nesting.text(Self.paragraphStandIn, sourceLine: 0) }
             apply(last.line, last.read)
         }
 
-        /// Whether a paragraph is open after `last` (before the first line
-        /// that may be an item), asked of a nesting that reads it alone.
-        private func paragraphOpenAfterLast() -> Bool {
-            guard last != nil else { return false }
+        /// Whether `last` is a lone tag with a paragraph open before it: the
+        /// one case the nesting must be told what stood before it. Asked
+        /// once (`LastLine`).
+        private mutating func paragraphStandsBeforeLast() -> Bool {
+            guard lastIsLoneTag(), case .loneTag(let before) = lastLine else { return false }
+            switch before {
+            case .known(let open):
+                return open
+            case .after(let line):
+                let open = Self.paragraphOpen(after: line)
+                lastLine = .loneTag(before: .known(open))
+                return open
+            }
+        }
+
+        /// Whether `last` is a lone tag (`isLoneTag`), asked once.
+        private mutating func lastIsLoneTag() -> Bool {
+            switch lastLine {
+            case .settled:
+                return false
+            case .loneTag:
+                return true
+            case .unasked(let before):
+                guard let last, Self.isLoneTag(last.line) else {
+                    lastLine = .settled
+                    return false
+                }
+                lastLine = .loneTag(before: before)
+                return true
+            }
+        }
+
+        /// Whether a paragraph is open after `line` (no lone tag; nil: no
+        /// line) before the first line that may be an item, asked of a
+        /// nesting that reads it alone — unless it was told to `read` and
+        /// `mayEndParagraph` clears it: a line no block, item, blank or
+        /// indented line can start like is paragraph text to the nesting
+        /// (`ListNesting.read`), so it opens a paragraph or goes on with the
+        /// one before it, and one is open after it either way. A quote
+        /// alternating lone tags and text (`> <br>⏎> text`) asked a fresh
+        /// nesting per text line (1.18).
+        private static func paragraphOpen(after line: (line: String, read: Reading)?) -> Bool {
+            guard let line else { return false }
+            if line.read == .read, !MarkdownBlockParser.mayEndParagraph(line.line) { return true }
             var probe = QuoteBodyItems()
             probe.reading = true
-            probe.last = last
-            probe.openBeforeLast = openBeforeLast
-            probe.applyLast()
+            probe.apply(line.line, line.read)
             return probe.nesting.paragraphOpen
         }
 
@@ -4036,31 +4110,27 @@ struct MarkdownBlockParser: Sendable {
         /// alone on its line, `<span>`, `</pre>`, `<br>`), the one line
         /// `ListNesting.read` reads by whether a paragraph is open
         /// (`startsNoBlock`'s `underParagraph`: kind 7 cannot interrupt one).
-        /// Asked of `startsHTMLBlock` itself, never a tag rule of its own,
-        /// after the byte looks (`mayBeLoneTag`): a line that starts with an
-        /// autolink or a tag and goes on with text costs no pattern.
+        /// Asked ONCE of `startsLoneTag`, the reading behind
+        /// `startsHTMLBlock`, never a tag rule of its own, after the byte
+        /// looks (`mayBeLoneTag`): a line that starts with an autolink or a
+        /// tag and goes on with text costs no reading. Asked only where a
+        /// later line needs the answer (`LastLine`).
         private static func isLoneTag(_ line: String) -> Bool {
             guard mayBeLoneTag(line) else { return false }
-            let marker = MarkdownBlockParser.markerLine(line)
-            return MarkdownBlockParser.startsHTMLBlock(line, marker: marker)
-                && !MarkdownBlockParser.startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
+            return MarkdownBlockParser.startsLoneTag(line, marker: MarkdownBlockParser.markerLine(line))
         }
 
         /// The byte looks of `isLoneTag`: `<` first and `>` last, "last"
         /// past the spaces and tabs at the end and at most ONE line
         /// terminator (VT, FF, CR, NEL, U+2028, U+2029; never LF, the lines
-        /// are split at it) with spaces and tabs on either side. That holds
-        /// for every line the kind-7 pattern (`…/?>[ \t]*$`) matches on ANY
-        /// regex engine: the pattern reads `markerLine(line)`, the line
-        /// without the spaces and tabs around it, and an ICU `$`
-        /// (`NSRegularExpression`, and `String.range(of:options:
-        /// .regularExpression)` where the OS runs it there) also matches
-        /// before one final line terminator, where another engine's
-        /// matches only at the end. Narrower than either, `> text⏎> <span>
-        /// ⟨U+2028⟩⏎>     x` drew text and a code box on ICU, where the whole
-        /// body reads as one text; wider only costs a pattern, which then
-        /// decides (anchoring it with `\z` would change what is an HTML
-        /// block on ICU). Not private: the tests pin it without the pattern.
+        /// are split at it) with spaces and tabs on either side. That passes
+        /// every lone tag, and what the regular expression kind 7 was read
+        /// with until 1.18 matched on any engine (an ICU `$` also matched
+        /// before one final terminator). Kind 7 is one byte reading now
+        /// (`HTMLBlockSyntax.isCompleteTag`), which takes no terminator after
+        /// the tag on any system; a look wider than it only costs a reading,
+        /// which then decides. Not private: the tests pin it without the
+        /// reading.
         static func mayBeLoneTag(_ line: String) -> Bool {
             guard startsWithTag(line) else { return false }
             let scalars = line.unicodeScalars
@@ -4291,12 +4361,37 @@ struct MarkdownBlockParser: Sendable {
     /// a glossary with a note per entry re-read the rest of the run
     /// once per entry).
     static let definitionListReads = ScanCounter(key: "QuickMD.ScanCounter.definitionLists")
+    /// Readings of a line's HTML block start past its `<`
+    /// (`startsHTMLBlock`), per thread as `imageParagraphLineScans`: a
+    /// quote's lone-tag question (`QuoteBodyItems`) reads a line once.
+    /// A `ThreadCounter`, not a `ScanCounter`: it is added to several times
+    /// per line that starts with `<`.
+    static let htmlBlockStartReads = ThreadCounter()
 
     final class ScanCounter: Sendable {
         private let key: String
         init(key: String = "QuickMD.ScanCounter") { self.key = key }
         func add() { Thread.current.threadDictionary[key] = count + 1 }
         var count: Int { Thread.current.threadDictionary[key] as? Int ?? 0 }
+    }
+
+    /// A per-thread count as `ScanCounter`'s, kept in a pthread key instead
+    /// of the thread dictionary: for a counter on a path taken several
+    /// times per line (`htmlBlockStartReads`: the block loop, the list
+    /// nesting and a quote's items each ask a `<` line), where the
+    /// dictionary's get and set — about 350 ns per add — made a Debug
+    /// build's quote of 4 000 lone tags and text lines parse 14-25 %
+    /// slower than 1.17's for the counting alone. The count is the key's
+    /// value itself (no allocation, nothing to free when the thread ends).
+    final class ThreadCounter: Sendable {
+        private let key: pthread_key_t
+        init() {
+            var key = pthread_key_t()
+            pthread_key_create(&key, nil)
+            self.key = key
+        }
+        func add() { pthread_setspecific(key, UnsafeRawPointer(bitPattern: count + 1)) }
+        var count: Int { Int(bitPattern: pthread_getspecific(key)) }
     }
 
     /// The open list items of the definitions pre-pass's `ListNesting` and
@@ -5970,22 +6065,23 @@ struct MarkdownBlockParser: Sendable {
         /// is code: a line of the quote's fence, or of its indented code
         /// (1.17) — it goes on with the open block (blank, or that far in),
         /// or opens one. Its text is then read as written
-        /// (`quotedCodeText`). Asks only; a byte look for most lines.
-        func readsAsCodeLine(_ content: Substring) -> Bool {
+        /// (`quotedCodeText`). Asks only; a byte look for most lines. Mutating
+        /// only for the items: what they asked about the line before is
+        /// kept for `take` (`QuoteBodyItems.LastLine`), never asked twice.
+        mutating func readsAsCodeLine(_ content: Substring) -> Bool {
             if fence != nil { return true }
             guard codeColumns != nil || MarkdownBlockParser.startsFourColumnsIn(content) else { return false }
             return readsAsCode(content)
         }
 
-        private func readsAsCode(_ content: Substring) -> Bool {
+        private mutating func readsAsCode(_ content: Substring) -> Bool {
             guard fence == nil, !comment.isOpen else { return false }
             if let columns = codeColumns {
                 let line = String(content)
                 return MarkdownRenderer.isBlankLine(line) || MarkdownBlockParser.indentColumns(line) >= columns
             }
             guard !endsInParagraph, MarkdownBlockParser.startsFourColumnsIn(content) else { return false }
-            var read = items
-            return read.indentedCodeColumns(String(content)) != nil
+            return items.indentedCodeColumns(String(content)) != nil
         }
 
         /// Whether a group line whose text (after the markers) is `content`
@@ -6638,7 +6734,9 @@ struct MarkdownBlockParser: Sendable {
                 var tip = quote ?? QuoteTip()
                 var comment: HTMLBlockSyntax.CommentBlockReader.Line?
                 var text = MarkdownBlockParser.quoteLineText(content, of: line)
-                if level == quoteLevel, quote?.readsAsCodeLine(content) == true {
+                // `tip` (the group's own reader when `quote` is set) asks, so
+                // what its items asked is kept for its `take`.
+                if level == quoteLevel, quote != nil, tip.readsAsCodeLine(content) {
                     // A line of the quote's fence is code: its own tabs stay,
                     // as the quote branch keeps them (`expandingQuoteTabs`).
                     let code = MarkdownBlockParser.quoteMarkerLine(line, codeLine: true)
@@ -6723,7 +6821,8 @@ struct MarkdownBlockParser: Sendable {
 
     /// CommonMark's HTML block starts (kinds 1-7), as far as a lazy line needs
     /// them: `<!X…`/`<?…`/`<![CDATA[` (`declarationBlock`), a block-level or
-    /// raw tag (`<div`, `</p>`, `<pre`), or a line that is one complete tag.
+    /// raw tag (`<div`, `</p>`, `<pre`), or a line that is one complete tag
+    /// (`HTMLBlockSyntax.isCompleteTag`, one byte reading).
     /// `<span>text` and `<!x>` are inline text.
     /// `marker` is `markerLine(line)`, which the callers have.
     ///
@@ -6741,21 +6840,99 @@ struct MarkdownBlockParser: Sendable {
     /// paragraph at `</pre>` on the page and drew "text" and the text
     /// "</pre> ===", where the quote drew the heading "text </pre>".
     static func startsHTMLBlock(_ line: String, marker: String, interruptingParagraph: Bool = false) -> Bool {
-        guard marker.hasPrefix("<") else { return false }
-        if HTMLBlockSyntax.opensComment(marker[...]) { return HTMLBlockSyntax.commentStart(in: line) != nil }
+        htmlBlockKind(line, marker: marker, readsLoneTag: !interruptingParagraph) != nil
+    }
+
+    /// Whether `line` is a lone tag: HTML block kind 7 (one complete tag
+    /// alone on its line: `<span>`, `</pre>`, `<br>`) and no kind that may
+    /// interrupt a paragraph — `startsHTMLBlock(line, marker: marker)` and
+    /// not `startsHTMLBlock(line, marker: marker, interruptingParagraph:
+    /// true)`, in ONE reading of the line (1.18: a quote's items ask it of
+    /// every line that may be one, `QuoteBodyItems`, and asked twice it was
+    /// read twice). `marker` is `markerLine(line)`.
+    static func startsLoneTag(_ line: String, marker: String) -> Bool {
+        htmlBlockKind(line, marker: marker, readsLoneTag: true) == .loneTag
+    }
+
+    /// The HTML blocks a line may start, as `startsHTMLBlock` tells them apart.
+    private enum HTMLBlockKind {
+        /// Kinds 1-6: a raw or block-level tag, a comment, a declaration.
+        /// They may interrupt a paragraph.
+        case interrupting
+        /// Kind 7: a line that is one complete tag. It cannot.
+        case loneTag
+    }
+
+    /// The one reading behind `startsHTMLBlock` and `startsLoneTag`: the
+    /// kind of HTML block `line` starts, nil for none; kind 7 is read only
+    /// when `readsLoneTag` (under a paragraph it starts nothing).
+    private static func htmlBlockKind(_ line: String, marker: String, readsLoneTag: Bool) -> HTMLBlockKind? {
+        guard marker.hasPrefix("<") else { return nil }
+        #if DEBUG
+        htmlBlockStartReads.add()
+        #endif
+        if HTMLBlockSyntax.opensComment(marker[...]) {
+            return HTMLBlockSyntax.commentStart(in: line) != nil ? .interrupting : nil
+        }
         // Kinds 3-5 (`<?`, `<!X`, `<![CDATA[`): the one reading.
-        if declarationBlock(marker) != nil { return true }
-        let afterBracket = marker.dropFirst().drop(while: { $0 == "/" })
-        let closing = afterBracket.startIndex != marker.dropFirst().startIndex
-        let name = afterBracket.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" }).lowercased()
-        guard !name.isEmpty, name.first!.isLetter else { return false }
-        let rest = afterBracket.dropFirst(name.count)
-        let ends = rest.isEmpty || rest.first == " " || rest.first == "\t" || rest.first == ">" || rest.hasPrefix("/>")
-        if ends, htmlBlockTags.contains(name), !(closing && rawHTMLTags.contains(name)) { return true }
+        if declarationBlock(marker) != nil { return .interrupting }
+        // Kinds 1 and 6: a block-level tag's name, then a space, a tab, `>`,
+        // `/>` or the line's end.
+        guard let tag = leadingTagName(marker) else { return nil }
+        if endsTagName(tag.rest, selfClosing: true), htmlBlockTags.contains(tag.name),
+           !(tag.closing && rawHTMLTags.contains(tag.name)) { return .interrupting }
         // Kind 7 (a line that is one complete tag) cannot interrupt a paragraph.
-        if interruptingParagraph { return false }
-        return marker.range(of: #"^</?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?/?>[ \t]*$"#,
-                            options: .regularExpression) != nil
+        return readsLoneTag && HTMLBlockSyntax.isCompleteTag(marker[...]) ? .loneTag : nil
+    }
+
+    /// The tag name a line starts with — `marker`, the line from its `<` —
+    /// as the start conditions of HTML blocks 1 and 6 read it, over BYTES
+    /// as CommonMark's grammar is written: `<`, `/` for a closing tag (every
+    /// `/`, as QuickMD has always read it), an ASCII letter, then ASCII
+    /// letters, digits and `-`; lowercased, with whether it closes and the
+    /// bytes after it (`endsTagName`). Nil when no name follows. Read over
+    /// Characters until 1.18, a name took U+212A KELVIN SIGN for the `k` it
+    /// lowercases to (`<trac\u{212A}>` was `<track>`, kind 6).
+    private static func leadingTagName(_ marker: String)
+        -> (name: String, closing: Bool, rest: Substring.UTF8View)? {
+        let utf8 = marker.utf8
+        func isLetter(_ byte: UInt8) -> Bool {
+            (byte | 0x20) >= UInt8(ascii: "a") && (byte | 0x20) <= UInt8(ascii: "z")
+        }
+        var index = utf8.startIndex
+        guard index < utf8.endIndex, utf8[index] == UInt8(ascii: "<") else { return nil }
+        utf8.formIndex(after: &index)
+        var closing = false
+        while index < utf8.endIndex, utf8[index] == UInt8(ascii: "/") {
+            closing = true
+            utf8.formIndex(after: &index)
+        }
+        guard index < utf8.endIndex, isLetter(utf8[index]) else { return nil }
+        let start = index
+        while index < utf8.endIndex, isLetter(utf8[index]) || utf8[index] == UInt8(ascii: "-")
+                || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(utf8[index]) {
+            utf8.formIndex(after: &index)
+        }
+        return (String(decoding: utf8[start..<index], as: UTF8.self).lowercased(), closing, utf8[index...])
+    }
+
+    /// Whether the bytes after a tag's name (`leadingTagName`) let it start
+    /// HTML block 1 (`selfClosing` false) or 6: a space, a tab, `>`, `/>`
+    /// (kind 6 only) or nothing. Bytes: read as Characters, a space, `>` or
+    /// `/>` carrying a combining mark was none of them (`<div ◌́x>`: " ◌́" is
+    /// ONE Character), so the line fell to the lone-tag reading where
+    /// CommonMark starts kind 6, which interrupts a paragraph (1.18).
+    private static func endsTagName(_ rest: Substring.UTF8View, selfClosing: Bool) -> Bool {
+        var bytes = rest.makeIterator()
+        guard let byte = bytes.next() else { return true }
+        switch byte {
+        case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: ">"):
+            return true
+        case UInt8(ascii: "/"):
+            return selfClosing && bytes.next() == UInt8(ascii: ">")
+        default:
+            return false
+        }
     }
 
     /// The HTML block `line` starts, as the list nesting reads it
