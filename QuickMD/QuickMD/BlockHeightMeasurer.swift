@@ -4437,8 +4437,34 @@ enum BlockTextConverter {
     /// math engine: an inline `$…$` formula (`containsInlineMath`, the
     /// paragraphs' test) or a display formula `renderQuotedBody` marked.
     /// Runs are walked, not characters.
+    ///
+    /// A quote's table with a formula in a cell (v1.18, its stand-in line's
+    /// `QuotedTableSource.needsMath`) needs it too: the table is built with
+    /// the engine the body is converted with (`splicingQuotedTables`).
     static func needsMath(_ attributed: AttributedString) -> Bool {
-        attributed.runs.contains { $0[InlineFormulaAttribute.self] != nil || $0[DisplayMathAttribute.self] != nil }
+        attributed.runs.contains {
+            $0[InlineFormulaAttribute.self] != nil || $0[DisplayMathAttribute.self] != nil
+                || $0[QuotedTableSourceAttribute.self]?.needsMath == true
+        }
+    }
+
+    /// `needsMath` and "does it hold a quote's table" in the ONE walk over
+    /// the runs `needsMath` already took (v1.18): a heading title, a table
+    /// cell or a quote without a table — every string but a quote's body
+    /// holding one — pays no second walk for the splice
+    /// (`splicingQuotedTables`).
+    private static func mathAndTables(_ attributed: AttributedString) -> (math: Bool, tables: Bool) {
+        var math = false
+        var tables = false
+        for run in attributed.runs {
+            if let source = run[QuotedTableSourceAttribute.self] {
+                tables = true
+                if source.needsMath { math = true }
+            } else if run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil {
+                math = true
+            }
+        }
+        return (math, tables)
     }
 
     /// The string a quote or alert body, a heading title or a table cell
@@ -4473,9 +4499,11 @@ enum BlockTextConverter {
                                fontScale: CGFloat,
                                ground: NSColor? = nil,
                                math: MathRendering) -> NSAttributedString {
-        guard needsMath(attributed) else {
-            return makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
-                                          fontScale: fontScale, math: math)
+        let found = mathAndTables(attributed)
+        guard found.math else {
+            let plain = makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
+                                               fontScale: fontScale, math: math)
+            return found.tables ? splicingQuotedTables(plain, theme: theme, fontScale: fontScale, math: math) : plain
         }
         let result = NSMutableAttributedString()
         let characters = attributed.characters
@@ -4549,6 +4577,117 @@ enum BlockTextConverter {
             lineStart = characters.index(after: lineEnd)
         }
         appendPlain(plainStart..<attributed.endIndex)
+        return found.tables ? splicingQuotedTables(result, theme: theme, fontScale: fontScale, math: math) : result
+    }
+
+    /// `ns` with each table of a quote's or an alert's body (v1.18, list
+    /// item 16) in its stand-in line's place (`QuotedTableSourceAttribute`,
+    /// `MarkdownRenderer.quotedTable`): the table row's own string, built by
+    /// `TableTextBuilder.build` from the same cells at the same zoom with
+    /// the engine the body is converted with — one table renderer — and
+    /// ending in its last cell's "\n", which takes the place of the line
+    /// break after the stand-in (at the body's end the string is one
+    /// character longer: the height reads `TableTextBuilder.textHeight`).
+    /// The last step of every conversion of a body (`makeMathString`), so
+    /// the view, the measurer, search and copy hold one string. The table's
+    /// layout is the string's (`TableTextBuilder`: the columns from
+    /// `QuotedTableSource.leading`, the air above as its top margin); the
+    /// air below it is the next line's paragraph spacing before it (a
+    /// table's bottom margin is not laid out: measured), or the next
+    /// table's margin. Each table's characters carry its `QuotedTableBox`
+    /// (what the text view draws around and between the cells), a cell's
+    /// "\n" with another cell after it in its band `.quotedTableCellEnd`
+    /// (copied as a tab), the string's first character `.holdsQuotedTables`.
+    /// `makeMathString` calls it only for a string its run walk found a
+    /// stand-in in (`mathAndTables`); one without comes back as it is.
+    /// Linear in the body: built by appending, never replaced in place.
+    static func splicingQuotedTables(_ ns: NSAttributedString, theme: MarkdownTheme, fontScale: CGFloat,
+                                     math: MathRendering) -> NSAttributedString {
+        guard ns.length > 0 else { return ns }
+        var stands: [(range: NSRange, source: QuotedTableSource)] = []
+        ns.enumerateAttribute(.quotedTableSource, in: NSRange(location: 0, length: ns.length)) { value, range, _ in
+            guard let source = value as? QuotedTableSource else { return }
+            if let last = stands.last, last.source === source, NSMaxRange(last.range) == range.location {
+                stands[stands.count - 1].range.length += range.length
+            } else {
+                stands.append((range, source))
+            }
+        }
+        guard !stands.isEmpty else { return ns }
+        // Built front to back by appending (each piece copied once): a
+        // replacement in place would move the rest of the string once per
+        // table — quadratic in a long body holding many.
+        let text = ns.string as NSString
+        let result = NSMutableAttributedString()
+        let background = NSColor(theme.backgroundColor)
+        var cursor = 0
+        var carried: CGFloat = 0
+        var airBelow: CGFloat = 0
+        func appendText(upTo end: Int) {
+            guard end > cursor else { return }
+            let piece = NSMutableAttributedString(attributedString:
+                ns.attributedSubstring(from: NSRange(location: cursor, length: end - cursor)))
+            if airBelow > 0 {
+                // The air below the table above: the first line's spacing
+                // before it (a table's bottom margin is not laid out).
+                let paragraph = piece.mutableString.paragraphRange(for: NSRange(location: 0, length: 0))
+                var styles: [(NSRange, NSParagraphStyle?)] = []
+                piece.enumerateAttribute(.paragraphStyle, in: paragraph) { value, range, _ in
+                    styles.append((range, value as? NSParagraphStyle))
+                }
+                for (range, style) in styles {
+                    let spaced = (style?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                    spaced.paragraphSpacingBefore += airBelow
+                    piece.addAttribute(.paragraphStyle, value: spaced, range: range)
+                }
+                airBelow = 0
+            }
+            result.append(piece)
+            cursor = end
+        }
+        for (index, stand) in stands.enumerated() {
+            var target = stand.range
+            if NSMaxRange(target) < text.length, text.character(at: NSMaxRange(target)) == 0x0A {
+                target.length += 1
+            }
+            appendText(upTo: target.location)
+            let source = stand.source
+            // The air above is decided here, from what is drawn above the
+            // table: nothing before it in the string — the body's top —
+            // takes none (the quote's padding is there), whatever row the
+            // table was in the body's lines.
+            let table = TableTextBuilder.build(headers: source.headers, rows: source.rows,
+                                               alignments: source.alignments, style: .grid, theme: theme,
+                                               fontScale: fontScale, math: math, inset: source.leading,
+                                               airAbove: result.length > 0 ? source.airAbove + carried : 0)
+            carried = 0
+            let string = NSMutableAttributedString(attributedString: table.string)
+            let whole = NSRange(location: 0, length: string.length)
+            for band in table.layout.cellRanges {
+                for cell in band.dropLast() {
+                    string.addAttribute(.quotedTableCellEnd, value: true,
+                                        range: NSRange(location: NSMaxRange(cell), length: 1))
+                }
+            }
+            string.addAttribute(.quotedTable, value: QuotedTableBox(layout: table.layout.shifted(by: result.length),
+                                                                    ruleColor: table.ruleColor,
+                                                                    background: background),
+                                range: whole)
+            result.append(string)
+            cursor = NSMaxRange(target)
+            guard source.airBelow > 0, cursor < text.length else { continue }
+            if index + 1 < stands.count, stands[index + 1].range.location == cursor {
+                // Another table right below: its top margin takes the air.
+                carried = source.airBelow
+            } else {
+                airBelow = source.airBelow
+            }
+        }
+        appendText(upTo: text.length)
+        // A string with no character holds no table to draw.
+        if result.length > 0 {
+            result.addAttribute(.holdsQuotedTables, value: true, range: NSRange(location: 0, length: 1))
+        }
         return result
     }
 
@@ -6243,11 +6382,15 @@ enum BlockHeightMeasurer {
     /// Deliberately the same recipe `SelfSizingTextView.measuredHeight` runs on
     /// its measuring stack (`addMeasuringStack`): `lineFragmentPadding = 0`, an unbounded
     /// container height, the line rule (`TaskBoxLine`), `ensureLayout`,
-    /// `ceil(usedRect.height)`. Anything else here breaks parity.
+    /// `ceil(usedRect.height)` — `TableTextBuilder.textHeight`, which reads a
+    /// body ending in a quoted table as a table row is read (v1.18). Anything
+    /// else here breaks parity.
     static func exactHeight(text ns: NSAttributedString, width: CGFloat) -> CGFloat {
         autoreleasepool {
             let (layoutManager, container, storage) = laidOut(ns, width: width)
-            return withExtendedLifetime(storage) { ceil(layoutManager.usedRect(for: container).height) }
+            return withExtendedLifetime(storage) {
+                TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
+            }
         }
     }
 
@@ -6266,7 +6409,7 @@ enum BlockHeightMeasurer {
     private static func textInkInPool(text ns: NSAttributedString, width: CGFloat) -> BlockLayout.Spacing.TextInk {
         let (layoutManager, container, storage) = laidOut(ns, width: width)
         return withExtendedLifetime(storage) {
-            let height = ceil(layoutManager.usedRect(for: container).height)
+            let height = TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
             let glyphCount = layoutManager.numberOfGlyphs
             guard glyphCount > 0 else {
                 return .init(height: height, firstBaseline: 0, firstCapHeight: 0, lastBaseline: height)

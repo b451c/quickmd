@@ -687,6 +687,7 @@ final class QuoteHardBreakTests: XCTestCase {
             case .formula(let latex, _, _, _): return "<$$\(latex)$$>"
             case .code(let code, let indent, let box): return "<code \(box) \(indent > 0 ? "item" : "margin") \(code)>"
             case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
+            case .table(let headers, _, _, let indent): return "<table \(indent > 0 ? "item" : "margin") \(headers)>"
             }
         }
         XCTAssertEqual(printed, ["Run:\(ls)then\(ls)go", "<code 0 margin echo \"a  b\"  \nls<br>>", "after\(ls)more", rule,
@@ -736,6 +737,7 @@ final class HeadingsInQuotesTests: XCTestCase {
                 case .code(let lines, _): return "code:" + lines.joined(separator: "/")
                 case .displayMath(let latex): return "math:" + latex
                 case .emptyLines(let count): return "empty:\(count)"
+                case .table(let headers, let rows, _): return "table:\(headers)\(rows)"
                 case .heading(let level, let title, let source):
                     return "h\(level):" + title + (MarkdownRenderer.isListItem(source) ? "@" + source : "")
                 }
@@ -1236,21 +1238,23 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(differing, [], "\(differing.count) bodies read otherwise with a definition")
     }
 
-    /// A body draws a table as its text (it has no table reader), so an
-    /// underline under a paragraph a table starts in (header over
-    /// separator, as the block loop reads one) makes no heading: `---` is
-    /// a rule, `===` text — never a heading of the
-    /// whole table with a Contents entry (markdown-it: a table
-    /// and a rule). A title with no table above it stays a heading: a pipe
-    /// alone, or a lazy line between header and separator (no table on
-    /// the page either; markdown-it: a heading).
+    /// An underline under a quoted table (header over separator, as the
+    /// block loop reads one) makes no heading: since v1.18 the body draws
+    /// the table (`QuotedBodyLine.table`), and the line under its rows is
+    /// what it is under a page table — `---` a rule, `===` text; never a
+    /// heading of the whole table with a Contents entry (markdown-it: a
+    /// table and a rule). Until v1.18 the body drew the table as its text,
+    /// with the same no-heading rule. A title with no table above it stays
+    /// a heading: a pipe alone, or a lazy line between header and separator
+    /// (no table on the page either; markdown-it: a heading).
     func testAnUnderlineUnderAQuotedTableMakesNoHeading() {
         let table = "> | a | b |\n> |---|---|\n> | c | d |"
+        let drawn = "table:[\"a\", \"b\"][[\"c\", \"d\"]]"
         let cases: [(String, [[String]], [String])] = [
-            (table + "\n> ---", [["text:| a | b | |---|---| | c | d |", "rule"]], []),
-            ("> text\n" + table + "\n> ---", [["text:text | a | b | |---|---| | c | d |", "rule"]], []),
-            ("> [!NOTE]\n" + table + "\n> ---", [["text:| a | b | |---|---| | c | d |", "rule"]], []),
-            (table + "\n> ===", [["text:| a | b | |---|---| | c | d | ==="]], []),
+            (table + "\n> ---", [[drawn, "rule"]], []),
+            ("> text\n" + table + "\n> ---", [["text:text", drawn, "rule"]], []),
+            ("> [!NOTE]\n" + table + "\n> ---", [[drawn, "rule"]], []),
+            (table + "\n> ===", [[drawn, "text:==="]], []),
             ("> Title\n> ---", [["h2:Title"]], ["Title"]),
             ("> a | b\n> ---", [["h2:a | b"]], ["a | b"]),
             ("> | a | b |\nlazy\n> |---|---|\n> Title\n> ---",
@@ -1266,10 +1270,19 @@ final class HeadingsInQuotesTests: XCTestCase {
             }
             XCTAssertEqual(printedHeadings.count, toc.count, "printed: " + markdown.debugDescription)
         }
-        // With a definition and a note (fuzz pl1 #5178): no heading either.
+        // With a definition and a note (fuzz pl1 #5178): no heading of the
+        // table. The line without a pipe ends its rows (the page's
+        // `tableEnd`), so "Title" is a paragraph of its own and `===` makes
+        // IT a heading — as its page twin reads (a table, then a heading).
+        // The cell's note is cited and numbered (v1.18 review, F4): its
+        // reference carries the number (`numberedFootnoteMarker`).
         let defined = "> | h |\n> | - |\n> | c [^1] |\n> Title [a][r]\n> ===\n\n[r]: https://example.com/r\n[^1]: n"
-        XCTAssertFalse(kinds(defined).joined().contains { $0.hasPrefix("h") }, "\(kinds(defined))")
-        XCTAssertEqual(ToCEntry.entries(of: parse(defined)).map(\.title), [], defined.debugDescription)
+        let numbered = "c [^\(MarkdownRenderer.numberedFootnoteMarker)1]"
+        XCTAssertEqual(kinds(defined), [["table:[\"h\"][[\"\(numbered)\"]]", "h1:Title [a](<https://example.com/r>)"]])
+        XCTAssertEqual(ToCEntry.entries(of: parse(defined)).map(\.title), ["Title [a](<https://example.com/r>)"],
+                       defined.debugDescription)
+        let twin = parse("| h |\n| - |\n| c [^1] |\nTitle [a][r]\n===\n\n[r]: https://example.com/r\n[^1]: n")
+        XCTAssertEqual(ToCEntry.entries(of: twin).map(\.title), ["Title [a](<https://example.com/r>)"])
     }
 
     /// A paragraph after a quoted list item and a display formula is the
@@ -1878,6 +1891,7 @@ final class HeadingsInQuotesTests: XCTestCase {
                 case .heading(let text, let level): return "<h\(level) \(String(MarkdownRenderer.printedLines(text).characters))>"
                 case .formula: return "<formula>"
                 case .code: return "<code>"
+                case .table: return "<table>"
                 }
             }
         }
@@ -2134,6 +2148,7 @@ final class HeadingsInQuotesTests: XCTestCase {
                     return "h\(level):\(String(text.characters)) \(air.top)/\(air.bottom)"
                 case .formula: return "formula"
                 case .code: return "code"
+                case .table: return "table"
                 }
             }
         }

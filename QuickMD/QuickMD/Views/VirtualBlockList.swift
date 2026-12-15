@@ -2852,10 +2852,13 @@ final class SelectionController: NSObject {
         // Double-click = word, triple-click = paragraph, in that row — in a
         // table the cell (one paragraph per cell, TS-D7). The character is
         // checked against the hook's answer (`start`), so a click in a cell's
-        // padding is about that cell, not TextKit's nearest glyph.
+        // padding is about that cell, not TextKit's nearest glyph. A table
+        // of a quote's body (v1.18) is a table there.
         guard let textView = start.textView, let local = start.pointInTextView,
-              let index = textView.multiClickCharacterIndex(at: local, insertion: start.point.offset,
-                                                            inTableCell: textView is TableTextView) else { return nil }
+              let index = textView.multiClickCharacterIndex(
+                at: local, insertion: start.point.offset,
+                inTableCell: textView is TableTextView || textView.quotedTableCharacterIndex(at: local) != nil)
+        else { return nil }
         let range = textView.selectionRange(forProposedRange: NSRange(location: index, length: 0),
                                             granularity: granularity)
         return (SelectionPoint(row: row, offset: range.location), SelectionPoint(row: row, offset: NSMaxRange(range)))

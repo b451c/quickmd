@@ -39,6 +39,10 @@ extension AttributeScopes {
         /// A heading of a quote's or an alert's body (1.17,
         /// `QuotedHeadingAttribute`): its place among the body's headings.
         let quotedHeading: QuotedHeadingAttribute
+        /// The stand-in line of a table in a quote's or an alert's body
+        /// (`QuotedTableSourceAttribute`, v1.18): the converter puts the
+        /// table there.
+        let quotedTableSource: QuotedTableSourceAttribute
         /// A hanging paragraph's text that runs right to left inside its
         /// left-to-right paragraph (`TextDirectionAttribute`, 1.17).
         let textDirection: TextDirectionAttribute
@@ -244,6 +248,32 @@ enum TextDirection {
 enum QuotedCodeAttribute: AttributedStringKey {
     typealias Value = QuotedCodeBox
     static let name = "qmdQuotedCode"
+}
+
+/// On every character of the stand-in line of a table in a quote's or an
+/// alert's body (`MarkdownRenderer.quotedTable`, v1.18): what the table is
+/// built from. The converter replaces the line by the table — the page's
+/// own string (`TableTextBuilder.build`) — at the end of every conversion
+/// of a body (`BlockTextConverter.splicingQuotedTables`), so the view, the
+/// measurer, search and copy read one string.
+enum QuotedTableSourceAttribute: AttributedStringKey {
+    typealias Value = QuotedTableSource
+    static let name = "qmdQuotedTableSource"
+}
+
+extension NSAttributedString.Key {
+    /// `QuotedTableSourceAttribute` in a converted string, before the
+    /// table took its place.
+    static let quotedTableSource = NSAttributedString.Key(QuotedTableSourceAttribute.name)
+    /// On every character of a table in a quote's or an alert's body once
+    /// it took its stand-in's place (`BlockTextConverter
+    /// .splicingQuotedTables`): its `QuotedTableBox` — what the text view
+    /// draws around and between the cells (`drawQuotedTables`).
+    static let quotedTable = NSAttributedString.Key("qmdQuotedTable")
+    /// On a quoted table's cell's "\n" when another cell follows it in its
+    /// band: copy writes a tab there (`SelectionRows.quotedTablesAsText`),
+    /// as a table's copy separates its cells.
+    static let quotedTableCellEnd = NSAttributedString.Key("qmdQuotedTableCellEnd")
 }
 
 extension NSAttributedString.Key {

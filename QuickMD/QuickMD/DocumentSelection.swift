@@ -1487,6 +1487,10 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdDisplayMathSource, range: full)
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
         result.removeAttribute(.quotedCode, range: full)
+        // A quote's tables (v1.18): what the view draws them by.
+        result.removeAttribute(.quotedTable, range: full)
+        result.removeAttribute(.quotedTableCellEnd, range: full)
+        result.removeAttribute(.holdsQuotedTables, range: full)
         removeLineSpacing(from: result)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
@@ -1750,12 +1754,15 @@ enum DocumentCopyBuilder {
     /// line of a quote's fenced block (`QuotedCodeAttribute`, 1.17): its
     /// white space is code, copied as written, as a code block's is
     /// (`SelectionPiece.code`); the space an empty last line of the block is
-    /// drawn as is a line of space (`holdEmptyLines`).
+    /// drawn as is a line of space (`holdEmptyLines`). Nor a band of a
+    /// quote's table (v1.18, `.quotedTable`) whose cells are empty: its tabs
+    /// are its empty fields, as a table row copies them.
     private static func emptyWhitespaceLines(_ text: NSMutableAttributedString) {
         guard let whitespaceLine else { return }
         let matches = whitespaceLine.matches(in: text.string, range: NSRange(location: 0, length: text.length))
         for match in matches.reversed() {
             if text.attribute(.quotedCode, at: match.range.location, effectiveRange: nil) != nil { continue }
+            if text.attribute(.quotedTable, at: match.range.location, effectiveRange: nil) != nil { continue }
             text.replaceCharacters(in: match.range, with: "")
         }
     }
@@ -1784,7 +1791,8 @@ enum DocumentCopyBuilder {
     /// Three or more consecutive line breaks become two: a renderer chunk
     /// separates paragraphs with an extra blank line that is spacing, not text.
     /// Not inside a quote's fenced block (`QuotedCodeAttribute`, 1.17): its
-    /// blank lines are content, as in a code block (`SelectionPiece.code`).
+    /// blank lines are content, as in a code block (`SelectionPiece.code`);
+    /// nor inside a quote's table (v1.18): its empty cells of one column.
     private static func collapseBlankLineRuns(_ text: NSMutableAttributedString) {
         guard let blankLineRun else { return }
         let matches = blankLineRun.matches(in: text.string, range: NSRange(location: 0, length: text.length))
@@ -1792,6 +1800,11 @@ enum DocumentCopyBuilder {
             var inCode = false
             text.enumerateAttribute(.quotedCode, in: match.range) { value, _, stop in
                 if value != nil { inCode = true; stop.pointee = true }
+            }
+            if !inCode {
+                text.enumerateAttribute(.quotedTable, in: match.range) { value, _, stop in
+                    if value != nil { inCode = true; stop.pointee = true }
+                }
             }
             if inCode { continue }
             text.replaceCharacters(in: NSRange(location: match.range.location + 2,

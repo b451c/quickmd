@@ -1674,3 +1674,26 @@ struct PrintedQuotedCodeBlock: View {
             .padding(.leading, indent)
     }
 }
+
+/// A table of a quote's or an alert's body in print and PDF (v1.18,
+/// `MarkdownRenderer.PrintedQuoteLine.table`): printed as a table block
+/// prints (`PrintableTableView`, a grid: print's table look, its rules and
+/// its cells' links), in the body's column (`column`, the body's printed
+/// width) from `indent` (an owning list item's text) on. Its header is not
+/// repeated when the quote is cut over a page: a quote is cut where its ink
+/// leaves a gap (`PrintedLineCuts`), with no band of its own to repeat, as
+/// a quote's code box is.
+struct PrintedQuotedTable: View {
+    let headers: [String]
+    let rows: [[String]]
+    let alignments: [TextAlignment]
+    let indent: CGFloat
+    let column: CGFloat
+    let options: ExportOptions
+
+    var body: some View {
+        PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: .grid, options: options,
+                           column: max(0, column - indent))
+            .padding(.leading, indent)
+    }
+}
