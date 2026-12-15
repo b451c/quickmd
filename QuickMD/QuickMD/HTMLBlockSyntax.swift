@@ -953,16 +953,23 @@ enum HTMLBlockSyntax {
     ///   this Mac's two engines (that one and `NSRegularExpression`, ICU)
     ///   agreed — every input but the two classes below, over every Unicode
     ///   scalar in each part of a tag — this answers as both. Where they
-    ///   disagreed it reads as CommonMark does, code point by code point,
-    ///   with the end of the line as the end:
-    ///   * a line terminator after the tag (VT, FF, CR, NEL, U+2028,
-    ///     U+2029; spaces or tabs around it) makes no lone tag (ICU's `$`
-    ///     matches before one final terminator);
+    ///   disagreed it is ONE reading over code points, with the end of the
+    ///   line as the end, the same on every system:
+    ///   * a line terminator after the tag (VT, FF, NEL, U+2028, U+2029;
+    ///     spaces or tabs around it) makes no lone tag, as CommonMark's
+    ///     condition 7 (4.6: nothing but spaces and tabs after the tag) and
+    ///     as 1.17 read it on macOS 27.2 (ICU's `$` matches before one final
+    ///     terminator). A CR reads so too, but no line holds one: every
+    ///     entry point normalizes line endings;
     ///   * a `<` or `>` is one wherever it stands, also where it shares a
     ///     Character with its neighbour (a combining mark after it, a
     ///     prepended concatenation mark such as U+0600 before it), which
     ///     the other engine read as one Character that is neither: `<a x>
-    ///     ◌́>` is no tag, `<a x؀>` is one.
+    ///     ◌́>` is no tag, `<a x؀>` is one. CommonMark makes `<a x؀>` no
+    ///     tag (6.6: an attribute name is ASCII), so a Prepend scalar before
+    ///     the closing `>` IS a lone tag here where it is none there: the 27
+    ///     of them could only be told apart by a table, which would follow
+    ///     the Unicode version.
     ///   White space after the name is the 25 scalars both engines read as
     ///   `\s` (`isTagSpace`). `HTMLBlockParsingTests
     ///   .testALoneTagIsOneCompleteTagByOneReadingOnEverySystem` pins each

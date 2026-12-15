@@ -232,19 +232,26 @@ final class HTMLBlockParsingTests: XCTestCase {
     /// the line as its end. The pattern's answer depended on the regex
     /// engine behind `String.range(of:options:.regularExpression)`; where
     /// this Mac's two engines (that and `NSRegularExpression`) disagreed the
-    /// one answer is CommonMark's reading, pinned here with literal answers:
-    /// - a line terminator after the tag (VT, FF, CR, NEL, U+2028, U+2029;
-    ///   spaces or tabs around it) makes no lone tag (ICU's `$` matched
-    ///   before one, the other engine's did not);
+    /// answer is that one reading over code points, pinned here with literal
+    /// answers:
+    /// - a line terminator after the tag (VT, FF, NEL, U+2028, U+2029;
+    ///   spaces or tabs around it) makes no lone tag, as CommonMark's
+    ///   condition 7 (4.6) and as 1.17 read it on macOS 27.2 (ICU's `$`
+    ///   matched before one, the other engine's did not). A CR reads so too,
+    ///   but no line holds one: every entry point normalizes line endings;
     /// - a `<` or `>` is one even where it shares a Character with its
     ///   neighbour: a combining mark after it (`<a x>◌́>` is no tag), a
-    ///   prepended concatenation mark before it (`<a x؀>` is one; `String`
-    ///   read the pair as one Character that is no `>`).
+    ///   prepended concatenation mark before it (`String` read the pair as
+    ///   one Character that is no `>`). So `<a x؀>` IS a lone tag here
+    ///   although CommonMark (6.6: an attribute name is ASCII) makes it no
+    ///   tag: the 27 Prepend scalars could only be told apart by a table of
+    ///   them, which would follow the Unicode version.
     /// White space after the name is the 25 scalars both engines read as
     /// `\s` (Unicode White_Space: no-break and ideographic spaces too, never
-    /// a zero-width space). Kinds 1-6 (`<div>`, `<pre>`, a comment) are no
-    /// lone tags: they interrupt a paragraph. Each alternative of the pattern
-    /// and both sides of each boundary are here.
+    /// a zero-width space). Kinds 1-6 (`<div>`, `<pre>`, a comment, `<div
+    /// ◌́x>`: `testABlockTagsNameAndTheByteAfterItAreBytes`) are no lone
+    /// tags: they interrupt a paragraph. Each alternative of the pattern and
+    /// both sides of each boundary are here.
     func testALoneTagIsOneCompleteTagByOneReadingOnEverySystem() {
         func isLoneTag(_ line: String) -> Bool {
             let marker = MarkdownBlockParser.markerLine(line)
@@ -260,7 +267,7 @@ final class HTMLBlockParsingTests: XCTestCase {
                     "<br/>", "<br />", "</pre>", "</script>", "<img src=\"x.png\">", "<a href=\"u\" title='t'>",
                     "<a\tx>", "<a x/>", "<a x/ >", "<a x=1 y>", "<span>  ", "<span>\t", "  <span>", "\t</pre> ",
                     "<a x\u{600}>", "<a x\u{6DD}>", "<a x\u{110BD}>", "<a x\u{301}>", "<a \u{301}>",
-                    "<div\u{A0}x>", "<div \u{301}x>"]
+                    "<div\u{A0}x>"]
         // White space after the name: every scalar both engines read as `\s`.
         let tagSpaces: [UInt32] = [0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x85, 0xA0, 0x1680]
             + Array(0x2000...0x200A) + [0x2028, 0x2029, 0x202F, 0x205F, 0x3000]
@@ -271,7 +278,7 @@ final class HTMLBlockParsingTests: XCTestCase {
                        "<a>b</a>", "<a><b>", "<a>\u{200D}", "text <span>", "<https://e.com>",
                        "<a x>\u{301}>", "<a x<\u{301}>", "<a\u{20DD} x>", "<a x\u{600}>y>", "<a x\u{600}<>",
                        "<div>", "<DIV>", "<div >", "<pre>", "<p>", "<details>", "<hr/>", "<!-- c -->", "<!X>",
-                       "<?x?>", "<![CDATA[x]]>"]
+                       "<?x?>", "<![CDATA[x]]>", "<div \u{301}x>"]
         notLone += [0x200B, 0x180E, 0x2060, 0xFEFF, 0x1F, 0x7F].map { "<a\(Character(Unicode.Scalar($0)!))x>" }
         // A line terminator after the tag.
         for terminator in ["\u{0B}", "\u{0C}", "\r", "\u{85}", "\u{2028}", "\u{2029}"] {
@@ -283,6 +290,43 @@ final class HTMLBlockParsingTests: XCTestCase {
         func shown(_ line: String) -> String { line.unicodeScalars.map { $0.escaped(asASCII: true) }.joined() }
         XCTAssertEqual(lone.filter { !isLoneTag($0) }.map(shown), [], "read as no lone tag")
         XCTAssertEqual(notLone.filter(isLoneTag).map(shown), [], "read as a lone tag")
+    }
+
+    /// Kinds 1 and 6 start with a tag name read over BYTES, as CommonMark's
+    /// grammar is written (1.18): `<` or `</`, an ASCII letter, ASCII
+    /// letters, digits and `-`, then a space, a tab, `>`, `/>` (kind 6) or
+    /// the line's end. Read as Characters, a space, `>` or `/>` with a
+    /// combining mark on it was none of them (" ◌́" is ONE Character):
+    /// `a⏎<div ◌́x>` was one paragraph, where micromark ends the paragraph
+    /// at the tag (kind 6). And a name read as Characters took U+212A
+    /// KELVIN SIGN for the `k` it lowercases to: `<trac\u{212A}>` was
+    /// `<track>`, kind 6; it is text. A mark anywhere else changes nothing
+    /// (`<div◌́>` is no block tag either way).
+    func testABlockTagsNameAndTheByteAfterItAreBytes() {
+        func quoted(_ blocks: [MarkdownBlock]) -> String? {
+            guard case .blockquote(let content, _)? = blocks.first?.content else { return nil }
+            return content
+        }
+        func shown(_ line: String) -> String { line.unicodeScalars.map { $0.escaped(asASCII: true) }.joined() }
+        for line in ["<div \u{301}x>", "<div \u{301}", "<div>\u{301}", "<div/>\u{301}", "</div \u{301}>",
+                     "<DIV>\u{20DD}", "<p \u{301}>", "<table>\u{301}", "<pre \u{301}x>", "<pre>\u{301}"] {
+            XCTAssertTrue(MarkdownBlockParser.startsHTMLBlock(line, marker: line, interruptingParagraph: true),
+                          shown(line))
+            XCTAssertFalse(MarkdownBlockParser.startsLoneTag(line, marker: line), shown(line))
+            XCTAssertEqual(texts(parse("a\n" + line)).first, "a", shown(line))
+            XCTAssertEqual(quoted(parse("> a\n" + line)), "a", shown(line))
+        }
+        // Kind 1 as an item's first content that its own line ends.
+        for line in ["<pre \u{301}x>y</pre>", "<pre>\u{301}y</pre>"] {
+            XCTAssertTrue(MarkdownBlockParser.oneLineHTMLBlock(line), shown(line))
+        }
+        for line in ["<trac\u{212A}>", "<lin\u{212A}>", "<TRAC\u{212A} x>", "<div\u{301}>", "<d\u{301}iv>",
+                     "<pre\u{301}>", "</\u{301}div>"] {
+            XCTAssertFalse(MarkdownBlockParser.startsHTMLBlock(line, marker: line), shown(line))
+            XCTAssertEqual(texts(parse("a\n" + line)), ["a " + line], shown(line))
+            XCTAssertTrue(quoted(parse("> a\n" + line))?.hasSuffix(line) == true, shown(line))
+        }
+        XCTAssertFalse(MarkdownBlockParser.oneLineHTMLBlock("<pre\u{301}>y</pre>"))
     }
 
     /// `<!--⏎[a]: http://x⏎-->⏎See [a]` → GitHub `<p>See [a]</p>`.

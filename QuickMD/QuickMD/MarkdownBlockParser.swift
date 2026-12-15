@@ -2633,10 +2633,10 @@ struct MarkdownBlockParser: Sendable {
         case .declaration?: return marker.contains(">")
         case nil: break
         }
-        let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
-        guard rawHTMLTags.contains(name) else { return false }
-        let after = marker.dropFirst(1 + name.count).first
-        guard after == nil || after == " " || after == "\t" || after == ">" else { return false }
+        // Kind 1: an opening raw tag's name, then a space, a tab, `>` or the
+        // line's end (bytes: `leadingTagName`, `endsTagName`).
+        guard let tag = leadingTagName(marker), !tag.closing, rawHTMLTags.contains(tag.name),
+              endsTagName(tag.rest, selfClosing: false) else { return false }
         return rawHTMLTags.contains { marker.range(of: "</\($0)>", options: .caseInsensitive) != nil }
     }
 
@@ -6876,15 +6876,63 @@ struct MarkdownBlockParser: Sendable {
         }
         // Kinds 3-5 (`<?`, `<!X`, `<![CDATA[`): the one reading.
         if declarationBlock(marker) != nil { return .interrupting }
-        let afterBracket = marker.dropFirst().drop(while: { $0 == "/" })
-        let closing = afterBracket.startIndex != marker.dropFirst().startIndex
-        let name = afterBracket.prefix(while: { $0.isLetter || $0.isNumber || $0 == "-" }).lowercased()
-        guard !name.isEmpty, name.first!.isLetter else { return nil }
-        let rest = afterBracket.dropFirst(name.count)
-        let ends = rest.isEmpty || rest.first == " " || rest.first == "\t" || rest.first == ">" || rest.hasPrefix("/>")
-        if ends, htmlBlockTags.contains(name), !(closing && rawHTMLTags.contains(name)) { return .interrupting }
+        // Kinds 1 and 6: a block-level tag's name, then a space, a tab, `>`,
+        // `/>` or the line's end.
+        guard let tag = leadingTagName(marker) else { return nil }
+        if endsTagName(tag.rest, selfClosing: true), htmlBlockTags.contains(tag.name),
+           !(tag.closing && rawHTMLTags.contains(tag.name)) { return .interrupting }
         // Kind 7 (a line that is one complete tag) cannot interrupt a paragraph.
         return readsLoneTag && HTMLBlockSyntax.isCompleteTag(marker[...]) ? .loneTag : nil
+    }
+
+    /// The tag name a line starts with — `marker`, the line from its `<` —
+    /// as the start conditions of HTML blocks 1 and 6 read it, over BYTES
+    /// as CommonMark's grammar is written: `<`, `/` for a closing tag (every
+    /// `/`, as QuickMD has always read it), an ASCII letter, then ASCII
+    /// letters, digits and `-`; lowercased, with whether it closes and the
+    /// bytes after it (`endsTagName`). Nil when no name follows. Read over
+    /// Characters until 1.18, a name took U+212A KELVIN SIGN for the `k` it
+    /// lowercases to (`<trac\u{212A}>` was `<track>`, kind 6).
+    private static func leadingTagName(_ marker: String)
+        -> (name: String, closing: Bool, rest: Substring.UTF8View)? {
+        let utf8 = marker.utf8
+        func isLetter(_ byte: UInt8) -> Bool {
+            (byte | 0x20) >= UInt8(ascii: "a") && (byte | 0x20) <= UInt8(ascii: "z")
+        }
+        var index = utf8.startIndex
+        guard index < utf8.endIndex, utf8[index] == UInt8(ascii: "<") else { return nil }
+        utf8.formIndex(after: &index)
+        var closing = false
+        while index < utf8.endIndex, utf8[index] == UInt8(ascii: "/") {
+            closing = true
+            utf8.formIndex(after: &index)
+        }
+        guard index < utf8.endIndex, isLetter(utf8[index]) else { return nil }
+        let start = index
+        while index < utf8.endIndex, isLetter(utf8[index]) || utf8[index] == UInt8(ascii: "-")
+                || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(utf8[index]) {
+            utf8.formIndex(after: &index)
+        }
+        return (String(decoding: utf8[start..<index], as: UTF8.self).lowercased(), closing, utf8[index...])
+    }
+
+    /// Whether the bytes after a tag's name (`leadingTagName`) let it start
+    /// HTML block 1 (`selfClosing` false) or 6: a space, a tab, `>`, `/>`
+    /// (kind 6 only) or nothing. Bytes: read as Characters, a space, `>` or
+    /// `/>` carrying a combining mark was none of them (`<div ◌́x>`: " ◌́" is
+    /// ONE Character), so the line fell to the lone-tag reading where
+    /// CommonMark starts kind 6, which interrupts a paragraph (1.18).
+    private static func endsTagName(_ rest: Substring.UTF8View, selfClosing: Bool) -> Bool {
+        var bytes = rest.makeIterator()
+        guard let byte = bytes.next() else { return true }
+        switch byte {
+        case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: ">"):
+            return true
+        case UInt8(ascii: "/"):
+            return selfClosing && bytes.next() == UInt8(ascii: ">")
+        default:
+            return false
+        }
     }
 
     /// The HTML block `line` starts, as the list nesting reads it
