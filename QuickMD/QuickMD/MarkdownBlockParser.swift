@@ -4595,8 +4595,9 @@ struct MarkdownBlockParser: Sendable {
     }
 
     /// Whether the block loop's HTML branches take `lines[index]` whole — a
-    /// container line (`HTMLBlockSyntax.containerLine`: `<details>`,
-    /// `<summary>X</summary>`) or an HTML image line (`HTMLImageSyntax`:
+    /// container line (`HTMLBlockSyntax.startsContainerTagLine`: `<details>`,
+    /// `<summary>X</summary>`; not a layout line with text nor an `<hr>`
+    /// line, whose HTML block goes on below them) or an HTML image line (`HTMLImageSyntax`:
     /// `<img>` tags, layout wrappers such as `<div>`, `</div>`, `<p
     /// align="center">`, `<a href>`, and `<br>` tags) — so it is never the
     /// paragraph text a Setext underline right after it would underline: the
@@ -4613,7 +4614,7 @@ struct MarkdownBlockParser: Sendable {
         // nothing (each line over an underline is asked).
         guard line.utf8.contains(UInt8(ascii: "<")) else { return false }
         if case .tags? = HTMLImageSyntax.scan(line[...]) { return true }
-        return HTMLBlockSyntax.containerLine(in: lines, at: index) != nil
+        return HTMLBlockSyntax.startsContainerTagLine(line[...])
     }
 
     /// A run of lines of nothing but `<br>` tags (`HTMLBlockSyntax
@@ -7291,50 +7292,103 @@ struct MarkdownBlockParser: Sendable {
     /// quote, as with a comment there, whose lines the quote branch leaves
     /// out of the body.
     ///
-    /// The parser renders a body only when every line of it that is not
-    /// blank starts with a tag's `<` (`everyLineStartsWithATag`): a line
-    /// that starts with anything else draws that character — a letter, a
-    /// marker, a digit — so the body draws something, and an ordinary quote
-    /// costs one byte here (`quoteBodiesRenderedForTesting` counts the
-    /// renders). Not rendered so, a body that draws nothing for another
-    /// reason (`> []()`, an empty link, as 1.17 drew it) keeps its quote:
-    /// the body draws no line in it.
+    /// The parser renders a body only when it is tags and white space alone
+    /// (`bodyIsOnlyTags`): any other character between its tags — a word, a
+    /// marker, an autolink's address — is drawn, so the body draws
+    /// something, and an ordinary quote costs a few bytes here, a quote of
+    /// lines that start with a tag and go on with text (`> <b>Note</b>
+    /// text`, `> <https://e.com> is a link`) its first such line
+    /// (`quoteBodiesRenderedForTesting` counts the renders). Not rendered
+    /// so, a body that draws nothing for another reason (`> []()`, an empty
+    /// link; `> <b></b>&#32;`, an entity of a space) keeps its quote, as
+    /// 1.17 drew it: the body draws no line in it.
     static func quoteBodyDrawsNothing(_ body: String, renderer: MarkdownRenderer) -> Bool {
-        guard everyLineStartsWithATag(body) else { return false }
+        guard bodyIsOnlyTags(body) else { return false }
         #if DEBUG
         quoteBodiesRenderedForTesting.add()
         #endif
         return renderer.renderedQuotedBodyLines(body).allSatisfy { $0.line == .blank }
     }
 
-    /// Whether `body` has a line that is not blank and every such line
-    /// starts, after spaces and tabs, with `<` (`quoteBodyDrawsNothing`).
-    /// A byte scan that stops at the first line starting with anything else.
-    static func everyLineStartsWithATag(_ body: String) -> Bool {
-        var atLineStart = true
+    /// Whether `body` holds a tag and nothing but tags and white space
+    /// (`quoteBodyDrawsNothing`): `<`, an optional `/`, a letter, the
+    /// name's letters, digits and `-`, then white space, `/` or `>`, and
+    /// up to the tag's `>` (quoted attribute values passed over), or `<!`
+    /// up to the next `>` (a comment that holds no `>`). A tag never runs
+    /// over a line break here, and `<` followed by anything else (`<https:`,
+    /// `<a@b>`, `< b>`) is no tag: those draw. A byte scan that stops at the
+    /// first character drawn outside a tag, so a body of text costs its
+    /// first line at most.
+    static func bodyIsOnlyTags(_ body: String) -> Bool {
+        enum State { case outside, opened, closing, name, inside, quoted(UInt8), declaration }
+        var state = State.outside
         var sawTag = false
+        func isLetter(_ byte: UInt8) -> Bool { (byte | 0x20) >= UInt8(ascii: "a") && (byte | 0x20) <= UInt8(ascii: "z") }
         for byte in body.utf8 {
-            if atLineStart {
+            switch state {
+            case .outside:
                 switch byte {
-                case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"):
-                    continue
-                case UInt8(ascii: "<"):
-                    atLineStart = false
-                    sawTag = true
-                default:
+                case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"): continue
+                case UInt8(ascii: "<"): state = .opened
+                default: return false
+                }
+            case .opened:
+                if isLetter(byte) {
+                    state = .name
+                } else if byte == UInt8(ascii: "/") {
+                    state = .closing
+                } else if byte == UInt8(ascii: "!") {
+                    state = .declaration
+                } else {
                     return false
                 }
-            } else if byte == UInt8(ascii: "\n") {
-                atLineStart = true
+            case .closing:
+                guard isLetter(byte) else { return false }
+                state = .name
+            case .name:
+                switch byte {
+                case UInt8(ascii: ">"):
+                    state = .outside
+                    sawTag = true
+                case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "/"):
+                    state = .inside
+                case UInt8(ascii: "-"):
+                    continue
+                default:
+                    guard isLetter(byte) || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")) else { return false }
+                }
+            case .inside:
+                switch byte {
+                case UInt8(ascii: ">"):
+                    state = .outside
+                    sawTag = true
+                case UInt8(ascii: "\""), UInt8(ascii: "'"): state = .quoted(byte)
+                case UInt8(ascii: "\n"): return false
+                default: continue
+                }
+            case .quoted(let quote):
+                if byte == quote {
+                    state = .inside
+                } else if byte == UInt8(ascii: "\n") {
+                    return false
+                }
+            case .declaration:
+                if byte == UInt8(ascii: ">") {
+                    state = .outside
+                    sawTag = true
+                } else if byte == UInt8(ascii: "\n") {
+                    return false
+                }
             }
         }
+        guard case .outside = state else { return false }
         return sawTag
     }
 
     #if DEBUG
     /// Quote and alert bodies the parser rendered to know whether they draw
     /// anything (`quoteBodyDrawsNothing`), per thread: none in a document
-    /// whose quotes have a line that starts with text.
+    /// whose quotes hold text outside their tags (`bodyIsOnlyTags`).
     static let quoteBodiesRenderedForTesting = ThreadCounter()
     #endif
 

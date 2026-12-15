@@ -253,7 +253,9 @@ enum HTMLBlockSyntax {
                 return true
             } && lexed.pieces.filter({ if case .tag = $0 { return true } else { return false } }).count == 1
             guard onlyTheTag else { return nil }
-            return ContainerLine(events: [.rule], end: index + 1, opensComment: false, endsInText: false)
+            // `endsInText`: the HTML block GitHub opens there goes on to the
+            // blank line (kind 6), as the base read the line.
+            return ContainerLine(events: [.rule], end: index + 1, opensComment: false, endsInText: true)
         }
         var end = index + 1
         if leavesSummaryOpen(lexed.pieces) {
@@ -345,11 +347,29 @@ enum HTMLBlockSyntax {
 
         /// Its last event is text — a layout line: it has text — so the
         /// line ends in paragraph text (a layout line's text is read as the
-        /// line was before, an HTML block's start: `ListNesting.text`). The
-        /// ONE answer both passes give the list nesting
-        /// (`ListNesting.containerLine`) — decided by the line alone, never
-        /// by what the block loop's buffer holds.
+        /// line was before, an HTML block's start: `ListNesting.text`). An
+        /// `<hr>` line too: it is drawn as the rule, and the lines under it
+        /// are read as under the HTML block start it was at the base (GitHub
+        /// reads them as that block's text up to the blank line: `<hr>⏎text⏎
+        /// ===` is the rule and "text ===", never a heading). The ONE answer
+        /// both passes give the list nesting (`ListNesting.containerLine`) —
+        /// decided by the line alone, never by what the block loop's buffer
+        /// holds.
         let endsInText: Bool
+    }
+
+    /// Whether `line` is a container line proper (`containerLine`): it
+    /// starts, after spaces and tabs, with a container tag or an opening
+    /// `<summary>` (`startsContainerLine` answers for a trimmed text that
+    /// may also start a layout or `<hr>` line). A layout line
+    /// (`<p align="center">Hello`) and an `<hr>` line are read by
+    /// `containerLine` too, but they start HTML blocks GitHub reads on to
+    /// the blank line (kind 6), so they are no line the page takes whole
+    /// (`MarkdownBlockParser.takesHTMLLine`): the text under them is that
+    /// block's, never a Setext heading's — on the page, in an item, in a
+    /// quote or an alert alike, as at the base.
+    static func startsContainerTagLine(_ line: Substring) -> Bool {
+        lineStart(line.drop(while: { $0 == " " || $0 == "\t" })) == .container
     }
 
     /// Whether a summary starts on the line: what `containerLine` would read

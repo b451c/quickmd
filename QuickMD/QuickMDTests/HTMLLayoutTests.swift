@@ -263,6 +263,33 @@ final class HTMLLayoutTests: XCTestCase {
         let before = MarkdownBlockParser.quoteBodiesRenderedForTesting.count
         XCTAssertTrue(parse("> <b></b>\n> <i></i>").isEmpty)
         XCTAssertEqual(MarkdownBlockParser.quoteBodiesRenderedForTesting.count - before, 1)
+        // Lines that start with a tag and go on with text — the lone-tag
+        // cost shapes (`> <https://…> is a link`, `> <br>⏎> <b>Note</b>
+        // text`), an autolink alone — are not rendered to ask: the text
+        // between the tags is drawn.
+        let tagLed = ["> <https://example.com/0> is a link\n> <https://example.com/1> is a link",
+                      "> <br>\n> <b>Note 0</b> text\n> <br>", "> intro\n> <https://example.com/0>",
+                      "> <https://example.com/0>", "> <b>x</b>", "> [!NOTE]\n> <b>Note</b> text"]
+        for markdown in tagLed {
+            let rendered = MarkdownBlockParser.quoteBodiesRenderedForTesting.count
+            XCTAssertEqual(parse(markdown).count, 1, markdown)
+            XCTAssertEqual(MarkdownBlockParser.quoteBodiesRenderedForTesting.count - rendered, 0, markdown)
+        }
+    }
+
+    /// The test the parser asks before it renders a quote's body
+    /// (`MarkdownBlockParser.bodyIsOnlyTags`): tags and white space only.
+    /// Anything drawn between the tags, an autolink, `<` that opens no tag,
+    /// a tag over a line break or left open answers no.
+    func testOnlyABodyOfTagsAndWhiteSpaceIsRenderedToAsk() {
+        let onlyTags = ["<b></b>", "<b></b>\n<i></i>", "  <span class=\"x\"> </span>\t", "<br/>", "</div>",
+                        "<my-tag></my-tag>", "<a title=\"a>b\"></a>", "<a title='x'></a>", "<!-- c --><b></b>",
+                        "<H1></H1>", "<b></b>\n\n<i></i>"]
+        let drawsText = ["", "\n  \n", "x", "<b>x</b>", "<b></b> x", "text <b></b>", "<https://e.com>", "<a@b.com>",
+                         "< b>", "<>", "<1>", "<b", "<b\n></b>", "<a title=\"x\n\"></a>", "<!-- c\n-->",
+                         "<b></b>&nbsp;", "<b>\nx", "<b></b>\n- a"]
+        for body in onlyTags { XCTAssertTrue(MarkdownBlockParser.bodyIsOnlyTags(body), body) }
+        for body in drawsText { XCTAssertFalse(MarkdownBlockParser.bodyIsOnlyTags(body), body) }
     }
 }
 
@@ -371,6 +398,9 @@ extension HTMLLayoutTests {
         XCTAssertEqual(blocks.map(Self.drawnAlignment), ["R", "-"])
         XCTAssertEqual(drawn("<p align=\"right\">\n**bold** and [a link](https://example.com/)\n</p>\n\nplain"),
                        drawn("**bold** and [a link](https://example.com/)\n\nplain"))
+        // A right-to-left paragraph keeps its natural side unless stamped.
+        let hebrew = parse("<div align=\"center\">\n\nשלום עולם\n\n</div>\n\nשלום עולם")
+        XCTAssertEqual(hebrew.map(Self.drawnAlignment), ["C", "-"])
     }
 
     // MARK: The stack
@@ -517,6 +547,36 @@ extension HTMLLayoutTests {
             XCTAssertEqual(drawn(text), ["text \"\(text)\""], text)
         }
         XCTAssertEqual(drawn("> a\n> <hr>\n> b"), ["quote1 \"a <hr> b\""])
+    }
+
+    /// The lines under a layout line with text (`<p align="center">Hello`,
+    /// `<div>text`, `<center>x`, `<p>a</p>`) or under an `<hr>` line are
+    /// the text of the HTML block that line starts, as at the base: never
+    /// a Setext heading, no Contents entry — on the page, in an item, in a
+    /// quote or an alert. GitHub: such a line starts an HTML block (kind 6)
+    /// that goes on to the blank line, so `<hr>⏎text⏎===` is a rule and the
+    /// text "text ===".
+    func testTextUnderALayoutOrRuleLineIsNoHeading() {
+        let shapes = ["<p align=\"center\">Hello\nworld\n===", "<div>text\nmore\n===", "<center>Hello\nworld\n---",
+                      "<p>text</p>\nmore\n===", "<hr>\ntext\n===", "<hr>\ntext\n---", "a\n<hr>\ntext\n==="]
+        func prefixed(_ shape: String, _ prefix: String) -> String {
+            shape.split(separator: "\n", omittingEmptySubsequences: false).map { prefix + $0 }.joined(separator: "\n")
+        }
+        for shape in shapes {
+            let places = [("page", shape), ("item", "- a\n" + prefixed(shape, "  ")), ("quote", prefixed(shape, "> ")),
+                          ("alert", "> [!NOTE]\n" + prefixed(shape, "> "))]
+            for (place, markdown) in places {
+                let blocks = parse(markdown)
+                XCTAssertEqual(ToCEntry.entries(of: blocks).count, 0, "\(place): \(markdown)")
+                XCTAssertFalse(blocks.contains { if case .heading = $0.content { return true } else { return false } },
+                               "\(place): \(markdown)")
+            }
+        }
+        let rule = "text \"\(Self.ruleCharacters)\""
+        XCTAssertEqual(drawn("<hr>\ntext\n==="), [rule, "text \"text ===\""])
+        XCTAssertEqual(drawn("> <hr>\n> text\n> ==="), ["quote1 \"<hr> text ===\""])
+        XCTAssertEqual(drawn("<center>Hello\nworld\n---"), ["text \"<center>Hello world\"", rule])
+        XCTAssertEqual(drawn("<p align=\"center\">Hello\nworld\n==="), ["text \"<p align=\"center\">Hello world ===\""])
     }
 
     // MARK: `<a href>` wrapper lines
