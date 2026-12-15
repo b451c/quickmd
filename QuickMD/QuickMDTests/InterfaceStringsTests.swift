@@ -379,6 +379,56 @@ final class InterfaceStringsTests: XCTestCase {
                        ["L: \"\(key)\" [pl] argument 1 varies by plural in the source, not here"])
     }
 
+    // MARK: - Polish (#69 T4)
+
+    /// The Polish plural by role (the copy toast): one = 1, few = 2-4 and
+    /// 22-24 …, many = 0, 5-21, 25 …; the toast with two counts inflects both;
+    /// a "one" form may drop its number ("Skopiowano polecenie").
+    func testThePolishPluralCountsAsPolishDoes() throws {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Self.polishLocale
+        func written(_ count: Int) -> String { formatter.string(from: NSNumber(value: count)) ?? "" }
+        for (count, noun) in [(1, "znak"), (2, "znaki"), (5, "znak\u{F3}w"), (22, "znaki"), (25, "znak\u{F3}w"), (1234, "znaki")] {
+            XCTAssertEqual(try Self.polish("Copied \(count) characters"), "Skopiowano \(written(count)) \(noun)", "\(count)")
+        }
+        for (characters, words, expected) in [(3, 2, "3 znaki \u{B7} 2 s\u{142}owa"), (25, 5, "25 znak\u{F3}w \u{B7} 5 s\u{142}\u{F3}w"),
+                                              (1, 1, "1 znak \u{B7} 1 s\u{142}owo"), (22, 12, "22 znaki \u{B7} 12 s\u{142}\u{F3}w")] {
+            XCTAssertEqual(try Self.polish("Copied \(characters) characters \u{00B7} \(words) words"), "Skopiowano " + expected)
+        }
+        XCTAssertEqual(try Self.polish("Copied \(1) commands"), "Skopiowano polecenie")
+        XCTAssertEqual(try Self.polish("Copied \(24) commands"), "Skopiowano 24 polecenia")
+    }
+
+    /// A Polish sentence that names the arguments in another order than the
+    /// English (the encoding first): the positions (`%2$@ … %1$@`) hold.
+    func testAPolishSentenceReordersItsArguments() throws {
+        let (name, encoding) = ("notatki.md", "UTF-16")
+        let shown = osShownAll([name, encoding])
+        XCTAssertEqual(try Self.polish("\u{201C}\(name)\u{201D} uses \(encoding), which cannot store some of the characters you typed."),
+                       "Kodowanie \(shown[1]) pliku \u{201E}\(shown[0])\u{201D} nie pozwala zachowa\u{107} niekt\u{F3}rych wpisanych znak\u{F3}w.")
+    }
+
+    /// A file-name sentence: Polish quotation marks „…” around the name, the
+    /// system's own wording (AppKit's Document table), and a non-breaking
+    /// space after the one-letter "w" (an alert's text wraps).
+    func testAPolishFileNameSentenceQuotesThePolishWay() throws {
+        let name = "notatki.md"
+        XCTAssertEqual(try Self.polish("Do you want to save the changes you made to \u{201C}\(name)\u{201D}?"),
+                       "Czy chcesz zachowa\u{107} zmiany dokonane w\u{00A0}dokumencie \u{201E}\(osShown(name))\u{201D}?")
+    }
+
+    private static let polishLocale = Locale(identifier: "pl")
+
+    /// The test bundle's own Polish tables (the target compiles the catalog),
+    /// read on purpose: the seam pins English for every other test, so these
+    /// pins read Polish whatever the process's language.
+    private static func polish(_ value: String.LocalizationValue) throws -> String {
+        let url = L10n.tablesBundle.bundleURL.deletingLastPathComponent().appendingPathComponent("pl.lproj")
+        let tables = try XCTUnwrap(Bundle(url: url), "the test bundle holds pl.lproj")
+        return String(localized: value, bundle: tables, locale: polishLocale)
+    }
+
     // MARK: - Helpers
 
     /// The English table's text for `key`; a failure when the key is not in

@@ -252,8 +252,9 @@ final class L10nTests: XCTestCase {
     /// and panels while ours stay half English. English is the source (its
     /// text is the key). T4 / T5 add "pl" / "zh-Hans" here when the language
     /// is translated and reviewed, never before; no other language may appear
-    /// in a catalog (any entry compiles its `.lproj` into the app).
-    static let shippedLanguages = ["en"]
+    /// in a catalog (any entry compiles its `.lproj` into the app). Polish
+    /// since #69 T4 (`project.pbxproj` `knownRegions` names it too).
+    static let shippedLanguages = ["en", "pl"]
 
     /// Keys the code shows that are no interface text: a measuring "H"
     /// (`PrintedText` takes print's line metrics from it), an empty `Text`, a
@@ -289,13 +290,29 @@ final class L10nTests: XCTestCase {
     /// The audit against every real key: the catalog translated into Polish
     /// and into Chinese as a translator would (plurals with the language's
     /// categories, specifiers kept, no-interface keys left alone) passes; it
-    /// fails while the language does not ship.
+    /// fails while the language does not ship. The real catalog's own Polish
+    /// is set aside first (`withoutLanguage`), so the fabricated one is what
+    /// the audit reads, and the shipped list is the real one plus Chinese.
     func testTheRealCatalogTranslatedInFullPasses() throws {
         for language in ["pl", "zh-Hans"] {
-            let json = Self.translated(try Self.catalogJSON("Localizable"), into: language)
+            let json = Self.translated(Self.withoutLanguage("pl", try Self.catalogJSON("Localizable")), into: language)
             XCTAssertEqual(Self.audit(json, name: "L", shipped: ["en", language]), [], language)
             XCTAssertEqual(Self.audit(json, name: "L", shipped: ["en"]).count, 1, language)
         }
+    }
+
+    /// `json` with no entry of `language` (the catalog as it was before that
+    /// language came in).
+    private static func withoutLanguage(_ language: String, _ json: [String: Any]) -> [String: Any] {
+        var json = json
+        json["strings"] = strings(json).mapValues { entry -> [String: Any] in
+            var entry = entry
+            var localizations = entry["localizations"] as? [String: Any] ?? [:]
+            localizations[language] = nil
+            entry["localizations"] = localizations
+            return entry
+        }
+        return json
     }
 
     /// The review's input (a): one Polish entry while Polish does not ship.
