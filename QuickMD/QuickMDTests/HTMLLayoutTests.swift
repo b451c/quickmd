@@ -724,8 +724,9 @@ extension HTMLLayoutTests {
         """), ["image @C", "image", "image @C"])
     }
 
-    /// The widely copied header with an HTML title (T4: drawn as at the
-    /// base, never stamped here), linked badges whose `<a href>` stands on
+    /// The widely copied header with an HTML title (T4: its linked logo a
+    /// centred picture above the centred heading "Appname", the `<br>`s
+    /// around them dropped, the tagline a centred h4), linked badges whose `<a href>` stands on
     /// its own line (one with its `<img>` over two lines), a centred line of
     /// links and a bold line after; and Best-README-Template's right-aligned
     /// "back to top".
@@ -760,12 +761,10 @@ extension HTMLLayoutTests {
 
         **A bold line**
         """
-        let blocks = parse(header)
-        let headings = blocks.prefix { block in
-            if case .imageRow = block.content { return false }
-            return true
-        }
-        XCTAssertTrue(headings.allSatisfy { $0.alignment == .natural }, "HTML headings are T4")
+        XCTAssertEqual(Array(stamped(header).prefix(3)), [
+            "image @C", "h1 Appname @C", "h4 A small tool built on <a href=\"https://example.com/fw\">a framework</a>. @C",
+        ])
+        XCTAssertEqual(pictures(header).first, "logo.png→https://example.com/app")
         XCTAssertEqual(Array(stamped(header).suffix(3)), [
             "imageRow @C", "text \"Key Features • How To Use • License\" @C", "text \"A bold line\"",
         ])
@@ -1827,5 +1826,296 @@ extension HTMLLayoutTests {
             XCTAssertFalse(MarkdownRenderer.drawsNothing(renderer.renderInline(title)), "\u{201C}\(title)\u{201D}")
         }
         XCTAssertGreaterThan(passed, 1_000)
+    }
+}
+
+// MARK: - HTML headings (#68 T4)
+
+/// A page's `<h1>` … `<h6>` is the heading block its Markdown twin is
+/// (`MarkdownBlockParser.htmlHeading`): level, title as inline source, the
+/// opener's line, its own `align` (else the container's), its leading
+/// pictures drawn above it — and so in Contents, folds, section copy and
+/// anchors. Where it is not (in an item, a quote, a cell, a footnote, code;
+/// never closed, a line holding more than it) it draws as before. Pins by
+/// ROLE: kinds, levels, titles, stamps, source lines.
+extension HTMLLayoutTests {
+
+    /// Each block as kind, title or text, stamp and source line.
+    private func headingRoles(_ markdown: String) -> [String] {
+        let roles = drawn(markdown)
+        return zip(parse(markdown), roles).map { block, role in
+            let stamp: String
+            switch block.drawnAlignment {
+            case .natural: stamp = ""
+            case .center: stamp = " al=C"
+            case .right: stamp = " al=R"
+            }
+            if case .image(let url, _, let width, _) = block.content {
+                return "image \(url)\(width.map { " w=\($0)" } ?? "")\(stamp) @\(block.sourceLine)"
+            }
+            return "\(role)\(stamp) @\(block.sourceLine)"
+        }
+    }
+
+    /// The design's shapes: one-line `<h1>` … `<h6>`, aligned three ways,
+    /// in a centred `<div>`, over three lines, the README header with its
+    /// logo, inline markup, an `id`, upper case, indentation, after text,
+    /// over `===`, around a list, in a `<details>` body.
+    func testAPageLevelHTMLHeadingIsAHeadingBlock() {
+        XCTAssertEqual(headingRoles("<h1>Title</h1>\n\ntext"), ["h1 Title @0", "text \"text\" @2"])
+        XCTAssertEqual(headingRoles("<h2>Two</h2>\n<h3>Three</h3>\n<h4>Four</h4>\n<h5>Five</h5>\n<h6>Six</h6>"),
+                       ["h2 Two @0", "h3 Three @1", "h4 Four @2", "h5 Five @3", "h6 Six @4"])
+        XCTAssertEqual(headingRoles("<h1 align=\"center\">Centre</h1>\n\n<h2 align=\"right\">Right</h2>\n\n<h3 align=\"left\">Left</h3>"),
+                       ["h1 Centre al=C @0", "h2 Right al=R @2", "h3 Left @4"])
+        // The container's alignment; its own `left` overrides it.
+        XCTAssertEqual(headingRoles("<div align=\"center\">\n<h1>In div</h1>\n<h2 align=\"left\">Left</h2>\n<p>para</p>\n</div>"),
+                       ["h1 In div al=C @1", "h2 Left @2", "text \"para\" @3"])
+        XCTAssertEqual(headingRoles("<h1>\nThree line\n</h1>"), ["h1 Three line @0"])
+        XCTAssertEqual(headingRoles("<h1 align=\"center\">\n  <img src=\"logo.png\" width=\"120\"><br>\n  Name\n</h1>\n\nAfter"),
+                       ["image logo.png w=points(120.0) al=C @0", "h1 Name al=C @0", "text \"After\" @5"])
+        XCTAssertEqual(headingRoles("<h1 align=\"center\"><a href=\"https://e.com\"><img src=\"logo.png\"></a><br>Name</h1>"),
+                       ["image logo.png al=C @0", "h1 Name al=C @0"])
+        XCTAssertEqual(headingRoles("<h1 align=\"center\">\n  <img src=\"logo.png\">\n</h1>"), ["image logo.png al=C @0"])
+        XCTAssertEqual(headingRoles("<h2>A <b>bold</b> <code>x</code> &amp; <a href=\"v\">a</a></h2>"),
+                       ["h2 A <b>bold</b> <code>x</code> &amp; <a href=\"v\">a</a> @0"])
+        XCTAssertEqual(headingRoles("<h2 id=\"own\">Own id</h2>"), ["h2 Own id @0"])
+        XCTAssertEqual(headingRoles("<H2>Upper</H2>\n\n   <h3>Indented</h3>"), ["h2 Upper @0", "h3 Indented @2"])
+        XCTAssertEqual(headingRoles("text\n<h2>After text</h2>"), ["text \"text\" @0", "h2 After text @1"])
+        // The lines after the closer are the HTML block's: no Setext
+        // underline, no indented code.
+        XCTAssertEqual(headingRoles("<h2>Title</h2>\n==="), ["h2 Title @0", "text \"===\" @1"])
+        XCTAssertEqual(headingRoles("<h2>Title</h2>\n    not code\n\nafter"),
+                       ["h2 Title @0", "text \"not code\" @1", "text \"after\" @3"])
+        XCTAssertEqual(headingRoles("<h2>x</h2>\n- a\n<h2>y</h2>"), ["h2 x @0", "text \"• a\" @1", "h2 y @2"])
+        XCTAssertEqual(headingRoles("<details>\n<summary>S</summary>\n\n<h2>In details</h2>\n\n</details>").last,
+                       "h2 In details @container @3")
+    }
+
+    /// Where an HTML heading is no page heading, it draws as before: in an
+    /// item, a quote, an alert, a table cell, a footnote, a fence, indented
+    /// code and `<pre>`; never closed, closed past the reach or after a
+    /// blank line, a container line or a definition; a line holding more
+    /// than it; another heading's tag inside it; empty or drawing nothing;
+    /// not `<h1>`…`<h6>`.
+    func testAnHTMLHeadingThatIsNoPageHeadingDrawsAsBefore() {
+        let unchanged: [(String, [String])] = [
+            ("- item\n  <h2>In item</h2>", ["text \"• item\"", "text \"    In item\""]),
+            ("> <h2>In quote</h2>", ["quote1 \"In quote\""]),
+            ("| a |\n|---|\n| <h2>cell</h2> |", ["table [a]|[cell]"]),
+            ("```\n<h2>fenced</h2>\n```", ["codeBlock"]),
+            ("    <h2>code</h2>", ["codeBlock"]),
+            ("<pre>\n<h2>pre</h2>\n</pre>", ["text \"<pre> pre </pre>\""]),
+            ("<h2>Never closed\n\nmore", ["text \"<h2>Never closed\"", "text \"more\""]),
+            ("<h2>\na\n\n</h2>", ["text \"<h2> a\"", "text \"</h2>\""]),
+            ("<h2>\n" + String(repeating: "x\n", count: MarkdownBlockParser.htmlHeadingReach) + "</h2>",
+             ["text \"" + Array(repeating: "x", count: MarkdownBlockParser.htmlHeadingReach).joined(separator: " ") + "\""]),
+            ("<h2>One</h2><h3>Two</h3>", ["text \"OneTwo\""]),
+            ("<h2>Title</h2> tail", ["text \"Title tail\""]),
+            ("<h2></h2>\n\ntext", ["text \"text\""]),
+            ("<h2 align=\"center\"><b></b></h2>\n\ntext", ["text \"text\""]),
+            ("<h7>no</h7>", ["text \"<h7>no</h7>\""]),
+            ("<header>no</header>", ["text \"<header>no</header>\""]),
+            ("<h2 class=\"x\"\n  align=\"center\">Split tag</h2>", ["text \"Split tag\""]),
+            ("<h2>a <!-- c --> b</h2>", ["text \"a b\""]),
+            ("<div align=\"center\">\n<h1>Title\n</div>\n</h1>", ["text \"<h1>Title\"", "text \"</h1>\""]),
+        ]
+        for (markdown, expected) in unchanged {
+            XCTAssertEqual(drawn(markdown), expected, markdown)
+            XCTAssertFalse(parse(markdown).contains { if case .heading = $0.content { return true } else { return false } },
+                           markdown)
+        }
+        // An opener whose content holds another heading is none; the
+        // heading line inside it is one, as `<h6>B</h6>` alone is (a
+        // browser draws both as headings; the stray tags show as an
+        // unclosed `<h5>` does today).
+        XCTAssertEqual(drawn("<h5>A\n<h6>B</h6>\n</h5>"), ["text \"<h5>A\"", "h6 B", "text \"</h5>\""])
+        // A title that draws nothing is dropped; its picture stays.
+        let pictureOnly = parse("<h2 align=\"center\"><img src=\"a.png\"><b></b></h2>")
+        XCTAssertEqual(pictureOnly.count, 1)
+        XCTAssertEqual(pictureOnly.first?.alignment, .center)
+        if case .image? = pictureOnly.first?.content {} else { XCTFail("no picture: \(pictureOnly)") }
+        // A definition below the opener ends it (the footnote's lazy line
+        // takes the closer, as before).
+        let defined = drawn("<h5>See[^1]\n[^1]: note\n</h5>")
+        XCTAssertEqual(defined.first, "text \"See¹\"")
+        XCTAssertEqual(defined.count, 2)
+        let footnote = parse("x[^1]\n\n[^1]: <h2>fn</h2>")
+        XCTAssertEqual(footnote.count, 2)
+        XCTAssertTrue(footnote.allSatisfy { if case .text = $0.content { return true } else { return false } })
+    }
+
+    /// A page's HTML heading is a block as its Markdown twin is: what
+    /// follows it reads alike (an underline is text, a definition stands,
+    /// an ordered run starts afresh) — on one line or over three.
+    func testWhatFollowsAnHTMLHeadingReadsAsAfterItsMarkdownTwin() {
+        let after = [
+            "\n===\n[docs]: https://example.com\n\nSee [docs]", "\n[docs]: https://example.com\n\nSee [docs]",
+            "\n2. next\n\n1. item", "\n: def\n<!--\n\nAfter", "\nmore words\nand more", "\n- a\n- b", "\n---\nx",
+            "\n| a |\n|---|\n| 1 |", "\n> quote", "\n```\ncode\n```",
+        ]
+        for rest in after {
+            let twin = drawn("## T" + rest)
+            XCTAssertEqual(drawn("<h2>T</h2>" + rest), twin, rest)
+            XCTAssertEqual(drawn("<h2>\nT\n</h2>" + rest), twin, rest)
+        }
+    }
+
+    /// Contents lists them with their levels and source lines, a fold hides
+    /// what a Markdown heading's would, section copy copies their SOURCE
+    /// lines, and their ids follow the slug rule (`#install` lands).
+    func testHTMLHeadingsAreInContentsFoldsSectionCopyAndAnchors() throws {
+        let markdown = """
+        <h1 align="center">
+          <img src="logo.png" width="120"><br>
+          Name
+        </h1>
+
+        Intro
+
+        <h2>Install</h2>
+
+        Step
+
+        ## Usage
+
+        Use
+
+        <h3>
+        Deep Dive
+        </h3>
+        more
+        """
+        let blocks = parse(markdown)
+        let entries = ToCEntry.entries(of: blocks)
+        XCTAssertEqual(entries.map { "\($0.level) \($0.title) @\($0.sourceLine)" },
+                       ["1 Name @0", "2 Install @7", "2 Usage @11", "3 Deep Dive @15"])
+        let sections = SectionBounds.sections(of: blocks)
+        XCTAssertEqual(sections.count, 4)
+        func rows(_ entry: Int) -> [String] {
+            let section = try? XCTUnwrap(sections.first { $0.blockId == entries[entry].id })
+            return section.map { blocks[$0.body].map { headingRoles(from: $0) } } ?? []
+        }
+        XCTAssertEqual(rows(1), ["text Step"])
+        XCTAssertEqual(rows(2), ["text Use", "heading Deep Dive", "text more"])
+        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entries[1], blocks: blocks),
+                       "<h2>Install</h2>\n\nStep")
+        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entries[3], blocks: blocks),
+                       "<h3>\nDeep Dive\n</h3>\nmore")
+        // The h1's section is the document; its copy starts at its opener,
+        // the picture's line included.
+        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entries[0], blocks: blocks), markdown)
+        let headings = HeadingAnchors.headings(of: blocks, renderer: renderer)
+        XCTAssertEqual(HeadingAnchors.ids(for: headings.map(\.text)), ["name", "install", "usage", "deep-dive"])
+        XCTAssertEqual(HeadingAnchors.headingId(forFragment: "install", in: headings), entries[1].id)
+        XCTAssertEqual(HeadingAnchors.headingId(forFragment: "deep-dive", in: headings), entries[3].id)
+        // An `id` attribute is not read (DESIGN: no place stores it).
+        XCTAssertNil(HeadingAnchors.headingId(forFragment: "own", in: HeadingAnchors.headings(
+            of: parse("<h2 id=\"own\">Title</h2>"), renderer: renderer)))
+    }
+
+    private func headingRoles(from block: MarkdownBlock) -> String {
+        switch block.content {
+        case .heading(_, let title, _): return "heading \(title)"
+        case .text(let text): return "text \(String(text.characters))"
+        default: return String(String(describing: block.content).prefix { $0 != "(" })
+        }
+    }
+
+    /// Both passes read an HTML heading's lines alike: every line is owned
+    /// by the same item in both, a reference defined after it resolves,
+    /// and footnotes are numbered by the first reference DRAWN — a
+    /// heading's title counts where it stands, its tags and picture never.
+    func testThePrePassAndTheBlockLoopAgreeOnHTMLHeadings() throws {
+        let tail = "\n\n[docs]: https://example.com\nSee [docs]."
+        let documents = [
+            "<h1>Title</h1>\n- a", "- a\n<h2>x</h2>\n  b\n- c", "1. a\n<h2>\nx\n</h2>\n2. b",
+            "<h1 align=\"center\">\n  <img src=\"logo.png\" width=\"120\"><br>\n  Name\n</h1>\n- a\n\n      code?",
+            "<div align=\"center\">\n<h1>In div</h1>\n- a\n</div>", "- a\n  <h2>In item</h2>\n- b",
+            "text\n<h2>After text</h2>\n    more\n- a", "<h2>Title</h2>\n===\n- a", "<h2>x</h2>\n- a\n<h2>y</h2>\n  - b",
+            "<details>\n<summary>S</summary>\n\n<h2>In details</h2>\n- a\n\n</details>",
+            "<h2>Never closed\n- a\n\n- b", "<h2>One</h2><h3>Two</h3>\n- a", "<h2>\n- not an item\n</h2>\n- a",
+            "<pre>\n<h2>pre</h2>\n</pre>\n- a", "<h5>See[^1]\n[^1]: note\n<b>x</b>\n</h5>\n- a",
+            "<h5>A\n<h6>B</h6>\n</h5>\n- a", "<div align=\"center\">\n<h1>Title\n</div>\n</h1>\n- a",
+        ]
+        for document in documents {
+            let markdown = document + tail
+            var blocks: [MarkdownBlock] = []
+            let trace = MarkdownBlockParser.tracingNesting { blocks = parse(markdown) }
+            XCTAssertEqual(trace.loop.count, trace.prePass.count, markdown)
+            for line in trace.loop.keys.sorted() {
+                XCTAssertEqual(trace.prePass[line], trace.loop[line], "line \(line) of \(markdown)")
+            }
+            let shown = blocks.lazy.compactMap { block -> String? in
+                guard case .text(let text) = block.content else { return nil }
+                return String(text.characters)
+            }.last { !$0.hasPrefix("────") }
+            XCTAssertEqual(shown, "See docs.", markdown)
+        }
+        // b is cited first, in the heading; a picture's alt cites nothing.
+        let notes = parse("<h2>\n<img src=\"a.png\" alt=\"[^c]\"><br>\nSee[^b]\n</h2>\n\nText[^a]\n\n[^a]: A\n[^b]: B\n[^c]: C")
+        guard case .text(let list)? = notes.last?.content else { return XCTFail("no footnote list") }
+        XCTAssertEqual(String(list.characters).components(separatedBy: "\n").dropFirst().map { String($0.prefix(4)) },
+                       ["1. B", "2. A"])
+    }
+
+    /// The measurer's row is the drawn row for an HTML heading at three
+    /// alignments, both spacings and three widths: as tall as its Markdown
+    /// twin, its title laid out at the title's width as the view draws it.
+    func testAnHTMLHeadingIsMeasuredAsDrawn() throws {
+        typealias Metrics = BlockLayout.Heading
+        let title = "An HTML heading long enough to wrap at the narrowest width under test"
+        var checked = 0
+        for spacing in [BodySpacing.comfortable, .compact] {
+            let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+            let renderer = MarkdownRenderer(theme: theme)
+            let attributed = renderer.renderHeading(title, level: 2, row: nil)
+            for width in [CGFloat(260), 520, 1000] {
+                let twin = BlockHeightMeasurer.measure(blocks: MarkdownBlockParser(theme: theme).parse("## \(title)"),
+                                                       theme: theme, fontScale: 1, contentWidth: width, math: Self.mathStub)
+                let wrap = Metrics.titleWrapWidth(rowWidth: width)
+                let twinLines = try laidOut(try XCTUnwrap(twin.converted.values.first), width: wrap)
+                for (tag, alignment) in [("left", MarkdownBlock.Alignment.natural), ("center", .center), ("right", .right)] {
+                    let label = "\(tag) \(spacing) @\(Int(width))"
+                    let blocks = MarkdownBlockParser(theme: theme).parse("<h2 align=\"\(tag)\">\(title)</h2>")
+                    XCTAssertEqual(blocks.count, 1, label)
+                    guard case .heading(2, title, 0)? = blocks.first?.content else { return XCTFail(label) }
+                    XCTAssertEqual(blocks.first?.drawnAlignment, alignment, label)
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                               contentWidth: width, math: Self.mathStub)
+                    XCTAssertEqual(measured.table.heights.first, twin.table.heights.first, label)
+                    let string = BlockTextConverter.headingTitle(MarkdownRenderer.aligned(attributed, alignment),
+                                                                 level: 2, renderer: renderer, math: Self.mathStub)
+                    XCTAssertEqual(try laidOut(string, width: wrap).height, twinLines.height, label)
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 18)
+    }
+
+    /// Only a line led by `<h` and a digit 1-6 is read past one byte test,
+    /// and such a line reads at most `htmlHeadingReach` lines below it —
+    /// counted work, in both passes; a document of HTML headings costs
+    /// linear time.
+    func testOnlyLinesLedByAnHTMLHeadingTagAreRead() {
+        func scans(_ markdown: String) -> Int {
+            let before = MarkdownBlockParser.htmlHeadingScansForTesting.count
+            _ = parse(markdown)
+            return MarkdownBlockParser.htmlHeadingScansForTesting.count - before
+        }
+        let others = ["<hr>", "<header>x</header>", "<html>", "<h7>x</h7>", "<h>x", "## x", "text", "<p>x</p>",
+                      "<div align=\"center\">", "- <h2>item</h2>", "    <h2>code</h2>", "> <h2>q</h2>"]
+        XCTAssertEqual(scans(Array(repeating: others.joined(separator: "\n"), count: 50).joined(separator: "\n\n")), 0)
+        // One line each per pass for closed headings.
+        XCTAssertEqual(scans(Array(repeating: "<h2>x</h2>", count: 500).joined(separator: "\n")), 2 * 500)
+        // Never closed: each led line looks at most `htmlHeadingReach` below.
+        let reach = MarkdownBlockParser.htmlHeadingReach
+        XCTAssertLessThanOrEqual(scans(Array(repeating: "<h2>x", count: 500).joined(separator: "\n")),
+                                 2 * 500 * (reach + 1))
+        let cost = CostScaling.compare(small: 2_500, limit: 24) { n in
+            let markdown = Array(repeating: "<h2>x</h2>", count: n).joined(separator: "\n")
+            return { _ = self.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
     }
 }

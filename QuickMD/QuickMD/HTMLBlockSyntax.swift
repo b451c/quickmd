@@ -191,6 +191,36 @@ enum HTMLBlockSyntax {
         return .natural
     }
 
+    /// The opening tag of an HTML heading at the start of `text` (`<h1>` …
+    /// `<h6>`, any case, attributes as every tag here is read): its level,
+    /// the alignment its own `align` asks for (`alignment(ofValue:)`, so
+    /// `left` is `.natural`; nil without one) and the index after its `>`.
+    /// Nil for anything else (`<h7>`, `<header>`, `<hr>`, a closer, a tag
+    /// not ended on the line). Read by `MarkdownBlockParser.htmlHeading`
+    /// only, on a line its byte test let through (#68 T4).
+    static func headingOpener(_ text: Substring)
+        -> (level: Int, alignment: MarkdownBlock.Alignment?, end: Substring.Index)? {
+        guard text.first == "<", let (tag, end) = tag(in: text, at: text.startIndex), !tag.isClosing,
+              let level = headingLevel(of: tag.name) else { return nil }
+        return (level, tag.attributes["align"].map { alignment(ofValue: $0.utf8) }, end)
+    }
+
+    /// Whether `text` starts with a container or layout tag, opening or
+    /// closing (`<div`, `</p>`, `<details>`, `<summary>`, `<hr>`, …: the
+    /// names `leadingName` takes) — a line an HTML heading's look-ahead
+    /// stops at (`MarkdownBlockParser.htmlHeading`).
+    static func leadsWithContainerOrLayoutName(_ text: Substring) -> Bool {
+        leadingName(text) != nil
+    }
+
+    /// 1 … 6 for the lowercased tag names `h1` … `h6`, nil for any other.
+    private static func headingLevel(of name: String) -> Int? {
+        let bytes = Array(name.utf8)
+        guard bytes.count == 2, bytes[0] == UInt8(ascii: "h"),
+              (UInt8(ascii: "1")...UInt8(ascii: "6")).contains(bytes[1]) else { return nil }
+        return Int(bytes[1] - UInt8(ascii: "0"))
+    }
+
     /// Container tags: name → the kind its opening tag makes.
     private static let containerTags: [String: (HTMLTag) -> HTMLContainerKind] = [
         "details": { .details(isOpenByDefault: $0.hasAttribute("open")) },
