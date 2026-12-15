@@ -202,9 +202,9 @@ enum ImageLoader {
         let size: Int64
         let seconds: Int
         let nanoseconds: Int
-        /// Taken within `racyWindow` of the file's date (or before it): a
-        /// write in the same timestamp tick, after the stamp, would leave the
-        /// date as it is — on a volume with whole-second or two-second dates
+        /// Taken within `racyWindow` of the file's date (or up to `clockSkew`
+        /// before it): a write in the same timestamp tick, after the stamp,
+        /// would leave the date as it is — on a volume with whole-second or two-second dates
         /// (HFS+, exFAT) even a write of the same size. Such a stamp is never
         /// trusted (`isCurrent`): the next look decodes again and stamps
         /// anew, until the file's date is old enough. Git's "racy" rule.
@@ -229,11 +229,26 @@ enum ImageLoader {
         /// that differs from the volume's (a network share).
         static let racyWindow: TimeInterval = 3
 
+        /// How far AHEAD of this Mac's clock a file written just now can be
+        /// dated: a write takes "now" from the clock of the machine that
+        /// wrote it, and a network share's server may run ahead. Five
+        /// minutes is Kerberos' default limit for clock skew, beyond which an
+        /// authenticated SMB share stops working at all. A date further ahead
+        /// was SET (a camera whose clock or time zone is ahead, a wrong camera
+        /// year, `touch -t`, a copy that keeps such a date): no write now
+        /// carries it, and a write would move it, so the stamp is trusted.
+        /// Before, any date ahead counted as "written just now" for as long as
+        /// it stayed ahead (for ever, for a wrong year): never served from the
+        /// cache, so 5 rows scrolled back in were 5 decodes (rev-b4).
+        static let clockSkew: TimeInterval = 300
+
         /// A stamp taken at `takenAt` of a file dated `modified` (both Unix
         /// seconds) is racy when less than `racyWindow` lies between them, or
-        /// the date is later than the stamp (another clock, or a date set).
+        /// the date is later than the stamp by less than `clockSkew` (the
+        /// writer's clock ahead of ours).
         static func isRacy(modified: TimeInterval, takenAt: TimeInterval) -> Bool {
-            takenAt - modified < racyWindow
+            let age = takenAt - modified
+            return age < racyWindow && age > -clockSkew
         }
 
         static func == (lhs: FileStamp, rhs: FileStamp) -> Bool {

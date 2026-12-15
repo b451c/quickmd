@@ -676,8 +676,9 @@ final class ImageLoadingTests: XCTestCase {
     /// trusted (git's rule): a file written in the same timestamp tick as a
     /// decode, after its stamp, would look unchanged. Such a picture decodes
     /// again on every look, stamping anew, until its date is old: then one
-    /// `stat` and no decode, as for every unchanged old file. A date in the
-    /// future is racy whatever the delay, so no clock decides this test.
+    /// `stat` and no decode, as for every unchanged old file. A date two
+    /// minutes ahead (within `clockSkew`) is racy for minutes whatever the
+    /// delay, so no clock decides this test.
     func testAJustWrittenPictureIsNotTrustedUntilItsDateIsOld() async throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-racy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -693,7 +694,7 @@ final class ImageLoadingTests: XCTestCase {
             try await ImageLoader.load(raw: "pic.png", source: source, maxPixel: ImageLoader.displayMaxPixel).get()
         }
         func decodes() -> Int { ImageLoader.fileDecodes.decodes(in: dir) }
-        let racyDate = Date(timeIntervalSinceNow: 3600)
+        let racyDate = Date(timeIntervalSinceNow: 120)
         try FileManager.default.setAttributes([.modificationDate: racyDate], ofItemAtPath: file.path)
         _ = try await load()
         _ = try await load()
@@ -760,8 +761,52 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken, takenAt: taken), "the same tick")
         XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken - 2.5, takenAt: taken), "within exFAT's 2 s and the margin")
         XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken + 60, takenAt: taken), "dated after the stamp")
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken + 299, takenAt: taken),
+                      "ahead within the clock skew a network share may have")
         XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken - 3, takenAt: taken), "old enough")
         XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken - 3600, takenAt: taken))
+        XCTAssertEqual(ImageLoader.FileStamp.clockSkew, 300)
+        for ahead: TimeInterval in [300, 600, 86_400, 10 * 365 * 86_400] {
+            XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken + ahead, takenAt: taken),
+                           "a date \(ahead) s ahead was set, never written now: trusted")
+        }
+    }
+
+    /// A picture dated AHEAD of this Mac's clock beyond `clockSkew` (a
+    /// camera whose clock or time zone is ahead, a wrong camera year) is
+    /// served from the cache like any old file: before, every look decoded
+    /// it again for as long as its date stayed ahead (5 rows scrolled back
+    /// in = 5 decodes of a 12 MP photo). Within the skew it is still racy.
+    /// Counted by decodes per folder (constraint 28): two looks at each date.
+    /// The racy cases one second either side of now are asserted only while
+    /// their window provably lasted (the first look's stamp was taken before
+    /// `modified + racyWindow`); the others hold for minutes.
+    func testAPictureDatedAheadIsTrustedBeyondTheClockSkew() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-ahead-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let cases: [(name: String, offset: TimeInterval, decodes: Int)] = [
+            ("-1h", -3600, 1), ("-1s", -1, 2), ("+1s", 1, 2),
+            ("+10min", 600, 1), ("+1day", 86_400, 1), ("+10years", 10 * 365 * 86_400, 1),
+        ]
+        for (index, entry) in cases.enumerated() {
+            let file = dir.appendingPathComponent("p\(index).png")
+            try pngData.write(to: file)
+            let modified = Date(timeIntervalSinceNow: entry.offset)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+            let before = ImageLoader.fileDecodes.decodes(in: dir)
+            let raw = "p\(index).png"
+            _ = try await ImageLoader.load(raw: raw, source: .file(file), maxPixel: ImageLoader.displayMaxPixel).get()
+            let windowLasted = Date() < modified.addingTimeInterval(ImageLoader.FileStamp.racyWindow)
+            _ = try await ImageLoader.load(raw: raw, source: .file(file), maxPixel: ImageLoader.displayMaxPixel).get()
+            let decodes = ImageLoader.fileDecodes.decodes(in: dir) - before
+            if entry.decodes == 2 && !windowLasted { continue }
+            XCTAssertEqual(decodes, entry.decodes, "dated \(entry.name): decodes for two looks")
+        }
     }
 
     /// A decode count is the test's own (constraint 28): only files under the
@@ -802,7 +847,7 @@ final class ImageLoadingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("a.png")
         try pngData.write(to: file)
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 3600)],
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 120)],
                                               ofItemAtPath: file.path)
         let racy = ImageLoader.FileStamp(path: file.path)
         XCTAssertEqual(racy?.isRacy, true)
