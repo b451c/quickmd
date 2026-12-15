@@ -1679,7 +1679,7 @@ final class PrintedFormulaTests: XCTestCase {
         var checked = 0
         var compared = 0
         var lineHighBoxes = 0
-        var unreadable = 0
+        var unreadable: Set<String> = []
         for family in families {
             let options = ExportOptions.standard(fonts: DocumentFonts(body: family))
             for latex in [#"\binom{n}{k}"#, #"\sum_i"#] {
@@ -1695,10 +1695,19 @@ final class PrintedFormulaTests: XCTestCase {
                 let below = string.range(of: "below")
                 // A symbol face whose glyphs PDFKit reads back as private-use
                 // characters (Webdings, printed line by line for its formula
-                // since 1.18) has no "below" in the page's text: its next line
-                // is not found, not looked at.
+                // since 1.18: its page's text is "A link here and" and
+                // U+F077 U+F06F ...) has no "below" in the page's text: its
+                // next line is not found, not looked at. Only that face is
+                // skipped: a page whose text holds no private-use character
+                // and still lacks the next line's words lost or split them,
+                // which is a failure, never a skip.
                 guard below.location != NSNotFound else {
-                    unreadable += 1
+                    let pageText = string as String
+                    if pageText.unicodeScalars.contains(where: { (0xE000...0xF8FF).contains($0.value) }) {
+                        unreadable.insert(family)
+                    } else {
+                        XCTFail("\(label): the next line's words are not in the page's text: \(pageText.debugDescription)")
+                    }
                     continue
                 }
                 let word: [CGRect] = (below.location..<NSMaxRange(below)).map { text.characterBounds(at: $0) }
@@ -1779,13 +1788,14 @@ final class PrintedFormulaTests: XCTestCase {
                 checked += 1
             }
         }
+        let skipped = "\(unreadable.count) faces skipped, their text read back as private-use characters"
+            + (unreadable.isEmpty ? "" : ": " + unreadable.sorted().joined(separator: ", "))
         guard checked > 0 else {
-            throw XCTSkip(lineHighBoxes > 0
+            throw XCTSkip((lineHighBoxes > 0
                 ? "PDFKit's character boxes are a line high on this system (\(lineHighBoxes) pages): they do not place the next line's ink"
-                : "no installed face sets the next line close under a linked formula"
-                  + (unreadable > 0 ? " (\(unreadable) pages whose text PDFKit cannot read back)" : ""))
+                : "no installed face sets the next line close under a linked formula") + " (\(skipped))")
         }
-        XCTAssertGreaterThan(compared, 0, "a page compared with its unlinked twin")
+        XCTAssertGreaterThan(compared, 0, "a page compared with its unlinked twin (\(checked) checked; \(skipped))")
     }
 
     /// A printed formula's look does not depend on where it falls on the
