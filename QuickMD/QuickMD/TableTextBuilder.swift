@@ -171,6 +171,46 @@ final class FullWidthTextTable: NSTextTable {
                        textContainer: NSTextContainer, characterRange charRange: NSRange) -> NSRect {
         var layoutRect = super.rect(for: block, layoutAt: startingPoint, in: rect,
                                     textContainer: textContainer, characterRange: charRange)
+        let (area, x, width) = column(of: block, in: rect)
+        let leading = block.width(for: .margin, edge: .minX) + block.width(for: .border, edge: .minX)
+            + block.width(for: .padding, edge: .minX)
+        let trailing = block.width(for: .margin, edge: .maxX) + block.width(for: .border, edge: .maxX)
+            + block.width(for: .padding, edge: .maxX)
+        // The text's rect stays inside its column — and so inside the
+        // table's area — however narrow the column: one narrower than its
+        // paddings (more columns than the width holds, v1.18 F1) gets the
+        // 1 pt floor at its trailing edge, not past it. A rect past the
+        // area's edge is one TextKit 1 never fits a line into: in a quote's
+        // body (a table after a line of text) it laid the cell out again
+        // and again without end. A column at least its leading inset plus
+        // 1 pt wide (13 pt) is laid out exactly as before.
+        let textWidth = BlockLayout.clampedWidth(width - leading - trailing)
+        layoutRect.origin.x = max(area.minX, min(x + leading, x + width - textWidth))
+        layoutRect.size.width = textWidth
+        return layoutRect
+    }
+
+    /// A cell's bounds are its column (v1.18 F1): TextKit grows the text's
+    /// rect by the paddings and borders, which for a column narrower than
+    /// them reached into the next column and past the table's edge — where
+    /// the rules, the header band and a quoted table's ground and outline
+    /// were drawn. Any other cell's bounds are its column already and are
+    /// left exactly as TextKit gives them.
+    override func boundsRect(for block: NSTextTableBlock, contentRect: NSRect, in rect: NSRect,
+                             textContainer: NSTextContainer, characterRange charRange: NSRange) -> NSRect {
+        var bounds = super.boundsRect(for: block, contentRect: contentRect, in: rect,
+                                      textContainer: textContainer, characterRange: charRange)
+        let (_, x, width) = column(of: block, in: rect)
+        if bounds.minX < x - 0.001 || bounds.maxX > x + width + 0.001 {
+            bounds.origin.x = x
+            bounds.size.width = width
+        }
+        return bounds
+    }
+
+    /// The columns' area in `rect` (after `leadingInset`) and `block`'s
+    /// column in it: its x and width.
+    private func column(of block: NSTextTableBlock, in rect: NSRect) -> (area: NSRect, x: CGFloat, width: CGFloat) {
         let columns = max(1, numberOfColumns)
         let column = min(max(0, block.startingColumn), columns - 1)
         let inset = min(max(0, leadingInset), rect.width)
@@ -197,13 +237,7 @@ final class FullWidthTextTable: NSTextTable {
             width = base + (index < remainder ? 1 : 0)
         }
         if column == columns - 1 { width += area.width - whole }
-        let leading = block.width(for: .margin, edge: .minX) + block.width(for: .border, edge: .minX)
-            + block.width(for: .padding, edge: .minX)
-        let trailing = block.width(for: .margin, edge: .maxX) + block.width(for: .border, edge: .maxX)
-            + block.width(for: .padding, edge: .maxX)
-        layoutRect.origin.x = x + leading
-        layoutRect.size.width = BlockLayout.clampedWidth(width - leading - trailing)
-        return layoutRect
+        return (area, x, width)
     }
 }
 
@@ -934,6 +968,14 @@ extension NSAttributedString.Key {
     static let holdsQuotedTables = NSAttributedString.Key("qmdHoldsQuotedTables")
 }
 
+#if DEBUG
+extension TableTextBuilder {
+    /// Unit tests only: the quoted tables `quotedTables` read the rects of —
+    /// a draw or a click near one table of many reads that one, not all.
+    static let quotedTableRectReads = PrintedLayout.Count()
+}
+#endif
+
 extension NSTextView {
     /// The tables of a quote's or an alert's body this text view shows
     /// (`QuotedTableBox`), each with its rect in view coordinates: from its
@@ -941,13 +983,35 @@ extension NSTextView {
     /// left to its last column's right — the cells' bounds (padding and
     /// borders), the table's top margin (its air) not. Empty, after one
     /// lookup, for a string without one (`holdsQuotedTables`).
-    func quotedTables() -> [(box: QuotedTableBox, rect: NSRect)] {
+    ///
+    /// `around` (a dirty rect, a point's empty rect): only the tables laid
+    /// out across its height — every one that meets it, perhaps one more —
+    /// read from the characters laid out there, so a draw or a click in a
+    /// body of many tables reads the few it touches, not all of them. The
+    /// height is widened by what of a cell no line covers (its padding and
+    /// borders, `reach`): a strip on a table's outline still finds the
+    /// table. Asked anew each time, nothing kept: the rects follow the
+    /// layout as it is.
+    func quotedTables(around rect: NSRect? = nil) -> [(box: QuotedTableBox, rect: NSRect)] {
         guard let storage = textStorage, storage.length > 0,
               storage.attribute(.holdsQuotedTables, at: 0, effectiveRange: nil) != nil else { return [] }
+        var range = NSRange(location: 0, length: storage.length)
+        if let rect, let layoutManager, let textContainer {
+            let reach = max(BlockLayout.Table.headerCellVerticalPadding, BlockLayout.Table.cellVerticalPadding)
+                + max(BlockLayout.Table.separatorHeight, BlockLayout.Table.dividerWidth) + 1
+            let band = NSRect(x: 0, y: rect.minY - textContainerOrigin.y - reach,
+                              width: max(textContainer.size.width, bounds.width), height: rect.height + 2 * reach)
+            let glyphs = layoutManager.glyphRange(forBoundingRect: band, in: textContainer)
+            range = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            guard range.length > 0 else { return [] }
+        }
         var tables: [(box: QuotedTableBox, rect: NSRect)] = []
-        storage.enumerateAttribute(.quotedTable, in: NSRange(location: 0, length: storage.length),
+        storage.enumerateAttribute(.quotedTable, in: range,
                                    options: .longestEffectiveRangeNotRequired) { value, _, _ in
             guard let box = value as? QuotedTableBox, tables.last?.box !== box else { return }
+            #if DEBUG
+            TableTextBuilder.quotedTableRectReads.record()
+            #endif
             let layout = box.layout
             guard layout.bandCount > 0, layout.columnCount > 0,
                   let first = tableCellBounds(band: 0, column: 0, layout: layout),
@@ -997,7 +1061,7 @@ extension NSTextView {
     /// (a table row's stroke lies half outside its view, where this view
     /// would clip it) — grounds, clip and outline on device pixels.
     func drawQuotedTables(in dirtyRect: NSRect, drawText: () -> Void) {
-        let tables = quotedTables().filter { $0.rect.intersects(dirtyRect) }
+        let tables = quotedTables(around: dirtyRect).filter { $0.rect.intersects(dirtyRect) }
             .map { (box: $0.box, rect: onDevicePixels($0.rect)) }
         guard !tables.isEmpty else {
             drawText()
@@ -1035,7 +1099,8 @@ extension NSTextView {
     /// (`characterIndex(confinedToCellAt:)`, a table row's answer); nil
     /// elsewhere (the text's own answer stands).
     func quotedTableCharacterIndex(at point: NSPoint) -> Int? {
-        guard let table = quotedTables().first(where: { $0.rect.contains(point) }) else { return nil }
+        guard let table = quotedTables(around: NSRect(origin: point, size: .zero))
+            .first(where: { $0.rect.contains(point) }) else { return nil }
         return characterIndex(confinedToCellAt: point, layout: table.box.layout)
     }
 }

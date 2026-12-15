@@ -1830,26 +1830,35 @@ struct MarkdownBlockParser: Sendable {
                     // inside a code span it is the span's text, joined after
                     // all once the group is read (`lazyUnderlinesInCode`).
                     //
-                    // Under a line holding two pipes it is never joined
-                    // either (v1.18, list item 17): a body draws its tables
-                    // (`quotedBodyLinesIndexed`), and `> | h |⏎===⏎> | - |`
-                    // joined made "| h | ===" the header row of a table over
-                    // "| - |". Escaped on a line of its own it reads as the
-                    // same text ("| h | === | - |"), no header and no heading.
+                    // Under a line holding two pipes the join waits until
+                    // the group is read (v1.18, list item 17): a body draws
+                    // its tables (`quotedBodyLinesIndexed`), and `> | h |⏎
+                    // ===⏎> | - |` joined made "| h | ===" the header row of
+                    // a table over "| - |". It is escaped on a line of its
+                    // own until then, and stays so only where the joined
+                    // line would be a header over the line below, or the
+                    // line above is a table's (`foldingLazyUnderlines`: it
+                    // ends the rows, as on the page): the same text ("| h |
+                    // === | - |"), no header and no heading. Anywhere else it
+                    // joins as above — so no escape shows in a code span
+                    // (`> x | `a⏎===⏎> b``) and a line that is no header
+                    // (indented code, an HTML block's text) reads as before.
                     var lazyUnderlinesAfterBreaks: [Int] = []
+                    var lazyUnderlinesUnderPipes: [Int] = []
                     func appendLazyGroupLine(_ line: String, underHTMLText: Bool) {
                         if SetextUnderline(line) != nil,
                            MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) == nil,
                            let last = groupLines.indices.last, Self.isQuoteTextLine(groupLines[last]),
                            AlertKind(markerLine: Self.markerLine(groupLines[last])) == nil {
-                            if Self.holdsTwoPipes(groupLines[last]) {
-                                appendGroupLine(Self.lazyQuoteLine(line))
-                                return
-                            }
                             guard MarkdownRenderer.endsWithHardBreak(groupLines[last]) else {
                                 let underline = String(line.drop(while: { $0 == " " || $0 == "\t" }))
                                 if Self.takesLazyUnderline(groupLines[last], underHTMLText: underHTMLText) {
-                                    groupLines[last] += " " + underline
+                                    if Self.holdsTwoPipes(groupLines[last]) {
+                                        lazyUnderlinesUnderPipes.append(groupLines.count)
+                                        appendGroupLine(Self.lazyQuoteLine(line))
+                                    } else {
+                                        groupLines[last] += " " + underline
+                                    }
                                 } else {
                                     appendGroupLine(underline)
                                 }
@@ -2017,13 +2026,12 @@ struct MarkdownBlockParser: Sendable {
                         i += 1
                     }
 
-                    if !lazyUnderlinesAfterBreaks.isEmpty {
-                        for at in Self.lazyUnderlinesInCode(groupLines, at: lazyUnderlinesAfterBreaks,
-                                                            definitions: inlineDefinitions).reversed() {
-                            groupLines[at - 1] += " " + Self.unescapedLazyUnderline(groupLines[at])
-                            groupLines.remove(at: at)
-                            groupSources.remove(at: at)
-                        }
+                    if !lazyUnderlinesAfterBreaks.isEmpty || !lazyUnderlinesUnderPipes.isEmpty {
+                        let inCode = lazyUnderlinesAfterBreaks.isEmpty ? []
+                            : Self.lazyUnderlinesInCode(groupLines, at: lazyUnderlinesAfterBreaks,
+                                                        definitions: inlineDefinitions)
+                        Self.foldingLazyUnderlines(&groupLines, &groupSources,
+                                                   at: Self.merged(inCode, lazyUnderlinesUnderPipes))
                     }
                     // One paragraph break per run of blank lines (`collapsingBlankRuns`).
                     if let kept = Self.blankRunsCollapsed(groupLines) {
@@ -2806,6 +2814,25 @@ struct MarkdownBlockParser: Sendable {
         return end
     }
 
+    /// `tableEnd` as a quote's or an alert's body reads its tables (v1.18):
+    /// nil also where the page reads the header row otherwise — an ATX
+    /// heading (the page takes the heading first), a list item whose
+    /// first content is the header row (`markerTable`: the page's
+    /// item-then-table reading, which the body's line kinds have no place
+    /// for). Both readers of a body's tables ask: its tables
+    /// (`MarkdownRenderer.bodyTables`) and its blocks (`readingQuoteBody`:
+    /// no paragraph is open after the rows).
+    static func bodyTableEnd(_ lines: [String], at index: Int) -> Int? {
+        guard let end = tableEnd(lines, at: index) else { return nil }
+        let line = lines[index]
+        if line.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }) == UInt8(ascii: "#"),
+           atxHeading(line) != nil {
+            return nil
+        }
+        if MarkdownRenderer.isListItem(line), markerTable(line) != nil { return nil }
+        return end
+    }
+
     /// `pipeCount(line) >= 2`, stopping at the second: the pre-pass asks it
     /// of every line it keeps as text (`tableEnd`). A `|` is one byte in
     /// UTF-8 and never part of another character's bytes.
@@ -3166,6 +3193,76 @@ struct MarkdownBlockParser: Sendable {
     static func unescapedLazyUnderline(_ line: String) -> String {
         let text = line.drop(while: { $0 == " " || $0 == "\t" })
         return String(text.first == "\\" ? text.dropFirst() : text)
+    }
+
+    /// Two ascending lists of positions as one, ascending.
+    static func merged(_ first: [Int], _ second: [Int]) -> [Int] {
+        guard !first.isEmpty else { return second }
+        guard !second.isEmpty else { return first }
+        return (first + second).sorted()
+    }
+
+    /// `lines` (and their `sources`) with each escaped lazy underline at
+    /// `candidates` (ascending) joined onto the line above it after a
+    /// space, unescaped (`unescapedLazyUnderline`) — the body's soft break:
+    /// one after a hard break whose line end is inside a code span
+    /// (`lazyUnderlinesInCode`), one under a line holding two pipes (the
+    /// quote branch, v1.18 list item 17). Except where the joined line
+    /// would be a table's header row over the line below it
+    /// (`startsTable`: `> | h |⏎===⏎> | - |` joined is "| h | ===" over
+    /// "| - |", a table neither the page nor the group's own reading has):
+    /// there the line stays escaped, on its own — the same text, no header.
+    /// And where the line above is a line of a table the lines hold
+    /// (`bodyTableEnd`, read with every candidate on its own line): there
+    /// the underline ends the table's rows, as a line without a pipe ends
+    /// them on the page; joined onto the last row, the rows ran on into
+    /// the lines after it (`> | a |⏎> |-|⏎> | b |⏎===⏎> | c |` gave the rows
+    /// "b" and "c", the page draws the row "b" and the text "=== | c |").
+    /// From the last to the first, so a line joined onto the one above it
+    /// is the "line below" of that one; the lines are left out in one pass
+    /// at the end (removing each in place moved the rest once per line).
+    static func foldingLazyUnderlines(_ lines: inout [String], _ sources: inout [Int], at candidates: [Int]) {
+        guard !candidates.isEmpty else { return }
+        var folded = [Bool](repeating: false, count: lines.count)
+        // The lines of the tables the lines hold: a byte test of the next
+        // line before `bodyTableEnd`'s regular expressions, so lines of text
+        // with pipes over lines of text cost none.
+        var inTable = [Bool](repeating: false, count: lines.count)
+        var index = 0
+        while index + 1 < lines.count {
+            if holdsTwoPipes(lines[index]), MarkdownRenderer.mayBeTableSeparator(lines[index + 1]),
+               let end = bodyTableEnd(lines, at: index) {
+                for row in index..<end { inTable[row] = true }
+                index = end
+            } else {
+                index += 1
+            }
+        }
+        // The line after a candidate once the lines joined onto it are out.
+        var below: [Int: Int] = [:]
+        for at in candidates.reversed() where at > 0 && at < lines.count {
+            if inTable[at - 1] { continue }
+            let next = below[at] ?? at + 1
+            let joined = lines[at - 1] + " " + unescapedLazyUnderline(lines[at])
+            if next < lines.count, MarkdownRenderer.mayBeTableSeparator(lines[next]),
+               startsTable([joined, lines[next]], at: 0) {
+                continue
+            }
+            lines[at - 1] = joined
+            folded[at] = true
+            below[at - 1] = next
+        }
+        guard folded.contains(true) else { return }
+        var keptLines: [String] = []
+        var keptSources: [Int] = []
+        keptLines.reserveCapacity(lines.count)
+        keptSources.reserveCapacity(lines.count)
+        for index in lines.indices where !folded[index] {
+            keptLines.append(lines[index])
+            keptSources.append(sources[index])
+        }
+        lines = keptLines
+        sources = keptSources
     }
 
     /// A quote line inside its group's fence: what follows the group's
@@ -3744,12 +3841,16 @@ struct MarkdownBlockParser: Sendable {
         let whole = false
         #endif
         // A line holding `$$` may close a display formula (`y$$`), after
-        // which no paragraph is open either (`BodyFormulaReader`).
+        // which no paragraph is open either (`BodyFormulaReader`), and so
+        // may a table's last line (v1.18): a row holds a `|`, a separator
+        // may hold none (`:-:` under a header).
         let lastCode = !indentedCode ? nil : lines.indices.last { index in
             startsFourColumnsIn(lines[index][...]) && !MarkdownRenderer.isBlankLine(lines[index])
                 && (whole || index == 0 || MarkdownRenderer.isBlankLine(lines[index - 1])
                     || mayEndParagraph(lines[index - 1])
-                    || MarkdownRenderer.containsRun(of: UInt8(ascii: "$"), count: 2, in: lines[index - 1]))
+                    || MarkdownRenderer.containsRun(of: UInt8(ascii: "$"), count: 2, in: lines[index - 1])
+                    || lines[index - 1].utf8.contains(UInt8(ascii: "|"))
+                    || MarkdownRenderer.mayBeTableSeparator(lines[index - 1]))
         }
         let mayHaveCode = lastCode != nil
         guard mayHaveFence || mayHaveCode || rulesAsText else { return (result, (opens, inside, indented)) }
@@ -3785,6 +3886,8 @@ struct MarkdownBlockParser: Sendable {
         // (else `> $$⏎>     x^2⏎> $$` drew "$$", a code box, "$$").
         var formulas = BodyFormulaReader(lines)
         var formulaCloses: Int?
+        // The line after the open table's last row (`bodyTableEnd`).
+        var tableEnd: Int?
         /// The open code block is over before line `end`: its trailing
         /// blank lines are no code (CommonMark).
         func endCode(before end: Int) {
@@ -3806,6 +3909,10 @@ struct MarkdownBlockParser: Sendable {
             if let closes = formulaCloses {
                 if index >= closes { formulaCloses = nil }
                 continue
+            }
+            if let end = tableEnd {
+                if index < end { continue }
+                tableEnd = nil
             }
             if let lastNeeded, index > lastNeeded { break }
             #if DEBUG
@@ -3867,6 +3974,19 @@ struct MarkdownBlockParser: Sendable {
                     items.block(startingAt: line)
                     formulaCloses = closingLine
                 }
+                continue
+            }
+            // A table (v1.18), after code and `$$` (constraint 5), as the
+            // body reads it (`bodyTableEnd`, `MarkdownRenderer
+            // .bodyTables`): a block on its header line, as the page's
+            // pre-pass reports one to its nesting; its rows no lines of the
+            // nesting. No paragraph is open after them, so a line four
+            // columns in right below them is code, as on the page (it was
+            // paragraph text, drawn with its leading white space).
+            if index + 1 < lines.count, holdsTwoPipes(line), MarkdownRenderer.mayBeTableSeparator(lines[index + 1]),
+               let end = Self.bodyTableEnd(lines, at: index) {
+                items.block(startingAt: line)
+                tableEnd = end
                 continue
             }
             if rulesAsText,

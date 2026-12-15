@@ -488,7 +488,7 @@ class SelfSizingTextView: DocumentCellTextView {
         super.drawBackground(in: rect)
         let layoutManager = layoutManager as? DocumentSelectionLayoutManager
         layoutManager?.drawQuotedCodeBoxes(in: rect, of: self)
-        drawQuotedTableGrounds(quotedTables(), in: rect)
+        drawQuotedTableGrounds(quotedTables(around: rect), in: rect)
         layoutManager?.drawSelection(in: rect, of: self)
     }
 

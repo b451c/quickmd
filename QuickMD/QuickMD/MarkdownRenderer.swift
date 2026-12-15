@@ -1687,6 +1687,7 @@ struct MarkdownRenderer: Sendable {
         // drawn with its kind.
         var headings = 0
         var formulas = 0
+        var tables = 0
         var rows: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]
         let paragraphBreak = body.lines.contains { $0.line == .blank } ? quotedParagraphBreak() : AttributedString()
         rows = body.lines.enumerated().map { row, entry in
@@ -1708,12 +1709,15 @@ struct MarkdownRenderer: Sendable {
                 return (entry.line, quotedCode(lines, language: language, under: column), column)
             case .table(let headers, let cells, let alignments):
                 // As a code box: at an owning item's text, the box's air
-                // between it and the body's lines, none at the body's edge.
+                // between it and the body's lines, none at the body's edge
+                // — which the splice decides from what is drawn above and
+                // below it (`BlockTextConverter.splicingQuotedTables`), not
+                // from the row's index: a row that draws nothing is no line.
+                tables += 1
                 let column = lists?.column(ofRow: row)
                 let air = scaled(BlockLayout.QuotedCode.air)
                 return (entry.line, quotedTable(headers, cells, alignments, under: column,
-                                                airAbove: row > 0 ? air : 0,
-                                                airBelow: row + 1 < body.lines.count ? air : 0), column)
+                                                airAbove: air, airBelow: air), column)
             case .rule:
                 // A rule an item of the body owns runs from the item's text,
                 // as outside a quote (`renderItemRule`); else the body's.
@@ -1734,12 +1738,58 @@ struct MarkdownRenderer: Sendable {
                 return (entry.line, heading, nil)
             }
         }
+        if tables > 0 { Self.droppingTablesWithoutCells(&rows, paragraphBreak: quotedParagraphBreak) }
         // A display formula's air first: a heading's reads it.
         if formulas > 0 { spacingQuotedFormulas(&rows) }
         // Seam: the Spacing setting reads a row's kind here (a heading's
         // line keeps the air below, not a Comfortable line).
         if headings > 0 { spacingQuotedHeadings(&rows) }
         return rows
+    }
+
+    /// `rows` without the tables that show no cell (blank headers and no
+    /// rows, `TableTextBuilder.shownCells` empty): such a table draws
+    /// nothing and adds no height, in the window and in print — a body's
+    /// table is carried by its cells' characters, and this one has none
+    /// (the page draws an empty 16 pt box: a box of no band would need a
+    /// carrier and a drawing of its own). Where it stood between two lines
+    /// it reads as the paragraph break it is on the page (the lines above
+    /// and below it stay two paragraphs, `> before⏎> | | |⏎> |---|---|⏎>
+    /// after` draws as `> before⏎>⏎> after`); next to a paragraph break or
+    /// at the body's first or last line, as nothing. Its line stays in the
+    /// body's lines (`quotedBodyLines`), so the lines around it are read as
+    /// the page reads them (its nesting: a block on its header line).
+    private static func droppingTablesWithoutCells(
+        _ rows: inout [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)],
+        paragraphBreak: () -> AttributedString) {
+        func showsNoCell(_ line: QuotedBodyLine) -> Bool {
+            guard case .table(let headers, let cells, _) = line else { return false }
+            return cells.isEmpty && !headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        }
+        guard rows.contains(where: { showsNoCell($0.line) }) else { return }
+        var kept: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] = []
+        kept.reserveCapacity(rows.count + 1)
+        // A table was just left out.
+        var leftOut = false
+        for row in rows {
+            if showsNoCell(row.line) {
+                leftOut = true
+                continue
+            }
+            if leftOut {
+                leftOut = false
+                if row.line == .blank {
+                    // A second paragraph break in a row, or the body's first line.
+                    if kept.isEmpty || kept.last?.line == .blank { continue }
+                } else if let last = kept.last, last.line != .blank {
+                    kept.append((.blank, paragraphBreak(), nil))
+                }
+            }
+            kept.append(row)
+        }
+        // Nor the body's last line.
+        if leftOut, kept.last?.line == .blank { kept.removeLast() }
+        rows = kept
     }
 
     /// Each display formula's air in a quote's or an alert's body (1.17):
@@ -2736,7 +2786,7 @@ struct MarkdownRenderer: Sendable {
                 index += 1
                 continue
             }
-            guard mayBeTableSeparator(raw[index + 1]), let end = MarkdownBlockParser.tableEnd(raw, at: index) else {
+            guard mayBeTableSeparator(raw[index + 1]), let end = MarkdownBlockParser.bodyTableEnd(raw, at: index) else {
                 index += 1
                 continue
             }
@@ -2746,10 +2796,7 @@ struct MarkdownRenderer: Sendable {
                 standIns = formulaParagraphs(raw, fences ?? (none, none, [Int](repeating: 0, count: raw.count)))
                     .standIns
             }
-            let isFormula = standIns?[index] == true || standIns?[index + 1] == true
-            let isHeading = startsWithHash(line) && MarkdownBlockParser.atxHeading(line) != nil
-            let isItemTable = isListItem(line) && MarkdownBlockParser.markerTable(line) != nil
-            guard !isFormula, !isHeading, !isItemTable else {
+            guard standIns?[index] != true, standIns?[index + 1] != true else {
                 index += 1
                 continue
             }
@@ -2781,8 +2828,10 @@ struct MarkdownRenderer: Sendable {
     /// and tabs, at least one `-` — what `MarkdownTheme
     /// .tableSeparatorPattern` allows after `markerLine`, read over bytes.
     /// A necessary condition only (`tableEnd` decides), so a body line with
-    /// pipes over a line of text costs no regular expression.
-    private static func mayBeTableSeparator(_ line: String) -> Bool {
+    /// pipes over a line of text costs no regular expression (and so does
+    /// a quote's lazy underline over one, `MarkdownBlockParser
+    /// .foldingLazyUnderlines`).
+    static func mayBeTableSeparator(_ line: String) -> Bool {
         var dash = false
         for byte in line.utf8 {
             switch byte {

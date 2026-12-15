@@ -4652,10 +4652,14 @@ enum BlockTextConverter {
             }
             appendText(upTo: target.location)
             let source = stand.source
+            // The air above is decided here, from what is drawn above the
+            // table: nothing before it in the string — the body's top —
+            // takes none (the quote's padding is there), whatever row the
+            // table was in the body's lines.
             let table = TableTextBuilder.build(headers: source.headers, rows: source.rows,
                                                alignments: source.alignments, style: .grid, theme: theme,
                                                fontScale: fontScale, math: math, inset: source.leading,
-                                               airAbove: source.airAbove + carried)
+                                               airAbove: result.length > 0 ? source.airAbove + carried : 0)
             carried = 0
             let string = NSMutableAttributedString(attributedString: table.string)
             let whole = NSRange(location: 0, length: string.length)
@@ -4680,7 +4684,10 @@ enum BlockTextConverter {
             }
         }
         appendText(upTo: text.length)
-        result.addAttribute(.holdsQuotedTables, value: true, range: NSRange(location: 0, length: 1))
+        // A string with no character holds no table to draw.
+        if result.length > 0 {
+            result.addAttribute(.holdsQuotedTables, value: true, range: NSRange(location: 0, length: 1))
+        }
         return result
     }
 

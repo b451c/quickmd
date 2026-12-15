@@ -1274,8 +1274,11 @@ final class HeadingsInQuotesTests: XCTestCase {
         // table. The line without a pipe ends its rows (the page's
         // `tableEnd`), so "Title" is a paragraph of its own and `===` makes
         // IT a heading — as its page twin reads (a table, then a heading).
+        // The cell's note is cited and numbered (v1.18 review, F4): its
+        // reference carries the number (`numberedFootnoteMarker`).
         let defined = "> | h |\n> | - |\n> | c [^1] |\n> Title [a][r]\n> ===\n\n[r]: https://example.com/r\n[^1]: n"
-        XCTAssertEqual(kinds(defined), [["table:[\"h\"][[\"c [^1]\"]]", "h1:Title [a](<https://example.com/r>)"]])
+        let numbered = "c [^\(MarkdownRenderer.numberedFootnoteMarker)1]"
+        XCTAssertEqual(kinds(defined), [["table:[\"h\"][[\"\(numbered)\"]]", "h1:Title [a](<https://example.com/r>)"]])
         XCTAssertEqual(ToCEntry.entries(of: parse(defined)).map(\.title), ["Title [a](<https://example.com/r>)"],
                        defined.debugDescription)
         let twin = parse("| h |\n| - |\n| c [^1] |\nTitle [a][r]\n===\n\n[r]: https://example.com/r\n[^1]: n")
