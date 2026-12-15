@@ -314,8 +314,16 @@ enum WindowSizeMemory {
     static func sideBySideDidEnd(_ window: NSWindow) {
         if sideBySideGrowth.didLeave(window: id(window), remaining: group(window), size: window.frame.size,
                                      isFullScreen: window.styleMask.contains(.fullScreen)) != nil {
-            giveBack(toAnyOf: [window])
+            // Read now, the minimum is still side by side's own: the action
+            // that ended side by side runs before SwiftUI's next update.
+            giveBack(toAnyOf: [window], heldBy: minimumWidth(of: window))
         }
+    }
+
+    /// The width of `window`'s minimum frame now (its content minimum, which
+    /// SwiftUI sets from the root `minWidth`).
+    private static func minimumWidth(of window: NSWindow) -> CGFloat {
+        window.frameRect(forContentRect: NSRect(origin: .zero, size: window.contentMinSize)).width
     }
 
     /// How many turns of the main queue a give-back waits at most for the
@@ -325,27 +333,29 @@ enum WindowSizeMemory {
     /// AppKit lays windows out and SwiftUI sets their minimum); a block
     /// queued from a main-queue block runs on a later callback, after that
     /// pass (measured, macOS 27.2). So one turn more is expected to be
-    /// enough; the bound only ends the wait for a minimum that never drops:
-    /// then the window keeps
-    /// its width and the state the growth (the size to remember stays the
-    /// one from before until the reader resizes, shows side by side again
-    /// or closes the window).
+    /// enough; the bound only ends the wait for a minimum that never drops.
+    /// Then the window keeps its width and the state the growth (the size to
+    /// remember stays the one from before until the reader resizes, shows
+    /// side by side again or closes the window).
     static let giveBackTurns = 8
 
     /// From the next turn on: after a close AppKit has selected the tab that
     /// stays visible, and the frame is set on THAT tab (the group's visible
     /// window). An attempt the window's minimum still forbids tries again on
     /// the next turn, at most `giveBackTurns` in all; nothing else retries.
-    private static func giveBack(toAnyOf candidates: [NSWindow]) {
-        giveBack(toAnyOf: candidates.map { WeakWindow(window: $0) }, turnsLeft: giveBackTurns)
+    /// `held`: side by side's minimum, read when it was left
+    /// (`sideBySideDidEnd`); nil after a close or the exit from full screen,
+    /// where the minimum read then is not side by side's.
+    private static func giveBack(toAnyOf candidates: [NSWindow], heldBy held: CGFloat? = nil) {
+        giveBack(toAnyOf: candidates.map { WeakWindow(window: $0) }, heldBy: held, turnsLeft: giveBackTurns)
     }
 
-    private static func giveBack(toAnyOf candidates: [WeakWindow], turnsLeft: Int) {
+    private static func giveBack(toAnyOf candidates: [WeakWindow], heldBy held: CGFloat?, turnsLeft: Int) {
         DispatchQueue.main.async {
             guard let host = candidates.lazy.compactMap(\.window).first(where: { $0.isVisible })
                     ?? candidates.lazy.compactMap(\.window).first else { return }
-            if attemptGiveBack(to: host) == .waiting, turnsLeft > 1 {
-                giveBack(toAnyOf: candidates, turnsLeft: turnsLeft - 1)
+            if attemptGiveBack(to: host, heldBy: held) == .waiting, turnsLeft > 1 {
+                giveBack(toAnyOf: candidates, heldBy: held, turnsLeft: turnsLeft - 1)
             }
         }
     }
@@ -366,9 +376,12 @@ enum WindowSizeMemory {
     /// group's selected tab, at its current origin clamped to the screen,
     /// never under the window's minimum now (the column's floor for the
     /// sidebars it shows, `ColumnFloor`); only then does the state forget
-    /// the growth.
+    /// the growth. `held`: side by side's minimum as read when it was left —
+    /// while the window still has it, the attempt waits, even when a sidebar
+    /// narrowed or hidden meanwhile put it below the grown width
+    /// (`minimumForbidsGiveBack`).
     @discardableResult
-    static func attemptGiveBack(to window: NSWindow) -> GiveBackAttempt {
+    static func attemptGiveBack(to window: NSWindow, heldBy held: CGFloat? = nil) -> GiveBackAttempt {
         let target = window.tabGroup?.selectedWindow ?? window
         let tabs = group(target)
         guard !target.styleMask.contains(.fullScreen) else {
@@ -376,9 +389,9 @@ enum WindowSizeMemory {
             return .finished
         }
         guard let width = sideBySideGrowth.owedWidth(group: tabs, size: target.frame.size) else { return .finished }
-        let minimum = target.frameRect(forContentRect: NSRect(origin: .zero, size: target.contentMinSize)).width
+        let minimum = minimumWidth(of: target)
         if SideBySideGrowthState.minimumForbidsGiveBack(width: width, currentWidth: target.frame.width,
-                                                        minimumWidth: minimum) {
+                                                        minimumWidth: minimum, sideBySideMinimum: held) {
             return .waiting
         }
         let frame = SideBySideGrowthState.restoredFrame(current: target.frame, width: width,

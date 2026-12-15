@@ -841,6 +841,24 @@ final class SideBySideTests: XCTestCase {
                        "nothing owed below the width")
     }
 
+    /// Review F1: side by side's minimum read when it was left holds the
+    /// give-back while the window still has it, also below the grown width
+    /// (Documents dragged to 160 meanwhile: 866); the viewer's does not.
+    func testSideBySidesMinimumReadAtTheLeaveHoldsTheGiveBack() {
+        func forbids(_ minimum: CGFloat, held: CGFloat?) -> Bool {
+            SideBySideGrowthState.minimumForbidsGiveBack(width: 800, currentWidth: 926, minimumWidth: minimum,
+                                                         sideBySideMinimum: held)
+        }
+        XCTAssertTrue(forbids(866, held: 866), "still side by side's")
+        XCTAssertFalse(forbids(566, held: 866), "the viewer's floor")
+        XCTAssertFalse(forbids(866, held: nil), "a close or the exit from full screen: nothing was read")
+        XCTAssertFalse(forbids(790, held: 790), "side by side's below the width owed: nothing to wait for")
+        XCTAssertTrue(forbids(926, held: 866), "at the current width it forbids anyway")
+        XCTAssertFalse(SideBySideGrowthState.minimumForbidsGiveBack(width: 926, currentWidth: 926, minimumWidth: 926,
+                                                                    sideBySideMinimum: 926),
+                       "nothing owed below the width")
+    }
+
     func testTheRestoredFrameStaysOnTheScreen() {
         XCTAssertEqual(SideBySideGrowthState.restoredFrame(current: NSRect(x: -100, y: 0, width: 1150, height: 600),
                                                           width: 800, screen: screenFrame),

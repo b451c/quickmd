@@ -302,12 +302,13 @@ final class WindowTabbingTests: XCTestCase {
 
     // MARK: - Side by side gives its width back (list item 77)
 
-    /// A window side by side grew from 800 to 926 beside Documents: while
-    /// side by side shows, the window's minimum is the width it grew to.
-    private func windowSideBySideGrew() -> FakeWindow {
-        let window = FakeWindow(width: 926, height: 600)
-        window.contentMinSize = NSSize(width: 926, height: 300)
-        WindowSizeMemory.sideBySideDidGrow(window, from: NSSize(width: 800, height: window.frame.height))
+    /// A window side by side grew from 800 to 926 beside Documents (or from
+    /// `before` to `grown`): while side by side shows, and the sidebars stay
+    /// as they were, the window's minimum is the width it grew to.
+    private func windowSideBySideGrew(from before: CGFloat = 800, to grown: CGFloat = 926) -> FakeWindow {
+        let window = FakeWindow(width: grown, height: 600)
+        window.contentMinSize = NSSize(width: grown, height: 300)
+        WindowSizeMemory.sideBySideDidGrow(window, from: NSSize(width: before, height: window.frame.height))
         return window
     }
 
@@ -438,6 +439,68 @@ final class WindowTabbingTests: XCTestCase {
         drainMainQueue()
         XCTAssertEqual(WindowSizeMemory.attemptGiveBack(to: window), .finished)
         XCTAssertEqual(window.frame.width, 926)
+    }
+
+    /// Review F1: Documents dragged from 220 to 160 while side by side
+    /// showed (a drag never resizes the window) put side by side's minimum
+    /// at 700 + 166 = 866, below the 926 the window grew to. The first
+    /// attempt still saw it (before SwiftUI's update), gave back only down
+    /// to 866 and forgot the growth (7d819e2: 866, not 800). Side by side's
+    /// minimum read at the leave holds the attempt; the viewer's floor
+    /// beside Documents at 160 (400 + 166) lets it through.
+    func testADocumentsSidebarNarrowedDuringSideBySideStillHoldsTheGiveBack() {
+        let window = windowSideBySideGrew()
+        window.contentMinSize = NSSize(width: 866, height: 300)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 926, "side by side's own minimum, lowered by the drag: nothing given back")
+        XCTAssertTrue(isGrown(window), "nothing given back: nothing forgotten")
+        window.contentMinSize = NSSize(width: 566, height: 300)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 800, "the width from before side by side")
+        XCTAssertFalse(isGrown(window))
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 800)
+    }
+
+    /// The same with Contents hidden during side by side (review G2): 880
+    /// beside Documents and Contents (floor 400 + 226 + 221 = 847) grew to
+    /// 700 + 447 = 1147; hiding Contents gives nothing back and puts side by
+    /// side's minimum at 700 + 226 = 926. The width goes back to 880, not 926.
+    func testContentsHiddenDuringSideBySideStillHoldsTheGiveBack() {
+        let window = windowSideBySideGrew(from: 880, to: 1147)
+        window.contentMinSize = NSSize(width: 926, height: 300)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 1147, "side by side's own minimum, lowered by the hide: nothing given back")
+        XCTAssertTrue(isGrown(window))
+        window.contentMinSize = NSSize(width: 626, height: 300)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 880, "the width from before side by side")
+        XCTAssertFalse(isGrown(window))
+    }
+
+    /// A minimum that never drops to the width from before (the reader's own
+    /// layout needs more): 800 beside Documents grew to 926; Contents shown
+    /// during side by side grew it to 700 + 226 + 221 = 1147 (still owing
+    /// 800); Documents then dragged to 180: side by side's minimum 700 + 186
+    /// + 221 = 1107. After the leave the viewer's floor is 400 + 186 + 221 =
+    /// 807: the window ends there, the growth is forgotten and 807 is the
+    /// size remembered (7d819e2: 1107).
+    func testAMinimumThatNeverDropsToTheOldWidthIsWhereTheWindowEnds() {
+        let window = windowSideBySideGrew()
+        setWidth(1147, of: window)
+        WindowSizeMemory.sideBySideDidGrow(window, from: NSSize(width: 926, height: window.frame.height))
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 800, "a regrow keeps the width from before")
+        window.contentMinSize = NSSize(width: 1107, height: 300)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 1147, "side by side's own minimum: nothing given back")
+        XCTAssertTrue(isGrown(window))
+        window.contentMinSize = NSSize(width: 807, height: 300)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 807, "the viewer's floor beside the sidebars shown now")
+        XCTAssertFalse(isGrown(window), "the growth is forgotten")
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 807)
     }
 
     // MARK: - WindowSizeMemory in full screen

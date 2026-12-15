@@ -571,12 +571,23 @@ struct SideBySideGrowthState: Equatable {
     /// anything of `width` back to a window `currentWidth` wide. The action
     /// that ends side by side runs before SwiftUI's next update, and the
     /// first attempt can too: the window still has side by side's minimum,
-    /// which is the width it grew to (the column it needed, beside the
-    /// sidebars). The viewer's floor beside the same sidebars is 300 pt
-    /// less, so a minimum at the current width is side by side's; one
-    /// between the two is the viewer's and is given back to.
-    static func minimumForbidsGiveBack(width: CGFloat, currentWidth: CGFloat, minimumWidth: CGFloat) -> Bool {
-        width < currentWidth - 1 && minimumWidth > currentWidth - 1
+    /// 700 + the sidebars at their widths NOW, capped at the window. That is
+    /// the width it grew to only while the sidebars are as they were then: a
+    /// sidebar dragged narrower or hidden during side by side lowers it and
+    /// never resizes the window (Documents 220 → 160 in a window grown from
+    /// 800 to 926: 866). Clamped to that minimum, a give-back would keep part
+    /// of the growth and forget the rest. So `sideBySideMinimum`, the minimum
+    /// read when side by side was left, holds the give-back while the
+    /// minimum is still within 1 pt of it and above `width`. Without it (a
+    /// close, the exit from full screen) only a minimum at the current width
+    /// is taken for side by side's. Any other minimum is the viewer's (400 +
+    /// the same sidebars) and is given back to: one above `width` is where
+    /// the window ends (`restoredFrame`), and the growth is forgotten.
+    static func minimumForbidsGiveBack(width: CGFloat, currentWidth: CGFloat, minimumWidth: CGFloat,
+                                       sideBySideMinimum: CGFloat? = nil) -> Bool {
+        guard width < currentWidth - 1 else { return false }
+        if let sideBySideMinimum, abs(minimumWidth - sideBySideMinimum) < 1, minimumWidth > width + 1 { return true }
+        return minimumWidth > currentWidth - 1
     }
 
     /// The width really went back to `group` (or could not: no window was
