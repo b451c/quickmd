@@ -356,6 +356,7 @@
 		A1B2C3D40100057A /* MTElementWidthCalculator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000034 /* MTElementWidthCalculator.swift */; };
 		A1B2C3D40100057B /* MTLineFitter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000035 /* MTLineFitter.swift */; };
 		A1B2C3D401000541 /* MathEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000540 /* MathEngineTests.swift */; };
+		A1B2C3D401008401 /* MathStyleScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008400 /* MathStyleScopeTests.swift */; };
 		A1B2C3D401000DC0 /* LICENSE in Copy SwiftMath Licence */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DC0 /* LICENSE */; };
 /* End PBXBuildFile section */
 
@@ -613,6 +614,7 @@
 		A1B2C3D400000066 /* ChromeHoverState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeHoverState.swift; sourceTree = "<group>"; };
 		A1B2C3D400000067 /* ChromeHoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeHoverTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000540 /* MathEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MathEngineTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400008400 /* MathStyleScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MathStyleScopeTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -660,6 +662,7 @@
 				A1B2C3D4000002A1 /* VerticalRhythmTests.swift */,
 				A1B2C3D400000440 /* MathInTextKindsTests.swift */,
 				A1B2C3D400000540 /* MathEngineTests.swift */,
+				A1B2C3D400008400 /* MathStyleScopeTests.swift */,
 				A1B2C3D400000483 /* InlineSyntaxTests.swift */,
 				A1B2C3D400000462 /* ImageRowTests.swift */,
 				A1B2C3D400000465 /* LocalLinkSafetyTests.swift */,
@@ -1248,6 +1251,7 @@
 				A1B2C3D40100057A /* MTElementWidthCalculator.swift in Sources */,
 				A1B2C3D40100057B /* MTLineFitter.swift in Sources */,
 				A1B2C3D401000541 /* MathEngineTests.swift in Sources */,
+				A1B2C3D401008401 /* MathStyleScopeTests.swift in Sources */,
 				A1B2C3D401000484 /* InlineSyntaxTests.swift in Sources */,
 				A1B2C3D401000462 /* ImageRowTests.swift in Sources */,
 				A1B2C3D401000465 /* LocalLinkSafetyTests.swift in Sources */,

@@ -90,6 +90,12 @@ import SwiftUI
 /// typed accents dotless); a character with more marks than a letter
 /// carries is read whole before any comparison, and the delimiters are
 /// compared by scalars (`buildInternal`, `delimits`; control: neither).
+/// v1.18: a style switch ends with its group (`MTMathStyle.groupBoundary`,
+/// `MTMathListBuilder.appendGroup`, the stack in `MTAtomTokenizer.tokenize`,
+/// `makeFraction` reading only a switch the author wrote); pins in
+/// `MathStyleScopeTests` (controls: no markers fails 13 of its 15 tests; the old
+/// first-atom rule fails the fraction test; a script's base not skipping the
+/// markers fails the script test).
 final class MathEngineTests: XCTestCase {
 
     // MARK: - Fixtures

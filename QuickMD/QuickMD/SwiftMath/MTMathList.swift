@@ -804,12 +804,35 @@ public enum MTLineStyle:Int, Comparable {
  in the nucleus, subscript or superscript fields. */
 public class MTMathStyle: MTMathAtom {
     public var style: MTLineStyle = .display
-    
+
+    /// QuickMD (v1.18): where a `{…}` group the parser flattens into its
+    /// parent list opens and closes, when the group holds a style switch of
+    /// its own (`MTMathListBuilder.appendGroup`). TeX's rule: a style switch
+    /// lasts to the end of its group. The parser copies a group's atoms into
+    /// the list around it, so without these a switch ran to the end of that
+    /// list (`{\scriptstyle a + b} \: c` drew `c` at script size too). The
+    /// typesetter returns at `.closes` to the style in force at the matching
+    /// `.opens` (`MTAtomTokenizer.tokenize`). `nil` for a switch the author
+    /// wrote (`style` is the one it sets); a marker sets no style itself.
+    public enum GroupBoundary { case opens, closes }
+    public var groupBoundary: GroupBoundary?
+
     init(_ style:MTMathStyle?) {
         super.init(style)
         self.type = .style
         self.style = style!.style
+        self.groupBoundary = style!.groupBoundary
     }
+
+    /// A marker where a flattened group that holds a switch opens or closes.
+    init(groupBoundary: GroupBoundary) {
+        super.init()
+        self.type = .style
+        self.groupBoundary = groupBoundary
+    }
+
+    /// Whether this atom is a style switch the author wrote (not a group's marker).
+    var isSwitch: Bool { groupBoundary == nil }
     
     init(style:MTLineStyle) {
         super.init()
