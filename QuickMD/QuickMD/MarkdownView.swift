@@ -762,11 +762,12 @@ struct MarkdownView: View {
         commands.bind { perform($0) }
         return documentStack
         .disabled(graphicPreview != nil)
-        // Pictures of a document in Source Edit never raise the folder panel
-        // by themselves (`SandboxAccessManager.setEditing`).
+        // While any window is in Source Edit no picture raises the folder
+        // panel by itself (`SandboxAccessManager.setEditing`, `mayRaisePanel`).
         .onChange(of: editSession.isActive) { active in
-            // The text file: the URL the pictures and links of this window
-            // ask with (one URL, or "never automatic while editing" breaks).
+            // The text file: the URL the pictures of this window resolve
+            // with (one URL, or the edited document's remote pictures stop
+            // waiting for a URL that stands still).
             SandboxAccessManager.shared.setEditing(location?.contentURL, window: editAccessToken, active)
             // Source Edit let go: a TextBundle's text file another app renamed
             // meanwhile is picked again now (no false "missing" banner).

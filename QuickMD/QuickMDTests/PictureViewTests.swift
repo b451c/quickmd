@@ -428,6 +428,75 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(ends.value.last?.shown?.size, NSSize(width: 20, height: 80), "the later look shows the new picture")
     }
 
+    // MARK: - Never while ANY window edits (constraint 26, rev-b5 finding 3)
+
+    /// Two documents in one folder, a Source Edit session open on the first;
+    /// another program added `![](p.png)` to the second, whose window shows
+    /// the new row. Its first load finds the picture unreadable and nothing
+    /// in the folder was asked: no panel (it is app-modal and would take the
+    /// keyboard from the window being edited), the Grant card; the reader's
+    /// click asks, session or not. Before, the second document was not
+    /// edited itself, so its row raised the panel.
+    @MainActor
+    func testWhileAnyWindowEditsAFirstLoadShowsTheGrantCardAndNeverAsks() throws {
+        let (panels, ends, edited, other) = try unreadablePictureOfTwoDocuments()
+        defer { PictureView.folderAccessForTesting = nil; PictureView.loadDidEndForTesting = nil }
+        let session = UUID()
+        SandboxAccessManager.shared.setEditing(edited, window: session, true)
+        defer { SandboxAccessManager.shared.setEditing(edited, window: session, false) }
+        XCTAssertFalse(SandboxAccessManager.shared.isEditing(other), "control: the second document is not edited")
+
+        let (window, _) = host(picture("p.png", documentURL: other))
+        defer { close(window) }
+        spin(until: { ends.value.contains { !$0.cancelled } }, "the first load answered")
+        XCTAssertEqual(panels.asked, [], "no panel while a window edits")
+        XCTAssertEqual(ends.value.last?.grantCardFile?.lastPathComponent, "p.png", "the Grant card")
+
+        let clicked = ends.value.count
+        pressGrant()
+        spin(until: { ends.value.dropFirst(clicked).contains { !$0.cancelled } }, "the click answered")
+        XCTAssertEqual(panels.asked, [FolderAccessBroker.canonicalPath(dir)], "the reader's click asks")
+    }
+
+    /// When the last session ends nothing asks by itself: the row keeps its
+    /// Grant card, also when a reload makes the folder's pictures look again
+    /// (a look passes a row on its card by), until it is clicked, a grant
+    /// covers it, or a row of the picture loads anew: that later first load
+    /// asks, once (the folder is then declined for the session).
+    @MainActor
+    func testWhenTheLastSessionEndsOnlyALaterFirstLoadAsks() throws {
+        let (panels, ends, edited, other) = try unreadablePictureOfTwoDocuments()
+        defer { PictureView.folderAccessForTesting = nil; PictureView.loadDidEndForTesting = nil }
+        let session = UUID()
+        SandboxAccessManager.shared.setEditing(edited, window: session, true)
+        defer { SandboxAccessManager.shared.setEditing(edited, window: session, false) }
+        let (window, _) = host(picture("p.png", documentURL: other))
+        defer { close(window) }
+        spin(until: { ends.value.contains { !$0.cancelled } }, "the first load answered")
+        XCTAssertEqual(ends.value.last?.grantCardFile?.lastPathComponent, "p.png", "control: the Grant card")
+
+        SandboxAccessManager.shared.setEditing(edited, window: session, false)
+        XCTAssertFalse(SandboxAccessManager.shared.isEditingAnywhere)
+        let cardRuns = ends.value.count
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: dir)
+        // A new row of the picture (spelled `./p.png` only to tell its runs
+        // apart). A look the card row took would have ended within its task's
+        // first step, before this row's load has even read the file.
+        let (later, _) = host(picture("./p.png", documentURL: other))
+        defer { close(later) }
+        spin(until: { ends.value.contains { $0.url == "./p.png" && !$0.cancelled } }, "the later first load answered")
+        XCTAssertEqual(panels.asked, [FolderAccessBroker.canonicalPath(dir)], "the later first load asked, once")
+        XCTAssertEqual(ends.value.dropFirst(cardRuns).filter { $0.url == "p.png" }.count, 0,
+                       "the card row did not run again: nothing asked by itself")
+        XCTAssertEqual(ends.value.last { $0.url == "p.png" }?.grantCardFile?.lastPathComponent, "p.png",
+                       "the card stays")
+
+        let (third, _) = host(picture("././p.png", documentURL: other))
+        defer { close(third) }
+        spin(until: { ends.value.contains { $0.url == "././p.png" && !$0.cancelled } }, "a third first load answered")
+        XCTAssertEqual(panels.asked.count, 1, "declined this session: asked once")
+    }
+
     // MARK: - The sequence
 
     /// A (40×40) shown; A rewritten in place (100×400) and the window
@@ -558,6 +627,24 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(panels.asked, [FolderAccessBroker.canonicalPath(dir)], "control: the first load asked")
         XCTAssertEqual(ends.value.last?.grantCardFile?.lastPathComponent, "p.png", "control: the Grant card")
         return (panels, window, ends)
+    }
+
+    /// Two documents in the test's folder (the first to be edited) and an
+    /// unreadable `p.png` beside them; nothing asked yet (a declining
+    /// broker). The caller resets the two test hooks.
+    @MainActor
+    private func unreadablePictureOfTwoDocuments() throws -> (Panels, Ends, URL, URL) {
+        let edited = dir.appendingPathComponent("doc1.md"), other = dir.appendingPathComponent("doc2.md")
+        try Data("x\n".utf8).write(to: edited)
+        try Data("![](p.png)\n".utf8).write(to: other)
+        let file = dir.appendingPathComponent("p.png")
+        try Self.png(width: 20, height: 20).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        let panels = Panels()
+        PictureView.folderAccessForTesting = decliningBroker(panels)
+        let ends = Ends()
+        PictureView.loadDidEndForTesting = { ends.value.append(End(url: $0, cancelled: $1, shown: $2, grantCardFile: $3)) }
+        return (panels, ends, edited, other)
     }
 
     /// Clicks the Grant card of the row (`PictureView.pressGrantForTesting`

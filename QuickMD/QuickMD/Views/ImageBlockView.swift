@@ -657,23 +657,18 @@ struct PictureView: View {
         }
     }
 
-    /// The broker's answer for `file`. `mayAsk` true: a panel unless the
-    /// document is being edited (`SandboxAccessManager`), always for an
-    /// `explicit` request. False: never a panel.
+    /// The broker's answer for `file`. `mayAsk` true: a panel unless some
+    /// window is in Source Edit (`SandboxAccessManager.mayRaisePanel`),
+    /// always for an `explicit` request. False: never a panel.
     @MainActor
     private func folderAccess(for file: URL, explicit: Bool, mayAsk: Bool) async -> FolderAccessBroker.PictureAccess {
         #if DEBUG
-        if let broker = Self.folderAccessForTesting {
-            return await broker.pictureAccess(forFileAt: file, documentURL: documentURL, explicit: explicit,
-                                              mayAsk: mayAsk)
-        }
+        let broker = Self.folderAccessForTesting
+        #else
+        let broker: FolderAccessBroker? = nil
         #endif
-        guard mayAsk else {
-            return await SandboxAccessManager.shared.broker.pictureAccess(
-                forFileAt: file, documentURL: documentURL, explicit: explicit, mayAsk: false)
-        }
-        return await SandboxAccessManager.shared.pictureAccess(
-            forFileAt: file, documentURL: documentURL, explicit: explicit)
+        return await SandboxAccessManager.shared.pictureAccess(forFileAt: file, documentURL: documentURL,
+                                                               explicit: explicit, mayAsk: mayAsk, broker: broker)
     }
 
     private func apply(_ result: Result<NSImage, ImageLoadFailure>) {

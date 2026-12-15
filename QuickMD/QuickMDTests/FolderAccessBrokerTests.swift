@@ -640,4 +640,25 @@ final class FolderAccessBrokerTests: XCTestCase {
         XCTAssertFalse(registry.isEditing(old))
         XCTAssertFalse(registry.isEditing(nil))
     }
+
+    /// "Never while editing" is app-wide for automatic requests (rev-b5
+    /// finding 3): the registry answers for ANY window too, and ends by the
+    /// token like the per-document answer (a rename while editing leaves
+    /// nothing behind that would silence every picture).
+    func testSourceEditRegistryAnswersForAnyWindow() {
+        var registry = SourceEditRegistry()
+        let first = file("docs/one.md"), renamed = file("docs/uno.md"), second = file("docs/two.md")
+        let window = UUID(), other = UUID()
+        XCTAssertFalse(registry.isEditingAnywhere)
+        registry.set(first, window: window, active: true)
+        XCTAssertTrue(registry.isEditingAnywhere)
+        XCTAssertFalse(registry.isEditing(second), "control: the other document itself is not edited")
+        registry.set(second, window: other, active: true)
+        registry.set(renamed, window: window, active: false)
+        XCTAssertTrue(registry.isEditingAnywhere, "another window still edits")
+        registry.set(second, window: other, active: false)
+        XCTAssertFalse(registry.isEditingAnywhere, "the last session ended")
+        registry.set(nil, window: window, active: true)
+        XCTAssertFalse(registry.isEditingAnywhere, "no document, no session")
+    }
 }
