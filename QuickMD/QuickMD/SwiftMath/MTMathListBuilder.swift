@@ -701,6 +701,8 @@ public struct MTMathListBuilder {
                 continue
             } else if char == "{" {
                 // this puts us in a recursive routine, and sets oneCharOnly to false and no stop character
+                // QuickMD (v1.18): a group that holds a switch ends it at its brace (`appendGroup`);
+                // a script after it attaches to its last real atom (`lastAtom(of:)`).
                 let switchesBefore = switchesParsed
                 if let subList = self.buildInternal(false, stopChar: "}") {
                     let holdsSwitch = switchesParsed != switchesBefore
@@ -749,6 +751,8 @@ public struct MTMathListBuilder {
                     spacesAllowed = command.hasPrefix("text")
                     let oldFontStyle = currentFontStyle
                     currentFontStyle = fontStyle
+                    // QuickMD (v1.18): a switch in the argument ends with it (`appendGroup`), as in
+                    // a `{…}` group.
                     let switchesBefore = switchesParsed
                     if let sublist = self.buildInternal(true) {
                         // Restore the font style.
@@ -831,7 +835,7 @@ public struct MTMathListBuilder {
                 }
             }
             if let accent = atom as? MTAccent { styleInner(of: accent) }
-            if atom is MTMathStyle { switchesParsed += 1 }
+            if atom is MTMathStyle { switchesParsed += 1 }   // QuickMD (v1.18): see `switchesParsed`
             list.add(atom)
             prevAtom = atom
             

@@ -93,9 +93,15 @@ import SwiftUI
 /// v1.18: a style switch ends with its group (`MTMathStyle.groupBoundary`,
 /// `MTMathListBuilder.appendGroup`, the stack in `MTAtomTokenizer.tokenize`,
 /// `makeFraction` reading only a switch the author wrote); pins in
-/// `MathStyleScopeTests` (controls: no markers fails 13 of its 15 tests; the old
+/// `MathStyleScopeTests` (controls: no markers fails 14 of its 18 tests; the old
 /// first-atom rule fails the fraction test; a script's base not skipping the
-/// markers fails the script test).
+/// markers fails the script test). The builder looks into a group only when a
+/// switch was read while it was (`switchesParsed`), opens the scope at the
+/// group's first own switch (`firstOwnSwitch(in:)`; control: opened before the
+/// group's first atom fails the three line-break pins), and a `^` / `_` after
+/// the group attaches to its last real atom (`lastAtom(of:)`; control: the
+/// script test). `mathListToString` writes the markers as braces (control:
+/// written as nothing fails the copies test's round trip).
 final class MathEngineTests: XCTestCase {
 
     // MARK: - Fixtures
