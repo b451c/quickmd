@@ -1475,22 +1475,33 @@ struct MarkdownView: View {
     private func reloadFromDisk(_ location: DocumentLocation? = nil) -> DiskReload {
         guard let reloaded = location ?? self.location else { return .unreadable }
         let url = reloaded.contentURL
-        // Every reload: this window's local pictures look again (one `stat`
+        // A reload makes this window's local pictures look again (one `stat`
         // each when nothing changed; `ImageLoader.picturesMayHaveChanged`),
         // addressed by the folder they resolve from (a re-picked text file
-        // keeps it).
-        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)
+        // keeps it), so every window on that folder looks again.
         if editSession.isActive {
             // The session reads the disk itself and keeps the rendered text
             // equal to it through `commitText` (S-D9) — or shows the banner
             // when the buffer holds unsaved text. Touching `currentText` here
             // would race it.
+            let shown = currentText
             editSession.diskDidChange()
+            // Pictures look again only when the disk brought text this
+            // window did not show (another program wrote the file during the
+            // edit: a checkout may have changed its pictures too). Never on
+            // the session's own save echo: the save committed its text
+            // already, it changed no picture, and every window on the folder
+            // would look again for nothing (rev-b4 finding 3).
+            if !SourceEditSession.isSameText(currentText, shown) {
+                NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)
+            }
             if fileMissing && FileManager.default.fileExists(atPath: url.path) {
                 withAnimation(.easeInOut(duration: 0.2)) { fileMissing = false }
             }
             return .ownedBySession
         }
+        // Reading: every reload (⌘R "no changes" included) looks again.
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)
         // Only the read can fail: decoding falls back to Latin-1.
         guard let data = try? Data(contentsOf: url),
               let decoded = MarkdownDocument.decode(data) else { return .unreadable }

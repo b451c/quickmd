@@ -23,6 +23,8 @@ final class PictureViewTests: XCTestCase {
         let url: String
         let cancelled: Bool
         let shown: NSImage?
+        /// The file the row's Grant card names, when it shows one.
+        let grantCardFile: URL?
     }
 
     private enum Swap {
@@ -69,7 +71,7 @@ final class PictureViewTests: XCTestCase {
         let fixture = try makeFixture()
         let gate = ImageLoader.fileDecodes.hold(fixture.a)
         var ends: [End] = []
-        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2)) }
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2, grantCardFile: $3)) }
         defer { PictureView.loadDidEndForTesting = nil }
         let (window, host) = self.host(picture("a.png", fixture))
         defer { close(window) }
@@ -119,7 +121,7 @@ final class PictureViewTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
         let rendered = DocumentLocation(documentURL: bundle, textFileName: "text.md")
         var ends: [End] = []
-        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2)) }
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2, grantCardFile: $3)) }
         defer { PictureView.loadDidEndForTesting = nil }
         let (window, _) = host(picture("a.png", documentURL: rendered.contentURL))
         defer { close(window) }
@@ -151,7 +153,7 @@ final class PictureViewTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: a.path)
         let read = ImageLoader.fileDecodes.holdAfterDecode(a)
         var ends: [End] = []
-        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2)) }
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2, grantCardFile: $3)) }
         defer { PictureView.loadDidEndForTesting = nil }
         let (window, host) = self.host(picture("a.png", documentURL: document))
         defer { close(window) }
@@ -171,6 +173,46 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(read.arrivals, 2, "control: the look decoded the new file itself")
     }
 
+    // MARK: - Folder access (sandboxed, through `folderAccessForTesting`)
+
+    /// A look again NEVER asks for folder access (rev-b4 finding 3): another
+    /// window's reload (its Source Edit save) made this row look again; its
+    /// picture was missing when the row opened and exists now, but may not
+    /// be read, and nothing in the folder was asked this session. The look
+    /// shows the Grant card — before, it raised the app-modal panel in the
+    /// middle of the other window's edit — and only the reader's click asks.
+    @MainActor
+    func testALookAgainNeverAsksForFolderAccess() throws {
+        let document = dir.appendingPathComponent("doc2.md")
+        try Data("x\n".utf8).write(to: document)
+        let panels = Panels()
+        PictureView.folderAccessForTesting = decliningBroker(panels)
+        defer { PictureView.folderAccessForTesting = nil }
+        var ends: [End] = []
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2, grantCardFile: $3)) }
+        defer { PictureView.loadDidEndForTesting = nil }
+        let (window, _) = self.host(picture("p.png", documentURL: document))
+        defer { close(window) }
+        spin(until: { ends.contains { !$0.cancelled } }, "the first load: missing")
+        XCTAssertNil(ends.last?.grantCardFile, "control: the error card, no Grant card")
+
+        let file = dir.appendingPathComponent("p.png")
+        try Self.png(width: 20, height: 20).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        XCTAssertFalse(FileManager.default.isReadableFile(atPath: file.path), "precondition: unreadable")
+        let before = ends.count
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: dir)
+        spin(until: { ends.dropFirst(before).contains { !$0.cancelled } }, "the look ended")
+        XCTAssertEqual(panels.asked, [], "a look again never asks")
+        XCTAssertEqual(ends.last?.grantCardFile?.lastPathComponent, "p.png", "the Grant card")
+
+        let clicked = ends.count
+        pressGrant()
+        spin(until: { ends.dropFirst(clicked).contains { !$0.cancelled } }, "the click answered")
+        XCTAssertEqual(panels.asked, [FolderAccessBroker.canonicalPath(dir)], "the reader's click asks")
+        XCTAssertEqual(ends.last?.grantCardFile?.lastPathComponent, "p.png", "declined: the card again")
+    }
+
     // MARK: - The sequence
 
     /// A (40×40) shown; A rewritten in place (100×400) and the window
@@ -180,7 +222,7 @@ final class PictureViewTests: XCTestCase {
     private func reloadThenShowB(_ swap: Swap, file: StaticString = #filePath, line: UInt = #line) throws {
         let fixture = try makeFixture()
         var ends: [End] = []
-        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2)) }
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2, grantCardFile: $3)) }
         defer { PictureView.loadDidEndForTesting = nil }
         let (window, host) = self.host(picture("a.png", fixture))
         defer { close(window) }
@@ -254,6 +296,35 @@ final class PictureViewTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: a.path)
         return Fixture(document: document, a: a, b: b, old: old, aHeight: Self.shownHeight(40, 40),
                        newAHeight: Self.shownHeight(100, 400), bHeight: Self.shownHeight(20, 80))
+    }
+
+    /// The folders a broker's panel was opened at (canonical paths).
+    private final class Panels {
+        var asked: [String] = []
+    }
+
+    /// A sandboxed broker whose panel the reader always cancels.
+    @MainActor
+    private func decliningBroker(_ panels: Panels) -> FolderAccessBroker {
+        FolderAccessBroker(environment: .init(
+            isSandboxed: true,
+            savedFolders: { [] },
+            restore: { _ in .notSaved },
+            waitUntilReady: {},
+            prompt: { folder in
+                panels.asked.append(FolderAccessBroker.canonicalPath(folder))
+                return nil
+            },
+            save: { _ in false },
+            didGrant: { _ in }))
+    }
+
+    /// Clicks the Grant card of the row (`PictureView.pressGrantForTesting`
+    /// runs the button's own action; a hosted SwiftUI button exposes no
+    /// accessibility node to press in a test).
+    @MainActor
+    private func pressGrant() {
+        NotificationCenter.default.post(name: PictureView.pressGrantForTesting, object: nil)
     }
 
     /// The row height of a picture of this pixel size in the 400 pt column.

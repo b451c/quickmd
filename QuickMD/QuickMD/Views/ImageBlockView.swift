@@ -250,6 +250,14 @@ struct PictureView: View {
                   case .file? = source, accessDeniedURL == nil else { return }
             ask(.lookAgain)
         }
+        #if DEBUG
+        // Tests only: the Grant card's click (`retryWithAccess`, the button's
+        // own action). A hosted SwiftUI button has no accessibility node to
+        // press until an assistive app asks for one.
+        .onReceive(NotificationCenter.default.publisher(for: Self.pressGrantForTesting)) { _ in
+            if accessDeniedURL != nil { retryWithAccess() }
+        }
+        #endif
     }
 
     /// Hands the load task a new request (`LoadRequest`).
@@ -260,10 +268,30 @@ struct PictureView: View {
     #if DEBUG
     /// Tests only: hears every run of the load task end — the url it ran
     /// for, whether SwiftUI had cancelled it (its result applied nowhere),
-    /// and the picture this view shows after it (`PictureViewTests`; a test
-    /// awaits this instead of sleeping, constraint 28).
-    @MainActor static var loadDidEndForTesting: ((_ url: String, _ wasCancelled: Bool, _ shown: NSImage?) -> Void)?
+    /// the picture this view shows after it and the file its Grant card
+    /// names, if it shows one (`PictureViewTests`; a test awaits this
+    /// instead of sleeping, constraint 28).
+    @MainActor static var loadDidEndForTesting: ((_ url: String, _ wasCancelled: Bool, _ shown: NSImage?,
+                                                  _ grantCardFile: URL?) -> Void)?
+
+    /// Tests only: the folder-access broker pictures ask, as in the sandbox
+    /// (the test host is not sandboxed, so no unreadable picture would ever
+    /// reach the access path); its environment counts the panels.
+    @MainActor static var folderAccessForTesting: FolderAccessBroker?
+
+    /// Tests only: posted, a row showing its Grant card is clicked.
+    static let pressGrantForTesting = Notification.Name("QuickMD.PictureView.pressGrantForTesting")
     #endif
+
+    /// Whether an unreadable picture is the sandbox's doing (a folder grant
+    /// helps) rather than a POSIX permission (`folderAccessFile`).
+    @MainActor
+    private var isSandboxed: Bool {
+        #if DEBUG
+        if Self.folderAccessForTesting != nil { return true }
+        #endif
+        return SandboxAccessManager.isSandboxed
+    }
 
     /// The load task's body (`LoadRequest`). Cancelled before it ran (the key
     /// moved on at once): nothing. The request is the one of this task's key
@@ -281,7 +309,7 @@ struct PictureView: View {
             }
         }
         #if DEBUG
-        Self.loadDidEndForTesting?(url, Task.isCancelled, image)
+        Self.loadDidEndForTesting?(url, Task.isCancelled, image, accessDeniedURL)
         #endif
     }
 
@@ -565,34 +593,62 @@ struct PictureView: View {
         // result applied and no folder asked for on the old picture's behalf.
         guard !Task.isCancelled else { return }
         if case .failure(let loadFailure) = first,
-           let fileURL = loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed) {
-            // Sandboxed, and the file exists but couldn't be read: request
-            // access (a saved grant is restored even where no panel could
-            // help) and retry. Refused: the Grant card, or the plain error
-            // when no folder a panel could grant helps (a file in a TextBundle
-            // the app already reads) — no affordance a panel could not honour.
-            let access = await SandboxAccessManager.shared.pictureAccess(
-                forFileAt: fileURL, documentURL: documentURL, explicit: explicitAccess)
-            guard !Task.isCancelled else { return }
-            switch access {
-            case .granted:
-                let retry = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
-                guard !Task.isCancelled else { return }
-                apply(retry)
-            case .grantCard:
-                image = nil
-                accessDeniedURL = fileURL
-            case .plainError:
-                apply(first)
-            }
+           let fileURL = loadFailure.folderAccessFile(isSandboxed: isSandboxed) {
+            await resolveAccess(to: fileURL, source: source, failed: first, explicit: explicitAccess, mayAsk: true)
             return
         }
         apply(first)
     }
 
+    /// Sandboxed, and the file exists but couldn't be read: access first (a
+    /// saved grant is restored even where no panel could help), then the
+    /// picture again. Refused: the Grant card, or the plain error when no
+    /// folder a panel could grant helps (a file in a TextBundle the app
+    /// already reads) — no affordance a panel could not honour. `mayAsk`
+    /// false: never a panel (a look again); a grant there is restored and a
+    /// refusal shows the same card.
+    @MainActor
+    private func resolveAccess(to fileURL: URL, source: ImageSource, failed first: Result<NSImage, ImageLoadFailure>,
+                               explicit: Bool, mayAsk: Bool) async {
+        let access = await folderAccess(for: fileURL, explicit: explicit, mayAsk: mayAsk)
+        guard !Task.isCancelled else { return }
+        switch access {
+        case .granted:
+            let retry = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
+            guard !Task.isCancelled else { return }
+            apply(retry)
+        case .grantCard:
+            image = nil
+            if failure != nil { failure = nil }
+            accessDeniedURL = fileURL
+        case .plainError:
+            apply(first)
+        }
+    }
+
+    /// The broker's answer for `file`. `mayAsk` true: a panel unless the
+    /// document is being edited (`SandboxAccessManager`), always for an
+    /// `explicit` request. False: never a panel.
+    @MainActor
+    private func folderAccess(for file: URL, explicit: Bool, mayAsk: Bool) async -> FolderAccessBroker.PictureAccess {
+        #if DEBUG
+        if let broker = Self.folderAccessForTesting {
+            return await broker.pictureAccess(forFileAt: file, documentURL: documentURL, explicit: explicit,
+                                              mayAsk: mayAsk)
+        }
+        #endif
+        guard mayAsk else {
+            return await SandboxAccessManager.shared.broker.pictureAccess(
+                forFileAt: file, documentURL: documentURL, explicit: explicit, mayAsk: false)
+        }
+        return await SandboxAccessManager.shared.pictureAccess(
+            forFileAt: file, documentURL: documentURL, explicit: explicit)
+    }
+
     private func apply(_ result: Result<NSImage, ImageLoadFailure>) {
         switch result {
         case .success(let loaded):
+            if failure != nil { failure = nil }
             heightCache?.setImageSize(loaded.size, for: url)
             if loaded !== image { image = loaded }
         case .failure(let loadFailure):
@@ -608,10 +664,15 @@ struct PictureView: View {
     /// between) and changes only when the answer differs: an unchanged file
     /// is one `stat` and the cached instance (nothing redrawn), a changed one
     /// shows the new picture, a gone or broken one the error a fresh open
-    /// shows. A file the sandbox does not let us read takes the whole
-    /// `loadImage` path (access, card). A row waiting on its Grant card stays
-    /// as it is: the grant reloads it (`folderAccessGranted`). `requestedAt`:
-    /// when the reload asked (rows that heard it together share one decode).
+    /// shows. A file the sandbox does not let us read NEVER raises a panel
+    /// here: a saved or earlier grant is used, else the row shows its Grant
+    /// card and only the reader's click asks. Why: a look is caused by a
+    /// reload, also another window's (its Source Edit save, any document in
+    /// the same folder), and an app-modal panel there took the keyboard in
+    /// the middle of that window's edit (rev-b4 finding 3, constraint 26).
+    /// A row waiting on its Grant card stays as it is: the grant reloads it
+    /// (`folderAccessGranted`). `requestedAt`: when the reload asked (rows
+    /// that heard it together share one decode).
     @MainActor
     private func lookAgain(requestedAt: UInt64) async {
         guard let source, case .file = source, accessDeniedURL == nil else { return }
@@ -620,11 +681,10 @@ struct PictureView: View {
         guard !Task.isCancelled else { return }
         switch result {
         case .success:
-            if failure != nil { failure = nil }
             apply(result)
         case .failure(let loadFailure):
-            if loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed) != nil {
-                await loadImage()
+            if let fileURL = loadFailure.folderAccessFile(isSandboxed: isSandboxed) {
+                await resolveAccess(to: fileURL, source: source, failed: result, explicit: false, mayAsk: false)
             } else if image != nil || failure != loadFailure {
                 apply(result)
             }

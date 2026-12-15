@@ -886,17 +886,34 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertFalse(ImageLoader.isBaseFolder(bundle.path, of: document), "a URL, never a string")
         XCTAssertFalse(ImageLoader.isBaseFolder(bundle, of: nil), "an untitled window looks at nothing")
 
-        // The window posts it on every reload, before anything else; the
-        // picture listens for its own document (pinned on the sources: the
-        // views cannot run in a test).
+        // The window posts it on every reload while reading, before the read;
+        // while its Source Edit session owns the file only when the disk
+        // brought text the window did not show, never on the session's own
+        // save echo (rev-b4 finding 3: the echo made every window on the
+        // folder look again; the session commits nothing on its echo,
+        // `SourceEditSessionTests.testOurOwnSaveEchoIsIgnored`). The picture
+        // listens for its own document's folder (pinned on the sources: the
+        // window's view cannot run in a test).
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("QuickMD")
         let view = try String(contentsOf: sources.appendingPathComponent("MarkdownView.swift"), encoding: .utf8)
+        let post = "NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)"
         let reload = try XCTUnwrap(view.range(of: "private func reloadFromDisk("))
-        let post = try XCTUnwrap(view.range(of: "NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)"))
         let owned = try XCTUnwrap(view.range(of: "if editSession.isActive {", range: reload.upperBound..<view.endIndex))
-        XCTAssertTrue(reload.upperBound < post.lowerBound && post.upperBound < owned.lowerBound,
-                      "posted in reloadFromDisk, before its branches")
+        let ownedEnd = try XCTUnwrap(view.range(of: "return .ownedBySession", range: owned.upperBound..<view.endIndex))
+        let read = try XCTUnwrap(view.range(of: "guard let data = try? Data(contentsOf: url)",
+                                            range: ownedEnd.upperBound..<view.endIndex))
+        XCTAssertFalse(view[reload.upperBound..<owned.lowerBound].contains(post), "nothing posted before the branches")
+        XCTAssertTrue(view[ownedEnd.upperBound..<read.lowerBound].contains(post), "reading: every reload, before the read")
+        let branch = view[owned.upperBound..<ownedEnd.lowerBound]
+        let shown = try XCTUnwrap(branch.range(of: "let shown = currentText"))
+        let disk = try XCTUnwrap(branch.range(of: "editSession.diskDidChange()"))
+        let changed = try XCTUnwrap(branch.range(of: "if !SourceEditSession.isSameText(currentText, shown) {"))
+        XCTAssertTrue(shown.upperBound < disk.lowerBound && disk.upperBound < changed.lowerBound,
+                      "the shown text, then the session reads the disk, then the comparison")
+        let guarded = try XCTUnwrap(branch.range(of: "}", range: changed.upperBound..<branch.endIndex))
+        XCTAssertTrue(branch[changed.upperBound..<guarded.lowerBound].contains(post), "posted only behind it")
+        XCTAssertEqual(branch.components(separatedBy: post).count, 2, "editing: the one guarded post")
         let picture = try String(contentsOf: sources.appendingPathComponent("Views/ImageBlockView.swift"), encoding: .utf8)
         XCTAssertTrue(picture.contains(".onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged))"))
         XCTAssertTrue(picture.contains("guard ImageLoader.isBaseFolder(note.object, of: documentURL),"))
