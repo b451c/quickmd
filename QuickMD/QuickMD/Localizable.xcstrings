@@ -507,7 +507,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Także w menu podręcznym paska bocznego."
+            "value" : "Także w menu kontekstowym paska bocznego."
           }
         }
       }
@@ -1320,7 +1320,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Już otwarte dokumenty pozostają bez zmian. W pełni działa po ponownym uruchomieniu QuickMD."
+            "value" : "Już otwarte dokumenty pozostają bez zmian. Pełny efekt po ponownym uruchomieniu QuickMD."
           }
         }
       }
@@ -1513,7 +1513,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "osadzone dane, które nie są obrazkiem, %@"
+            "value" : "osadzone dane, nie obrazek, %@"
           }
         }
       }
@@ -2689,7 +2689,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "„Zachowaj mimo to” zastępuje tamtą wersję Twoją. „Wczytaj wersję z dysku” pokazuje plik taki, jaki jest na dysku; Cofnij przywraca Twój tekst."
+            "value" : "„Zachowaj mimo to” zapisze Twoją wersję w miejsce tamtej. „Wczytaj wersję z dysku” pokaże plik taki, jaki jest na dysku; Cofnij przywróci Twój tekst."
           }
         }
       }
@@ -3312,7 +3312,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wskazówka: włącz automatyczne zachowywanie w swoim edytorze, a QuickMD stanie się podglądem na żywo — odświeża dokument, gdy tylko plik zmieni się na dysku."
+            "value" : "Wskazówka: włącz automatyczne zachowywanie w swoim edytorze, a QuickMD stanie się podglądem na żywo — odświeży dokument, gdy tylko plik zmieni się na dysku."
           }
         }
       }
