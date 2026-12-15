@@ -1475,33 +1475,31 @@ struct MarkdownView: View {
     private func reloadFromDisk(_ location: DocumentLocation? = nil) -> DiskReload {
         guard let reloaded = location ?? self.location else { return .unreadable }
         let url = reloaded.contentURL
-        // A reload makes this window's local pictures look again (one `stat`
-        // each when nothing changed; `ImageLoader.picturesMayHaveChanged`),
-        // addressed by the folder they resolve from (a re-picked text file
-        // keeps it), so every window on that folder looks again.
+        // Every reload, reading or editing: this window's local pictures look
+        // again (one `stat` each when nothing changed;
+        // `ImageLoader.picturesMayHaveChanged`), addressed by the folder they
+        // resolve from (a re-picked text file keeps it), so every window on
+        // that folder looks again. While Source Edit owns the file that
+        // includes the echo of the window's own save: another program that
+        // writes the SAME text (a generator re-run that also redrew a
+        // picture) is indistinguishable from the echo (the session commits
+        // nothing for either), and skipping it left the old picture in the
+        // side-by-side preview, in the rows under the editor, after Done and
+        // in other windows on the folder (rev-b5 finding 1). The echo costs
+        // one `stat` per picture row and nothing else: a look never raises
+        // the folder panel (`PictureViewTests.testALookAgainNeverAsksForFolderAccess`).
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)
         if editSession.isActive {
             // The session reads the disk itself and keeps the rendered text
             // equal to it through `commitText` (S-D9) — or shows the banner
             // when the buffer holds unsaved text. Touching `currentText` here
             // would race it.
-            let shown = currentText
             editSession.diskDidChange()
-            // Pictures look again only when the disk brought text this
-            // window did not show (another program wrote the file during the
-            // edit: a checkout may have changed its pictures too). Never on
-            // the session's own save echo: the save committed its text
-            // already, it changed no picture, and every window on the folder
-            // would look again for nothing (rev-b4 finding 3).
-            if !SourceEditSession.isSameText(currentText, shown) {
-                NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)
-            }
             if fileMissing && FileManager.default.fileExists(atPath: url.path) {
                 withAnimation(.easeInOut(duration: 0.2)) { fileMissing = false }
             }
             return .ownedBySession
         }
-        // Reading: every reload (⌘R "no changes" included) looks again.
-        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)
         // Only the read can fail: decoding falls back to Latin-1.
         guard let data = try? Data(contentsOf: url),
               let decoded = MarkdownDocument.decode(data) else { return .unreadable }

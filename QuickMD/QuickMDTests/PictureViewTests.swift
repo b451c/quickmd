@@ -173,6 +173,59 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(read.arrivals, 2, "control: the look decoded the new file itself")
     }
 
+    /// A reload while Source Edit owns the file posts as well (rev-b5
+    /// finding 1; the post is pinned on the sources in
+    /// `ImageLoadingTests.testTheLookAgainDecision`), addressed by the edited
+    /// document's folder, and the rows it is for look with "now": a row of
+    /// the side-by-side preview (it renders the buffer with the edited
+    /// document's URL) and a row of another window's document in the same
+    /// folder. Each row's first load has read the old picture (held after its
+    /// decode); another program re-ran its generator (same text, new
+    /// pictures) and the window reloads; each look joins its row's running
+    /// load and never takes its answer: both rows show the new picture at
+    /// its height. Before (the echo silent), neither row looked again.
+    @MainActor
+    func testAReloadWhileEditingReachesThePreviewAndAnotherWindowWithNow() throws {
+        let edited = dir.appendingPathComponent("doc1.md"), other = dir.appendingPathComponent("doc2.md")
+        try Data("![](p.png)\n".utf8).write(to: edited)
+        try Data("![](q.png)\n".utf8).write(to: other)
+        let old = Date(timeIntervalSinceNow: -3600)
+        var gates: [FileDecodeCounter.Gate] = []
+        for name in ["p.png", "q.png"] {
+            let file = dir.appendingPathComponent(name)
+            try Self.png(width: 100, height: 400).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+            gates.append(ImageLoader.fileDecodes.holdAfterDecode(file))
+        }
+        var ends: [End] = []
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2, grantCardFile: $3)) }
+        defer { PictureView.loadDidEndForTesting = nil }
+        let (previewWindow, preview) = host(picture("p.png", documentURL: edited))
+        defer { close(previewWindow) }
+        let (otherWindow, otherRow) = host(picture("q.png", documentURL: other))
+        defer { close(otherWindow) }
+        spin(until: { gates.allSatisfy { $0.arrivals == 1 } }, "both first loads have read the old bytes")
+
+        for name in ["p.png", "q.png"] {
+            let file = dir.appendingPathComponent(name)
+            try Self.png(width: 20, height: 80).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+        }
+        // What the editing window's `reloadFromDisk` posts.
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged,
+                                        object: DocumentLocation(documentURL: edited).baseFolder)
+        spin(until: { ImageLoader.fileDecodes.joins(in: dir) == 2 }, "both looks wait for their rows' running loads")
+        gates.forEach { $0.open() }
+        for (name, row) in [("p.png", preview), ("q.png", otherRow)] {
+            spin(until: { ends.contains { $0.url == name && !$0.cancelled } }, "\(name): the look ended")
+            XCTAssertEqual(ends.last { $0.url == name }?.shown?.size, NSSize(width: 20, height: 80),
+                           "\(name): the new picture, never the old one")
+            XCTAssertEqual(height(row), Self.shownHeight(20, 80), accuracy: 0.5, name)
+        }
+        XCTAssertEqual(ends.filter(\.cancelled).count, 2, "control: each look overtook its row's first load")
+        XCTAssertEqual(gates.map(\.arrivals), [2, 2], "control: each look decoded the new file itself")
+    }
+
     // MARK: - Folder access (sandboxed, through `folderAccessForTesting`)
 
     /// A look again NEVER asks for folder access (rev-b4 finding 3): another
