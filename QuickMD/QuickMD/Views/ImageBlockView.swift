@@ -180,6 +180,8 @@ struct PictureView: View {
     /// never for another picture (a url that changed loads).
     @State private var takenSerial = 0
     @State private var takenURL: String?
+    /// The request whose run ended last, not cancelled (`isAnsweringGrantClick`).
+    @State private var endedSerial = 0
 
     init(url: String, alt: String, width: ImageWidth?, link: URL?, theme: MarkdownTheme, documentURL: URL?,
          fontScale: CGFloat, contentWidth: CGFloat, heightCache: BlockHeightCache?, style: Style,
@@ -244,10 +246,12 @@ struct PictureView: View {
         // This window re-read its document (watcher, package swap, ⌘R): a
         // local picture looks again — the cell and its `.task(id:)` outlive
         // the reload (`ImageLoader.picturesMayHaveChanged`). A row waiting on
-        // its Grant card stays as it is: the grant reloads it.
+        // its Grant card stays as it is: the grant reloads it. A Grant click
+        // not yet answered is never replaced by a look (the click would be
+        // lost: the look never asks, so a declined folder stayed unasked).
         .onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged)) { note in
             guard ImageLoader.isBaseFolder(note.object, of: documentURL),
-                  case .file? = source, accessDeniedURL == nil else { return }
+                  case .file? = source, accessDeniedURL == nil, !isAnsweringGrantClick else { return }
             ask(.lookAgain)
         }
         #if DEBUG
@@ -258,6 +262,13 @@ struct PictureView: View {
             if accessDeniedURL != nil { retryWithAccess() }
         }
         #endif
+    }
+
+    /// The Grant button's request is pending (not taken up yet) or running
+    /// (its load or its panel not done): until it ends, a look again would
+    /// cancel it.
+    private var isAnsweringGrantClick: Bool {
+        request.kind == .explicitAccess && endedSerial != request.serial
     }
 
     /// Hands the load task a new request (`LoadRequest`).
@@ -307,6 +318,7 @@ struct PictureView: View {
             case .lookAgain: await lookAgain(requestedAt: request.requestedAt)
             case .explicitAccess: await loadImage(explicitAccess: true)
             }
+            if !Task.isCancelled, endedSerial != request.serial { endedSerial = request.serial }
         }
         #if DEBUG
         Self.loadDidEndForTesting?(url, Task.isCancelled, image, accessDeniedURL)

@@ -213,6 +213,39 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(ends.last?.grantCardFile?.lastPathComponent, "p.png", "declined: the card again")
     }
 
+    /// A Grant click and a reload in the same run-loop turn (rev-b4
+    /// finding 4): the look never replaces the click's request, so the
+    /// click asks — even for the folder declined before. Before: the look
+    /// took its place and the click was lost.
+    @MainActor
+    func testAGrantClickIsNeverReplacedByALookInTheSameTurn() throws {
+        let (panels, window, ends) = try declinedRow()
+        defer { close(window) }
+        defer { PictureView.folderAccessForTesting = nil; PictureView.loadDidEndForTesting = nil }
+        let clicked = ends.value.count
+        pressGrant()
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: dir)
+        spin(until: { ends.value.dropFirst(clicked).contains { !$0.cancelled } }, "the click answered")
+        XCTAssertEqual(panels.asked.count, 2, "the click asked again: \(panels.asked)")
+    }
+
+    /// The same while the click's load runs (its decode held): a look then
+    /// would cancel it before it asks — the click is answered first.
+    @MainActor
+    func testAGrantClickIsNeverReplacedByALookWhileItsLoadRuns() throws {
+        let (panels, window, ends) = try declinedRow()
+        defer { close(window) }
+        defer { PictureView.folderAccessForTesting = nil; PictureView.loadDidEndForTesting = nil }
+        let gate = ImageLoader.fileDecodes.hold(dir.appendingPathComponent("p.png"))
+        let clicked = ends.value.count
+        pressGrant()
+        spin(until: { gate.arrivals == 1 }, "the click's load running")
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: dir)
+        gate.open()
+        spin(until: { ends.value.dropFirst(clicked).contains { !$0.cancelled } }, "the click answered")
+        XCTAssertEqual(panels.asked.count, 2, "the click asked again: \(panels.asked)")
+    }
+
     // MARK: - The sequence
 
     /// A (40×40) shown; A rewritten in place (100×400) and the window
@@ -303,6 +336,11 @@ final class PictureViewTests: XCTestCase {
         var asked: [String] = []
     }
 
+    /// The run ends a picture reported, shared with the test by reference.
+    private final class Ends {
+        var value: [End] = []
+    }
+
     /// A sandboxed broker whose panel the reader always cancels.
     @MainActor
     private func decliningBroker(_ panels: Panels) -> FolderAccessBroker {
@@ -317,6 +355,27 @@ final class PictureViewTests: XCTestCase {
             },
             save: { _ in false },
             didGrant: { _ in }))
+    }
+
+    /// `p.png` exists but may not be read; its row asked once at its first
+    /// load, the reader declined, and the row shows its Grant card. The
+    /// caller resets the two test hooks.
+    @MainActor
+    private func declinedRow() throws -> (Panels, NSWindow, Ends) {
+        let document = dir.appendingPathComponent("doc.md")
+        try Data("x\n".utf8).write(to: document)
+        let file = dir.appendingPathComponent("p.png")
+        try Self.png(width: 20, height: 20).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        let panels = Panels()
+        PictureView.folderAccessForTesting = decliningBroker(panels)
+        let ends = Ends()
+        PictureView.loadDidEndForTesting = { ends.value.append(End(url: $0, cancelled: $1, shown: $2, grantCardFile: $3)) }
+        let (window, _) = self.host(picture("p.png", documentURL: document))
+        spin(until: { ends.value.contains { !$0.cancelled } }, "the first load answered")
+        XCTAssertEqual(panels.asked, [FolderAccessBroker.canonicalPath(dir)], "control: the first load asked")
+        XCTAssertEqual(ends.value.last?.grantCardFile?.lastPathComponent, "p.png", "control: the Grant card")
+        return (panels, window, ends)
     }
 
     /// Clicks the Grant card of the row (`PictureView.pressGrantForTesting`
