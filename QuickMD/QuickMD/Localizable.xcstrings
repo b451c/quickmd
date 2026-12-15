@@ -5,9 +5,32 @@
       "shouldTranslate" : false
     },
     "%@ (not installed)" : {
-
+      "comment" : "Settings ▸ Fonts, a row of the font menu: %@ is a font family the settings still name but this Mac no longer has."
+    },
+    "%@ “%@”" : {
+      "comment" : "Settings ▸ Themes, one item of a theme file's list of missing fonts: the first %@ is the theme's JSON field (bodyFontFamily or codeFontFamily, keep it), the second the font family it names; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ “%2$@”"
+          }
+        }
+      }
+    },
+    "%@: %@" : {
+      "comment" : "Settings ▸ Themes, one line per faulty theme file under the theme list: the first %@ is the file's name, the second what is wrong with it (our sentence or the system's).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@: %2$@"
+          }
+        }
+      }
     },
     "%lld/%lld" : {
+      "comment" : "(not translated) Search bar: the current match and the number of matches (\"3/12\"); numbers only.",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -19,73 +42,95 @@
       "shouldTranslate" : false
     },
     "0 results" : {
-
+      "comment" : "Search bar, in place of the match counter when nothing matches."
     },
     "Acknowledgements" : {
-
+      "comment" : "Help menu item: opens the notices of the components that ship inside QuickMD."
     },
     "Actual Size" : {
-
+      "comment" : "View menu item (⌘0): zooms the document back to the default size."
     },
     "Also in the sidebar's context menu." : {
-
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, small print under the Show menu: the same choice is in the Contents sidebar's right-click menu."
     },
     "Applies to the document, print and PDF export — the app's own controls keep the system font. A custom theme can override these with bodyFontFamily / codeFontFamily in its JSON." : {
-
+      "comment" : "Settings ▸ Fonts, small print under the Code section. bodyFontFamily / codeFontFamily are field names in a theme's JSON file: keep them."
+    },
+    "Auto" : {
+      "comment" : "Settings ▸ Themes: the name of the built-in theme that follows the system's Light / Dark appearance (a theme name in a list)."
     },
     "Back" : {
-
+      "comment" : "Go menu item (⌘[): back to the previous place in the document, as in a browser."
     },
     "Bigger" : {
-
+      "comment" : "View menu item (⌘+): zooms the document in."
     },
     "Body text" : {
-
+      "comment" : "Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of the document's body text."
     },
     "Built-in" : {
-
+      "comment" : "Settings ▸ Themes: title of the section listing the themes that come with QuickMD."
     },
     "Buy Me a Coffee" : {
+      "comment" : "(not translated) A donation service's name: Help ▸ Support QuickMD ☕ submenu item and the Support pill's menu (GitHub build).",
       "shouldTranslate" : false
     },
-    "Can’t load “%@”" : {
-
+    "Cancel" : {
+      "comment" : "Button of the \"Choose Your External Editor\" alert."
     },
-    "Can’t load “%@” — click to grant folder access" : {
-
+    "Can’t load “%@”" : {},
+    "Can’t load “%@” — click to grant folder access" : {},
+    "Can’t read this folder" : {
+      "comment" : "Sidebar, under an open folder QuickMD cannot read (no permission, or it is gone)."
     },
     "Check for Updates…" : {
-
+      "comment" : "Help menu item (GitHub build): asks GitHub whether a newer version exists."
+    },
+    "Choose Your External Editor" : {
+      "comment" : "Title of the alert shown the first time ⌘E (Open in External Editor) is used."
+    },
+    "Choose one or more QuickMD theme JSON files to import." : {
+      "comment" : "Message at the top of the file chooser of Settings ▸ Themes ▸ Import Theme…."
+    },
+    "Choose the application ⌘E should open documents in." : {
+      "comment" : "Message at the top of the app chooser (Settings ▸ Editor ▸ Other…, or Other… in the first-use alert)."
     },
     "Clear list" : {
-
+      "comment" : "Sidebar, Recent section: tooltip and spoken label of the trash button that empties the list of recent documents."
     },
     "Click to enlarge diagram" : {
-
+      "comment" : "Tooltip over a Mermaid diagram in the document."
     },
     "Click to enlarge image" : {
-
+      "comment" : "Tooltip over a picture or an SVG image in the document."
     },
     "Close" : {
-
+      "comment" : "File menu item (⌘W): closes the document's tab or window."
     },
     "Close Folder" : {
-
+      "comment" : "Sidebar: tooltip and spoken label of the x button that takes the open folder out of the sidebar."
     },
-    "Close Tab" : {
-
-    },
+    "Close Tab" : {},
     "Close search (Esc)" : {
-
+      "comment" : "Search bar: tooltip of the x button."
     },
     "Code" : {
-
+      "comment" : "Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of code."
+    },
+    "Collapse section" : {
+      "comment" : "Spoken hint and tooltip of the chevron beside a heading whose section is open: pressing it folds (hides) the section."
+    },
+    "Comfortable" : {
+      "comment" : "Settings ▸ Fonts ▸ Spacing: one of two segments, the roomier line spacing (the other is Compact)."
+    },
+    "Compact" : {
+      "comment" : "Settings ▸ Fonts ▸ Spacing: one of two segments, the tighter line spacing (the other is Comfortable)."
     },
     "Contents" : {
-
+      "comment" : "Title of the Contents sidebar (the document's table of contents)."
     },
     "Contents Sidebar" : {
-
+      "comment" : "Settings ▸ General: section title (the Contents sidebar's settings)."
     },
     "Copied %lld commands" : {
       "localizations" : {
@@ -110,104 +155,107 @@
       }
     },
     "Copy Markdown" : {
-
+      "comment" : "Edit menu item (⇧⌘C): copies the whole document's Markdown source."
     },
     "Copy code" : {
-
+      "comment" : "Tooltip and spoken label of the copy button on a code block."
     },
     "Copy section" : {
-
+      "comment" : "Tooltip of the copy button beside a heading and on a row of the Contents sidebar: copies that section's Markdown."
     },
     "Copy selected text automatically" : {
-
+      "comment" : "Settings ▸ General ▸ Selection: checkbox."
+    },
+    "Copy source" : {
+      "comment" : "Document's top-right pill (its text shows on hover) and its tooltip: copies the whole Markdown source."
     },
     "Custom" : {
-
+      "comment" : "Settings ▸ Themes: title of the section listing the reader's own themes."
     },
     "Custom theme" : {
-
+      "comment" : "Settings ▸ Themes: spoken label of the list of custom themes (hidden on screen)."
     },
     "Default zoom" : {
-
+      "comment" : "Settings ▸ Fonts: label of the menu that picks the size documents open at (percentages)."
     },
     "Discard Changes" : {
-
+      "comment" : "File menu item while editing the source: throws away the unsaved edits."
     },
     "Documents" : {
-
+      "comment" : "Title of the document sidebar (recent documents and the open folder)."
     },
     "Documents already open stay as they are. Takes full effect after restarting QuickMD." : {
-
+      "comment" : "Settings ▸ General ▸ Windows, small print under the checkbox."
     },
     "Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact." : {
-
+      "comment" : "Settings ▸ Fonts, small print under Default zoom and Spacing. \"Comfortable\" and \"Compact\" are the two Spacing segments: use the same words as there."
     },
     "Done" : {
-
+      "comment" : "Button that ends a mode: the Done pill of Source Edit (finish editing), and the button that closes an enlarged diagram or picture."
     },
     "Done Editing" : {
-
+      "comment" : "File menu item while editing the source (⌥⌘E): leaves Source Edit (the other state of \"Edit Source\")."
     },
-    "Edit Side by Side" : {
-
+    "Done editing (Esc)" : {
+      "comment" : "Tooltip of the Done pill in Source Edit."
     },
+    "Edit" : {
+      "comment" : "Document's top-right pill (its text shows on hover): edit the Markdown source in place (verb)."
+    },
+    "Edit Side by Side" : {},
     "Edit Source" : {
-
+      "comment" : "File menu item (⌥⌘E): edit the Markdown source in place (the other state of \"Done Editing\")."
+    },
+    "Edit source (⌥⌘E) · Option-click to edit side by side (⌥⇧⌘E)" : {
+      "comment" : "Tooltip of the Edit pill."
     },
     "Editor" : {
-
+      "comment" : "Settings tab title: the external editor's settings."
     },
     "Editor Only" : {
-
+      "comment" : "Source Edit pill and File menu item: turns side by side off, only the source editor shows (the other state of \"Side by Side\" / \"Edit Side by Side\")."
     },
     "Enlarge SVG image" : {
-
+      "comment" : "Spoken label of an SVG image in the document (pressing it enlarges it). SVG is a format's name."
     },
     "Enlarge diagram" : {
-
+      "comment" : "Spoken label of a Mermaid diagram in the document (pressing it enlarges it)."
     },
-    "Enlarge image" : {
-
-    },
-    "Enlarge image: %@" : {
-
-    },
+    "Enlarge image" : {},
+    "Enlarge image: %@" : {},
     "Exit Reading Mode" : {
-
+      "comment" : "View menu item (⇧⌘R) while Reading Mode is on (the other state of \"Reading Mode\")."
     },
-    "Export as PDF…" : {
-
+    "Expand section" : {
+      "comment" : "Spoken hint and tooltip of the chevron beside a heading whose section is folded: pressing it shows the section again."
     },
+    "Export as PDF…" : {},
     "External editor" : {
-
+      "comment" : "Settings ▸ Editor: label of the menu that picks the app ⌘E opens documents in."
     },
-    "Find..." : {
-
+    "Find…" : {
+      "comment" : "Edit menu item (⌘F): search the document."
     },
     "Fit diagram to window" : {
-
+      "comment" : "Tooltip of a button in the enlarged diagram view."
     },
     "Fold All Sections" : {
-
+      "comment" : "View menu item: folds (hides) the sections under their headings."
     },
     "Fonts" : {
-
+      "comment" : "Settings tab title."
     },
     "Forward" : {
-
+      "comment" : "Go menu item (⌘]): forward again after Back, as in a browser."
     },
     "General" : {
-
+      "comment" : "Settings tab title."
     },
     "Go" : {
-
+      "comment" : "Title of the Go menu in the menu bar (Back, Forward), as in the Finder."
     },
-    "Grant Folder Access" : {
-
-    },
-    "Grant Folder Access…" : {
-
-    },
+    "Grant Folder Access" : {},
+    "Grant Folder Access…" : {},
     "H" : {
       "shouldTranslate" : false
     },
@@ -215,222 +263,346 @@
       "shouldTranslate" : false
     },
     "Hide recent documents" : {
-
+      "comment" : "Sidebar: spoken label of the button that hides the document sidebar."
     },
     "Hide recent documents (⇧⌘D)" : {
-
+      "comment" : "Sidebar: tooltip of the button that hides the document sidebar."
     },
     "Hide table of contents" : {
-
+      "comment" : "Contents sidebar: spoken label of the button that hides it."
     },
     "Hide table of contents (⇧⌘T)" : {
-
+      "comment" : "Contents sidebar: tooltip of the button that hides it."
+    },
+    "Import" : {
+      "comment" : "Button of the file chooser of Settings ▸ Themes ▸ Import Theme… (verb)."
     },
     "Import Theme…" : {
-
+      "comment" : "Settings ▸ Themes: button that opens a file chooser for theme files."
     },
-    "Keep My Version" : {
-
+    "Import failed: %@" : {
+      "comment" : "Settings ▸ Themes, under the theme list: %@ says why a theme file could not be imported (our sentence or the system's)."
     },
+    "Keep My Version" : {},
     "Ko-fi" : {
+      "comment" : "(not translated) A donation service's name: Help ▸ Support QuickMD ☕ submenu item and the Support pill's menu (GitHub build).",
       "shouldTranslate" : false
     },
-    "Link" : {
-
+    "Large Tip" : {
+      "comment" : "Tip Jar (App Store build): the name of the largest of three tips."
     },
-    "Link: %@" : {
-
+    "Link" : {},
+    "Link: %@" : {},
+    "Load Disk Version" : {},
+    "Loading…" : {
+      "comment" : "Tip Jar (App Store build): shown while the tips are fetched from the App Store."
     },
-    "Load Disk Version" : {
-
-    },
-    "Loading..." : {
-
+    "Medium Tip" : {
+      "comment" : "Tip Jar (App Store build): the name of the middle tip."
     },
     "Mermaid Diagram" : {
-
+      "comment" : "Title of the enlarged diagram view. Mermaid is the diagram language's name: keep it."
     },
     "Next match" : {
-
+      "comment" : "Search bar: tooltip of the down-arrow button."
+    },
+    "No Markdown files" : {
+      "comment" : "Sidebar, under an open folder that holds no Markdown file."
+    },
+    "No Markdown files in “%@”" : {
+      "comment" : "Alert after File ▸ Open Folder… found nothing to open: %@ is the folder's name; put your language's quotation marks around it."
     },
     "No documents opened yet" : {
-
+      "comment" : "Sidebar, Recent section, when the list is empty."
     },
     "No headings up to H%lld" : {
-
+      "comment" : "Contents sidebar, when the chosen depth hides every heading: %lld is a heading level, 2 to 4 (H2 = a second-level heading)."
+    },
+    "OK" : {
+      "comment" : "Button of an alert with one message."
+    },
+    "Open" : {
+      "comment" : "Button of the folder chooser of File ▸ Open Folder… (verb: open the chosen folder)."
     },
     "Open Folder…" : {
-
+      "comment" : "File menu item (⇧⌘O): choose a folder whose Markdown files the sidebar lists."
     },
     "Open Themes Folder" : {
-
+      "comment" : "Settings ▸ Themes: button that shows the custom themes folder in the Finder."
     },
     "Open documents in separate windows" : {
-
+      "comment" : "Settings ▸ General ▸ Windows: checkbox (windows instead of tabs)."
     },
     "Open in External Editor" : {
-
+      "comment" : "File menu item (⌘E): opens the document in another app."
     },
     "Open in External Editor (⌘E)" : {
-
+      "comment" : "Settings ▸ Editor: section title."
+    },
+    "Opened in %@" : {
+      "comment" : "Toast after ⌘E: %@ is the app's name."
+    },
+    "Opened in %@ at line %@" : {
+      "comment" : "Toast after ⌘E: the first %@ is the app's name, the second the line number the app was sent to (digits).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Opened in %1$@ at line %2$@"
+          }
+        }
+      }
     },
     "Other…" : {
-
+      "comment" : "Last item of the editor menu in the first-use alert, and a Settings ▸ Editor button: choose another app."
     },
-    "Parsing…" : {
-
-    },
-    "Paste" : {
-
-    },
+    "Parsing…" : {},
+    "Paste" : {},
     "Previous match" : {
-
+      "comment" : "Search bar: tooltip of the up-arrow button."
     },
-    "Print…" : {
-
-    },
-    "Processing..." : {
-
+    "Print…" : {},
+    "Processing…" : {
+      "comment" : "Tip Jar (App Store build): shown while a purchase is in progress."
     },
     "QuickMD Help" : {
-
+      "comment" : "Help menu item: opens QuickMD's page on GitHub."
     },
     "QuickMD is free and always will be. If you find it useful, consider leaving a tip!" : {
-
+      "comment" : "Tip Jar (App Store build): the sentence under the title."
+    },
+    "QuickMD will open documents in this app when you press ⌘E.\nYou can change it anytime in Settings → Editor." : {
+      "comment" : "Text of the first-use \"Choose Your External Editor\" alert, two lines; \"Settings → Editor\" names the Settings tab: use the same words as there."
     },
     "Reading Mode" : {
-
+      "comment" : "View menu item (⇧⌘R): a narrower column without distractions."
     },
     "Recent" : {
-
+      "comment" : "Sidebar: title of the recent documents section."
     },
     "Recent Documents" : {
-
+      "comment" : "View menu item (⇧⌘D): shows or hides the document sidebar."
     },
     "Reload" : {
-
+      "comment" : "Re-read from disk (verb): View menu item (⌘R) and the document's top-right pill re-read the document; the Settings ▸ Themes button re-reads the themes folder."
+    },
+    "Reload from disk (⌘R)" : {
+      "comment" : "Tooltip of the Reload pill."
     },
     "Remove from list" : {
-
+      "comment" : "Sidebar, Recent section: tooltip and spoken label of the x on a recent document."
     },
-    "Rendering…" : {
-
+    "Rendering…" : {},
+    "Reset zoom" : {
+      "comment" : "Document's top-right pill (it shows the zoom percentage, this text on hover): back to the default zoom."
+    },
+    "Reset zoom to %@ (⌘0)" : {
+      "comment" : "Tooltip of the zoom pill: %@ is the default zoom as a percentage (\"100%\")."
     },
     "SVG could not be decoded" : {
-
+      "comment" : "Shown in place of an SVG image that cannot be drawn. SVG is a format's name."
     },
     "Save" : {
-
+      "comment" : "File menu item (⌘S) and Source Edit pill: saves the edited source."
     },
-    "Search..." : {
-
+    "Save (⌘S)" : {
+      "comment" : "Tooltip of the Save pill."
+    },
+    "Search…" : {
+      "comment" : "Placeholder of the search field."
+    },
+    "Section" : {
+      "comment" : "Spoken name of a heading's fold chevron when the heading has no text (noun: a section of the document)."
+    },
+    "Select" : {
+      "comment" : "Button of the app chooser (Settings ▸ Editor ▸ Other…): takes the selected app."
     },
     "Selected text is copied to the clipboard as soon as you finish selecting. Off by default because it replaces whatever you copied in another app." : {
-
+      "comment" : "Settings ▸ General ▸ Selection, small print under the checkbox."
     },
     "Selection" : {
-
+      "comment" : "Settings ▸ General: section title."
     },
     "Show" : {
-
+      "comment" : "Settings ▸ General ▸ Contents Sidebar: label of the menu that picks which heading levels the sidebar lists (All Headings, Up to H2, …)."
     },
     "Show All Headings" : {
-
+      "comment" : "Contents sidebar: link button shown when the chosen depth hides every heading."
     },
     "Show Headings" : {
-
+      "comment" : "Contents sidebar's right-click menu: submenu that picks which heading levels are listed."
     },
-    "Show recent documents (⇧⌘D)" : {
-
+    "Show recent documents (⇧⌘D)" : {},
+    "Show the editor only (⌥⇧⌘E)" : {
+      "comment" : "Tooltip of the Editor Only pill."
+    },
+    "Show the rendered document beside the editor (⌥⇧⌘E)" : {
+      "comment" : "Tooltip of the Side by Side pill."
+    },
+    "Showing the first %lld files" : {
+      "comment" : "Sidebar, under a folder too large to list in full: %lld is the number of files listed (a plural).",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Showing the first %lld files"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Showing the first %lld files"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Side by Side" : {
+      "comment" : "Source Edit pill (and the Edit pill while Option is held): shows the rendered document beside the source editor."
     },
     "Size and spacing" : {
-
+      "comment" : "Settings ▸ Fonts: section title."
+    },
+    "Small Tip" : {
+      "comment" : "Tip Jar (App Store build): the name of the smallest of three tips."
     },
     "Smaller" : {
-
+      "comment" : "View menu item (⌘−): zooms the document out."
     },
     "Spacing" : {
-
+      "comment" : "Settings ▸ Fonts: label of the Compact / Comfortable choice (line spacing)."
     },
     "Support" : {
-
+      "comment" : "Document's top-right pill (GitHub build) and its spoken label: opens a menu of ways to support the developer."
     },
     "Support QuickMD" : {
-
+      "comment" : "Title line of the Tip Jar window, and the tooltip of the Tip Jar pill (App Store build)."
     },
     "Support QuickMD development" : {
-
+      "comment" : "Tooltip of the Support pill (GitHub build)."
     },
     "Support QuickMD ☕" : {
-
+      "comment" : "Help menu submenu with the donation links (GitHub build)."
+    },
+    "System (SF Mono)" : {
+      "comment" : "Settings ▸ Fonts ▸ Code: first row of the font menu, the system's monospaced font (SF Mono is its name)."
+    },
+    "System (San Francisco)" : {
+      "comment" : "Settings ▸ Fonts ▸ Body text: first row of the font menu, the system font (San Francisco is its name)."
     },
     "System Default" : {
-
+      "comment" : "Settings ▸ Editor: first row of the editor menu, the app the system opens Markdown files with."
     },
     "Table of Contents" : {
-
+      "comment" : "View menu item (⇧⌘T): shows or hides the Contents sidebar."
     },
     "Thank you for your support!" : {
-
+      "comment" : "Tip Jar (App Store build): shown after a tip was bought."
+    },
+    "The quick brown fox jumps over the lazy dog — 0123456789" : {
+      "comment" : "Settings ▸ Fonts: a sample line set in the chosen body font; any short line that shows your language's letters, and the digits, will do."
     },
     "Theme" : {
-
+      "comment" : "Settings ▸ Themes: spoken label of the list of built-in themes (hidden on screen)."
     },
     "Themes" : {
-
+      "comment" : "Settings tab title."
     },
-    "This file changed on disk while you were editing." : {
-
+    "This file changed on disk while you were editing." : {},
+    "This folder is too large to list" : {
+      "comment" : "Sidebar, under an open folder whose listing stopped at a limit before any Markdown file was found."
     },
     "Tip Jar" : {
-
+      "comment" : "Title of the Tip Jar window, and the document's pill that opens it (App Store build)."
     },
     "Tip Jar 💝" : {
-
+      "comment" : "Help menu item that opens the Tip Jar (App Store build)."
     },
     "Tip: enable auto-save in your editor and QuickMD becomes a live preview — it reloads automatically whenever the file changes on disk." : {
-
+      "comment" : "Settings ▸ Editor, small print."
     },
     "Tips are one-time purchases. Thank you!" : {
-
+      "comment" : "Tip Jar (App Store build): small print at the bottom."
     },
     "Try Again" : {
-
+      "comment" : "Tip Jar (App Store build): button after the tips could not be loaded."
     },
     "Unable to load tip options" : {
-
+      "comment" : "Tip Jar (App Store build): shown when the App Store did not answer."
     },
     "Unfold All Sections" : {
-
+      "comment" : "View menu item: shows every folded section again."
     },
     "Update Available — v%@" : {
-
+      "comment" : "Help menu item (GitHub build): %@ is the newer version's number (\"1.19\"); choosing it opens the download page."
+    },
+    "Update check failed — try again later" : {
+      "comment" : "Help menu item, greyed out for 3 seconds after Check for Updates… could not reach GitHub (GitHub build)."
+    },
+    "Use This Editor" : {
+      "comment" : "Default button of the \"Choose Your External Editor\" alert."
+    },
+    "Verification failed: %@" : {
+      "comment" : "Tip Jar (App Store build): %@ is the App Store's own reason why a purchase could not be verified."
     },
     "Visit qmd.app" : {
-
+      "comment" : "Help menu item and an item of the Support pill's menu (GitHub build): opens the website qmd.app (keep the address)."
     },
     "Windows" : {
-
+      "comment" : "Settings ▸ General: section title (document windows and tabs)."
+    },
+    "You're up to date (v%@)" : {
+      "comment" : "Help menu item, greyed out for 3 seconds after Check for Updates… (GitHub build): %@ is this app's version number (\"1.18\")."
     },
     "Zoom diagram" : {
-
+      "comment" : "Tooltip of the enlarge button over a Mermaid diagram."
     },
     "Zoom in" : {
-
+      "comment" : "Tooltip of a button in the enlarged diagram view."
     },
     "Zoom out" : {
-
+      "comment" : "Tooltip of a button in the enlarged diagram view."
     },
     "collapsed" : {
-
+      "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is folded (a state; lowercase, as it is read after the name)."
     },
     "expanded" : {
-
+      "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is open (a state; lowercase, as it is read after the name)."
+    },
+    "font not installed, using the system font instead: %@" : {
+      "comment" : "Settings ▸ Themes, after a theme file's name: %@ is a list of missing fonts, each \"field “family”\" (the field names stay English)."
+    },
+    "invalid hex color (expected 6 or 8 hex digits) in: %@" : {
+      "comment" : "Settings ▸ Themes, after a theme file's name: %@ lists the theme's JSON fields with a bad colour (textColor, linkColor, …; they stay English)."
+    },
+    "list.separator" : {
+      "comment" : "Between two names in a list inside a sentence (editor names, theme field names, font names).",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : ", "
+          }
+        }
+      }
+    },
+    "theme name “%@” collides with a built-in theme — rename it" : {
+      "comment" : "Settings ▸ Themes, after a theme file's name: %@ is the name of a built-in theme (keep it); put your language's quotation marks around it."
+    },
+    "“%@” is too large to list" : {
+      "comment" : "Alert after File ▸ Open Folder… stopped at a limit with nothing to open: %@ is the folder's name; put your language's quotation marks around it."
     },
     "⌘E opens the document at the line you are reading (%@)." : {
-
+      "comment" : "Settings ▸ Editor, small print: %@ is a list of editor names (keep them)."
     },
     "☕" : {
+      "comment" : "(not translated) An emoji: the Support pill's icon (GitHub build).",
       "shouldTranslate" : false
     }
   },

@@ -25,7 +25,7 @@ struct TipJarView: View {
 
             // Products
             if tipManager.isLoading {
-                ProgressView("Loading...")
+                ProgressView("Loading\u{2026}")
                     .frame(height: 120)
             } else if tipManager.products.isEmpty {
                 VStack(spacing: 12) {
@@ -53,7 +53,7 @@ struct TipJarView: View {
                 HStack {
                     ProgressView()
                         .scaleEffect(0.8)
-                    Text("Processing...")
+                    Text("Processing\u{2026}")
                 }
                 .foregroundColor(.secondary)
 

@@ -43,11 +43,12 @@ enum BodySpacing: String, CaseIterable, Sendable {
         normalized(defaults.string(forKey: defaultsKey))
     }
 
-    /// The Settings picker's label.
+    /// The Settings picker's label, in the reader's language; the stored
+    /// value is `rawValue`, never this.
     var title: String {
         switch self {
-        case .compact: return "Compact"
-        case .comfortable: return "Comfortable"
+        case .compact: return L10n.tr("Compact")
+        case .comfortable: return L10n.tr("Comfortable")
         }
     }
 

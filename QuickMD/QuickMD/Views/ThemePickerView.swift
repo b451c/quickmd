@@ -72,7 +72,7 @@ struct ThemePickerView: View {
     private func row(for theme: MarkdownTheme) -> some View {
         HStack(spacing: 8) {
             ThemePreviewBar(theme: theme)
-            Text(theme.name)
+            Text(verbatim: ThemeName.displayName(theme.name))
         }
     }
 
@@ -84,8 +84,8 @@ struct ThemePickerView: View {
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
         panel.allowedContentTypes = [.json]
-        panel.message = "Choose one or more QuickMD theme JSON files to import."
-        panel.prompt = "Import"
+        panel.message = L10n.tr("Choose one or more QuickMD theme JSON files to import.")
+        panel.prompt = L10n.tr("Import")
 
         guard panel.runModal() == .OK else { return }
         for url in panel.urls {

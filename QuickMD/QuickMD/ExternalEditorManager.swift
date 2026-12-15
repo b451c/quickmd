@@ -82,8 +82,18 @@ enum ExternalEditorManager {
     /// two can never disagree. ONE key with the names as its argument, never
     /// a sentence cut around them, so a language can word it its own way.
     static var lineLinkExplanation: String {
-        let names = lineLinkEditors.map(\.name).joined(separator: ", ")
+        let names = lineLinkEditors.map(\.name).joined(separator: listSeparator)
         return L10n.tr("\u{2318}E opens the document at the line you are reading (\(names)).")
+    }
+
+    /// What stands between two names of a list inside a sentence: a key of
+    /// its own, never ", " typed into a translated sentence (Chinese writes
+    /// "、"). The bundle as `.atURL`: the `Bundle` overload of this
+    /// initializer is newer than some SDKs CI builds with.
+    static var listSeparator: String {
+        L10n.tr(resource: LocalizedStringResource(
+            "list.separator", defaultValue: ", ", bundle: .atURL(L10n.tablesBundle.bundleURL),
+            comment: "Between two names in a list inside a sentence (editor names, theme field names, font names)."))
     }
 
     /// The URL that opens `fileURL` at `line` (1-based) in the editor with
@@ -137,12 +147,13 @@ enum ExternalEditorManager {
         let line: Int?
     }
 
-    /// E-D4 toast copy.
+    /// E-D4 toast copy. The line goes in as text: a number argument would
+    /// be grouped by the locale ("at line 1,234"), a line number never is.
     static func toastText(for result: OpenResult) -> String {
         if let line = result.line {
-            return "Opened in \(result.appName) at line \(line)"
+            return L10n.tr("Opened in \(result.appName) at line \(String(line))")
         }
-        return "Opened in \(result.appName)"
+        return L10n.tr("Opened in \(result.appName)")
     }
 
     static func appURL(for bundleID: String) -> URL? {
@@ -257,16 +268,16 @@ enum ExternalEditorManager {
         options.append(("TextEdit", "com.apple.TextEdit"))
 
         let alert = NSAlert()
-        alert.messageText = "Choose Your External Editor"
-        alert.informativeText = "QuickMD will open documents in this app when you press \u{2318}E.\nYou can change it anytime in Settings \u{2192} Editor."
-        alert.addButton(withTitle: "Use This Editor")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("Choose Your External Editor")
+        alert.informativeText = L10n.tr("QuickMD will open documents in this app when you press \u{2318}E.\nYou can change it anytime in Settings \u{2192} Editor.")
+        alert.addButton(withTitle: L10n.tr("Use This Editor"))
+        alert.addButton(withTitle: L10n.tr("Cancel"))
 
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 280, height: 25), pullsDown: false)
         for option in options {
-            popup.addItem(withTitle: option.title)
+            popup.addItem(withTitle: option.title)  // an app's name: never translated
         }
-        popup.addItem(withTitle: "Other\u{2026}")
+        popup.addItem(withTitle: L10n.tr("Other\u{2026}"))
         alert.accessoryView = popup
 
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
@@ -291,8 +302,8 @@ enum ExternalEditorManager {
         panel.canChooseFiles = true
         panel.allowedContentTypes = [.application]
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.message = "Choose the application \u{2318}E should open documents in."
-        panel.prompt = "Select"
+        panel.message = L10n.tr("Choose the application \u{2318}E should open documents in.")
+        panel.prompt = L10n.tr("Select")
 
         guard panel.runModal() == .OK, let url = panel.url,
               let bundleID = Bundle(url: url)?.bundleIdentifier,
