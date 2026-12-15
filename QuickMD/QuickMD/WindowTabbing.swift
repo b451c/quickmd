@@ -217,6 +217,15 @@ enum WindowTabbing {
     /// — e.g. a tab group brought back by state restoration, or one the
     /// reader made with Merge All Windows. Separate windows only skip the
     /// fallback merge.
+    ///
+    /// The new tab goes after the host group's LAST tab, where AppKit puts a
+    /// tab it adds itself. `addTabbedWindow(_:ordered: .above)` puts it right
+    /// after its receiver, and the host is just the first visible window of
+    /// the registry (pointer order): a tab added in the middle of a group and
+    /// then added again at the end leaves AppKit's tab bar stale — the labels
+    /// in the old order while selection and clicks follow the new one (two
+    /// tabs whose titles and documents swapped, list item 75). Added at the
+    /// end, a second add at the end moves nothing.
     @discardableResult
     static func joinExistingTabs(
         _ newWindow: NSWindow,
@@ -231,7 +240,7 @@ enum WindowTabbing {
         if host.styleMask.contains(.fullScreen) || newWindow.styleMask.contains(.fullScreen) {
             return false
         }
-        host.addTabbedWindow(newWindow, ordered: .above)
+        (host.tabbedWindows?.last ?? host).addTabbedWindow(newWindow, ordered: .above)
         newWindow.makeKeyAndOrderFront(nil)
         return true
     }

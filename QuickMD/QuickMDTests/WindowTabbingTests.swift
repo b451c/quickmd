@@ -195,6 +195,38 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertTrue(host.addedTabs.isEmpty)
     }
 
+    /// List item 75: the fallback added the new tab right after whichever
+    /// window the registry listed first (pointer order), so in the middle of
+    /// a group about half the time; added again at the end, AppKit's tab bar
+    /// kept the old labels (titles and documents swapped). The new tab goes
+    /// after the group's LAST tab whatever order the windows come in (also
+    /// when only the first tab, the selected one, is visible), and a lone
+    /// host still takes it.
+    func testANewTabJoinsAfterTheGroupsLastTab() {
+        for (order, lastVisible) in [([0, 1], true), ([1, 0], true), ([1, 0], false)] {
+            let first = FakeWindow()
+            let last = FakeWindow()
+            for tab in [first, last] {
+                tab.fakeTabs = [first, last]
+            }
+            first.fakeVisible = true
+            last.fakeVisible = lastVisible
+            let new = FakeWindow()
+            let among = order.map { [first, last][$0] } + [new]
+            XCTAssertTrue(WindowTabbing.joinExistingTabs(new, among: among, in: defaults))
+            XCTAssertTrue(last.addedTabs.count == 1 && last.addedTabs.first === new,
+                          "after the group's last tab (windows listed as \(order))")
+            XCTAssertTrue(first.addedTabs.isEmpty, "never in the middle (windows listed as \(order))")
+            first.fakeTabs = nil  // the tab lists hold the windows strongly
+            last.fakeTabs = nil
+        }
+        let lone = FakeWindow()
+        lone.fakeVisible = true
+        let new = FakeWindow()
+        XCTAssertTrue(WindowTabbing.joinExistingTabs(new, among: [lone, new], in: defaults))
+        XCTAssertTrue(lone.addedTabs.count == 1 && lone.addedTabs.first === new, "a window without tabs takes it")
+    }
+
     // MARK: - First size, then the column's floor
 
     /// Runs the main queue until what is already queued on it has run.
