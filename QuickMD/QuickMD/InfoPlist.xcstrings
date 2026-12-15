@@ -33,6 +33,11 @@
     "Plain Text" : {
       "comment" : "Document type name (CFBundleTypeName of plain text files QuickMD opens).",
       "extractionState" : "manual"
+    },
+    "TextBundle" : {
+      "comment" : "Document type name of .textbundle packages (CFBundleTypeName and UTTypeDescription). A format's name: never translated.",
+      "extractionState" : "manual",
+      "shouldTranslate" : false
     }
   },
   "version" : "1.0"
