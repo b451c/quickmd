@@ -2176,10 +2176,15 @@ extension PrintedLinksTests {
     /// alignment moves no line; a paragraph without a stamp prints its one
     /// `Text`, as before.
     func testAnAlignedParagraphIsOnePrintedPieceAndMeasuresAsANaturalOne() throws {
+        struct NotAParagraph: Error {}
         let theme = MarkdownTheme.cached(for: .light)
         func text(_ markdown: String) throws -> AttributedString {
             let block = try XCTUnwrap(MarkdownBlockParser(theme: theme).parse(markdown).first)
-            guard case .text(let text) = block.content else { throw XCTSkip("not a paragraph") }
+            guard case .text(let text) = block.content else {
+                // A failure, never a skip (review rev-h45 N1).
+                XCTFail("not a paragraph: \(markdown)")
+                throw NotAParagraph()
+            }
             return text
         }
         let body = "First line with a hard break  \nits second line"

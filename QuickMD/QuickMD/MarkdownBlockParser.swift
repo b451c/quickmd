@@ -199,6 +199,9 @@ struct MarkdownBlockParser: Sendable {
         // (`setextTitleDrawsNothing`): read as text, and its paragraph ends
         // with it, as the block loop's does (`titleDrewNothing`).
         var definitionTitleDrewNothing: Int?
+        // `setextTitleDrawsNothing`'s answers in this parse, by title: the
+        // pre-pass asks first, the block loop asks again of the same title.
+        var setextTitleVerdicts = SetextTitleVerdicts()
         // `imageParagraph` is not tried again before this line, as in the
         // block loop (its `imageParagraphSkip`).
         var picturesTriedUntil = 0
@@ -327,7 +330,8 @@ struct MarkdownBlockParser: Sendable {
                 }
             }
             containerLinesNotedUntil = html.end
-            definitionNesting.containerLine(line, sourceLine: index, endsInText: html.endsInText)
+            definitionNesting.containerLine(line, sourceLine: index, endsInText: html.endsInText,
+                                             isLayoutLine: html.isLayoutLine)
             if html.opensComment {
                 commentOpensAt = (html.end, definitionNesting.contentColumn(owning: line))
             }
@@ -359,7 +363,8 @@ struct MarkdownBlockParser: Sendable {
             let titleStart = Self.setextTitleStart(paragraph.start, through: index) {
                 linkDefinitionStarts.contains($0) || definitionContinuations.contains($0)
             }
-            if Self.setextTitleDrawsNothing(allLines[titleStart...index], renderer: renderer) {
+            if Self.setextTitleDrawsNothing(allLines[titleStart...index], renderer: renderer,
+                                            verdicts: &setextTitleVerdicts) {
                 definitionTitleDrewNothing = index
                 return false
             }
@@ -1110,7 +1115,8 @@ struct MarkdownBlockParser: Sendable {
                 // (`- a⏎⏎  <details> text⏎      more`: "more" is no code) —
                 // as the pre-pass tells its own (`ListNesting.containerLine`).
                 // Asked before the flush, which never reads the nesting.
-                let owner = nesting.containerLine(line, sourceLine: sourceLine, endsInText: html.endsInText)
+                let owner = nesting.containerLine(line, sourceLine: sourceLine, endsInText: html.endsInText,
+                                                  isLayoutLine: html.isLayoutLine)
                 // A container line is a row boundary — but not a layout
                 // line an item owns: it moves no alignment (`applyLayout`),
                 // so the item's text goes on across it as before the tags
@@ -1182,6 +1188,8 @@ struct MarkdownBlockParser: Sendable {
                 guard let tail = comment.containerTail else { return comment.end }
                 let last = comment.end - 1
                 lines[last] = String(lines[last].prefix(while: { $0 == " " || $0 == "\t" })) + tail
+                // Never nil: the tail is one by the reader's own answer
+                // (`readsAsContainerLine`); one it refuses was shown above.
                 guard let next = HTMLBlockSyntax.containerLine(in: lines, at: last) else { return comment.end }
                 html = next
                 at = last
@@ -1527,6 +1535,10 @@ struct MarkdownBlockParser: Sendable {
                 // THIS turn, never by the next turn's branches (as indented
                 // code: `- a⏎  <!--⏎          --> <details>`), as the
                 // pre-pass reads it (`VerbatimRegions.commentLine`).
+                // A tail the container line reader refuses (`<p
+                // align="center">x</p> tail`, `<hr> tail`) is no
+                // `containerTail`: it was shown above as the comment's text
+                // (`readsAsContainerLine`, review M2).
                 let last = comment.end - 1
                 lines[last] = String(lines[last].prefix(while: { $0 == " " || $0 == "\t" })) + tail
                 if let html = HTMLBlockSyntax.containerLine(in: lines, at: last) {
@@ -1737,7 +1749,7 @@ struct MarkdownBlockParser: Sendable {
                     linkDefinitionStarts.contains($0) || definitionContinuations.contains($0)
                 }
                 guard Self.setextTitleDrawsNothing(allLines[titleStart...sourceLine],
-                                                   renderer: renderer) else { return false }
+                                                   renderer: renderer, verdicts: &setextTitleVerdicts) else { return false }
                 titleDrewNothing = sourceLine
                 return true
             }
@@ -4566,6 +4578,7 @@ struct MarkdownBlockParser: Sendable {
             self.key = key
         }
         func add() { pthread_setspecific(key, UnsafeRawPointer(bitPattern: count + 1)) }
+        func add(_ amount: Int) { pthread_setspecific(key, UnsafeRawPointer(bitPattern: count + amount)) }
         var count: Int { Int(bitPattern: pthread_getspecific(key)) }
     }
 
@@ -4809,8 +4822,10 @@ struct MarkdownBlockParser: Sendable {
                     return HTMLImageLine(all, end: content.closer + 1, lineBreakOnly: false)
                 }
                 // Text inside: a wrapper-only `<a href>` line is that
-                // paragraph's first line (a line of pictures stays one).
-                if !content.allTags, tags.images.isEmpty { return nil }
+                // paragraph's first line (a line of pictures stays one) —
+                // unless a Markdown picture line is among it: then the
+                // wrapper lines are taken as at the base (review M1).
+                if !content.allTags, tags.images.isEmpty, !content.holdsPictures { return nil }
             }
             if tags.closesLinkAbove, tags.images.isEmpty, Self.linkTextAbove(lines, before: index) { return nil }
             return HTMLImageLine(tags, end: index + 1)
@@ -4842,19 +4857,25 @@ struct MarkdownBlockParser: Sendable {
     /// line, and whether every line from there up is an image line too — an
     /// `<img>` whose attributes run over several lines (`<img src="b.svg"⏎
     /// alt="B">`) is one, joined as `htmlImageLine` joins it. A line of
-    /// Markdown pictures (`![m](a.png)`, `[![m](a.png)](v)`:
-    /// `InlineSyntaxScanner.imageOnlyLine`) is no text either: the joined
-    /// scan cannot read it, so the `<a href>` and `</a>` lines stay the
-    /// wrapper lines they were before #68 T3 and the picture is drawn as it
-    /// was, without the link (review F4; carrying it would need the image
-    /// path to read Markdown inside HTML). Read without the reference
-    /// definitions (both passes ask before the block loop has them): a
-    /// reference picture (`![m][r]`) is text here. Nil when no `</a>`
-    /// closes it within `htmlImageContinuationLimit` lines of the same HTML
-    /// block (a blank line ends it).
+    /// Markdown pictures (`![m](a.png)`, `[![m](a.png)](v)`, `![m][r]`:
+    /// `InlineSyntaxScanner.isPictureShapedLine`) is no text either: the
+    /// joined scan cannot read it, so the `<a href>` and `</a>` lines stay
+    /// the wrapper lines they were before #68 T3 and the picture is drawn as
+    /// it was, without the link (review F4; carrying it would need the image
+    /// path to read Markdown inside HTML). `holdsPictures`: such a line is
+    /// among the lines — then the wrappers stay wrapper lines even with text
+    /// beside the pictures (`<a href>⏎![m](a.png)⏎text⏎</a>` is the
+    /// picture and "text", as at the base and in 1.17; review M1). A
+    /// reference picture is told by its SHAPE, whatever the document
+    /// defines: both passes ask, and the pre-pass has only the definitions
+    /// above the line; the image path reads it with the document's
+    /// definitions (an undefined one is the text it was at the base). Nil
+    /// when no `</a>` closes it within `htmlImageContinuationLimit` lines of
+    /// the same HTML block (a blank line ends it).
     private static func linkContent<Lines: RandomAccessCollection>(_ lines: Lines, after index: Int)
-        -> (closer: Int, allTags: Bool)? where Lines.Element == String, Lines.Index == Int {
+        -> (closer: Int, allTags: Bool, holdsPictures: Bool)? where Lines.Element == String, Lines.Index == Int {
         var allTags = true
+        var holdsPictures = false
         var openImage: String?
         var next = index + 1
         let limit = min(lines.endIndex, next + htmlImageContinuationLimit)
@@ -4876,14 +4897,18 @@ struct MarkdownBlockParser: Sendable {
             }
             switch HTMLImageSyntax.scan(text[...]) {
             case .tags(let tags)?:
-                if tags.closesLinkAbove { return (next - 1, allTags) }
+                if tags.closesLinkAbove { return (next - 1, allTags, holdsPictures) }
                 // Another `<a href>` opens before this one closed: not this
                 // link's content any more.
                 if tags.opensLink { return nil }
             case .unterminatedImage?:
                 openImage = text
             case nil:
-                if InlineSyntaxScanner.imageOnlyLine(line[...], references: [:]) == nil { allTags = false }
+                if InlineSyntaxScanner.isPictureShapedLine(line[...]) {
+                    holdsPictures = true
+                } else {
+                    allTags = false
+                }
             }
         }
         return nil
@@ -4891,7 +4916,8 @@ struct MarkdownBlockParser: Sendable {
 
     /// Whether the `</a>` line `lines[index]` closes an `<a href>` line
     /// above with text between them (`linkContent` from that line: not all
-    /// image lines): then it is that paragraph's text, as its opener is.
+    /// image lines, and no Markdown picture line among them): then it is
+    /// that paragraph's text, as its opener is.
     private static func linkTextAbove<Lines: RandomAccessCollection>(_ lines: Lines, before index: Int) -> Bool
         where Lines.Element == String, Lines.Index == Int {
         var previous = index - 1
@@ -4902,7 +4928,7 @@ struct MarkdownBlockParser: Sendable {
             if case .tags(let tags)? = HTMLImageSyntax.scan(line[...]) {
                 if tags.opensLink {
                     guard tags.images.isEmpty, let content = linkContent(lines, after: previous) else { return false }
-                    return content.closer == index && !content.allTags
+                    return content.closer == index && !content.allTags && !content.holdsPictures
                 }
                 if tags.closesLinkAbove { return false }
             }
@@ -5965,7 +5991,7 @@ struct MarkdownBlockParser: Sendable {
                 return false
             }
             containerLinesNotedUntil = html.end
-            nesting.containerLine(line, sourceLine: index, endsInText: html.endsInText)
+            nesting.containerLine(line, sourceLine: index, endsInText: html.endsInText, isLayoutLine: html.isLayoutLine)
             if html.opensComment { commentOpensAt = (html.end, nesting.contentColumn(owning: line)) }
             return true
         }
@@ -7397,15 +7423,54 @@ struct MarkdownBlockParser: Sendable {
         let marker = markerLine(line)
         guard let tag = leadingTagName(marker), !tag.closing, rawHTMLTags.contains(tag.name),
               endsTagName(tag.rest, selfClosing: false),
-              marker.range(of: "</\(tag.name)>", options: .caseInsensitive) == nil else { return nil }
+              !holdsClosingTag(tag.name, in: marker[...]) else { return nil }
         return tag.name
     }
 
     /// Whether `line` holds the closing tag of the raw-text block `tag`
-    /// opened (`rawTextOpener`), in any case — as `htmlBlockStart` finds one
-    /// on the opening line.
+    /// opened (`rawTextOpener`), in any ASCII case — as `rawTextOpener`
+    /// looks for one on the opening line.
     static func closesRawText(_ line: String, tag: String) -> Bool {
-        line.range(of: "</\(tag)>", options: .caseInsensitive) != nil
+        holdsClosingTag(tag, in: line[...])
+    }
+
+    #if DEBUG
+    /// Bytes of the lines `holdsClosingTag` was handed, per thread.
+    static let rawTextCloserBytesForTesting = ThreadCounter()
+    #endif
+
+    /// Whether `text` holds `</name>`, the name in any ASCII case
+    /// (CommonMark's end condition for a raw-text block; `name` is one of
+    /// `rawHTMLTags`, lower-case letters): ONE pass over the bytes for
+    /// `</`, the name compared byte by byte where one stands. Every line
+    /// inside an open raw-text block is asked, by both passes' nestings: a
+    /// case-insensitive Foundation search there made an unclosed `<script>`
+    /// of 5 000 lines 2.2 times as slow to read as in 1.17 (review M4).
+    static func holdsClosingTag(_ name: String, in text: Substring) -> Bool {
+        var name = name
+        var text = text
+        return name.withUTF8 { wanted in
+            text.withUTF8 { bytes in
+                let length = wanted.count
+                #if DEBUG
+                rawTextCloserBytesForTesting.add(bytes.count)
+                #endif
+                guard bytes.count >= length + 3 else { return false }
+                var index = 0
+                let last = bytes.count - length - 3
+                while index <= last {
+                    if bytes[index] == UInt8(ascii: "<"), bytes[index + 1] == UInt8(ascii: "/") {
+                        var matched = 0
+                        // `| 0x20` folds an ASCII capital onto its letter;
+                        // the name is letters only, so nothing else matches.
+                        while matched < length, bytes[index + 2 + matched] | 0x20 == wanted[matched] { matched += 1 }
+                        if matched == length, bytes[index + 2 + length] == UInt8(ascii: ">") { return true }
+                    }
+                    index += 1
+                }
+                return false
+            }
+        }
     }
 
     /// CommonMark HTML block kinds 1 and 6.
@@ -7911,11 +7976,95 @@ struct MarkdownBlockParser: Sendable {
     /// the renderer that knows no definitions, by the block loop and the
     /// definitions pre-pass alike, so the two agree; a paragraph that draws
     /// only through a definition (`[ ][r]`) keeps its heading.
-    static func setextTitleDrawsNothing(_ lines: ArraySlice<String>, renderer: MarkdownRenderer) -> Bool {
+    ///
+    /// The render is asked only when nothing simpler answers (review M4: a
+    /// page of `<b></b>⏎===` parsed twice as slowly as in 1.17, every title
+    /// rendered by both passes): a title with a letter or a digit outside
+    /// its tags draws (`setextTitleSurelyDraws`), and a title once rendered
+    /// is not rendered again in the same parse (`verdicts`: the renderer is
+    /// a value without state, its answer a function of the title alone).
+    /// Only the inline pass ever answers "draws nothing".
+    static func setextTitleDrawsNothing(_ lines: ArraySlice<String>, renderer: MarkdownRenderer,
+                                        verdicts: inout SetextTitleVerdicts) -> Bool {
         let title = Array(lines)
         guard mayDrawNothing(title) else { return false }
         // Joined as soft breaks join (a space): no line separator to count.
-        return MarkdownRenderer.drawsNothing(renderer.renderInline(title.map(markerLine).joined(separator: " ")))
+        let joined = title.map(markerLine).joined(separator: " ")
+        guard !setextTitleSurelyDraws(joined) else { return false }
+        if let known = verdicts.drawsNothing[joined] { return known }
+        #if DEBUG
+        setextTitleRendersForTesting.add()
+        #endif
+        let answer = MarkdownRenderer.drawsNothing(renderer.renderInline(joined))
+        verdicts.drawsNothing[joined] = answer
+        return answer
+    }
+
+    /// `setextTitleDrawsNothing`'s answers in one parse, by joined title.
+    /// Bounded by the document: one entry per title that `mayDrawNothing`
+    /// and `setextTitleSurelyDraws` let through.
+    struct SetextTitleVerdicts {
+        fileprivate(set) var drawsNothing: [String: Bool] = [:]
+    }
+
+    #if DEBUG
+    /// Setext titles `setextTitleDrawsNothing` rendered, per thread.
+    static let setextTitleRendersForTesting = ThreadCounter()
+    #endif
+
+    /// Whether the joined Setext title `title` draws, told without the
+    /// render: an ASCII letter or digit stands outside every tag and
+    /// comment of a title without `&`, `[` or a backslash. The inline pass
+    /// draws such a character whatever surrounds it (emphasis,
+    /// strikethrough and highlight marks keep their content, every inline
+    /// tag pair keeps its content, a code span or a formula draws); only an
+    /// entity, a link's destination or label, an escape or a comment could
+    /// hide one. A tag is passed over to its `>` outside quotes, a comment
+    /// to its `-->`: never less than the inline pass reads as one (a `<`
+    /// that opens no tag only hides letters that would have answered).
+    /// False is "ask the render", never "draws nothing".
+    static func setextTitleSurelyDraws(_ title: String) -> Bool {
+        let bytes = Array(title.utf8)
+        var index = 0
+        while index < bytes.count {
+            switch bytes[index] {
+            case UInt8(ascii: "&"), UInt8(ascii: "["), UInt8(ascii: "\\"):
+                return false
+            case UInt8(ascii: "<"):
+                if bytes[index...].starts(with: "<!--".utf8) {
+                    var close = index + 4
+                    while close + 2 < bytes.count,
+                          !(bytes[close] == UInt8(ascii: "-") && bytes[close + 1] == UInt8(ascii: "-")
+                            && bytes[close + 2] == UInt8(ascii: ">")) {
+                        close += 1
+                    }
+                    guard close + 2 < bytes.count else { return false }
+                    index = close + 3
+                    continue
+                }
+                var end = index + 1
+                var quote: UInt8?
+                while end < bytes.count {
+                    let next = bytes[end]
+                    if let open = quote {
+                        if next == open { quote = nil }
+                    } else if next == UInt8(ascii: "\"") || next == UInt8(ascii: "'") {
+                        quote = next
+                    } else if next == UInt8(ascii: ">") {
+                        break
+                    }
+                    end += 1
+                }
+                guard end < bytes.count else { return false }
+                index = end + 1
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "0")...UInt8(ascii: "9"):
+                return true
+            default:
+                index += 1
+            }
+        }
+        return false
     }
 
     /// `blocks` without the text rows at `positions` (ascending), which

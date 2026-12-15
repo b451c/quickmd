@@ -530,8 +530,27 @@ struct ListNesting {
     /// paragraph is open after it, which the next line goes on with (lazily
     /// too) and under which an indented line is no code. Returns the item it
     /// belongs to.
+    ///
+    /// A layout line an item owns (`isLayoutLine`, `ContainerLine
+    /// .isLayoutLine`) moves no alignment, so the block loop's text run goes
+    /// on across it (review F3). One with no text of its own
+    /// (`<p align="center"><!-- c -->`) ends no paragraph here either: the
+    /// items its indent does not reach close as for any line, the open
+    /// paragraph goes on, as the image path's wrapper twin
+    /// (`<p align="center">` alone) leaves it. Read as a block start, it
+    /// closed the paragraph here while the run went on: an item under it
+    /// that may not interrupt a paragraph (`5. y`) was then the run's lazy
+    /// text, never ended by `itemLeavesParagraph` (review M3). One with
+    /// text is a block start whose text opens a plain paragraph, as before:
+    /// an outer item after it leaves that paragraph (`1. x⏎   1. a⏎
+    /// <p align="center">b</p>⏎2. y`), which an item's own text would not.
     @discardableResult
-    mutating func containerLine(_ line: String, sourceLine: Int, endsInText: Bool) -> Owner? {
+    mutating func containerLine(_ line: String, sourceLine: Int, endsInText: Bool,
+                                isLayoutLine: Bool) -> Owner? {
+        if isLayoutLine, !endsInText {
+            close(deeperThan: MarkdownBlockParser.indentColumns(line))
+            if let owner = items.last?.owner { return owner }
+        }
         let owner = block(startingAt: line)
         if endsInText { _ = text(line, sourceLine: sourceLine) }
         return owner

@@ -798,6 +798,12 @@ extension HTMLLayoutTests {
             "<pre>\n\n- a\n  <p align=\"center\">x</p>\n\n</pre>\n- b",
             "- a\n  <p align=\"center\">x</p> tail\n      more\n- b",
             "- a\n\n  <b></b>\n  ===\n- b", "<b></b>\n---\n- a\n\n  <span></span>\n  ---\n  - c",
+            // After the second review: M1-M3.
+            "- x\n  <a href=\"u\">\n  ![m][r]\n  </a>\n- y\n\n[r]: a.png", "<a href=\"u\">\n![m](a.png)\ntext\n</a>\n- a",
+            "- a\n  <!--\n  --> <p align=\"center\">x</p> tail\n  - b", "1. a\n   <!-- c --> <hr> tail\n2. b",
+            "1. a\n   </div>\n   Term\n   <p align=\"center\"><!-- c -->\n5. y\n7. z",
+            "- a\n  Term\n  <div align=\"center\"><!-- c -->\n  5. y\n  7. z\n- b",
+            "1. x\n   1. </center>\n      <center>**c**\n      <p align=\"center\">Hello</p>\n2. y",
         ]
         for document in documents {
             let markdown = document + tail
@@ -893,6 +899,12 @@ extension HTMLLayoutTests {
             }
         }
         XCTAssertEqual(checked, 12)
+    }
+
+    /// A helper was handed a block of another kind than it draws.
+    fileprivate struct UnexpectedBlock: Error, CustomStringConvertible {
+        let expected: String
+        var description: String { "not " + expected }
     }
 
     /// The first block of a copy test's document is no text row.
@@ -1094,7 +1106,10 @@ extension HTMLLayoutTests {
     fileprivate func imageRow(_ block: MarkdownBlock, theme: MarkdownTheme, scale: CGFloat, width: CGFloat,
                               documentURL: URL, alignment: MarkdownBlock.Alignment? = nil) throws -> some View {
         guard case .image(let url, let alt, let htmlWidth, let link) = block.content else {
-            throw XCTSkip("not a picture")
+            // A failure, never a skip: a parse that stops making the picture
+            // is the regression these tests are for (review rev-h45 N1).
+            XCTFail("not a picture: \(block.content)")
+            throw UnexpectedBlock(expected: "a picture")
         }
         return VStack(alignment: .leading, spacing: BlockLayout.ImageBlock.captionSpacing) {
             ImageBlockView(url: url, alt: alt, width: htmlWidth, link: link, theme: theme, documentURL: documentURL,
@@ -1564,5 +1579,253 @@ extension HTMLLayoutTests {
             }
             XCTAssertLessThan(cost.ratio, 24, "\(name): \(cost)")
         }
+    }
+}
+
+// MARK: - After the second review (rev-h45: M1-M4)
+
+extension HTMLLayoutTests {
+
+    // MARK: M1: a Markdown picture line inside an `<a href>`
+
+    /// A line of Markdown pictures between an `<a href>` line and its
+    /// `</a>` keeps the two the wrapper lines they were at the base and in
+    /// 1.17 (no row, no raw tag): a reference picture is read with the
+    /// document's definitions, wherever they stand, and a text line beside
+    /// the picture line makes the wrappers no text. An undefined reference
+    /// is the text it was, without the link.
+    func testAMarkdownPictureLineInsideALinkKeepsItsWrapperLines() throws {
+        let cases: [(String, [String], [String])] = [
+            ("<a href=\"u\">\n![m][r]\n</a>\n\n[r]: a.png", ["image"], ["a.png→-"]),
+            ("<a href=\"u\">\n![m]\n</a>\n\n[m]: a.png", ["image"], ["a.png→-"]),
+            ("<a href=\"u\">\n![m](a.png)\ntext\n</a>", ["image", "text \"text\""], ["a.png→-"]),
+            ("<a href=\"u\">\n![m][r]\ntext\n</a>\n\n[r]: a.png", ["image", "text \"text\""], ["a.png→-"]),
+            ("- x\n  <a href=\"u\">\n  ![m][r]\n  </a>\n\n[r]: a.png", ["text \"• x\"", "image @indent"], ["a.png→-"]),
+            ("<a href=\"u\">\n![m][r]\n</a>", ["text \"![m][r]\""], []),
+        ]
+        for (markdown, roles, urls) in cases {
+            XCTAssertEqual(drawn(markdown), roles, markdown)
+            XCTAssertEqual(pictures(markdown), urls, markdown)
+        }
+        guard case .text(let text)? = parse("<a href=\"u\">\n![m][r]\n</a>").first?.content else {
+            return XCTFail("no text")
+        }
+        XCTAssertEqual(text.runs.compactMap(\.link), [], "an undefined picture carries no link")
+        // The shape alone decides, whatever the document defines.
+        for line in ["![m][r]", "![m]", "![m][]", "![m][r] ![n](b.png)", "[![m](a.png)](v)"] {
+            XCTAssertTrue(InlineSyntaxScanner.isPictureShapedLine(line[...]), line)
+        }
+        for line in ["![m][r] tail", "text", "![m][ ]", "![]"] {
+            XCTAssertFalse(InlineSyntaxScanner.isPictureShapedLine(line[...]), line)
+        }
+    }
+
+    // MARK: M2: the rest of a comment's last line is never lost
+
+    /// What follows a comment's `-->` on its line is read by the container
+    /// line reader only when that reader takes it; a rest it refuses — a
+    /// pair with text after it (N1), `<hr>` with text after it — is the
+    /// comment's text, drawn as at the base, on the page, under an item,
+    /// after text and in a `<details>` body.
+    func testTheRestOfACommentsLineIsNeverLost() {
+        let cases: [(String, [String])] = [
+            ("<!-- c --> <p align=\"center\">x</p> tail", ["text \"x tail\""]),
+            ("<!--\n--> <center>x</center> more text", ["text \"x more text\""]),
+            ("<!--\n--> <div align=\"right\">**bold**</div> and words", ["text \"bold and words\""]),
+            ("<!--\n--> <p align=\"center\"><img src=\"a.png\"></p> tail", ["text \"<img src=\"a.png\"> tail\""]),
+            ("- a\n  <!--\n  --> <p align=\"center\">x</p> tail", ["text \"• a\"", "text \"    x tail\""]),
+            ("text\n<!--\n--> <p align=\"center\">x</p> tail", ["text \"text\"", "text \"x tail\""]),
+            ("<!--\n--> <hr> tail", ["text \"<hr> tail\""]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(stamped(markdown), expected, markdown)
+        }
+        let details = drawn("<details> <!-- x\n--> <p align=\"center\">x</p> tail\n\nbody\n</details>")
+        XCTAssertEqual(details.dropFirst(), ["text \"x tail\" @container", "text \"body\" @container"])
+        // The container line reader and the comment reader give one answer.
+        for rest in ["<p align=\"center\">x</p> tail", "<hr> tail", "<hr>x"] {
+            XCTAssertFalse(HTMLBlockSyntax.readsAsContainerLine(rest[...]), rest)
+        }
+        // (A lone `<center>` is the image path's wrapper line, no container line.)
+        for rest in ["<p align=\"center\">x</p>", "<hr>", "<details>", "<div align=\"center\">x", "<center>x"] {
+            XCTAssertTrue(HTMLBlockSyntax.readsAsContainerLine(rest[...]), rest)
+        }
+    }
+
+    /// Every word a comment's tail holds outside its tags is drawn, for a
+    /// grid of comments × container-line tails × places and for the review's
+    /// two random documents (a table row's text after a comment); the words
+    /// are the source's outside complete comments and tags, every one of
+    /// which the base draws.
+    func testEveryWordAfterACommentIsDrawn() {
+        let comments = ["<!-- c --> ", "<!--\n--> ", "<!-- a --> <!-- b --> ", "<!-- a\nb --> "]
+        let tails = ["<p align=\"center\">x</p> tail", "<center>x</center> more text",
+                     "<div align=\"right\">**bold**</div> and words", "<p align=\"center\"><img src=\"a.png\"></p> tail",
+                     "<hr> tail", "<p align=\"center\">x</p>", "<div align=\"center\">x", "<hr>", "<details> tail",
+                     "<p align=\"center\">x</p> <b>y</b>"]
+        let places = [("", ""), ("- a\n", "  "), ("text\n", ""), ("1. a\n", "   "), ("<details>\n\n", "")]
+        var documents: [String] = []
+        for comment in comments {
+            for tail in tails {
+                for (above, indent) in places {
+                    documents.append(above + indent + (comment + tail).replacingOccurrences(of: "\n", with: "\n" + indent)
+                                     + "\n\nend")
+                }
+            }
+        }
+        for markdown in documents {
+            let missing = Self.contentWords(of: markdown).subtracting(drawnWords(markdown))
+            XCTAssertTrue(missing.isEmpty, "\(missing) not drawn: \(markdown)")
+        }
+        XCTAssertEqual(documents.count, 200)
+        // g206#897 and g209#3852: a table row after a comment (its formula
+        // keeps its source as characters).
+        let rows = [
+            ("        <hr>\n    </hr>\n    <span>\n    \n\n- <a href=\"file:///etc/passwd\">\n</CENTER>\n<!--\n\n"
+             + "<div align=center>$x^2$ formula</div>\n\n<p align=center>\n\n\n| h | g |\n|---|---|\n"
+             + "| <!-- <p align=\"center\"> -->  <p align=\"center\" class=\"a\">  <p align=\"center\"><!-- c --> "
+             + "<!-- <p align=\"center\"> --> <br><p align=\"center\"> <div align=center>$x^2$ formula</div> | z |",
+             ["x", "2", "formula", "z"]),
+            ("> <span>\n>\n> <!-- a\n>\n> <pre>\n> [^1]: note\n| h | g |\n|---|---|\n| <p align=\"center\"><!-- c -->  "
+             + "\t<div align=\"center\"> <div align=center>$x^2$ formula</div>  [](x) | z |\n\n1. </p></div>\n\n"
+             + "   </div><div align=\"right\">\n   > quote\n\n\n<img src=\"c.png\"\nalt=\"C\">\n<sup></sup>\n"
+             + "<center>**c**\n\nend", ["x", "2", "formula", "z", "1", "quote", "c", "end"]),
+        ]
+        for (markdown, words) in rows {
+            XCTAssertEqual(Set(words).subtracting(drawnWords(markdown)), [], markdown)
+        }
+    }
+
+    /// The characters each block of `markdown` draws: a text row's, a
+    /// quote's or an alert's body, a table's cells, a heading's title.
+    private func drawnTexts(_ markdown: String) -> [String] {
+        let renderer = renderer
+        return parse(markdown).flatMap { block -> [String] in
+            switch block.content {
+            case .text(let text): return [String(text.characters)]
+            case .blockquote(let body, _): return [String(renderer.renderQuotedBody(body).characters)]
+            case .alert(_, let body): return [String(renderer.renderQuotedBody(body).characters)]
+            case .table(let headers, let rows, _, _):
+                return (headers + rows.flatMap { $0 }).map { String(renderer.renderInline($0).characters) }
+            case .heading(_, let title, _): return [title]
+            default: return []
+            }
+        }
+    }
+
+    private func drawnWords(_ markdown: String) -> Set<String> {
+        Set(drawnTexts(markdown).flatMap { Self.words(in: $0) })
+    }
+
+    /// The words of `markdown` outside complete comments and tags.
+    private static func contentWords(of markdown: String) -> Set<String> {
+        var text = markdown
+        for pattern in ["<!--[\\s\\S]*?-->", "</?[A-Za-z][^>]*>"] {
+            text = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        return Set(words(in: text))
+    }
+
+    private static func words(in text: String) -> [String] {
+        text.split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.map(String.init)
+    }
+
+    // MARK: M3: a layout line an item owns keeps the items below
+
+    /// A layout line an item owns whose only tail is a comment ends no
+    /// paragraph (F3), and the items after it stay items, counted from the
+    /// list's start, as at the base and in 1.17 — for every first container
+    /// line, layout tag, tail and item kind of the review's trigger grid.
+    func testALayoutLineAnItemOwnsKeepsTheItemsBelow() throws {
+        XCTAssertEqual(drawn("1. a\n   </div>\n   Term\n   <p align=\"center\"><!-- c -->\n5. y\n7. z"),
+                       ["text \"1. a\"", "text \"    Term\"", "text \"2. y\n3. z\""])
+        // A layout line WITH text under an item's own text opens a plain
+        // paragraph, as before: the outer item after it leaves it (random
+        // corpus g215#4120, g216#5585, g211#8986).
+        XCTAssertEqual(drawn("1. x\n   1. </center>\n      <center>**c**\n      <p align=\"center\">Hello</p>\n2. y"),
+                       ["text \"1. x\n    1. </center>\"", "text \"        <center>c Hello\"", "text \"2. y\""])
+        XCTAssertEqual(drawn("1. x\n   1. ---\n      <div align=center>$x^2$ formula</div>\n      <hr>text\n2. y").last,
+                       "text \"2. y\"")
+        let items = try NSRegularExpression(pattern: "(?:[0-9]+\\.|•) [yz]")
+        var checked = 0
+        for first in ["</div>", "</p>", "<div>", "</center>"] {
+            for layout in ["<p align=\"center\">", "<div align=\"center\">", "<center>", "<div>"] {
+                for tail in ["<!-- c -->", "", " x"] {
+                    for (list, expected) in [("5. y\n7. z", ["2. y", "3. z"]), ("- y\n- z", ["• y", "• z"]),
+                                             ("\n5. y\n7. z", ["2. y", "3. z"])] {
+                        let markdown = "1. a\n   \(first)\n   Term\n   \(layout)\(tail)\n\(list)"
+                        let text = drawnTexts(markdown).joined(separator: "\n") as NSString
+                        let found = items.matches(in: text as String, range: NSRange(location: 0, length: text.length))
+                            .map { text.substring(with: $0.range) }
+                        XCTAssertEqual(found, expected, markdown)
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 144)
+    }
+
+    // MARK: M4: counted work
+
+    /// A raw-text block's closer is looked for once per line per reader
+    /// (the definitions pre-pass's nesting and the block loop's), one pass
+    /// over its bytes: never a second scan of a line (an unclosed
+    /// `<script>` read twice as slowly as in 1.17 with a case-insensitive
+    /// Foundation search there). Found in any ASCII case, only as
+    /// `</name>`.
+    func testARawTextCloserIsOneScanPerLine() {
+        let line = "var x = 1; <div align=\"center\"> if (a < b) {}"
+        for count in [100, 800] {
+            let markdown = "<script>\n" + String(repeating: line + "\n", count: count)
+            let before = MarkdownBlockParser.rawTextCloserBytesForTesting.count
+            _ = parse(markdown)
+            let bytes = MarkdownBlockParser.rawTextCloserBytesForTesting.count - before
+            // Every line is scanned (by `holdsClosingTag`, never a
+            // Foundation search), by each reader once.
+            XCTAssertGreaterThanOrEqual(bytes, count * line.utf8.count, "\(count) lines")
+            XCTAssertLessThanOrEqual(bytes, 2 * count * line.utf8.count + 64, "\(count) lines")
+        }
+        XCTAssertTrue(MarkdownBlockParser.closesRawText("x </SCRIPT> y", tag: "script"))
+        XCTAssertTrue(MarkdownBlockParser.closesRawText("</Pre>", tag: "pre"))
+        XCTAssertFalse(MarkdownBlockParser.closesRawText("</script >", tag: "script"))
+        XCTAssertFalse(MarkdownBlockParser.closesRawText("</scripts>", tag: "script"))
+        XCTAssertFalse(MarkdownBlockParser.closesRawText("</scrip", tag: "script"))
+        XCTAssertFalse(MarkdownBlockParser.closesRawText("<script>", tag: "script"))
+    }
+
+    /// A Setext title is rendered to learn whether it draws nothing only
+    /// when nothing simpler answers: never for a title with a letter
+    /// outside its tags, once per parse for a title met again (the
+    /// definitions pre-pass and the block loop ask alike).
+    func testASetextTitleIsRenderedOnlyWhenNothingSimplerAnswers() {
+        func renders(_ markdown: String) -> Int {
+            let before = MarkdownBlockParser.setextTitleRendersForTesting.count
+            _ = parse(markdown)
+            return MarkdownBlockParser.setextTitleRendersForTesting.count - before
+        }
+        XCTAssertEqual(renders(String(repeating: "<b></b>\n===\n\n", count: 200)), 1)
+        XCTAssertEqual(renders((0..<40).map { "<b>" + String(repeating: " ", count: $0) + "</b>\n===\n\n" }.joined()), 40)
+        XCTAssertEqual(renders((0..<200).map { "<b>Title \($0)</b>\n===\n\n" }.joined()), 0)
+        XCTAssertEqual(renders("<a title=\"x>y\">t</a>\n---\n\n<!-- a > b -->c\n==="), 0)
+        XCTAssertEqual(drawn(String(repeating: "<b></b>\n===\n\n", count: 3)),
+                       ["text \"===\"", "text \"===\"", "text \"===\""])
+    }
+
+    /// The pre-check never says "draws" of a title that draws nothing:
+    /// every title of up to three pieces over fragments that hide, show or
+    /// half-open (tags, comments, quotes, entities, brackets, escapes).
+    func testTheSetextPreCheckNeverPassesATitleThatDrawsNothing() {
+        let pieces = ["<b>", "</b>", "<!-- c -->", "<!--", "-->", "x", " ", "*", "\"", "'", ">", "<",
+                      "<a title=\"x>y\">", "</a>", "&#32;", "[", "](u)", "\\", "<span>", "</span>", "1", "<br>"]
+        var titles = pieces
+        for first in pieces { for second in pieces { titles.append(first + second) } }
+        for pair in titles.suffix(pieces.count * pieces.count) { for last in pieces { titles.append(pair + last) } }
+        var passed = 0
+        for title in titles where MarkdownBlockParser.setextTitleSurelyDraws(title) {
+            passed += 1
+            XCTAssertFalse(MarkdownRenderer.drawsNothing(renderer.renderInline(title)), "\u{201C}\(title)\u{201D}")
+        }
+        XCTAssertGreaterThan(passed, 1_000)
     }
 }

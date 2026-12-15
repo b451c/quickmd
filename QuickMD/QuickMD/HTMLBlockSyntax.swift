@@ -245,19 +245,18 @@ enum HTMLBlockSyntax {
     static func containerLine(in lines: [String], at index: Int,
                               firstLine: Substring? = nil, readsLayout: Bool = true) -> ContainerLine? {
         let first = (firstLine ?? lines[index][...]).drop(while: { $0 == " " || $0 == "\t" })
-        guard let start = lineStart(first), readsLayout || start != .layout else { return nil }
-
-        var lexed = tags(in: first)
-        if start == .rule {
-            // Only the tag (white space around it): `<hr>text` stays text.
-            let onlyTheTag = !lexed.opensComment && lexed.pieces.allSatisfy { piece in
-                if case .text(let text) = piece { return text.allSatisfy(\.isWhitespace) }
-                return true
-            } && lexed.pieces.filter({ if case .tag = $0 { return true } else { return false } }).count == 1
-            guard onlyTheTag else { return nil }
+        guard let reading = firstReading(of: first, readsLayout: readsLayout) else { return nil }
+        var lexed: (pieces: [Piece], opensComment: Bool)
+        switch reading {
+        case .rule:
             // `endsInText`: the HTML block GitHub opens there goes on to the
             // blank line (kind 6), as the base read the line.
             return ContainerLine(events: [.rule], end: index + 1, opensComment: false, endsInText: true)
+        case .layout(let events):
+            return ContainerLine(events: events, end: index + 1, opensComment: false,
+                                 endsInText: events.contains { if case .text = $0 { return true } else { return false } })
+        case .container(let tags):
+            lexed = tags
         }
         var end = index + 1
         if leavesSummaryOpen(lexed.pieces) {
@@ -277,20 +276,65 @@ enum HTMLBlockSyntax {
                 next += 1
             }
         }
-        if start == .layout, !lexed.opensComment, let reading = layoutEvents(in: lexed.pieces, line: first) {
-            // Text after a pair the line opens and closes (`<p
-            // align="center">x</p> tail`): one text drawn wholly inside the
-            // pair would centre what a browser leaves outside it, so the line
-            // is read as it was before the tags were read (review N1).
-            guard !reading.textAfterPair else { return nil }
-            let events = reading.events
-            return ContainerLine(events: events, end: end, opensComment: false,
-                                 endsInText: events.contains { if case .text = $0 { return true } else { return false } })
-        }
         let events = events(in: lexed.pieces)
         let endsInText: Bool
         if case .text = events.last { endsInText = true } else { endsInText = false }
         return ContainerLine(events: events, end: end, opensComment: lexed.opensComment, endsInText: endsInText)
+    }
+
+    /// Whether `text` (white space before it taken off) is a container line
+    /// `containerLine` reads, from the same first reading (`firstReading`):
+    /// the ONE answer for the rest of a comment's last line
+    /// (`CommentBlockReader`). A rest it refuses (`<p align="center">x</p>
+    /// tail`, `<hr> tail`) is that comment's text to show; handed on as a
+    /// container line it was dropped by both readers, which got no line
+    /// back (review M2).
+    static func readsAsContainerLine(_ text: Substring) -> Bool {
+        firstReading(of: text.drop(while: { $0 == " " || $0 == "\t" }), readsLayout: true) != nil
+    }
+
+    /// What `containerLine` makes of a line's first line, before an open
+    /// `<summary>` takes the lines below: nil when it is no container line.
+    private enum FirstReading {
+        /// One `<hr>` tag, white space around it.
+        case rule
+        /// A layout line (`layoutEvents`): its events.
+        case layout([ContainerEvent])
+        /// Any other container line, lexed: read by `events` (a layout-led
+        /// line holding a container or summary tag, or ending in an
+        /// unclosed `<!--`, too).
+        case container((pieces: [Piece], opensComment: Bool))
+    }
+
+    /// The first reading of `first` (white space before it already taken
+    /// off), for `containerLine` and `readsAsContainerLine` alike. Whether
+    /// the line is one is decided here and nowhere else: an open summary's
+    /// look-ahead only adds lines to a line already taken (its events are
+    /// a container line's whatever it finds).
+    private static func firstReading(of first: Substring, readsLayout: Bool) -> FirstReading? {
+        guard let start = lineStart(first), readsLayout || start != .layout else { return nil }
+        let lexed = tags(in: first)
+        switch start {
+        case .rule:
+            // Only the tag (white space around it): `<hr>text` stays text.
+            let onlyTheTag = !lexed.opensComment && lexed.pieces.allSatisfy { piece in
+                if case .text(let text) = piece { return text.allSatisfy(\.isWhitespace) }
+                return true
+            } && lexed.pieces.filter({ if case .tag = $0 { return true } else { return false } }).count == 1
+            return onlyTheTag ? .rule : nil
+        case .layout:
+            if !lexed.opensComment, let reading = layoutEvents(in: lexed.pieces, line: first) {
+                // Text after a pair the line opens and closes (`<p
+                // align="center">x</p> tail`): one text drawn wholly inside
+                // the pair would centre what a browser leaves outside it, so
+                // the line is read as it was before the tags were read
+                // (review N1).
+                return reading.textAfterPair ? nil : .layout(reading.events)
+            }
+            return .container(lexed)
+        case .container:
+            return .container(lexed)
+        }
     }
 
     /// What a line starts with, for `containerLine`.
@@ -435,8 +479,8 @@ enum HTMLBlockSyntax {
 
     /// Whether `line` is a container line proper (`containerLine`): it
     /// starts, after spaces and tabs, with a container tag or an opening
-    /// `<summary>` (`startsContainerLine` answers for a trimmed text that
-    /// may also start a layout or `<hr>` line). A layout line
+    /// `<summary>` (`readsAsContainerLine` answers for a text that may also
+    /// be a layout or `<hr>` line). A layout line
     /// (`<p align="center">Hello`) and an `<hr>` line are read by
     /// `containerLine` too, but they start HTML blocks GitHub reads on to
     /// the blank line (kind 6), so they are no line the page takes whole
@@ -898,16 +942,17 @@ enum HTMLBlockSyntax {
     /// block holds it: complete comments and white space are nothing; a
     /// `<!--` that does not close on the line opens the block again, as a
     /// line start would (`<!-- a --> t <!-- b`); what is left is text to
-    /// show (`shown`), unless it starts with a container or summary tag,
-    /// which the block loop reads as a container line (`containerTail`).
+    /// show (`shown`), unless the container line reader takes it
+    /// (`readsAsContainerLine`: a container, summary, layout or `<hr>`
+    /// line), which then reads it (`containerTail`).
     struct CommentBlockReader {
         /// What a line of a comment block holds besides its comments.
         struct Line: Equatable {
             /// Text outside the comments, drawn as a paragraph of its own
             /// (complete comments inside it are hidden by the inline pass).
             var shown: Substring?
-            /// The block ended on this line and the rest starts with a
-            /// container or summary tag (`<!-- x --><details>`).
+            /// The block ended on this line and the rest is a container
+            /// line (`<!-- x --><details>`, `readsAsContainerLine`).
             var containerTail: Substring?
         }
 
@@ -983,7 +1028,9 @@ enum HTMLBlockSyntax {
                 rest = after.drop(while: { $0 == " " || $0 == "\t" })
             }
             if rest.isEmpty { return Line() }
-            if HTMLBlockSyntax.startsContainerLine(rest) { return Line(containerTail: rest) }
+            // The container line reader's own answer (`readsAsContainerLine`):
+            // a rest it would refuse is shown below, never dropped.
+            if HTMLBlockSyntax.readsAsContainerLine(rest) { return Line(containerTail: rest) }
             if let opener = HTMLBlockSyntax.unclosedCommentStart(in: rest) {
                 isOpen = true
                 var shown = rest[..<opener]
@@ -1022,13 +1069,6 @@ enum HTMLBlockSyntax {
             index = utf8.index(after: index)
         }
         return opensComment(line[index...]) ? index : nil
-    }
-
-    /// Whether `text` starts with what `containerLine` takes for a
-    /// container line: a container tag, an opening `<summary>`, a layout
-    /// tag on a line `HTMLImageSyntax` does not take, an `<hr>`.
-    static func startsContainerLine(_ text: Substring) -> Bool {
-        lineStart(text) != nil
     }
 
     /// Where the first `<!--` of `text` that has no `-->` after it starts,
