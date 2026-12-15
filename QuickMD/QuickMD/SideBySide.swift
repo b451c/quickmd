@@ -43,9 +43,10 @@ struct SourceEditMenuState: Equatable {
     var allowsSavedTextCommands: Bool { !isEditing }
 
     /// ⌥⇧⌘E's title: "Editor Only" only while editing side by side; from
-    /// reading or the editor alone it turns side by side on.
+    /// reading or the editor alone it turns side by side on. A function's
+    /// String is no SwiftUI key, so it is looked up here (`L10n`).
     static func sideBySideTitle(for state: SourceEditMenuState?) -> String {
-        state?.isEditing == true && state?.isSideBySide == true ? "Editor Only" : "Edit Side by Side"
+        state?.isEditing == true && state?.isSideBySide == true ? L10n.tr("Editor Only") : L10n.tr("Edit Side by Side")
     }
 }
 

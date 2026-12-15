@@ -79,10 +79,11 @@ enum ExternalEditorManager {
     ]
 
     /// The Settings → Editor explanation (E-D4), built from the table so the
-    /// two can never disagree.
+    /// two can never disagree. ONE key with the names as its argument, never
+    /// a sentence cut around them, so a language can word it its own way.
     static var lineLinkExplanation: String {
-        "\u{2318}E opens the document at the line you are reading ("
-            + lineLinkEditors.map(\.name).joined(separator: ", ") + ")."
+        let names = lineLinkEditors.map(\.name).joined(separator: ", ")
+        return L10n.tr("\u{2318}E opens the document at the line you are reading (\(names)).")
     }
 
     /// The URL that opens `fileURL` at `line` (1-based) in the editor with

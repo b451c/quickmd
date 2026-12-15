@@ -127,7 +127,9 @@ struct FontPickerView: View {
             .padding(.vertical, 2)
     }
 
-    private func header(_ title: String) -> some View {
+    /// A section's title. A key, not a String: the literals at the call
+    /// sites are looked up (and extracted into the catalog) by SwiftUI.
+    private func header(_ title: LocalizedStringKey) -> some View {
         Text(title)
             .font(.system(size: 11, weight: .semibold))
             .foregroundColor(.secondary)
