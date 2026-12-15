@@ -55,7 +55,7 @@ struct FontPickerView: View {
 
                 Section {
                     familyPicker("Body text", selection: $bodyFontFamily, systemLabel: "System (San Francisco)")
-                    preview("The quick brown fox jumps over the lazy dog — 0123456789",
+                    preview(Text("The quick brown fox jumps over the lazy dog — 0123456789"),
                             font: fonts.swiftUI(size: 14))
                 } header: {
                     header("Body text")
@@ -63,7 +63,8 @@ struct FontPickerView: View {
 
                 Section {
                     familyPicker("Code", selection: $codeFontFamily, systemLabel: "System (SF Mono)")
-                    preview("let answer = compute(42) // {} [] <> |",
+                    // Code is code in every language: never a key.
+                    preview(Text(verbatim: "let answer = compute(42) // {} [] <> |"),
                             font: fonts.swiftUI(size: 13, monospaced: true))
                 } header: {
                     header("Code")
@@ -98,8 +99,12 @@ struct FontPickerView: View {
                 set: { bodySpacing = $0.rawValue })
     }
 
+    /// The label (spoken, the picker hides it) and the system row are keys,
+    /// so the literals at the call sites are looked up; the families are
+    /// names and stay as they are.
     @ViewBuilder
-    private func familyPicker(_ label: String, selection: Binding<String>, systemLabel: String) -> some View {
+    private func familyPicker(_ label: LocalizedStringKey, selection: Binding<String>,
+                              systemLabel: LocalizedStringKey) -> some View {
         Picker(label, selection: selection) {
             Text(systemLabel).tag("")
             Divider()
@@ -118,8 +123,10 @@ struct FontPickerView: View {
         .labelsHidden()
     }
 
-    private func preview(_ sample: String, font: Font) -> some View {
-        Text(sample)
+    /// A sample in the chosen face: the body sample is a key (a language
+    /// shows its own letters), the code sample is verbatim.
+    private func preview(_ sample: Text, font: Font) -> some View {
+        sample
             .font(font)
             .lineLimit(2)
             .foregroundColor(.primary)

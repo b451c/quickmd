@@ -175,6 +175,7 @@
 		A1B2C3D401008303 /* L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008302 /* L10n.swift */; };
 		A1B2C3D401008304 /* L10n.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008302 /* L10n.swift */; };
 		A1B2C3D401008305 /* L10nTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008303 /* L10nTests.swift */; };
+		A1B2C3D401008701 /* InterfaceStringsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008701 /* InterfaceStringsTests.swift */; };
 		A1B2C3D401008102 /* InlineHTMLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008101 /* InlineHTMLTests.swift */; };
 		A1B2C3D401000C00 /* ContainerPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000C00 /* ContainerPresentation.swift */; };
 		A1B2C3D401000C01 /* ContainerPresentation.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000C00 /* ContainerPresentation.swift */; };
@@ -595,6 +596,7 @@
 		A1B2C3D400008301 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		A1B2C3D400008302 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10n.swift; sourceTree = "<group>"; };
 		A1B2C3D400008303 /* L10nTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10nTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400008701 /* InterfaceStringsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceStringsTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400008101 /* InlineHTMLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineHTMLTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000C00 /* ContainerPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContainerPresentation.swift; sourceTree = "<group>"; };
 		A1B2C3D4000000E1 /* HTMLImageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLImageTests.swift; sourceTree = "<group>"; };
@@ -695,6 +697,7 @@
 				A1B2C3D400000DAE /* DocumentLifetimeTests.swift */,
 				A1B2C3D400000F92 /* CopiedCodeTests.swift */,
 				A1B2C3D400008303 /* L10nTests.swift */,
+				A1B2C3D400008701 /* InterfaceStringsTests.swift */,
 				A1B2C3D400000400 /* TableRulesTests.swift */,
 				A1B2C3D4000004E1 /* SideBySideTests.swift */,
 				A1B2C3D400000421 /* ListContentTests.swift */,
@@ -1302,6 +1305,7 @@
 				A1B2C3D401000DAE /* DocumentLifetimeTests.swift in Sources */,
 				A1B2C3D401000F92 /* CopiedCodeTests.swift in Sources */,
 				A1B2C3D401008305 /* L10nTests.swift in Sources */,
+				A1B2C3D401008701 /* InterfaceStringsTests.swift in Sources */,
 				A1B2C3D401000400 /* TableRulesTests.swift in Sources */,
 				A1B2C3D4010004E2 /* SideBySideTests.swift in Sources */,
 				A1B2C3D401000422 /* ListContentTests.swift in Sources */,

@@ -183,13 +183,21 @@ enum OpenFolderFlow {
                   store.folder == folder.standardizedFileURL else { return }
             guard let file = FolderListing.Result(groups: store.groups, isTruncated: store.isTruncated)
                 .preferredFile else {
-                let shown = "\u{201C}\(LocalLinkSafety.displayName(name))\u{201D}"
                 // Truncated with nothing listed: there may well be files.
-                alert(store.isTruncated ? "\(shown) is too large to list" : "No Markdown files in \(shown)")
+                alert(emptyFolderMessage(name: name, isTruncated: store.isTruncated))
                 return
             }
             DocumentOpener.open(file) { alert($0) }
         }
+    }
+
+    /// What Open Folder says when the folder gave it nothing to open. One
+    /// whole sentence per case with the name AND its quotation marks inside
+    /// the key, so a language puts its own marks around it („…” in Polish).
+    static func emptyFolderMessage(name: String, isTruncated: Bool) -> String {
+        let shown = LocalLinkSafety.displayName(name)
+        return isTruncated ? L10n.tr("\u{201C}\(shown)\u{201D} is too large to list")
+                           : L10n.tr("No Markdown files in \u{201C}\(shown)\u{201D}")
     }
 
     /// The chooser: ONE panel, folders only, no message — a list to read
@@ -200,7 +208,7 @@ enum OpenFolderFlow {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
-        panel.prompt = "Open"
+        panel.prompt = L10n.tr("Open")
         if let current { panel.directoryURL = current.deletingLastPathComponent() }
         guard panel.runModal() == .OK else { return nil }
         return panel.url
@@ -249,7 +257,7 @@ enum MessageAlert {
     static func run(_ message: String) {
         let alert = NSAlert()
         alert.messageText = message
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L10n.tr("OK"))
         alert.runModal()
     }
 }
@@ -490,7 +498,7 @@ struct FindMenuCommand: View {
     @FocusedValue(\.searchAction) var searchAction
 
     var body: some View {
-        Button("Find...") {
+        Button("Find\u{2026}") {
             searchAction?()
         }
         .keyboardShortcut("f", modifiers: .command)
@@ -547,14 +555,20 @@ struct UpdateMenuButton: View {
         let fetched = await UpdateChecker.fetchLatestVersion()
         latestVersion = fetched
         if fetched == nil {
-            statusText = "Update check failed — try again later"
+            statusText = L10n.tr("Update check failed — try again later")
         } else if !updateAvailable {
-            statusText = "You're up to date (v\(currentVersion))"
+            statusText = Self.upToDateText(version: currentVersion)
         } else {
             return
         }
         try? await Task.sleep(nanoseconds: 3_000_000_000)
         statusText = nil
+    }
+
+    /// The disabled menu item after a check that found this version current.
+    /// `version` is the app's own ("1.18"), never a translated text.
+    static func upToDateText(version: String) -> String {
+        L10n.tr("You're up to date (v\(version))")
     }
 }
 

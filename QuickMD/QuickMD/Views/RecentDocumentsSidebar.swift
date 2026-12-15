@@ -163,12 +163,12 @@ struct RecentDocumentsSidebar: View {
         if folders.isUnreadable {
             // Kept (restored, or listed before): the last listing, if any,
             // stays below.
-            folderNote("Can\u{2019}t read this folder")
+            folderNote(Text("Can\u{2019}t read this folder"))
         }
         if folders.groups.isEmpty {
             // Only a COMPLETE scan may say there are none.
             if !folders.isLoading && !folders.isUnreadable {
-                folderNote(folders.isTruncated ? "This folder is too large to list" : "No Markdown files")
+                folderNote(folders.isTruncated ? Text("This folder is too large to list") : Text("No Markdown files"))
             }
         } else {
             ForEach(folders.groups, id: \.rowID) { group in
@@ -188,13 +188,22 @@ struct RecentDocumentsSidebar: View {
                 }
             }
             if folders.isTruncated {
-                folderNote("Showing the first \(folders.fileCount.formatted()) files")
+                folderNote(Text(verbatim: Self.truncatedNote(fileCount: folders.fileCount)))
             }
         }
     }
 
-    private func folderNote(_ text: String) -> some View {
-        Text(text)
+    /// Under a listing a limit cut short. ONE key that varies by plural on
+    /// the count (Polish has three forms), looked up here rather than by
+    /// SwiftUI: the lookup groups the number as `formatted()` did ("1,234").
+    static func truncatedNote(fileCount: Int) -> String {
+        L10n.tr("Showing the first \(fileCount) files")
+    }
+
+    /// A quiet line in the folder section. A `Text`, never a String: the
+    /// fixed notes are keys SwiftUI looks up, the counted one comes looked up.
+    private func folderNote(_ text: Text) -> some View {
+        text
             .font(.system(size: 11))
             .foregroundColor(.secondary)
             .padding(.horizontal, 12)

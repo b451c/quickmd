@@ -17,6 +17,14 @@ enum ThemeName {
     static let allBuiltIn: [String] = [
         auto, solarizedLight, solarizedDark, dracula, github, gruvboxDark, nord
     ]
+
+    /// What a theme is CALLED on screen. The names are stored ids (defaults,
+    /// the custom-theme collision check, export) and names are never
+    /// translated; only "Auto" is a word, so only its label is looked up,
+    /// here, for every place that shows a theme's name.
+    static func displayName(_ name: String) -> String {
+        name == auto ? L10n.tr("Auto") : name
+    }
 }
 
 // MARK: - Theme

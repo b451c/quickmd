@@ -21,7 +21,7 @@ struct SearchBar: View {
                     .foregroundColor(.secondary)
                     .font(.system(size: 12))
 
-                TextField("Search...", text: $searchText)
+                TextField("Search\u{2026}", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .focused($isSearchFieldFocused)
