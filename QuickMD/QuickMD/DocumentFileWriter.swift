@@ -38,16 +38,22 @@ enum DocumentFileWriter {
         var errorDescription: String? {
             switch self {
             case .missing(let url):
-                return "“\(url.lastPathComponent)” no longer exists."
+                return "\(Self.quotedName(url)) no longer exists."
             case .readOnly(let url):
-                return "“\(url.lastPathComponent)” is read-only."
+                return "\(Self.quotedName(url)) is read-only."
             case .notRegularFile(let url):
-                return "“\(url.lastPathComponent)” is not a regular file and cannot be saved in place."
+                return "\(Self.quotedName(url)) is not a regular file and cannot be saved in place."
             case .writeFailed(let url, _, _):
-                return "“\(url.lastPathComponent)” could not be saved."
+                return "\(Self.quotedName(url)) could not be saved."
             case .verificationFailed(let url, _):
-                return "“\(url.lastPathComponent)” could not be saved: the file did not contain the saved text when read back."
+                return "\(Self.quotedName(url)) could not be saved: the file did not contain the saved text when read back."
             }
+        }
+
+        /// How the messages name the file written: the save family's one
+        /// rule (`SavedFileName`): “notes.md”, or “text.md” in “X.textbundle”.
+        static func quotedName(_ url: URL) -> String {
+            SavedFileName(textFileAt: url).quoted
         }
 
         var failureReason: String? {

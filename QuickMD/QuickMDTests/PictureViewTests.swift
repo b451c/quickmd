@@ -1,0 +1,303 @@
+import XCTest
+import SwiftUI
+import AppKit
+
+/// A picture's asynchronous results land only in the picture they were
+/// started for (rev-b3 finding 1). `PictureView` hosted for real, in an
+/// `NSHostingView` of an offscreen window; the cell is "reused" by giving
+/// the host another root view, as the table does when a block inserted above
+/// shifts the rows: `image-N` keeps its block id, so the view keeps its
+/// state while its url changes. Before: a look again started for A (A was
+/// rewritten 40×40 → 100×400 and the window reloaded) landed in the row
+/// that now showed B — A's picture and a 400 pt height under B's caption.
+///
+/// No sleep stands for "nothing happens" (constraint 28): A's decode is HELD
+/// at a gate (`FileDecodeCounter.hold`), so "the look is in flight" is a
+/// state the test waits for, and every run of the load task reports its end
+/// (`PictureView.loadDidEndForTesting`), which the test awaits.
+final class PictureViewTests: XCTestCase {
+    private var dir: URL!
+
+    /// One run of a picture's load task, as the view reported it.
+    private struct End {
+        let url: String
+        let cancelled: Bool
+        let shown: NSImage?
+    }
+
+    private enum Swap {
+        /// The cell shows B in the same turn as the reload.
+        case atOnce
+        /// One run-loop turn after the reload (the look's task may start).
+        case afterOneRunLoopTurn
+        /// While A's look is decoding (its decode waits at the gate).
+        case whileTheLookDecodes
+    }
+
+    override func setUpWithError() throws {
+        dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("PictureViewTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ImageLoader.retainCachedEntriesForTesting(true)
+        ImageLoader.fileDecodes.watch(dir)
+    }
+
+    override func tearDownWithError() throws {
+        ImageLoader.fileDecodes.unwatch(dir)
+        ImageLoader.retainCachedEntriesForTesting(false)
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    @MainActor
+    func testALookAgainNeverLandsInTheCellsNextPictureAtOnce() throws {
+        try reloadThenShowB(.atOnce)
+    }
+
+    @MainActor
+    func testALookAgainNeverLandsInTheCellsNextPictureAfterOneTurn() throws {
+        try reloadThenShowB(.afterOneRunLoopTurn)
+    }
+
+    @MainActor
+    func testALookAgainNeverLandsInTheCellsNextPictureWhileItDecodes() throws {
+        try reloadThenShowB(.whileTheLookDecodes)
+    }
+
+    /// The first load is no different: a cell that shows B while A's first
+    /// decode is still running shows B, at B's height, after A's decode ends.
+    @MainActor
+    func testAFirstLoadNeverLandsInTheCellsNextPicture() throws {
+        let fixture = try makeFixture()
+        let gate = ImageLoader.fileDecodes.hold(fixture.a)
+        var ends: [End] = []
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2)) }
+        defer { PictureView.loadDidEndForTesting = nil }
+        let (window, host) = self.host(picture("a.png", fixture))
+        defer { close(window) }
+        spin(until: { gate.arrivals == 1 }, "A's first decode in flight")
+        host.rootView = picture("b.png", fixture)
+        var heights: [CGFloat] = []
+        spin(until: {
+            heights.append(height(host))
+            return ends.contains { $0.url == "b.png" && !$0.cancelled }
+        }, "B shown")
+        gate.open()
+        spin(until: { ends.contains { $0.url == "a.png" } }, "A's first load ended")
+        heights.append(height(host))
+        XCTAssertTrue(ends.last?.shown === fixture.b, "B's row shows B")
+        XCTAssertEqual(height(host), fixture.bHeight, accuracy: 0.5)
+        XCTAssertFalse(heights.contains { abs($0 - fixture.aHeight) < 0.5 }, "never A's height: \(heights)")
+        XCTAssertEqual(ends.filter { $0.url == "a.png" }.map(\.cancelled), [true], "A's load ended cancelled")
+    }
+
+    /// Every load runs in the view's one `.task(id:)`, which SwiftUI cancels
+    /// with the url or the row: no unstructured `Task` starts a load (the
+    /// folder grant's reload, the look again and the Grant button included).
+    func testEveryLoadRunsInTheViewsOneTask() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD")
+        let view = try String(contentsOf: sources.appendingPathComponent("Views/ImageBlockView.swift"), encoding: .utf8)
+        let picture = try XCTUnwrap(view.range(of: "struct PictureView: View {"))
+        let end = try XCTUnwrap(view.range(of: "// MARK: - Link role", range: picture.upperBound..<view.endIndex))
+        let body = view[picture.upperBound..<end.lowerBound]
+        XCTAssertFalse(body.contains("Task {"), "no unstructured task in PictureView")
+        XCTAssertTrue(body.contains(".task(id: LoadKey(url: url, request: request))"))
+        for request in ["ask(.load)", "ask(.lookAgain)", "ask(.explicitAccess)"] {
+            XCTAssertTrue(body.contains(request), "the grant, the look again and the Grant button: \(request)")
+        }
+    }
+
+    /// A reload that picked a bundle's text file again (`text.md` ->
+    /// `text.markdown`) names the bundle, not the new text file, so the rows
+    /// rendered from `text.md` look again (rev-b3 finding 5).
+    @MainActor
+    func testALookAgainAfterARepickReachesTheRows() throws {
+        let bundle = dir.appendingPathComponent("X.textbundle")
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        let old = Date(timeIntervalSinceNow: -3600)
+        let file = bundle.appendingPathComponent("a.png")
+        try Self.png(width: 40, height: 40).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+        let rendered = DocumentLocation(documentURL: bundle, textFileName: "text.md")
+        var ends: [End] = []
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2)) }
+        defer { PictureView.loadDidEndForTesting = nil }
+        let (window, _) = host(picture("a.png", documentURL: rendered.contentURL))
+        defer { close(window) }
+        spin(until: { ends.last?.shown?.size == NSSize(width: 40, height: 40) }, "the picture shown")
+        try Self.png(width: 100, height: 400).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: old.addingTimeInterval(60)], ofItemAtPath: file.path)
+        let repicked = DocumentLocation(documentURL: bundle, textFileName: "text.markdown")
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: repicked.baseFolder)
+        spin(until: { ends.last?.shown?.size == NSSize(width: 100, height: 400) }, "the new picture after the re-pick")
+    }
+
+    // MARK: - The sequence
+
+    /// A (40×40) shown; A rewritten in place (100×400) and the window
+    /// reloads; the cell then shows B (cached, 20×80) at the given moment.
+    /// B's row ends with B's picture at B's height, and never shows A's.
+    @MainActor
+    private func reloadThenShowB(_ swap: Swap, file: StaticString = #filePath, line: UInt = #line) throws {
+        let fixture = try makeFixture()
+        var ends: [End] = []
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2)) }
+        defer { PictureView.loadDidEndForTesting = nil }
+        let (window, host) = self.host(picture("a.png", fixture))
+        defer { close(window) }
+        spin(until: { ends.contains { $0.url == "a.png" && $0.shown?.size == NSSize(width: 40, height: 40) } },
+             "A shown", file: file, line: line)
+        XCTAssertEqual(height(host), fixture.aHeight, accuracy: 0.5, "control: A at its height", file: file, line: line)
+
+        try Self.png(width: 100, height: 400).write(to: fixture.a)
+        try FileManager.default.setAttributes([.modificationDate: fixture.old.addingTimeInterval(60)],
+                                              ofItemAtPath: fixture.a.path)
+        let gate = ImageLoader.fileDecodes.hold(fixture.a)
+        let before = ends.count
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged,
+                                        object: fixture.document.deletingLastPathComponent())
+        switch swap {
+        case .atOnce:
+            break
+        case .afterOneRunLoopTurn:
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
+        case .whileTheLookDecodes:
+            spin(until: { gate.arrivals == 1 }, "A's look decoding", file: file, line: line)
+        }
+        host.rootView = picture("b.png", fixture)
+        var heights: [CGFloat] = []
+        spin(until: {
+            heights.append(height(host))
+            return ends.dropFirst(before).contains { $0.url == "b.png" && !$0.cancelled }
+        }, "B shown", file: file, line: line)
+        gate.open()
+        if gate.arrivals > 0 {
+            spin(until: { ends.dropFirst(before).contains { $0.url == "a.png" } }, "A's look ended",
+                 file: file, line: line)
+        }
+        heights.append(height(host))
+        XCTAssertTrue(ends.last?.shown === fixture.b, "B's row shows B, never A's late answer", file: file, line: line)
+        XCTAssertEqual(height(host), fixture.bHeight, accuracy: 0.5, file: file, line: line)
+        XCTAssertFalse(heights.contains { abs($0 - fixture.newAHeight) < 0.5 },
+                       "never A's new height in B's row: \(heights)", file: file, line: line)
+        for end in ends.dropFirst(before) where end.url == "a.png" {
+            XCTAssertTrue(end.cancelled, "A's look ended cancelled", file: file, line: line)
+        }
+        if swap == .whileTheLookDecodes {
+            XCTAssertEqual(gate.arrivals, 1, "control: A's look really was decoding", file: file, line: line)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private struct Fixture {
+        let document: URL
+        let a: URL
+        /// B's cached instance: what B's row must show.
+        let b: NSImage
+        /// Dates far from "now", so every stamp is trusted (never racy).
+        let old: Date
+        let aHeight: CGFloat
+        let newAHeight: CGFloat
+        let bHeight: CGFloat
+    }
+
+    private func makeFixture() throws -> Fixture {
+        let document = dir.appendingPathComponent("doc.md")
+        try Data("x\n".utf8).write(to: document)
+        let old = Date(timeIntervalSinceNow: -3600)
+        let bURL = dir.appendingPathComponent("b.png")
+        try Self.png(width: 20, height: 80).write(to: bURL)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: bURL.path)
+        let b = try XCTUnwrap(ImageLoader.loadSync(raw: "b.png", source: .file(bURL), maxPixel: ImageLoader.displayMaxPixel))
+        let a = dir.appendingPathComponent("a.png")
+        try Self.png(width: 40, height: 40).write(to: a)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: a.path)
+        func shownHeight(_ width: CGFloat, _ height: CGFloat) -> CGFloat {
+            BlockLayout.ImageBlock.pictureSize(imageSize: CGSize(width: width, height: height), htmlWidth: nil,
+                                               fontScale: 1, contentWidth: 400).height
+        }
+        return Fixture(document: document, a: a, b: b, old: old, aHeight: shownHeight(40, 40),
+                       newAHeight: shownHeight(100, 400), bHeight: shownHeight(20, 80))
+    }
+
+    @MainActor
+    private func picture(_ raw: String, _ fixture: Fixture) -> PictureView {
+        picture(raw, documentURL: fixture.document)
+    }
+
+    @MainActor
+    private func picture(_ raw: String, documentURL: URL) -> PictureView {
+        PictureView(url: raw, alt: raw, width: nil, link: nil, theme: MarkdownTheme.cached(for: .light),
+                    documentURL: documentURL, fontScale: 1, contentWidth: 400, heightCache: nil,
+                    style: .block, onEnlarge: { _ in }, onLink: { _ in })
+    }
+
+    @MainActor
+    private func host(_ view: PictureView) -> (NSWindow, NSHostingView<PictureView>) {
+        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 500, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view)
+        window.contentView = host
+        return (window, host)
+    }
+
+    @MainActor
+    private func close(_ window: NSWindow) {
+        window.contentView = nil
+        window.close()
+    }
+
+    @MainActor
+    private func height(_ host: NSHostingView<PictureView>) -> CGFloat {
+        host.layoutSubtreeIfNeeded()
+        return host.fittingSize.height
+    }
+
+    /// Runs the main run loop until `condition` holds (at most 15 s: an
+    /// upper bound only, constraint 28).
+    @MainActor
+    private func spin(until condition: () -> Bool, _ what: String,
+                      file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date(timeIntervalSinceNow: 15)
+        while !condition(), Date() < deadline {
+            autoreleasepool { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005)) }
+        }
+        XCTAssertTrue(condition(), "timed out waiting for: \(what)", file: file, line: line)
+    }
+
+    private static func png(width: Int, height: Int) throws -> Data {
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.2, green: 0.4, blue: 0.9, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try XCTUnwrap(context.makeImage())
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+}
+
+// MARK: - Shims for compiling `ImageBlockView.swift` into the tests
+
+// Two of the file's dependencies live in files the test target does not
+// compile (the block table and the diagram views). Neither touches a
+// picture's state or loads: the hover only shows a linked picture's enlarge
+// button, the zoom view is the diagram preview overlay. Should either file
+// join the test target, delete its shim here.
+extension View {
+    func documentHover(perform action: @escaping (Bool) -> Void) -> some View {
+        onHover(perform: action)
+    }
+}
+
+struct MermaidZoomView: View {
+    let source: String
+    let theme: MarkdownTheme
+    let onClose: () -> Void
+
+    var body: some View { EmptyView() }
+}

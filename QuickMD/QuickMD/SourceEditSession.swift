@@ -53,7 +53,11 @@ final class SourceEditSession: ObservableObject {
     /// window nor the view: window → close guard → handlers → session must not
     /// lead back to the window (every closed document would stay alive).
     struct Environment {
-        var documentURL: URL?
+        /// The document (#73): the session reads, writes and compares its
+        /// TEXT FILE (`contentURL`: the file itself, or `X.textbundle/text.md`)
+        /// and names it by `savedFileName` (“text.md” in “X.textbundle”). Save
+        /// a Copy starts beside the document, never inside a package.
+        var location: DocumentLocation?
         /// The document window (weakly held by whoever provides it).
         var window: () -> NSWindow? = { nil }
         /// The text the rendered view currently shows, so entering only
@@ -87,14 +91,14 @@ final class SourceEditSession: ObservableObject {
     /// follow-up sheet must be up before the previous handler returns.
     /// A nil window (the view not in a window yet) falls back to app-modal.
     struct Prompts {
-        var unsavedChanges: (_ window: NSWindow?, _ fileName: String,
+        var unsavedChanges: (_ window: NSWindow?, _ fileName: SavedFileName,
                              _ completion: @escaping (UnsavedChangesAlert.Choice) -> Void) -> Void
         /// No Cancel: the window is already closing. `.save` or `.discard`.
-        var unsavedChangesModal: (_ fileName: String) -> UnsavedChangesAlert.Choice
-        var saveConflict: (_ window: NSWindow?, _ fileName: String,
+        var unsavedChangesModal: (_ fileName: SavedFileName) -> UnsavedChangesAlert.Choice
+        var saveConflict: (_ window: NSWindow?, _ fileName: SavedFileName,
                            _ completion: @escaping (ConflictChoice) -> Void) -> Void
         /// True = save as UTF-8.
-        var encodingFallback: (_ window: NSWindow?, _ fileName: String, _ encodingName: String,
+        var encodingFallback: (_ window: NSWindow?, _ fileName: SavedFileName, _ encodingName: String,
                                _ completion: @escaping (Bool) -> Void) -> Void
         var saveFailed: (_ window: NSWindow?, _ error: Error,
                          _ completion: @escaping (SaveFailedChoice) -> Void) -> Void
@@ -127,14 +131,14 @@ final class SourceEditSession: ObservableObject {
     enum EnterRefusal: Equatable {
         case alreadyEditing
         case noFile
-        case missing(fileName: String)
-        case unreadable(fileName: String)
-        case tooLarge(fileName: String)
-        case readOnly(fileName: String)
+        case missing(fileName: SavedFileName)
+        case unreadable(fileName: SavedFileName)
+        case tooLarge(fileName: SavedFileName)
+        case readOnly(fileName: SavedFileName)
         /// Re-encoding the unchanged text would not reproduce the file's
         /// bytes (the decoder repaired something): a save would rewrite bytes
         /// the user never touched (S-D8 entry check).
-        case unsafe(fileName: String)
+        case unsafe(fileName: SavedFileName)
 
         var message: String {
             switch self {
@@ -143,15 +147,15 @@ final class SourceEditSession: ObservableObject {
             case .noFile:
                 return "This document has no file to edit."
             case .missing(let name):
-                return "“\(name)” no longer exists."
+                return "\(name.quoted) no longer exists."
             case .unreadable(let name):
-                return "“\(name)” could not be read."
+                return "\(name.quoted) could not be read."
             case .tooLarge(let name):
-                return "“\(name)” is too large to edit here (the limit is 2 MB)."
+                return "\(name.quoted) is too large to edit here (the limit is 2 MB)."
             case .readOnly(let name):
-                return "“\(name)” is read-only."
+                return "\(name.quoted) is read-only."
             case .unsafe(let name):
-                return "“\(name)” can’t be edited safely: saving would change parts of the file you did not edit."
+                return "\(name.quoted) can’t be edited safely: saving would change parts of the file you did not edit."
             }
         }
     }
@@ -205,6 +209,12 @@ final class SourceEditSession: ObservableObject {
     /// test run).
     static var beep: () -> Void = { NSSound.beep() }
 
+    /// How `enter` reads the file. Replaced in tests to prove that a file of
+    /// the wrong kind is refused UNREAD: on current macOS `Data(contentsOf:)`
+    /// itself refuses a FIFO or a device, so only a recorded read shows that
+    /// the session's own kind check ran first (it holds on every Foundation).
+    static var readForEnter: (URL) throws -> Data = { try Data(contentsOf: $0) }
+
     init() {
         editor.onChange = { [weak self] in
             self?.bufferDidChange()
@@ -218,9 +228,12 @@ final class SourceEditSession: ObservableObject {
         emptyFileRecheck?.cancel()
     }
 
-    private var fileName: String {
-        environment.documentURL?.lastPathComponent ?? "Untitled"
+    private var fileName: SavedFileName {
+        environment.location?.savedFileName ?? "Untitled"
     }
+
+    /// The file the session reads and writes (`DocumentLocation.contentURL`).
+    private var fileURL: URL? { environment.location?.contentURL }
 
     private var window: NSWindow? {
         environment.window() ?? editor.textView.window
@@ -282,20 +295,29 @@ final class SourceEditSession: ObservableObject {
     @discardableResult
     func enter(atLine line: Int?, selection: (() -> SelectionHint?)? = nil) -> EnterRefusal? {
         guard !isActive, !isPrompting else { return .alreadyEditing }
-        guard let url = environment.documentURL else { return .noFile }
-        let name = url.lastPathComponent
+        guard let location = environment.location else { return .noFile }
+        let url = location.contentURL
+        let name = location.savedFileName
         let path = url.path
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: path) else { return .missing(fileName: name) }
         guard fileManager.isReadableFile(atPath: path) else { return .unreadable(fileName: name) }
         guard fileManager.isWritableFile(atPath: path) else { return .readOnly(fileName: name) }
-        // Size from the attributes first: a huge file is refused unread.
-        if let size = (try? fileManager.attributesOfItem(atPath: path))?[.size] as? NSNumber,
-           size.intValue > Self.maximumEditableBytes {
+        // The KIND, before any read: a folder passes all three checks above
+        // (a TextBundle handed over as the file did), and a FIFO or a device
+        // is no document; never left to how a Foundation version reads one.
+        // `stat`, not `lstat` (`attributesOfItem`): like the writer
+        // (`DocumentFileWriter`, which refuses anything but a regular file
+        // too), a symbolic link to a regular file is edited through the link.
+        var info = stat()
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .unreadable(fileName: name) }
+        // Size from the same `stat` first (the target's, never the link's):
+        // a huge file is refused unread.
+        if info.st_size > Int64(Self.maximumEditableBytes) {
             return .tooLarge(fileName: name)
         }
         // Fresh from disk, not the rendered text: the watcher's debounce may lag.
-        guard let data = try? Data(contentsOf: url) else { return .unreadable(fileName: name) }
+        guard let data = try? Self.readForEnter(url) else { return .unreadable(fileName: name) }
         guard data.count <= Self.maximumEditableBytes else { return .tooLarge(fileName: name) }
         guard let decoded = DocumentFileFormat.decode(data) else { return .unreadable(fileName: name) }
         guard decoded.isLosslessDecode else { return .unsafe(fileName: name) }
@@ -467,7 +489,7 @@ final class SourceEditSession: ObservableObject {
     /// goes — the one the chain started on (the guard's `confirm` hands its
     /// own: a sheet elsewhere, or none, would look like a lost confirmation).
     private func performSave(window: NSWindow?, finish: @escaping (Bool) -> Void) {
-        guard isActive, environment.documentURL != nil else { return finish(false) }
+        guard isActive, environment.location != nil else { return finish(false) }
         let text = editor.text
         // Nothing to write — unless the banner is up: then the disk is not
         // what the buffer holds, and the conflict flow decides.
@@ -494,7 +516,7 @@ final class SourceEditSession: ObservableObject {
     /// NEW version; nothing is ever overwritten (or "restored" over) unseen.
     private func saveCheckingDisk(text: String, data: Data, format target: DocumentFileFormat,
                                   window: NSWindow?, finish: @escaping (Bool) -> Void) {
-        guard let url = environment.documentURL else { return finish(false) }
+        guard let url = fileURL else { return finish(false) }
         // Unreadable / missing: nothing to conflict with — the write reports it.
         guard let disk = try? Data(contentsOf: url), disk != baseBytes else {
             return write(text: text, data: data, format: target, restoring: baseBytes,
@@ -524,14 +546,14 @@ final class SourceEditSession: ObservableObject {
     /// Steps 3 and 4.
     private func write(text: String, data: Data, format target: DocumentFileFormat, restoring: Data,
                        window: NSWindow?, finish: @escaping (Bool) -> Void) {
-        guard let url = environment.documentURL else { return finish(false) }
+        guard let location = environment.location else { return finish(false) }
         do {
-            try DocumentFileWriter.write(data, to: url, restoring: restoring)
+            try DocumentFileWriter.write(data, to: location.contentURL, restoring: restoring)
         } catch {
             // The buffer stays dirty; the user can keep a copy of it.
             prompts.saveFailed(window, error) { [self] choice in
                 guard choice == .saveCopy else { return finish(false) }
-                prompts.copyDestination(window, Self.copyName(for: url), url.deletingLastPathComponent()) { [self] destination in
+                prompts.copyDestination(window, location.copyName, location.copyFolder) { [self] destination in
                     if let destination { writeCopy(data, to: destination) }
                     finish(false)
                 }
@@ -576,12 +598,6 @@ final class SourceEditSession: ObservableObject {
             environment.toast("The copy could not be saved: \(error.localizedDescription)")
             return false
         }
-    }
-
-    static func copyName(for url: URL) -> String {
-        let base = url.deletingPathExtension().lastPathComponent
-        let ext = url.pathExtension
-        return ext.isEmpty ? "\(base) copy" : "\(base) copy.\(ext)"
     }
 
     static func displayName(of encoding: DocumentFileFormat.Encoding) -> String {
@@ -684,7 +700,7 @@ final class SourceEditSession: ObservableObject {
     }
 
     private func handleDiskChange(adoptingEmpty: Bool) {
-        guard isActive, let url = environment.documentURL,
+        guard isActive, let url = fileURL,
               let data = try? Data(contentsOf: url) else { return }
         guard data != baseBytes else {
             // Our own save's echo, a touch — or the file went back to the
@@ -740,7 +756,7 @@ final class SourceEditSession: ObservableObject {
     /// Reads the disk for a banner action. Nil (after a toast saying why) when
     /// it cannot be read or this session could not have entered it.
     private func readDiskForAdoption() -> (decoded: DocumentFileFormat.Decoded, bytes: Data)? {
-        guard let url = environment.documentURL else { return nil }
+        guard let url = fileURL else { return nil }
         guard FileManager.default.fileExists(atPath: url.path) else {
             environment.toast(EnterRefusal.missing(fileName: fileName).message)
             return nil
@@ -833,7 +849,8 @@ final class SourceEditSession: ObservableObject {
     /// encoding cannot hold the text, over a changed disk (the user said
     /// Save), and a copy through an app-modal panel if the write fails.
     private func resolveSynchronously() {
-        guard checkDirty(), let url = environment.documentURL else { return }
+        guard checkDirty(), let location = environment.location else { return }
+        let url = location.contentURL
         guard prompts.unsavedChangesModal(fileName) == .save else { return revertToSaved() }
         let text = editor.text
         let target = format.encode(text) != nil ? format : format.utf8Fallback
@@ -844,8 +861,7 @@ final class SourceEditSession: ObservableObject {
             didSave(text: text, data: data, format: target)
         } catch {
             // Until a copy is written or the user gives up on the panel.
-            while let destination = prompts.copyDestinationModal(Self.copyName(for: url),
-                                                                 url.deletingLastPathComponent()) {
+            while let destination = prompts.copyDestinationModal(location.copyName, location.copyFolder) {
                 if writeCopy(data, to: destination) { break }
             }
         }
@@ -919,10 +935,10 @@ extension SourceEditSession.Prompts {
     )
 
     /// Built separately so the tests can check the buttons without a sheet.
-    static func makeConflictAlert(fileName: String) -> NSAlert {
+    static func makeConflictAlert(fileName: SavedFileName) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "“\(fileName)” has been changed by another application."
+        alert.messageText = "\(fileName.quoted) has been changed by another application."
         alert.informativeText = "Save Anyway replaces the other version with yours. Load Disk Version "
             + "shows the file as it is on disk; Undo brings your text back."
         // No default button: Return must not overwrite another application's
@@ -936,10 +952,10 @@ extension SourceEditSession.Prompts {
     /// Says nothing about line endings: a mixed file has them unified by the
     /// same save, a uniform one keeps them — one sentence true for both is
     /// the one about the characters.
-    static func makeEncodingAlert(fileName: String, encodingName: String) -> NSAlert {
+    static func makeEncodingAlert(fileName: SavedFileName, encodingName: String) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "“\(fileName)” uses \(encodingName), which cannot store some of the characters you typed."
+        alert.messageText = "\(fileName.quoted) uses \(encodingName), which cannot store some of the characters you typed."
         alert.informativeText = "Saving as UTF-8 keeps every character you typed."
         addButton(to: alert, "Save as UTF-8", identifier: encodingUTF8Identifier)
         addButton(to: alert, "Cancel", identifier: encodingCancelIdentifier, key: "\u{1b}")

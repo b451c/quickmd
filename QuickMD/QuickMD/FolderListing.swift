@@ -97,12 +97,28 @@ extension URL {
 ///   (and `st_dev`) as `/` — the APFS firmlink group — and only `isVolume`
 ///   tells it apart; a mounted disk under /Volumes differs in both.
 /// - Skipped: hidden files and folders (`.git`, dot files, the Finder hidden
-///   flag), packages (an `.app`, a `.textbundle` — one document to Finder),
+///   flag), packages (an `.app` — one item to Finder),
 ///   `node_modules` (thousands of vendored READMEs nobody wants to read). The
 ///   name part of that rule is `isSkippedName` (decided on bytes), shared
 ///   with the watcher's event filter (`ChangeFilter`, run by
 ///   `FolderEventBatchFilter`; `isRelevantChange` is its String reference
 ///   form) so the two never disagree.
+/// - A TextBundle (#73, the owner's O3: the one package that is listed) is
+///   ONE document row with its bundle name, never a folder to walk: a
+///   directory named `*.textbundle` (by its name and kind — never
+///   `isPackage`, which a Mac that does not know the type answers "no") that
+///   holds a text file by THE rule (`TextBundle.textFileName(among:)` over
+///   one top-level listing, never deeper). Without one it is skipped. It is
+///   counted as a file (`maxFiles`), its listing as a folder read
+///   (`maxFolders`) and its entries as read (`maxEntriesRead`); a scan is
+///   asked whether to stop before each listing, as before each folder; and
+///   it is decided in display order, so a folder of 20 000 bundles costs no
+///   more listings than the rows it can show plus one (and textless ones,
+///   within the folder and entry totals).
+///   The watcher needs nothing new: a picture written into `assets/` is a
+///   non-Markdown file event (`isNonMarkdownFileEvent`), never a re-scan;
+///   the text file created, removed or renamed is a Markdown one, and the
+///   bundle itself a folder event (the row may appear or vanish).
 /// - Symbolic links are never followed, to folders or files: a link back up
 ///   the tree would loop, and a link out of the folder would list (and in the
 ///   sandbox fail to open) files that are not in it.
@@ -374,7 +390,27 @@ enum FolderListing {
         /// subfolders — the display order (see the type).
         func visit(_ entries: [Entry], relativePath: String, depth: Int) {
             var files: [URL] = []
-            for entry in entries where entry.kind == .markdown {
+            for entry in entries where entry.kind != .folder {
+                if entry.kind == .textBundle {
+                    // One top-level listing, a directory read like a
+                    // folder's: asked whether to stop first, counted as a
+                    // folder read and its entries as read; past a budget
+                    // nothing more is read (cut in display order, truncated).
+                    // Decided before the file cap: a bundle without text is
+                    // no file, so it never makes the listing "truncated".
+                    if isCancelled() {
+                        cancelled = true
+                        return
+                    }
+                    guard foldersRead < limits.maxFolders, entriesRead <= limits.maxEntriesRead else {
+                        truncated = true
+                        break
+                    }
+                    foldersRead += 1
+                    guard let top = TextBundle.textFileCandidates(of: entry.url) else { continue }
+                    entriesRead += top.entryCount
+                    guard TextBundle.textFileName(among: top.candidates) != nil else { continue }
+                }
                 guard count < limits.maxFiles else {
                     truncated = true
                     break
@@ -409,7 +445,9 @@ enum FolderListing {
     }
 
     private struct Entry {
-        enum Kind { case markdown, folder }
+        /// `textBundle`: a directory named `*.textbundle`, a document row
+        /// once `visit` finds its text file.
+        enum Kind { case markdown, textBundle, folder }
         let url: URL
         let kind: Kind
         let volume: (NSCopying & NSSecureCoding & NSObjectProtocol)?
@@ -436,6 +474,14 @@ enum FolderListing {
             // hands back `/private/var/…` for a root spelled `/var/…`, and
             // the listing must keep the root's (canonical) spelling.
             if values.isDirectory == true {
+                // Before the package test: a TextBundle is the one package
+                // listed, by its NAME (see the type). No trailing slash: the
+                // row's URL is spelled as a recent document's.
+                if TextBundle.isTextBundle(url) {
+                    entries.append(Entry(url: folder.appendingPathComponent(name, isDirectory: false),
+                                         kind: .textBundle, volume: nil))
+                    continue
+                }
                 if values.isPackage == true || isSkippedName(name) { continue }
                 entries.append(Entry(url: folder.appendingPathComponent(name, isDirectory: true), kind: .folder,
                                      volume: values.volumeIdentifier, isVolume: values.isVolume == true))

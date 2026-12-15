@@ -143,6 +143,44 @@ struct PictureView: View {
     /// enlarge button.
     @State private var isHovered = false
 
+    /// What the picture's ONE load task does next. Every load — the first,
+    /// a look again after a reload, a retry after a folder grant, the Grant
+    /// button — runs in the `.task(id: LoadKey)`, never in an unstructured
+    /// `Task`: SwiftUI cancels that task when the url changes or the row goes
+    /// away, and a cancelled load applies nothing. Why: the table keeps this
+    /// view's state when a cell shows another picture under the same block id
+    /// (`image-N` after a block was inserted above), and a look started for
+    /// the old picture used to land in the new one — its picture and its
+    /// height under the other picture's caption (rev-b3 finding 1).
+    struct LoadRequest: Equatable {
+        enum Kind: Equatable {
+            /// `loadImage()`: the first load, or again after a folder grant.
+            case load
+            /// `lookAgain`: the window re-read its document.
+            case lookAgain
+            /// The Grant button / menu item: asks even after a decline.
+            case explicitAccess
+        }
+
+        var serial = 0
+        var kind = Kind.load
+        /// When it was asked for (`ImageLoader.now()`): a look again shares a
+        /// decode that began after it (`ImageLoader.load(requestedAt:)`).
+        var requestedAt: UInt64 = 0
+    }
+
+    private struct LoadKey: Equatable {
+        let url: String
+        let request: LoadRequest
+    }
+
+    @State private var request = LoadRequest()
+    /// The request the task took up last, and for which url: a request is
+    /// taken up once (the same key again, a row that re-appears, loads), and
+    /// never for another picture (a url that changed loads).
+    @State private var takenSerial = 0
+    @State private var takenURL: String?
+
     init(url: String, alt: String, width: ImageWidth?, link: URL?, theme: MarkdownTheme, documentURL: URL?,
          fontScale: CGFloat, contentWidth: CGFloat, heightCache: BlockHeightCache?, style: Style,
          onEnlarge: @escaping (GraphicPreview) -> Void, onLink: @escaping (URL) -> Void) {
@@ -192,8 +230,8 @@ struct PictureView: View {
                 placeholder
             }
         }
-        .task(id: url) {
-            await loadImage()
+        .task(id: LoadKey(url: url, request: request)) { [request] in
+            await runLoad(request)
         }
         // A folder was granted (here, another picture, another window):
         // a picture denied under it loads now, without another click.
@@ -201,8 +239,50 @@ struct PictureView: View {
             guard let deniedURL = accessDeniedURL, let folder = note.object as? URL,
                   FolderAccessBroker.covers(FolderAccessBroker.canonicalPath(folder),
                                             FolderAccessBroker.canonicalPath(deniedURL)) else { return }
-            Task { await loadImage() }
+            ask(.load)
         }
+        // This window re-read its document (watcher, package swap, ⌘R): a
+        // local picture looks again — the cell and its `.task(id:)` outlive
+        // the reload (`ImageLoader.picturesMayHaveChanged`). A row waiting on
+        // its Grant card stays as it is: the grant reloads it.
+        .onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged)) { note in
+            guard ImageLoader.isBaseFolder(note.object, of: documentURL),
+                  case .file? = source, accessDeniedURL == nil else { return }
+            ask(.lookAgain)
+        }
+    }
+
+    /// Hands the load task a new request (`LoadRequest`).
+    private func ask(_ kind: LoadRequest.Kind) {
+        request = LoadRequest(serial: request.serial &+ 1, kind: kind, requestedAt: ImageLoader.now())
+    }
+
+    #if DEBUG
+    /// Tests only: hears every run of the load task end — the url it ran
+    /// for, whether SwiftUI had cancelled it (its result applied nowhere),
+    /// and the picture this view shows after it (`PictureViewTests`; a test
+    /// awaits this instead of sleeping, constraint 28).
+    @MainActor static var loadDidEndForTesting: ((_ url: String, _ wasCancelled: Bool, _ shown: NSImage?) -> Void)?
+    #endif
+
+    /// The load task's body (`LoadRequest`). Cancelled before it ran (the key
+    /// moved on at once): nothing. The request is the one of this task's key
+    /// (captured with it), taken up only for the url it was made for.
+    @MainActor
+    private func runLoad(_ request: LoadRequest) async {
+        if !Task.isCancelled {
+            let kind = takenURL == url && takenSerial != request.serial ? request.kind : .load
+            if takenURL != url { takenURL = url }
+            if takenSerial != request.serial { takenSerial = request.serial }
+            switch kind {
+            case .load: await loadImage()
+            case .lookAgain: await lookAgain(requestedAt: request.requestedAt)
+            case .explicitAccess: await loadImage(explicitAccess: true)
+            }
+        }
+        #if DEBUG
+        Self.loadDidEndForTesting?(url, Task.isCancelled, image)
+        #endif
     }
 
     /// What stands in for the picture until it shows (or for good).
@@ -213,7 +293,7 @@ struct PictureView: View {
                 // Unlinked: the chip asks for the folder, as the card's button does.
                 if link == nil {
                     Button {
-                        Task { await retryWithAccess() }
+                        retryWithAccess()
                     } label: {
                         chip
                     }
@@ -307,7 +387,7 @@ struct PictureView: View {
 
     private var grantAccessMenuItem: some View {
         Button("Grant Folder Access\u{2026}") {
-            Task { await retryWithAccess() }
+            retryWithAccess()
         }
     }
 
@@ -428,7 +508,7 @@ struct PictureView: View {
                 accessDeniedMessage(for: fileURL)
             }
             Button("Grant Folder Access") {
-                Task { await retryWithAccess() }
+                retryWithAccess()
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -481,25 +561,32 @@ struct PictureView: View {
             guard await RemoteFetchGate.waitUntilStable(url) else { return }
         }
         let first = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
+        // Cancelled (another picture, a newer request, the row gone): no
+        // result applied and no folder asked for on the old picture's behalf.
+        guard !Task.isCancelled else { return }
         if case .failure(let loadFailure) = first,
            let fileURL = loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed) {
             // Sandboxed, and the file exists but couldn't be read: request
-            // access and retry. (Unsandboxed: the plain error below — no
-            // Grant affordance a folder panel could not honour.)
-            let granted = await SandboxAccessManager.shared.requestAccess(
+            // access (a saved grant is restored even where no panel could
+            // help) and retry. Refused: the Grant card, or the plain error
+            // when no folder a panel could grant helps (a file in a TextBundle
+            // the app already reads) — no affordance a panel could not honour.
+            let access = await SandboxAccessManager.shared.pictureAccess(
                 forFileAt: fileURL, documentURL: documentURL, explicit: explicitAccess)
-            guard granted else {
+            guard !Task.isCancelled else { return }
+            switch access {
+            case .granted:
+                let retry = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
                 guard !Task.isCancelled else { return }
+                apply(retry)
+            case .grantCard:
                 image = nil
                 accessDeniedURL = fileURL
-                return
+            case .plainError:
+                apply(first)
             }
-            let retry = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
-            guard !Task.isCancelled else { return }
-            apply(retry)
             return
         }
-        guard !Task.isCancelled else { return }
         apply(first)
     }
 
@@ -516,12 +603,39 @@ struct PictureView: View {
         }
     }
 
-    /// The Grant button / menu item: an explicit request, which asks even
-    /// for a folder declined earlier in this session.
+    /// A local picture after a reload: the same load, but the row keeps what
+    /// it shows until the answer is in (no spinner, no placeholder height in
+    /// between) and changes only when the answer differs: an unchanged file
+    /// is one `stat` and the cached instance (nothing redrawn), a changed one
+    /// shows the new picture, a gone or broken one the error a fresh open
+    /// shows. A file the sandbox does not let us read takes the whole
+    /// `loadImage` path (access, card). A row waiting on its Grant card stays
+    /// as it is: the grant reloads it (`folderAccessGranted`). `requestedAt`:
+    /// when the reload asked (rows that heard it together share one decode).
     @MainActor
-    private func retryWithAccess() async {
+    private func lookAgain(requestedAt: UInt64) async {
+        guard let source, case .file = source, accessDeniedURL == nil else { return }
+        let result = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel,
+                                            requestedAt: requestedAt)
+        guard !Task.isCancelled else { return }
+        switch result {
+        case .success:
+            if failure != nil { failure = nil }
+            apply(result)
+        case .failure(let loadFailure):
+            if loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed) != nil {
+                await loadImage()
+            } else if image != nil || failure != loadFailure {
+                apply(result)
+            }
+        }
+    }
+
+    /// The Grant button / menu item: an explicit request, which asks even
+    /// for a folder declined earlier in this session (run by the load task).
+    private func retryWithAccess() {
         accessDeniedURL = nil
-        await loadImage(explicitAccess: true)
+        ask(.explicitAccess)
     }
 
     // MARK: - Error View

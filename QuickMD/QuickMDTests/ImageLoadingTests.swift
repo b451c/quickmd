@@ -613,7 +613,290 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertTrue(urlText.hasSuffix(".png"))
     }
 
+    // MARK: - Looking again after a reload (1.18 item 71)
+
+    /// A cached local picture is served again only when its file is that
+    /// file, unchanged (`FileStamp`, read fresh with `stat`): untouched, no
+    /// decode and the same instance (nothing for the row to redraw); its date
+    /// moved (an edit within the same size and inode), or the file replaced by
+    /// another one carrying the SAME date (a package swap): decoded again;
+    /// gone: the error, and no later row seeds the old picture. Counted by
+    /// `fileDecodes` (constraint 28), never timed.
+    func testAPictureLooksAgainByItsFileStamp() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-71-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let file = dir.appendingPathComponent("pic.png")
+        try pngData.write(to: file)
+        // Dated well before the stamps (`FileStamp.isRacy`): trusted.
+        let old = Date(timeIntervalSinceNow: -7200)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+        let raw = "pic.png"
+        let source = ImageSource.file(file)
+        func load() async throws -> NSImage {
+            try await ImageLoader.load(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel).get()
+        }
+        func decodes() -> Int { ImageLoader.fileDecodes.decodes(in: dir) }
+        let first = try await load()
+        XCTAssertEqual(decodes(), 1)
+        let again = try await load()
+        XCTAssertTrue(again === first, "unchanged: the cached instance")
+        XCTAssertEqual(decodes(), 1, "unchanged: no decode")
+
+        let later = Date(timeIntervalSinceNow: -3600)
+        try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: file.path)
+        let edited = try await load()
+        XCTAssertFalse(edited === first, "the date moved: decoded again")
+        XCTAssertEqual(decodes(), 2)
+        let editedAgain = try await load()
+        XCTAssertTrue(editedAgain === edited)
+        XCTAssertEqual(decodes(), 2)
+
+        let other = dir.appendingPathComponent("other.png")
+        try makeImageData(width: 2, height: 2, type: "public.png").write(to: other)
+        try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: other.path)
+        _ = try FileManager.default.replaceItemAt(file, withItemAt: other)
+        let swapped = try await load()
+        XCTAssertEqual(swapped.size, NSSize(width: 2, height: 2), "replaced with the same date: the new picture")
+        XCTAssertEqual(decodes(), 3)
+
+        XCTAssertNotNil(ImageLoader.cachedImage(for: raw, source: source, maxPixel: ImageLoader.displayMaxPixel))
+        try FileManager.default.removeItem(at: file)
+        let gone = await ImageLoader.load(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel)
+        XCTAssertEqual(gone.failureValue, .notFound)
+        XCTAssertNil(ImageLoader.cachedImage(for: raw, source: source, maxPixel: ImageLoader.displayMaxPixel),
+                     "a gone picture is seeded by no row (what a fresh open shows)")
+    }
+
+    /// A stamp taken within the racy window of its file's date is never
+    /// trusted (git's rule): a file written in the same timestamp tick as a
+    /// decode, after its stamp, would look unchanged. Such a picture decodes
+    /// again on every look, stamping anew, until its date is old: then one
+    /// `stat` and no decode, as for every unchanged old file. A date in the
+    /// future is racy whatever the delay, so no clock decides this test.
+    func testAJustWrittenPictureIsNotTrustedUntilItsDateIsOld() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-racy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let file = dir.appendingPathComponent("pic.png")
+        try pngData.write(to: file)
+        let source = ImageSource.file(file)
+        func load() async throws -> NSImage {
+            try await ImageLoader.load(raw: "pic.png", source: source, maxPixel: ImageLoader.displayMaxPixel).get()
+        }
+        func decodes() -> Int { ImageLoader.fileDecodes.decodes(in: dir) }
+        let racyDate = Date(timeIntervalSinceNow: 3600)
+        try FileManager.default.setAttributes([.modificationDate: racyDate], ofItemAtPath: file.path)
+        _ = try await load()
+        _ = try await load()
+        XCTAssertEqual(decodes(), 2, "a racy stamp is not trusted: the second look decodes again")
+        _ = try await load()
+        XCTAssertEqual(decodes(), 3, "and the third: each look stamps anew while the date is racy")
+
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)],
+                                              ofItemAtPath: file.path)
+        let settled = try await load()
+        XCTAssertEqual(decodes(), 4, "the date moved: decoded, stamped safely after it")
+        let again = try await load()
+        XCTAssertEqual(decodes(), 4, "an unchanged old file: one stat, no decode")
+        XCTAssertTrue(again === settled)
+    }
+
+    /// Two looks at one file while its decode runs: one decode, and both
+    /// get the same picture — the second waits for the running load, which
+    /// looked at the file after the second look was asked. The decode is
+    /// held at a gate, so "running" is a state, not a timing (constraint 28).
+    func testTwoLooksAtOneFileShareOneDecode() async throws {
+        let (dir, file) = try heldPictureFolder()
+        defer { ImageLoader.fileDecodes.unwatch(dir); try? FileManager.default.removeItem(at: dir) }
+        let gate = ImageLoader.fileDecodes.hold(file)
+        let asked = ImageLoader.now()
+        let first = look(file, requestedAt: asked)
+        try await waitUntil("the first decode running") { gate.arrivals == 1 }
+        let second = look(file, requestedAt: asked)
+        try await waitUntil("the second look waiting") { ImageLoader.fileDecodes.joins(in: dir) == 1 }
+        gate.open()
+        let (a, b) = (try await first.value.image, try await second.value.image)
+        XCTAssertTrue(a === b, "both get the one decode's picture")
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: dir), 1)
+        XCTAssertEqual(gate.arrivals, 1)
+    }
+
+    /// A look asked after the running load looked at the file (the file was
+    /// rewritten meanwhile) waits for it but does not take its answer: it
+    /// loads itself — its own decode, another instance — and gets the new
+    /// picture. (The running load decodes whatever the file holds once its
+    /// gate opens, so its size proves nothing; the decode count does.)
+    func testALookAskedAfterTheRunningLoadLookedLoadsItself() async throws {
+        let (dir, file) = try heldPictureFolder()
+        defer { ImageLoader.fileDecodes.unwatch(dir); try? FileManager.default.removeItem(at: dir) }
+        let gate = ImageLoader.fileDecodes.hold(file)
+        let first = look(file)
+        try await waitUntil("the first decode running") { gate.arrivals == 1 }
+        try makeImageData(width: 2, height: 2, type: "public.png").write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3000)],
+                                              ofItemAtPath: file.path)
+        let second = look(file)
+        try await waitUntil("the second look waiting") { ImageLoader.fileDecodes.joins(in: dir) == 1 }
+        gate.open()
+        let (older, newer) = (try await first.value.image, try await second.value.image)
+        XCTAssertFalse(newer === older, "not the running load's answer")
+        XCTAssertEqual(newer.size, NSSize(width: 2, height: 2))
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: dir), 2, "the second look's own decode")
+        XCTAssertEqual(gate.arrivals, 2)
+    }
+
+    /// The racy window itself, on numbers.
+    func testTheRacyWindow() {
+        let taken: TimeInterval = 1_000_000
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken, takenAt: taken), "the same tick")
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken - 2.5, takenAt: taken), "within exFAT's 2 s and the margin")
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken + 60, takenAt: taken), "dated after the stamp")
+        XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken - 3, takenAt: taken), "old enough")
+        XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken - 3600, takenAt: taken))
+    }
+
+    /// A decode count is the test's own (constraint 28): only files under the
+    /// folder the test watches count, so a decode another test left running
+    /// elsewhere (a detached decode outlives its test) never moves it — not
+    /// even in a sibling folder whose name starts like the watched one.
+    func testADecodeCountCountsOnlyTheWatchedFolder() throws {
+        let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-dc-\(UUID().uuidString)")
+        let mine = base.appendingPathComponent("mine"), sibling = base.appendingPathComponent("mine-2")
+        let elsewhere = base.appendingPathComponent("other")
+        for folder in [mine, sibling, elsewhere] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try pngData.write(to: folder.appendingPathComponent("p.png"))
+        }
+        ImageLoader.fileDecodes.watch(mine)
+        defer {
+            ImageLoader.fileDecodes.unwatch(mine)
+            try? FileManager.default.removeItem(at: base)
+        }
+        func decode(_ folder: URL) {
+            let file = folder.appendingPathComponent("p.png")
+            XCTAssertNotNil(ImageLoader.loadSync(raw: "p.png", source: .file(file), maxPixel: ImageLoader.previewMaxPixel))
+        }
+        decode(elsewhere)
+        decode(sibling)
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: mine), 0, "decodes elsewhere are not this test's")
+        decode(mine)
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: mine), 1, "control: its own decode counts")
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: elsewhere), 0, "an unwatched folder counts nothing")
+    }
+
+    /// The pure parts of the decision: equal stamps of one untouched file
+    /// are current, anything unknown is not; a notification is for the
+    /// document whose standardized path it names, nothing else.
+    func testTheLookAgainDecision() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-71-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("a.png")
+        try pngData.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 3600)],
+                                              ofItemAtPath: file.path)
+        let racy = ImageLoader.FileStamp(path: file.path)
+        XCTAssertEqual(racy?.isRacy, true)
+        XCTAssertFalse(ImageLoader.isCurrent(cached: racy, now: ImageLoader.FileStamp(path: file.path)),
+                       "dated after its stamp: not trusted (racy), equal or not")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)],
+                                              ofItemAtPath: file.path)
+        let stamp = ImageLoader.FileStamp(path: file.path)
+        XCTAssertNotNil(stamp)
+        XCTAssertEqual(stamp?.isRacy, false)
+        XCTAssertTrue(ImageLoader.isCurrent(cached: stamp, now: ImageLoader.FileStamp(path: file.path)))
+        XCTAssertFalse(ImageLoader.isCurrent(cached: stamp, now: nil), "gone now")
+        XCTAssertFalse(ImageLoader.isCurrent(cached: nil, now: stamp), "no stamp recorded")
+        XCTAssertNil(ImageLoader.FileStamp(path: dir.appendingPathComponent("none.png").path))
+        try Data(pngData + [0]).write(to: file)
+        XCTAssertFalse(ImageLoader.isCurrent(cached: stamp, now: ImageLoader.FileStamp(path: file.path)),
+                       "rewritten (another size)")
+
+        // Addressed by the folder pictures resolve from: a bundle's rows hold
+        // the text file they were rendered with, and a reload that picked
+        // the text file again (text.md -> text.markdown) still reaches them.
+        let bundle = URL(fileURLWithPath: "/Users/reader/Notes/X.textbundle")
+        let document = DocumentLocation(documentURL: bundle, textFileName: "text.md").contentURL
+        let repicked = DocumentLocation(documentURL: bundle, textFileName: "text.markdown")
+        XCTAssertTrue(ImageLoader.isBaseFolder(repicked.baseFolder, of: document), "after a re-pick")
+        XCTAssertTrue(ImageLoader.isBaseFolder(DocumentLocation(documentURL: bundle, textFileName: "text.md").baseFolder,
+                                               of: document))
+        XCTAssertTrue(ImageLoader.isBaseFolder(URL(fileURLWithPath: "/Users/reader/Notes/../Notes/X.textbundle"),
+                                               of: document))
+        let plain = URL(fileURLWithPath: "/Users/reader/Notes/doc.md")
+        XCTAssertTrue(ImageLoader.isBaseFolder(DocumentLocation(documentURL: plain).baseFolder, of: plain))
+        XCTAssertFalse(ImageLoader.isBaseFolder(DocumentLocation(documentURL: plain).baseFolder, of: document),
+                       "the folder that holds the bundle is not the bundle")
+        XCTAssertFalse(ImageLoader.isBaseFolder(document, of: document), "a text file is no folder")
+        XCTAssertFalse(ImageLoader.isBaseFolder(nil, of: document))
+        XCTAssertFalse(ImageLoader.isBaseFolder(bundle.path, of: document), "a URL, never a string")
+        XCTAssertFalse(ImageLoader.isBaseFolder(bundle, of: nil), "an untitled window looks at nothing")
+
+        // The window posts it on every reload, before anything else; the
+        // picture listens for its own document (pinned on the sources: the
+        // views cannot run in a test).
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD")
+        let view = try String(contentsOf: sources.appendingPathComponent("MarkdownView.swift"), encoding: .utf8)
+        let reload = try XCTUnwrap(view.range(of: "private func reloadFromDisk("))
+        let post = try XCTUnwrap(view.range(of: "NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)"))
+        let owned = try XCTUnwrap(view.range(of: "if editSession.isActive {", range: reload.upperBound..<view.endIndex))
+        XCTAssertTrue(reload.upperBound < post.lowerBound && post.upperBound < owned.lowerBound,
+                      "posted in reloadFromDisk, before its branches")
+        let picture = try String(contentsOf: sources.appendingPathComponent("Views/ImageBlockView.swift"), encoding: .utf8)
+        XCTAssertTrue(picture.contains(".onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged))"))
+        XCTAssertTrue(picture.contains("guard ImageLoader.isBaseFolder(note.object, of: documentURL),"))
+        XCTAssertTrue(picture.contains("ask(.lookAgain)"))
+    }
+
     // MARK: - Helpers
+
+    /// A watched folder holding `p.png` (1×1), dated long ago (its stamps
+    /// are trusted, `FileStamp.isRacy`).
+    private func heldPictureFolder() throws -> (URL, URL) {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-share-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("p.png")
+        try pngData.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)],
+                                              ofItemAtPath: file.path)
+        ImageLoader.fileDecodes.watch(dir)
+        return (dir, file)
+    }
+
+    /// A picture handed out of a test's task (`NSImage` is `Sendable` only
+    /// from macOS 14 on).
+    private struct Loaded: @unchecked Sendable {
+        let image: NSImage
+    }
+
+    /// `p.png` in `file`'s folder, loaded at the window's tier in a task of
+    /// its own, asked at `requestedAt` (by default when called).
+    private func look(_ file: URL, requestedAt: UInt64 = ImageLoader.now()) -> Task<Loaded, Error> {
+        Task {
+            Loaded(image: try await ImageLoader.load(raw: "p.png", source: .file(file),
+                                                     maxPixel: ImageLoader.displayMaxPixel, requestedAt: requestedAt).get())
+        }
+    }
+
+    /// Waits until `condition` holds (15 s at most: a bound for a failing
+    /// test, never a measurement).
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date(timeIntervalSinceNow: 15)
+        while !condition(), Date() < deadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertTrue(condition(), "timed out waiting for: \(what)")
+    }
 
     /// A solid-colour bitmap encoded with ImageIO, optionally tagged with an
     /// EXIF orientation.

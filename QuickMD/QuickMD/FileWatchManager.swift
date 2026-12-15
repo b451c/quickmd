@@ -46,20 +46,47 @@ final class FileWatcher {
     /// comes back without read permission. Not polled.
     var onFileUnreadable: (() -> Void)?
 
+    /// What a document's text file is watched for: a write in place, a
+    /// growth, and an atomic replace (delete / rename of the watched inode).
+    static let contentEvents: DispatchSource.FileSystemEvent = [.write, .extend, .delete, .rename]
+    /// What a TextBundle's PACKAGE is watched for (`DocumentFileWatch`): only
+    /// the folder itself going away or being swapped. Never `.write`: on a
+    /// folder that is every entry added, renamed or removed at its top level
+    /// (an atomic save's temp file, `info.json`), which must not re-read the text.
+    static let identityEvents: DispatchSource.FileSystemEvent = [.delete, .rename]
+
     private var source: DispatchSourceFileSystemObject?
-    private var url: URL?
+    /// The watched path and what it is watched for (`start`).
+    private(set) var url: URL?
+    private(set) var events: DispatchSource.FileSystemEvent = FileWatcher.contentEvents
     private var debounce: DispatchWorkItem?
     /// Non-nil only while the file is missing (see the type comment).
     private var missingPoll: DispatchSourceTimer?
+
+    /// The file went missing and the watcher waits for it (the poll runs):
+    /// what a TextBundle's watch asks when Source Edit lets go of the file
+    /// (`DocumentFileWatch.ownershipEnded`).
+    var isMissing: Bool { missingPoll != nil }
+
+    #if DEBUG
+    /// Every event the kernel delivered since `start` (tests: a watcher
+    /// armed for identity events never receives a write, proved without
+    /// waiting for "nothing happens").
+    private(set) var deliveredEvents: DispatchSource.FileSystemEvent = []
+    #endif
 
     private static let debounceInterval: TimeInterval = 0.25
     private static let missingPollInterval: TimeInterval = 1
 
     deinit { stop() }
 
-    func start(watching url: URL) {
+    func start(watching url: URL, events: DispatchSource.FileSystemEvent = FileWatcher.contentEvents) {
         stop()
         self.url = url
+        self.events = events
+        #if DEBUG
+        deliveredEvents = []
+        #endif
         let error = arm()
         if error != 0 { fileWentMissing(error) }
     }
@@ -83,12 +110,15 @@ final class FileWatcher {
 
         let src = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
-            eventMask: [.write, .extend, .delete, .rename],
+            eventMask: events,
             queue: .main
         )
         src.setCancelHandler { close(fd) }
         src.setEventHandler { [weak self] in
             guard let self, let current = self.source else { return }
+            #if DEBUG
+            self.deliveredEvents.formUnion(current.data)
+            #endif
             self.handle(events: current.data)
         }
         source = src
@@ -108,8 +138,11 @@ final class FileWatcher {
             onFileUnreadable?()
             return
         }
-        onFileMissing?()
+        // The poll first: the callback may stop this watcher (a TextBundle's
+        // text file picked again, `DocumentFileWatch`), and a poll started
+        // after it would outlive that stop.
         startMissingPoll()
+        onFileMissing?()
     }
 
     private func startMissingPoll() {
@@ -195,5 +228,143 @@ final class FileWatcher {
         }
         debounce = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.debounceInterval, execute: work)
+    }
+}
+
+/// Follows a document's TEXT FILE on disk (#73): what a document window
+/// watches (`MarkdownView.startWatching`).
+///
+/// A plain file: ONE `FileWatcher` on the file, exactly as before.
+///
+/// A TextBundle: the same watcher on the text file (`text.md`: an in-place
+/// write and an atomic save of it are seen as for any file), plus one on the
+/// PACKAGE folder for `identityEvents` only (it went away or was swapped).
+/// An app that saves the whole package by renaming the old one away and the
+/// new one in leaves the old `text.md` untouched (its descriptor sees
+/// nothing); the package's descriptor sees the rename, its watcher re-arms on
+/// the folder now at the path, and the text watcher is armed again on THAT
+/// folder's text file, which is then read. The package is never watched for
+/// `.write` and `assets/` is never watched or listed, so a picture added or
+/// rewritten reads nothing; nothing of ours renames or deletes the package,
+/// so no event of ours comes back (Source Edit writes `text.md` in place).
+///
+/// When the text file is gone but the package is still there (another app
+/// renamed `text.md` to `text.markdown`), the text file is picked again
+/// with THE rule over the package's top-level names and kinds
+/// (`DocumentLocation.repicked`); the window follows it (`onLocationChange`)
+/// without a "missing" banner. Not while `mayRepick` says no (Source Edit
+/// owns the file): then the banner, as for a plain file, until Source Edit
+/// lets go (`ownershipEnded`), which picks again at once.
+///
+/// Main-thread by convention, like `FileWatcher`. The callbacks capture what
+/// the caller gives them; this type holds no window.
+final class DocumentFileWatch {
+    /// The document's text changed on disk: read it at this location's `contentURL`.
+    var onChange: ((DocumentLocation) -> Void)?
+    var onFileMissing: (() -> Void)?
+    var onFileUnreadable: (() -> Void)?
+    /// The text file was picked again; `onChange` follows with the same location.
+    var onLocationChange: ((DocumentLocation) -> Void)?
+    /// Whether the text file may be picked again now.
+    var mayRepick: () -> Bool = { true }
+    /// The package's text-file candidates (a seam for tests).
+    var listChildren: (URL) -> [(name: String, isRegularFile: Bool)]? = { TextBundle.textFileCandidates(of: $0)?.candidates }
+
+    /// The location being followed: the one started with, or the one picked since.
+    private(set) var location: DocumentLocation?
+    private var text: FileWatcher?
+    private var package: FileWatcher?
+
+    deinit { stop() }
+
+    func start(_ location: DocumentLocation) {
+        stop()
+        self.location = location
+        if let packageURL = location.packageURL {
+            let watcher = FileWatcher()
+            watcher.onChange = { [weak self] in self?.packageReplaced() }
+            watcher.onFileMissing = { [weak self] in self?.onFileMissing?() }
+            watcher.onFileUnreadable = { [weak self] in self?.onFileUnreadable?() }
+            package = watcher
+            watcher.start(watching: packageURL, events: FileWatcher.identityEvents)
+        }
+        watchText(location)
+    }
+
+    func stop() {
+        text?.stop()
+        text = nil
+        package?.stop()
+        package = nil
+    }
+
+    /// Source Edit let go of the text file (`mayRepick` says yes again). A
+    /// TextBundle's text file that went missing while it was owned (another
+    /// app renamed `text.md` to `text.markdown`) is picked again NOW, by
+    /// starting over as ⌘R does (`start` picks): before, the window kept a
+    /// false "no longer exists" banner and followed nothing until ⌘R.
+    /// Nothing for a plain file (its banner is true) or a text file that is
+    /// there.
+    func ownershipEnded() {
+        guard let location, location.isTextBundle, text?.isMissing == true else { return }
+        start(location)
+    }
+
+    /// What is watched, for the tests: path and event mask per watcher, the
+    /// text file first.
+    var watched: [(path: String, events: DispatchSource.FileSystemEvent)] {
+        [text, package].compactMap { watcher in
+            guard let watcher, let url = watcher.url else { return nil }
+            return (url.path, watcher.events)
+        }
+    }
+
+    // MARK: - Private
+
+    private func watchText(_ location: DocumentLocation) {
+        text?.stop()
+        let watcher = FileWatcher()
+        watcher.onChange = { [weak self] in
+            guard let self, let location = self.location else { return }
+            self.onChange?(location)
+        }
+        watcher.onFileMissing = { [weak self] in self?.textFileWentMissing() }
+        watcher.onFileUnreadable = { [weak self] in self?.onFileUnreadable?() }
+        text = watcher
+        watcher.start(watching: location.contentURL)
+    }
+
+    private func textFileWentMissing() {
+        guard let repicked = repick() else {
+            onFileMissing?()
+            return
+        }
+        follow(repicked)
+        onChange?(repicked)
+    }
+
+    /// The package at the path is another folder now (or came back): its
+    /// text file is picked by the rule (the current name when nothing else
+    /// qualifies), watched, and read.
+    private func packageReplaced() {
+        guard let current = location else { return }
+        if let repicked = repick() {
+            follow(repicked)
+        } else {
+            watchText(current)
+        }
+        if let location { onChange?(location) }
+    }
+
+    private func follow(_ repicked: DocumentLocation) {
+        location = repicked
+        watchText(repicked)
+        onLocationChange?(repicked)
+    }
+
+    private func repick() -> DocumentLocation? {
+        guard let location, let packageURL = location.packageURL, mayRepick(),
+              let children = listChildren(packageURL) else { return nil }
+        return location.repicked(among: children)
     }
 }

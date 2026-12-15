@@ -235,6 +235,67 @@ enum LocalLinkOpening {
         return .open
     }
 
+    /// A target QuickMD opens itself (`withApplicationAt` our bundle), with no
+    /// program check: Markdown (`MarkdownFileKind`, the listing's predicate)
+    /// and a TextBundle (#73). Decided HERE only: `textbundle` is never added
+    /// to `MarkdownFileKind.extensions`, which the folder listing and its
+    /// watcher share. A link INTO a bundle (`Y.textbundle/text.md`) is
+    /// Markdown and opens as that file. Nothing a TextBundle holds is run:
+    /// QuickMD only reads its text file.
+    static func opensInQuickMD(_ target: URL) -> Bool {
+        MarkdownFileKind.isMarkdown(target) || TextBundle.isTextBundle(target)
+    }
+
+    /// What a target that passed the existence and access steps opens.
+    enum Opening: Equatable {
+        /// QuickMD opens this URL (`DocumentOpener`).
+        case document(URL)
+        /// A TextBundle QuickMD cannot open (no text file the rule picks,
+        /// not a folder, not a bundle once resolved): the toast
+        /// (`openFailed`), as for every failed local link — never AppKit's
+        /// "could not be opened" alert from the document read.
+        case unopenable
+        /// Not QuickMD's: the program check, then the default app.
+        case elsewhere
+    }
+
+    /// Decided on the CHECKED target (`LocalLinkSafety.check`: symlinks and
+    /// aliases resolved, constraint 25), never on the name alone (rev-b2
+    /// finding 6):
+    /// - a TextBundle opens as the resolved bundle when it holds a text file
+    ///   by THE rule (`TextBundle.textFileName(among:)`, one top-level
+    ///   listing), else it is `unopenable`;
+    /// - a Markdown file that IS the text file the rule picks at the top
+    ///   level of a TextBundle (`../Y.textbundle/text.md`, the same file
+    ///   by device and inode, so `TEXT.md` on a case-insensitive disk too)
+    ///   opens the BUNDLE (lead's decision K16): the document is the bundle,
+    ///   not its file. A deeper file or another one stays a file link;
+    /// - any other Markdown file opens as written, as before.
+    static func opening(for target: URL,
+                        checkedTarget: (URL) -> URL = { LocalLinkSafety.check($0).target }) -> Opening {
+        guard opensInQuickMD(target) else { return .elsewhere }
+        let checked = checkedTarget(target)
+        if TextBundle.isTextBundle(target) {
+            guard TextBundle.isTextBundle(checked), let top = TextBundle.textFileCandidates(of: checked),
+                  TextBundle.textFileName(among: top.candidates) != nil else { return .unopenable }
+            return .document(checked)
+        }
+        let bundle = checked.deletingLastPathComponent()
+        if TextBundle.isTextBundle(bundle), let top = TextBundle.textFileCandidates(of: bundle),
+           let picked = TextBundle.textFileName(among: top.candidates),
+           isSameFile(checked.path, bundle.appendingPathComponent(picked).path) {
+            return .document(bundle)
+        }
+        return .document(target)
+    }
+
+    /// Both paths name one file (device and inode, links followed).
+    private static func isSameFile(_ one: String, _ other: String) -> Bool {
+        var first = stat(), second = stat()
+        guard stat(one, &first) == 0, stat(other, &second) == 0 else { return false }
+        return first.st_dev == second.st_dev && first.st_ino == second.st_ino
+    }
+
     /// The toast for a failure, naming the target (cleaned for display).
     static func message(for failure: Failure, name: String) -> String {
         let shown = "\u{201C}\(LocalLinkSafety.displayName(name))\u{201D}"
