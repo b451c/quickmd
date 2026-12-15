@@ -1217,10 +1217,12 @@ extension HTMLLayoutTests {
     /// `Heading.titleInsets`), so the measurer's row — which never reads the
     /// alignment — is the drawn row; every line of its title is centred on
     /// the COLUMN's middle or ends at the column's edge: five widths, both
-    /// spacings, three zooms, a wrapped title included. Its controls keep
-    /// their places relative to the column: the copy button (and a folded
-    /// section's hint) in the gutter after it, inside the row's padding,
-    /// covered by the hover; natural, right after the title as always.
+    /// spacings, three zooms, a wrapped title included. Its copy button
+    /// (and a folded section's hint) sits right after the title's last drawn
+    /// character when centred (O17) — one line or wrapped — and in the
+    /// gutter after the column when right-aligned; always inside the row's
+    /// padding and covered by the hover; natural, right after the title's
+    /// widest line as always.
     func testAnAlignedHeadingWrapsAsANaturalOneAndLinesUpOnTheColumn() throws {
         typealias Metrics = BlockLayout.Heading
         let title = "A heading long enough to wrap at the narrower widths under test, twice at the narrowest"
@@ -1255,8 +1257,12 @@ extension HTMLLayoutTests {
                         let container = try XCTUnwrap(view.textContainer)
                         let text = string.string as NSString
                         var lines = 0
+                        var lastInk = CGRect.zero
+                        var firstTop: CGFloat?, lastTop: CGFloat = 0
                         layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(for: container)) {
-                            _, _, _, glyphs, _ in
+                            fragment, _, _, glyphs, _ in
+                            if firstTop == nil { firstTop = fragment.minY }
+                            lastTop = fragment.minY
                             var characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
                             while characters.length > 0,
                                   CharacterSet.whitespacesAndNewlines.contains(
@@ -1271,21 +1277,60 @@ extension HTMLLayoutTests {
                             } else {
                                 XCTAssertEqual(insets.leading + ink.maxX, width, accuracy: 1, label)
                             }
+                            lastInk = ink
                             lines += 1
                         }
                         if lines > 1 { wrapped += 1 }
-                        // The controls: in the gutter after the column, inside
-                        // the row's padding; the hover reaches over them.
-                        let button = Metrics.copyButtonLeading(titleUsedWidth: 120, rowWidth: width, alignment: alignment)
-                        XCTAssertGreaterThanOrEqual(button, width + 1, label)
+                        // The controls, from the lines the view reads (the
+                        // natural string at the title's width): centred,
+                        // right after the last drawn character; right-aligned,
+                        // in the gutter after the column. Inside the row's
+                        // padding; the hover reaches over them.
+                        let titleLines = Metrics.titleLines(naturalString, wrapWidth: wrap)
+                        let button = Metrics.copyButtonLeading(title: titleLines, rowWidth: width, alignment: alignment)
+                        // On the line it follows: a centred title's last (as
+                        // far below the first as the drawn lines are), the
+                        // first otherwise.
+                        let drop = Metrics.copyButtonDrop(title: titleLines, alignment: alignment)
+                        if alignment == .center {
+                            XCTAssertEqual(button, insets.leading + lastInk.maxX + Metrics.copyButtonSpacing,
+                                           accuracy: 1, label)
+                            XCTAssertEqual(drop, lastTop - (firstTop ?? 0), accuracy: 0.5, label)
+                            if lines > 1 { XCTAssertGreaterThan(drop, 0, label) }
+                        } else {
+                            XCTAssertGreaterThanOrEqual(button, width + 1, label)
+                            XCTAssertEqual(drop, 0, label)
+                        }
                         XCTAssertLessThanOrEqual(button + Metrics.copyButtonWidth, width + BlockLayout.Document.contentHorizontalPadding, label)
                         XCTAssertGreaterThanOrEqual(width + Metrics.trailingControlReach(alignment: alignment),
                                                     button + Metrics.copyButtonWidth, label)
                         checked += 1
                     }
-                    XCTAssertEqual(Metrics.copyButtonLeading(titleUsedWidth: 120, rowWidth: width, alignment: .natural),
-                                   Metrics.copyButtonLeading(titleUsedWidth: 120, rowWidth: width))
+                    // A short centred title: its button right after it, well
+                    // inside the column — never at the column's edge (O17).
+                    let short = BlockTextConverter.headingTitle(renderer.renderHeading("Short", level: 2, row: nil),
+                                                                level: 2, renderer: renderer, math: Self.mathStub)
+                    let shortLines = Metrics.titleLines(short, wrapWidth: wrap)
+                    let shortButton = Metrics.copyButtonLeading(title: shortLines, rowWidth: width, alignment: .center)
+                    XCTAssertEqual(shortButton, width / 2 + shortLines.last / 2 + Metrics.copyButtonSpacing, accuracy: 0.5)
+                    XCTAssertEqual(Metrics.copyButtonDrop(title: shortLines, alignment: .center), 0)
+                    XCTAssertLessThan(shortButton + Metrics.copyButtonWidth, width - Metrics.copyButtonReservedWidth)
+                    // A last line as wide as the title: the button's furthest
+                    // place, exactly the hover's reach past the column, inside
+                    // the row's padding.
+                    let fullButton = Metrics.copyButtonLeading(title: .init(widest: wrap, last: wrap, lastBaselineDrop: 0), rowWidth: width,
+                                                               alignment: .center)
+                    XCTAssertEqual(fullButton + Metrics.copyButtonWidth,
+                                   width + Metrics.trailingControlReach(alignment: .center), accuracy: 0.01)
+                    XCTAssertLessThanOrEqual(fullButton + Metrics.copyButtonWidth,
+                                             width + BlockLayout.Document.contentHorizontalPadding)
+                    XCTAssertEqual(Metrics.copyButtonLeading(title: Metrics.titleLines(naturalString, wrapWidth: wrap), rowWidth: width,
+                                                             alignment: .natural),
+                                   Metrics.copyButtonLeading(titleUsedWidth: Metrics.titleUsedWidth(naturalString, wrapWidth: wrap),
+                                                             rowWidth: width))
                     XCTAssertEqual(Metrics.trailingControlReach(alignment: .natural), 0)
+                    XCTAssertEqual(Metrics.copyButtonDrop(title: Metrics.titleLines(naturalString, wrapWidth: wrap),
+                                                          alignment: .natural), 0)
                     XCTAssertTrue(Metrics.titleInsets(alignment: .natural) == (0, Metrics.copyButtonReservedWidth))
                 }
             }

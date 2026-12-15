@@ -50,10 +50,11 @@ struct HeadingBlockView: View {
     /// How the heading is lined up in its column (`MarkdownBlock.drawnAlignment`,
     /// #68 T5): its title's lines centred or at the column's right edge, the
     /// title as wide as ever (`Metrics.titleInsets`: the row's height does
-    /// not change); the chevron stays in the gutter before the column, the
-    /// copy button and a folded section's hint go to the gutter after it
-    /// (`Metrics.copyButtonLeading(…alignment:)`). Contents, anchors, folds
-    /// and section copy read the parse, never this.
+    /// not change); the chevron stays in the gutter before the column; the
+    /// copy button and a folded section's hint sit right after a centred
+    /// title's last line (O17), in the gutter after the column for a
+    /// right-aligned one (`Metrics.copyButtonLeading(title:rowWidth:alignment:)`).
+    /// Contents, anchors, folds and section copy read the parse, never this.
     var alignment: MarkdownBlock.Alignment = .natural
     @State private var isHovered = false
     @State private var hideWorkItem: DispatchWorkItem?
@@ -143,7 +144,9 @@ struct HeadingBlockView: View {
             if showsCopyButton {
                 GeometryReader { proxy in
                     // `buttonTopInset` puts the icon's baseline on the title's first
-                    // baseline, as the old `.firstTextBaseline` HStack did.
+                    // baseline, as the old `.firstTextBaseline` HStack did — on
+                    // its last one after a centred title (`place.drop`).
+                    let place = copyButtonPlace(rowWidth: proxy.size.width, headingAttr: headingAttr)
                     Button {
                         onCopySection()
                     } label: {
@@ -162,8 +165,8 @@ struct HeadingBlockView: View {
                         if case .active = phase { NSCursor.arrow.set() }
                     }
                     .opacity(showsHover ? 1 : 0)
-                    .padding(.top, geometry.buttonTopInset)
-                    .padding(.leading, copyButtonLeading(rowWidth: proxy.size.width, headingAttr: headingAttr))
+                    .padding(.top, geometry.buttonTopInset + place.drop)
+                    .padding(.leading, place.leading)
                 }
             }
         }
@@ -174,10 +177,10 @@ struct HeadingBlockView: View {
             // takes the slot back. Drawn only: clicks and drags go through.
             if let fold, fold.isFolded {
                 GeometryReader { proxy in
+                    let place = copyButtonPlace(rowWidth: proxy.size.width, headingAttr: headingAttr)
                     FoldedSectionHint(theme: theme)
                         .opacity(showsHover && showsCopyButton ? 0 : 1)
-                        .offset(x: copyButtonLeading(rowWidth: proxy.size.width, headingAttr: headingAttr),
-                                y: foldCentreY - Metrics.Fold.hintHeight / 2)
+                        .offset(x: place.leading, y: foldCentreY + place.drop - Metrics.Fold.hintHeight / 2)
                 }
                 .allowsHitTesting(false)
             }
@@ -198,8 +201,9 @@ struct HeadingBlockView: View {
         // chevron is: padded out into it for the hover only and back, so the
         // title's layout is untouched.
         .padding(.leading, fold == nil ? 0 : Metrics.Fold.gutterWidth)
-        // An aligned heading's copy button and hint lie in the gutter after
-        // the column: the hover covers them the same way.
+        // An aligned heading's copy button and hint may lie in the gutter
+        // after the column (`Metrics.trailingControlReach`): the hover
+        // covers them the same way.
         .padding(.trailing, controlReach)
         .contentShape(Rectangle())
         .documentHover { hovering in
@@ -216,20 +220,27 @@ struct HeadingBlockView: View {
         .padding(.trailing, -controlReach)
     }
 
-    /// The button's leading inset in a row `rowWidth` wide: right after the
-    /// title's widest line at the width the title wraps at. The string is the
-    /// one the title shows (the same conversion `MarkdownView.selectableText`
-    /// applies to headings); it is built once per layout key and laid out
-    /// once per wrap width, so a hover toggle is a lookup.
-    private func copyButtonLeading(rowWidth: CGFloat, headingAttr: AttributedString) -> CGFloat {
-        // Aligned: a place in the gutter, the title's width not needed.
-        guard alignment == .natural else {
-            return Metrics.copyButtonLeading(titleUsedWidth: 0, rowWidth: rowWidth, alignment: alignment)
+    /// The button's place in a row `rowWidth` wide (and a folded hint's):
+    /// its leading inset right after the title's widest line at the width the
+    /// title wraps at, on the first line — after its LAST line, on that line,
+    /// when it is centred (`Metrics.copyButtonLeading(title:rowWidth:alignment:)`,
+    /// `Metrics.copyButtonDrop`). The string is the one the title shows (the
+    /// same conversion `MarkdownView.selectableText` applies to headings),
+    /// unaligned: alignment moves no line break and no baseline. It is built
+    /// once per layout key and laid out once per wrap width, so a hover
+    /// toggle is a lookup.
+    private func copyButtonPlace(rowWidth: CGFloat, headingAttr: AttributedString)
+        -> (leading: CGFloat, drop: CGFloat) {
+        // Right-aligned: a place in the gutter, the title's lines not needed.
+        guard alignment != .right else {
+            return (Metrics.copyButtonLeading(title: .init(widest: 0, last: 0, lastBaselineDrop: 0),
+                                              rowWidth: rowWidth, alignment: .right), 0)
         }
-        let usedWidth = Metrics.titleUsedWidth(
+        let lines = Metrics.titleLines(
             cachedAs: titleKey, wrapWidth: Metrics.titleWrapWidth(rowWidth: rowWidth)
         ) { makeTitle(headingAttr) }
-        return Metrics.copyButtonLeading(titleUsedWidth: usedWidth, rowWidth: rowWidth)
+        return (Metrics.copyButtonLeading(title: lines, rowWidth: rowWidth, alignment: alignment),
+                Metrics.copyButtonDrop(title: lines, alignment: alignment))
     }
 
     private var titleKey: String {
