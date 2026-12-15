@@ -1657,19 +1657,21 @@ final class QuoteListTests: XCTestCase {
 
     /// A quote whose lines alternate a lone tag and a text line (`> <br>⏎>
     /// text`, `> <span>⏎> text`) costs its bounded reading no more than
-    /// 1.17 did (1.18 had made it 26-32 % slower): each lone tag's HTML
-    /// block start is read ONCE (`MarkdownBlockParser.startsLoneTag`; it
-    /// was asked twice, the first time through a regular expression), and
-    /// whether a paragraph is open after the text line before it needs no
-    /// nesting (`paragraphOpenAfterLast`: a line the nesting can only read
-    /// as paragraph text leaves one open). Counted, not timed: the readings
-    /// of an HTML block start per lone tag (exactly one; text lines start
-    /// no reading) and the lines read into a nesting (a body of 4 000 lines
-    /// as many as one of 500, at most 8). Where a nesting still answers —
-    /// a line four columns in after a lone tag (is it code?), a lone tag
-    /// after a line that may end a paragraph (`[a] …`) — it is asked (the
-    /// counter moves) and the line four columns in stays the paragraph's.
-    func testAQuoteThatAlternatesLoneTagsAndTextReadsEachTagOnce() {
+    /// 1.17 did (1.18 had made it 26-32 % slower): a tag's HTML block start
+    /// is read only where a later line needs to know whether the tag goes
+    /// on with a paragraph — the next line is a tag too, or an item, or four
+    /// columns in — and then ONCE (`MarkdownBlockParser.startsLoneTag`; it
+    /// was asked twice, the first time through a regular expression, and
+    /// then once per tag whatever followed). Counted, not timed: the
+    /// readings of an HTML block start (none where text follows every tag;
+    /// one per tag of a run, the last one asked by the item after it, which
+    /// the nesting then reads itself) and the lines read into a nesting (a
+    /// body of 4 000 lines as many as one of 500, at most 8). Where a
+    /// nesting still answers — a line four columns in after a lone tag (is
+    /// it code?), a lone tag after a line that may end a paragraph
+    /// (`[a] …`) — it is asked (the counter moves) and the line four
+    /// columns in stays the paragraph's.
+    func testAQuoteThatAlternatesLoneTagsAndTextReadsATagOnlyWhereALaterLineNeedsIt() {
         let savedReads = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
         defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedReads }
         let renderer = MarkdownRenderer(theme: theme)
@@ -1682,12 +1684,25 @@ final class QuoteListTests: XCTestCase {
         }
         for tag in ["<br>", "<span>"] {
             func shape(_ count: Int) -> [String] { (0..<count).flatMap { ["> \(tag)", "> text \($0)"] } }
-            // Each lone tag's HTML block start read once, by the items alone.
+            // No tag's HTML block start read by the items alone: the text
+            // line after each needs no answer about it.
             var items = MarkdownBlockParser.QuoteBodyItems()
             let before = MarkdownBlockParser.htmlBlockStartReads.count
             for line in shape(1_000) { items.read(String(line.dropFirst(2))) }
-            XCTAssertEqual(MarkdownBlockParser.htmlBlockStartReads.count - before, 1_000,
+            XCTAssertEqual(MarkdownBlockParser.htmlBlockStartReads.count - before, 0,
                            "\(tag): readings of 1 000 lone tags' HTML block starts")
+            // A run of them, then an item: each tag read once, as the next
+            // one (the item, for the last) asks it — 999 readings more for
+            // 1 000 tags than for one (the nesting the item turns on reads
+            // the last tag itself in both).
+            func runReads(_ count: Int) -> Int {
+                var run = MarkdownBlockParser.QuoteBodyItems()
+                let start = MarkdownBlockParser.htmlBlockStartReads.count
+                for line in ["text"] + Array(repeating: tag, count: count) + ["- item"] { run.read(line) }
+                return MarkdownBlockParser.htmlBlockStartReads.count - start
+            }
+            XCTAssertEqual(runReads(1_000) - runReads(1), 999,
+                           "\(tag): readings of a run of 1 000 lone tags' HTML block starts, past one")
             // No nesting read per text line.
             let small = linesRead(shape(250)), large = linesRead(shape(2_000))
             XCTAssertEqual(large, small, "\(tag): 500 lines read \(small), 4 000 read \(large)")
@@ -1707,6 +1722,60 @@ final class QuoteListTests: XCTestCase {
                 }
                 XCTAssertEqual(code.count, 0, "\(tag): \(body)")
             }
+        }
+    }
+
+    /// A lone tag after a line the nesting must read to say whether a
+    /// paragraph is open after it (`_em_ text`, `[a] text`, a link, an
+    /// unclosed `$$`: each may start a block by its first byte,
+    /// `mayEndParagraph`) or a long tag after text costs the bounded reading
+    /// nothing while no later line needs the answer (1.18 still read those
+    /// quotes 1.5-6 % slower than 1.17: every tag's HTML block start, and a
+    /// nesting for the line before it, as 1.17 did). Counted, not timed, for
+    /// each shape: the items alone read no HTML block start, and a body of
+    /// 4 000 lines reads as many lines into a nesting as one of 500, at most
+    /// 8. Where a later line needs the answer (a line four columns in after
+    /// the tag: is it code?) it is asked (the counter moves), and the body
+    /// draws as when every line is read from its first.
+    func testALoneTagAfterAnyLineIsReadOnlyWhereALaterLineNeedsIt() {
+        let saved = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
+        let savedWhole = MarkdownBlockParser.quoteBodyReadWholeForTesting
+        defer {
+            MarkdownBlockParser.quoteBodyItemLinesReadForTesting = saved
+            MarkdownBlockParser.quoteBodyReadWholeForTesting = savedWhole
+        }
+        let renderer = MarkdownRenderer(theme: theme)
+        func linesRead(_ lines: [String]) -> Int {
+            MarkdownBlockParser.quoteBodyReadWholeForTesting = false
+            MarkdownBlockParser.quoteBodyItemLinesReadForTesting = 0
+            for block in parse(lines.joined(separator: "\n")) {
+                if case .blockquote(let body, _) = block.content { _ = renderer.renderQuotedBody(body) }
+            }
+            return MarkdownBlockParser.quoteBodyItemLinesReadForTesting
+        }
+        let longTag = "<span title=\"" + String(repeating: "x", count: 2_048) + "\">"
+        let shapes: [(name: String, tag: String, text: (Int) -> String)] = [
+            ("_em_ text", "<br>", { "_em_ text \($0)" }),
+            ("[a] text", "<br>", { "[a] text \($0)" }),
+            ("[link](u) description", "<br>", { "[link \($0)](https://e.com/\($0)) description" }),
+            ("unclosed $$", "<br>", { "$$ x_\($0)" }),
+            ("2 kB tag", longTag, { "text \($0)" }),
+        ]
+        for shape in shapes {
+            func lines(_ count: Int) -> [String] { (0..<count).flatMap { ["> \(shape.tag)", "> \(shape.text($0))"] } }
+            MarkdownBlockParser.quoteBodyReadWholeForTesting = false
+            var items = MarkdownBlockParser.QuoteBodyItems()
+            let before = MarkdownBlockParser.htmlBlockStartReads.count
+            for line in lines(1_000) { items.read(String(line.dropFirst(2))) }
+            XCTAssertEqual(MarkdownBlockParser.htmlBlockStartReads.count - before, 0,
+                           "\(shape.name): readings of 1 000 tags' HTML block starts")
+            let small = linesRead(lines(250)), large = linesRead(lines(2_000))
+            XCTAssertEqual(large, small, "\(shape.name): 500 lines read \(small), 4 000 read \(large)")
+            XCTAssertLessThanOrEqual(large, 8, shape.name)
+            let control = (lines(3) + ["> \(shape.text(3))", "> \(shape.tag)", ">     x"]).joined(separator: "\n")
+            XCTAssertGreaterThan(linesRead([control]), 0, shape.name)
+            let framed = "x\n\n" + control + "\n\n[r]: /u\n[^1]: n"
+            XCTAssertEqual(drawnReading(framed, whole: false), drawnReading(framed, whole: true), shape.name)
         }
     }
 
