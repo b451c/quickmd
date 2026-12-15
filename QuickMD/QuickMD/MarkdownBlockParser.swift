@@ -1588,7 +1588,11 @@ struct MarkdownBlockParser: Sendable {
                 if html.images.isEmpty {
                     // A wrapper-only layout line (`<p align="center">`,
                     // `</div>`): a paragraph boundary that moves the alignment.
-                    if !html.layout.isEmpty {
+                    // Led by another tag (`<br><p>`, `<a …><div>`) it starts
+                    // no HTML block (neither kind 6 nor one complete tag): a
+                    // no-op as before, its layout tags unread, so the
+                    // paragraph goes on (`a⏎<br><p>⏎b` is "a b").
+                    if !html.layout.isEmpty, html.leadsWithLayout {
                         let ownedByItem = nesting.contentColumn(owning: line) > 0
                         for event in html.layout { applyLayout(event.tag, ownedByItem: ownedByItem) }
                     }
@@ -4661,6 +4665,8 @@ struct MarkdownBlockParser: Sendable {
         /// Its layout tags (`HTMLImageSyntax.Layout`): the block loop moves
         /// the page's alignment there (`LayoutStack`).
         let layout: [HTMLImageSyntax.Layout]
+        /// Its first tag is a layout tag (`HTMLImageSyntax.Tags.leadsWithLayout`).
+        let leadsWithLayout: Bool
         /// The first line after it.
         let end: Int
 
@@ -4669,6 +4675,7 @@ struct MarkdownBlockParser: Sendable {
             self.lineBreakOnly = lineBreakOnly ?? tags.lineBreakOnly
             endsWithBreak = tags.endsWithBreak
             layout = tags.layout
+            leadsWithLayout = tags.leadsWithLayout
             self.end = end
         }
     }

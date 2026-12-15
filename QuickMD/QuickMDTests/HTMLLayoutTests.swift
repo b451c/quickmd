@@ -478,6 +478,17 @@ extension HTMLLayoutTests {
     /// A closer nothing opened changes nothing: on a line of its own it
     /// draws nothing (as at the base), in running text it is text (K12), and
     /// it never closes a container of another name.
+    /// A wrapper-only line led by a tag that is no layout tag (`<br><p …>`)
+    /// starts no HTML block (neither kind 6 nor one complete tag): a no-op,
+    /// as at the base — its layout tags are not read, the paragraph goes on
+    /// (`HTMLImageTests.testLineBreakOnlyLineNotStandingAloneIsANoOp`).
+    func testAWrapperLineLedByAnotherTagIsNoLayoutLine() {
+        XCTAssertEqual(stamped("a\n<br><p align=\"center\">\nb"), ["text \"a b\""])
+        XCTAssertEqual(stamped("<br><div align=\"center\">\n\ntext"), ["text \"text\""])
+        // Led by the layout tag, the same tags are a layout line.
+        XCTAssertEqual(stamped("<div align=\"center\"><br>\n\ntext"), ["text \"text\" @C"])
+    }
+
     func testStrayClosersChangeNothing() {
         XCTAssertEqual(stamped("</div>\n\na\n\n</p>\n\nb\n\n</center>"), ["text \"a\"", "text \"b\""])
         XCTAssertEqual(stamped("a </p> b\n\nx </div> y"), ["text \"a </p> b\"", "text \"x </div> y\""])

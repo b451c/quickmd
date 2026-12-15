@@ -83,6 +83,10 @@ enum HTMLImageSyntax {
         /// An `</a>` comes before any `<a>` of its own: it closes a link
         /// opened above.
         var closesLinkAbove = false
+        /// Its first tag is a layout tag (`<p …>`, `</div>`): a wrapper-only
+        /// line so led starts an HTML block (kind 6) — a layout line; one
+        /// led by any other tag (`<br><p>`) starts none.
+        var leadsWithLayout = false
     }
 
     enum LineScan: Equatable {
@@ -276,6 +280,8 @@ enum HTMLImageSyntax {
         var layout: [Layout] = []
         var closesLinkAbove = false
         var sawLink = false
+        var leadsWithLayout = false
+        var isFirstTag = true
         while i < bytes.count {
             guard bytes[i] == UInt8(ascii: "<") else { return nil }
             while counted < i {
@@ -298,7 +304,11 @@ enum HTMLImageSyntax {
                     if !sawLink { closesLinkAbove = true }
                     openLink = nil
                 }
-                if let tag { layout.append(Layout(tag: tag, beforeImage: images.count)) }
+                if let tag {
+                    if isFirstTag { leadsWithLayout = true }
+                    layout.append(Layout(tag: tag, beforeImage: images.count))
+                }
+                isFirstTag = false
                 i = end
             case .image(let attributes, let end):
                 guard var tag = makeTag(bytes, attributes, lineOffset: newlines) else { return nil }
@@ -311,6 +321,7 @@ enum HTMLImageSyntax {
                 pendingSpace = false
                 pendingBreak = false
                 images.append(tag)
+                isFirstTag = false
                 i = end
             }
             let next = skipSeparators(bytes, from: i)
@@ -319,7 +330,8 @@ enum HTMLImageSyntax {
         }
         return .tags(Tags(images: images, lineBreakOnly: images.isEmpty && onlyLineBreaks,
                           endsWithBreak: !images.isEmpty && pendingBreak, layout: layout,
-                          opensLink: openLink != nil, closesLinkAbove: closesLinkAbove))
+                          opensLink: openLink != nil, closesLinkAbove: closesLinkAbove,
+                          leadsWithLayout: leadsWithLayout))
     }
 
     /// What may sit BETWEEN (or after) tags: ASCII whitespace, a literal
