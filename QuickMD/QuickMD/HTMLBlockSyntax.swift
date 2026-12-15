@@ -240,10 +240,12 @@ enum HTMLBlockSyntax {
     /// draws a pair as its content and a lone tag as text (K12), as it drew
     /// that line before, so `<p align="center">Hello⏎world</p>` still pairs
     /// across the soft break. A line that is one `<hr>` tag is `.rule`.
+    /// `readsLayout` false (a line inside a raw-text block, `ListNesting
+    /// .lineIsRawText`): a layout line is no container line, but text.
     static func containerLine(in lines: [String], at index: Int,
-                              firstLine: Substring? = nil) -> ContainerLine? {
+                              firstLine: Substring? = nil, readsLayout: Bool = true) -> ContainerLine? {
         let first = (firstLine ?? lines[index][...]).drop(while: { $0 == " " || $0 == "\t" })
-        guard let start = lineStart(first) else { return nil }
+        guard let start = lineStart(first), readsLayout || start != .layout else { return nil }
 
         var lexed = tags(in: first)
         if start == .rule {
@@ -275,7 +277,13 @@ enum HTMLBlockSyntax {
                 next += 1
             }
         }
-        if start == .layout, !lexed.opensComment, let events = layoutEvents(in: lexed.pieces, line: first) {
+        if start == .layout, !lexed.opensComment, let reading = layoutEvents(in: lexed.pieces, line: first) {
+            // Text after a pair the line opens and closes (`<p
+            // align="center">x</p> tail`): one text drawn wholly inside the
+            // pair would centre what a browser leaves outside it, so the line
+            // is read as it was before the tags were read (review N1).
+            guard !reading.textAfterPair else { return nil }
+            let events = reading.events
             return ContainerLine(events: events, end: end, opensComment: false,
                                  endsInText: events.contains { if case .text = $0 { return true } else { return false } })
         }
@@ -296,44 +304,97 @@ enum HTMLBlockSyntax {
     }
 
     private static func lineStart(_ text: Substring) -> LineStart? {
-        guard let tag = leadingTag(text) else { return nil }
+        guard let name = leadingName(text) else { return nil }
+        // `layoutTags`, compared: no second lookup.
+        if name == "div" || name == "p" || name == "center" {
+            // The order rule: pictures and wrapper-only lines (`<p
+            // align="center">`, `<p …><img></p>`, an `<img` that goes on
+            // below) are the image path's. Asked BEFORE the tag's attributes
+            // are read, and a closing tag alone on its line (`</div>`, the
+            // commonest layout line) is answered by its bytes: such a line
+            // costs what it cost before layout tags were read (the image
+            // path reads it next, as it did; review C1).
+            if isLoneClosingTag(text, name: name) { return nil }
+            switch HTMLImageSyntax.scan(text) {
+            case .tags?, .unterminatedImage?: return nil
+            case nil:
+                #if DEBUG
+                layoutTagReadsForTesting.add()
+                #endif
+                return tag(in: text, at: text.startIndex) != nil ? .layout : nil
+            }
+        }
+        guard let tag = tag(in: text, at: text.startIndex)?.0 else { return nil }
         if containerTags[tag.name] != nil || (tag.name == summaryTag && !tag.isClosing) { return .container }
         if tag.name == ruleTag { return tag.isClosing ? nil : .rule }
-        guard layoutTags.contains(tag.name) else { return nil }
-        // The order rule: pictures and wrapper-only lines (`<p
-        // align="center">`, `<p …><img></p>`, an `<img` that goes on below)
-        // are the image path's.
-        switch HTMLImageSyntax.scan(text) {
-        case .tags?, .unterminatedImage?: return nil
-        case nil: return .layout
-        }
+        return nil
+    }
+
+    #if DEBUG
+    /// Layout-led lines whose tag `lineStart` read with its attributes, per
+    /// thread: none for a line the image path takes (`</div>`, `<div
+    /// align="center">` alone), one for a layout line with text.
+    static let layoutTagReadsForTesting = MarkdownBlockParser.ThreadCounter()
+    #endif
+
+    /// Whether `text` is `</name>` alone: spaces or tabs before the `>`
+    /// and after it, nothing else. `HTMLImageSyntax.scan` reads such a line
+    /// as a wrapper-only line (`.tags`) for every layout name — what
+    /// `lineStart` would ask it — so it is not asked (pinned by
+    /// `HTMLLayoutTests`). Any other spelling goes the long way.
+    private static func isLoneClosingTag(_ text: Substring, name: String) -> Bool {
+        // A bridged string has no contiguous bytes: the long way.
+        text.utf8.withContiguousStorageIfAvailable { bytes -> Bool in
+            func isBlank(_ byte: UInt8) -> Bool { byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") }
+            var index = 2 + name.utf8.count
+            guard bytes.count > index, bytes[0] == UInt8(ascii: "<"), bytes[1] == UInt8(ascii: "/") else { return false }
+            while index < bytes.count, isBlank(bytes[index]) { index += 1 }
+            guard index < bytes.count, bytes[index] == UInt8(ascii: ">") else { return false }
+            index += 1
+            while index < bytes.count, isBlank(bytes[index]) { index += 1 }
+            return index == bytes.count
+        } ?? false
     }
 
     /// A layout line's events (`containerLine`): its layout tags, and its
-    /// text — the line as written — once, where the text starts. Nil when
-    /// the line holds a container or summary tag too: such a line is read
-    /// as every container line is (`events`).
-    private static func layoutEvents(in pieces: [Piece], line: Substring) -> [ContainerEvent]? {
+    /// text — the line as written — once, where the text starts; and
+    /// whether text (or an inline tag) follows a layout tag that closes one
+    /// the line opened (`textAfterPair`). Nil when the line holds a
+    /// container or summary tag too: such a line is read as every container
+    /// line is (`events`).
+    private static func layoutEvents(in pieces: [Piece], line: Substring)
+        -> (events: [ContainerEvent], textAfterPair: Bool)? {
         var events: [ContainerEvent] = []
         var hasText = false
+        // Layout tags the line opened and has not closed yet; a pair closed.
+        var openedHere = 0
+        var closedPair = false
+        var textAfterPair = false
         for piece in pieces {
             switch piece {
             case .tag(let tag):
                 if containerTags[tag.name] != nil || tag.name == summaryTag { return nil }
                 if let layout = layoutTag(tag) {
+                    if !layout.isClosing {
+                        openedHere += 1
+                    } else if openedHere > 0 {
+                        openedHere -= 1
+                        closedPair = true
+                    }
                     events.append(.layout(layout))
                     continue
                 }
             case .text(let text):
                 if text.allSatisfy(\.isWhitespace) { continue }
             }
+            if closedPair { textAfterPair = true }
             // Text, or an inline tag (`<b>`, `<a href>`, `<br>`): the line's text.
             if !hasText {
                 hasText = true
                 events.append(.text(line.trimmingCharacters(in: .whitespaces)))
             }
         }
-        return events
+        return (events, textAfterPair)
     }
 
     /// A container line as `containerLine` reads it.
@@ -356,6 +417,20 @@ enum HTMLBlockSyntax {
         /// decided by the line alone, never by what the block loop's buffer
         /// holds.
         let endsInText: Bool
+
+        /// A layout line (`layoutEvents`): layout tags and its text, no
+        /// container, summary or rule.
+        var isLayoutLine: Bool {
+            var sawLayout = false
+            for event in events {
+                switch event {
+                case .layout: sawLayout = true
+                case .text: continue
+                default: return false
+                }
+            }
+            return sawLayout
+        }
     }
 
     /// Whether `line` is a container line proper (`containerLine`): it
@@ -385,16 +460,24 @@ enum HTMLBlockSyntax {
     /// HTML (a multi-megabyte `<img src="data:…">`) is rejected after a few
     /// characters.
     private static func leadingTag(_ text: Substring) -> HTMLTag? {
+        guard leadingName(text) != nil else { return nil }
+        return tag(in: text, at: text.startIndex)?.0
+    }
+
+    /// The name of the container, summary, layout or `<hr>` tag `text`
+    /// starts with, lowercased — nil for any other start, after a few
+    /// characters (no tag is read).
+    private static func leadingName(_ text: Substring) -> String? {
         guard text.hasPrefix("<") else { return nil }
         var nameStart = text.index(after: text.startIndex)
         if nameStart < text.endIndex, text[nameStart] == "/" { nameStart = text.index(after: nameStart) }
         let name = text[nameStart...].prefix(while: { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
             .lowercased()
-        guard containerTags[name] != nil || name == summaryTag || layoutTags.contains(name) || name == ruleTag else {
-            return nil
-        }
-        return tag(in: text, at: text.startIndex)?.0
+        return leadingNames.contains(name) ? name : nil
     }
+
+    /// The names `leadingName` takes, asked in ONE lookup per line.
+    private static let leadingNames = Set(containerTags.keys).union([summaryTag, ruleTag]).union(layoutTags)
 
     /// Whether `pieces` leave a `<summary>` open at their end, read as
     /// `events` reads them: `</summary>` and any container tag end it.
@@ -1228,7 +1311,10 @@ struct LayoutStack {
 
     /// A `<p>` is open (always the innermost: every block start closes it):
     /// the block loop closes it at the next blank line.
-    var paragraphIsOpen: Bool { open.last?.name == Self.paragraph || ignored[Self.paragraph] != nil }
+    var paragraphIsOpen: Bool {
+        // Asked on every line of every document: an empty table is not hashed into.
+        open.last?.name == Self.paragraph || (!ignored.isEmpty && ignored[Self.paragraph] != nil)
+    }
 
     private static let paragraph = "p"
 
@@ -1248,6 +1334,8 @@ struct LayoutStack {
         }
         guard let index = open.lastIndex(where: { $0.name == tag.name }) else { return }
         open.removeSubrange(index...)
+        // Every opener past the depth limit is inside what closed (review N4).
+        if !ignored.isEmpty { ignored.removeAll() }
     }
 
     /// An open `<p>` ends: at a block start (`apply`, a rule) or at the end
