@@ -16,7 +16,15 @@
     },
     "Markdown Document" : {
       "comment" : "Document type name (CFBundleTypeName and UTTypeDescription of .md files): Finder's Kind column, Get Info.",
-      "extractionState" : "manual"
+      "extractionState" : "manual",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dokument Markdown"
+          }
+        }
+      }
     },
     "NSHumanReadableCopyright" : {
       "comment" : "The copyright line in the About window. Keep the company name as it is.",
@@ -27,12 +35,26 @@
             "state" : "translated",
             "value" : "Copyright © 2025 Falami Studio. All rights reserved."
           }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © 2025 Falami Studio. All rights reserved."
+          }
         }
       }
     },
     "Plain Text" : {
       "comment" : "Document type name (CFBundleTypeName of plain text files QuickMD opens).",
-      "extractionState" : "manual"
+      "extractionState" : "manual",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tekst zwykły"
+          }
+        }
+      }
     },
     "TextBundle" : {
       "comment" : "Document type name of .textbundle packages (CFBundleTypeName and UTTypeDescription). A format's name: never translated.",

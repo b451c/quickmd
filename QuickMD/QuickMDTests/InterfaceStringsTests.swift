@@ -29,11 +29,16 @@ final class InterfaceStringsTests: XCTestCase {
     // MARK: - The catalog and the code (#69 part 2, S1)
 
     /// The calls whose whole literal argument the compiler extracts as a
-    /// key: ours (`L10n.tr`, `LocalizedStringResource`) and SwiftUI's.
+    /// key: ours (`L10n.tr`, `LocalizedStringResource`), SwiftUI's, and the
+    /// parameters of our views and helpers that take a `LocalizedStringKey`
+    /// (`call:label` for a labelled one, `L10nTests.SwiftLiterals.Found`). A
+    /// new such parameter must be added here (part 2's review, N1).
     static let keyCalls: Set<String> = [
         "tr", "LocalizedStringResource", "Text", "Button", "help", "accessibilityLabel", "accessibilityHint",
         "Label", "Picker", "Toggle", "Menu", "CommandMenu", "Window", "Section", "Link", "TextField", "alert",
         "confirmationDialog", "navigationTitle", "GroupBox", "LabeledContent", "ProgressView",
+        "ChromePill:title", "ChromePill:help", "ChromePillLabel:title", "header", "familyPicker",
+        "familyPicker:systemLabel",
     ]
 
     /// The keys whose English is not their own text (site-named keys,
@@ -60,6 +65,16 @@ final class InterfaceStringsTests: XCTestCase {
             "%lld diagram printed as code: drawing it took too long",
     ]
 
+    /// Every key whose English counts SEVERAL things in one sentence: each
+    /// number varies on its own (a substitution per number, as Xcode's editor
+    /// writes them), so the audit holds a translation to every number (part
+    /// 2's review, S1: a flat "3 słów" passed while only the source decided).
+    /// Per substitution its "one" form; its "other" form holds the key's own
+    /// words, so the sentence with every "other" is the key.
+    static let englishSingularSubstitutions: [String: [String: String]] = [
+        "Copied %lld characters \u{00B7} %lld words": ["characters": "%arg character", "words": "%arg word"],
+    ]
+
     /// EVERY key of the catalog is a literal of the shipped code (no key
     /// lives in the catalog alone: one renamed there, or left behind by a
     /// change of the code, fails here with its name), and every literal the
@@ -77,6 +92,12 @@ final class InterfaceStringsTests: XCTestCase {
         let notKeys = code.atKeyCalls.filter { !skeletons.contains($0.key) }
             .map { "\($0.value): \"\($0.key)\"" }.sorted()
         XCTAssertEqual(notKeys, [], "literals at a key call that the catalog does not hold (run l10n-sync.sh)")
+        for (site, key) in [("ChromeButtons.swift", "Reset zoom"), ("ChromeButtons.swift", "Side by Side"),
+                            ("ChromeButtons.swift", "Support"), ("FontPickerView.swift", "Size and spacing"),
+                            ("FontPickerView.swift", "System (SF Mono)"), ("ImageBlockView.swift", "Link: \u{1}"),
+                            ("MarkdownView.swift", "Parsing\u{2026}")] {
+            XCTAssertEqual(code.atKeyCalls[key], site, "\"\(key)\" is seen at its key call")
+        }
 
         let original = "Reset zoom to %@ (\u{2318}0)"
         XCTAssertNotNil(strings[original], "the control's key is in the catalog")
@@ -85,16 +106,73 @@ final class InterfaceStringsTests: XCTestCase {
                        "control: a key renamed in the catalog alone is refused")
     }
 
+    /// The control of the code -> catalog half at the call shapes part 2's
+    /// review found unseen (N1): a NEW literal at a pill's `title:` /
+    /// `help:`, at `header(…)`, at `familyPicker(…, systemLabel:)` and in
+    /// either branch of a ternary inside `.help(…)` / `title:` is refused;
+    /// the same shapes with keys of the catalog pass.
+    func testANewLiteralAtEveryKeyCallShapeIsRefused() throws {
+        let skeletons = Set(try Self.catalogStrings().keys.map(L10nTests.keySkeleton))
+        func refused(_ source: String) -> [String] {
+            L10nTests.SwiftLiterals.scan(source)
+                .filter { $0.call.map(Self.keyCalls.contains) == true && !skeletons.contains($0.skeleton) }
+                .map(\.skeleton)
+        }
+        let shapes = #"""
+            ChromePill(theme: theme, title: "%1$@", help: "%2$@", action: action) { }
+            ChromePill(
+                theme: theme,
+                title: isSideBySide ? "%3$@" : "%4$@",
+                help: "x", action: action) { }
+            ChromePillLabel(theme: theme, title: "%5$@") { }
+            header("%6$@"); familyPicker("%7$@", selection: $family, systemLabel: "%8$@")
+            .help(flag ? "%9$@" : "%10$@")
+            .accessibilityLabel(alt.isEmpty ? "%11$@" : "%12$@: \(alt)")
+            """#
+        let fresh = (1...12).map { "Brand-new text \($0)" }
+        var source = shapes
+        for (index, text) in fresh.enumerated().reversed() { source = source.replacingOccurrences(of: "%\(index + 1)$@", with: text) }
+        var expected = fresh
+        expected[11] += ": \u{1}"
+        expected.insert("x", at: 4)   // a help: that is no key either
+        XCTAssertEqual(refused(source), expected)
+        let known = ["Reset zoom", "Copy source", "Editor Only", "Side by Side", "Support", "Size and spacing", "Code",
+                     "System (SF Mono)", "Collapse", "Expand", "Enlarge image", "Enlarge image"]
+        source = shapes.replacingOccurrences(of: "help: \"x\"", with: "help: \"Save (\u{2318}S)\"")
+        for (index, text) in known.enumerated().reversed() { source = source.replacingOccurrences(of: "%\(index + 1)$@", with: text) }
+        XCTAssertEqual(refused(source), [], "the same shapes with the catalog's keys")
+    }
+
     /// Every key's English is the key's own text, except the site-named
-    /// keys (`siteNamedEnglish`) and the plural forms (`englishSingular`:
+    /// keys (`siteNamedEnglish`), the plural forms (`englishSingular`:
     /// "other" is the key, "one" as listed; K26 made the folder note's
-    /// "one" singular). The plural is in the built English table.
+    /// "one" singular) and the sentences that count two things
+    /// (`englishSingularSubstitutions`: with every "other" form the key).
+    /// The plurals are in the built English table.
     func testTheCatalogKeepsTheKeysEnglish() throws {
         let strings = try Self.catalogStrings()
         var plurals = Set<String>()
+        var substituted = Set<String>()
         for (key, entry) in strings {
             let english = (entry["localizations"] as? [String: Any])?["en"] as? [String: Any]
-            if let unit = english?["stringUnit"] as? [String: Any], let value = unit["value"] as? String {
+            if let unit = english?["stringUnit"] as? [String: Any], var value = unit["value"] as? String {
+                if let substitutions = english?["substitutions"] as? [String: [String: Any]] {
+                    substituted.insert(key)
+                    var singular: [String: String] = [:]
+                    for (name, substitution) in substitutions {
+                        let forms = (substitution["variations"] as? [String: Any])?["plural"] as? [String: [String: Any]] ?? [:]
+                        func form(_ category: String) -> String? {
+                            (forms[category]?["stringUnit"] as? [String: Any])?["value"] as? String
+                        }
+                        XCTAssertEqual(Set(forms.keys), ["one", "other"], "English plural categories of \(name) in \"\(key)\"")
+                        XCTAssertEqual(substitution["formatSpecifier"] as? String, "lld", "\(name) in \"\(key)\"")
+                        singular[name] = form("one")
+                        value = value.replacingOccurrences(
+                            of: "%#@\(name)@",
+                            with: (form("other") ?? "").replacingOccurrences(of: "%arg", with: "%lld"))
+                    }
+                    XCTAssertEqual(singular, Self.englishSingularSubstitutions[key], "the English \"one\" forms of \"\(key)\"")
+                }
                 XCTAssertEqual(Self.sequential(value), Self.siteNamedEnglish[key] ?? key,
                                "the catalog's English of \"\(key)\"")
             } else {
@@ -112,7 +190,10 @@ final class InterfaceStringsTests: XCTestCase {
             XCTAssertEqual(form("one"), Self.englishSingular[key], "the English \"one\" of \"\(key)\"")
         }
         XCTAssertEqual(plurals, Set(Self.englishSingular.keys), "the keys that vary by plural in English")
+        XCTAssertEqual(substituted, Set(Self.englishSingularSubstitutions.keys),
+                       "the keys that vary by plural on several numbers in English")
         for key in Self.englishSingular.keys { Self.assertInTable(key) }
+        for key in Self.englishSingularSubstitutions.keys { Self.assertInTable(key) }
         XCTAssertEqual(Set(Self.siteNamedEnglish.keys).subtracting(strings.keys), [], "site-named keys in the catalog")
     }
 
@@ -296,6 +377,56 @@ final class InterfaceStringsTests: XCTestCase {
         entry["localizations"] = localizations
         XCTAssertEqual(L10nTests.audit(catalog(entry), name: "L", shipped: ["en", "pl"]),
                        ["L: \"\(key)\" [pl] argument 1 varies by plural in the source, not here"])
+    }
+
+    // MARK: - Polish (#69 T4)
+
+    /// The Polish plural by role (the copy toast): one = 1, few = 2-4 and
+    /// 22-24 …, many = 0, 5-21, 25 …; the toast with two counts inflects both;
+    /// a "one" form may drop its number ("Skopiowano polecenie").
+    func testThePolishPluralCountsAsPolishDoes() throws {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Self.polishLocale
+        func written(_ count: Int) -> String { formatter.string(from: NSNumber(value: count)) ?? "" }
+        for (count, noun) in [(1, "znak"), (2, "znaki"), (5, "znak\u{F3}w"), (22, "znaki"), (25, "znak\u{F3}w"), (1234, "znaki")] {
+            XCTAssertEqual(try Self.polish("Copied \(count) characters"), "Skopiowano \(written(count)) \(noun)", "\(count)")
+        }
+        for (characters, words, expected) in [(3, 2, "3 znaki \u{B7} 2 s\u{142}owa"), (25, 5, "25 znak\u{F3}w \u{B7} 5 s\u{142}\u{F3}w"),
+                                              (1, 1, "1 znak \u{B7} 1 s\u{142}owo"), (22, 12, "22 znaki \u{B7} 12 s\u{142}\u{F3}w")] {
+            XCTAssertEqual(try Self.polish("Copied \(characters) characters \u{00B7} \(words) words"), "Skopiowano " + expected)
+        }
+        XCTAssertEqual(try Self.polish("Copied \(1) commands"), "Skopiowano polecenie")
+        XCTAssertEqual(try Self.polish("Copied \(24) commands"), "Skopiowano 24 polecenia")
+    }
+
+    /// A Polish sentence that names the arguments in another order than the
+    /// English (the encoding first): the positions (`%2$@ … %1$@`) hold.
+    func testAPolishSentenceReordersItsArguments() throws {
+        let (name, encoding) = ("notatki.md", "UTF-16")
+        let shown = osShownAll([name, encoding])
+        XCTAssertEqual(try Self.polish("\u{201C}\(name)\u{201D} uses \(encoding), which cannot store some of the characters you typed."),
+                       "Kodowanie \(shown[1]) pliku \u{201E}\(shown[0])\u{201D} nie pozwala zachowa\u{107} niekt\u{F3}rych wpisanych znak\u{F3}w.")
+    }
+
+    /// A file-name sentence: Polish quotation marks „…” around the name, the
+    /// system's own wording (AppKit's Document table), and a non-breaking
+    /// space after the one-letter "w" (an alert's text wraps).
+    func testAPolishFileNameSentenceQuotesThePolishWay() throws {
+        let name = "notatki.md"
+        XCTAssertEqual(try Self.polish("Do you want to save the changes you made to \u{201C}\(name)\u{201D}?"),
+                       "Czy chcesz zachowa\u{107} zmiany dokonane w\u{00A0}dokumencie \u{201E}\(osShown(name))\u{201D}?")
+    }
+
+    private static let polishLocale = Locale(identifier: "pl")
+
+    /// The test bundle's own Polish tables (the target compiles the catalog),
+    /// read on purpose: the seam pins English for every other test, so these
+    /// pins read Polish whatever the process's language.
+    private static func polish(_ value: String.LocalizationValue) throws -> String {
+        let url = L10n.tablesBundle.bundleURL.deletingLastPathComponent().appendingPathComponent("pl.lproj")
+        let tables = try XCTUnwrap(Bundle(url: url), "the test bundle holds pl.lproj")
+        return String(localized: value, bundle: tables, locale: polishLocale)
     }
 
     // MARK: - Helpers
