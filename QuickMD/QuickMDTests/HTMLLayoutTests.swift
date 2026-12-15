@@ -1143,13 +1143,16 @@ extension HTMLLayoutTests {
                      ("<b></b>\n<i></i>\n===", "<!-- c -->\n<!-- d -->\n==="),
                      ("<b></b>\n===\n===", "<!-- c -->\n===\n==="),
                      ("- a\n\n  <b></b>\n  ===", "- a\n\n  <!-- c -->\n  ==="),
-                     ("text\n\n<b></b>\n---\n\nmore", "text\n\n<!-- c -->\n---\n\nmore")]
+                     ("text\n\n<b></b>\n---\n\nmore", "text\n\n<!-- c -->\n---\n\nmore"),
+                     // Past the link definitions the paragraph began with.
+                     ("[r]: /u\n<b></b>\n===", "[r]: /u\n<!-- c -->\n==="),
+                     ("[r]: /u\n\"t\"\n[s]: /v\n<b></b>\n---\n\nend", "[r]: /u\n\"t\"\n[s]: /v\n<!-- c -->\n---\n\nend")]
         for (shape, twin) in twins {
             XCTAssertEqual(drawn(shape), drawn(twin), shape)
             XCTAssertEqual(ToCEntry.entries(of: parse(shape)).map(\.title), ToCEntry.entries(of: parse(twin)).map(\.title), shape)
         }
         XCTAssertEqual(drawn("<b></b>\n==="), ["text \"===\""])
-        for markdown in ["<b>T</b>\n---", "[x](u)\n===", "Title\n==="] {
+        for markdown in ["<b>T</b>\n---", "[x](u)\n===", "Title\n===", "[r]: /u\nTitle\n===", "[r]: /u\n[x][r]\n==="] {
             XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).count, 1, markdown)
         }
     }

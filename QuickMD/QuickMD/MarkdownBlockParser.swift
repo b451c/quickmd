@@ -356,7 +356,10 @@ struct MarkdownBlockParser: Sendable {
                   underline.underlines(ownerColumn: paragraph.ownerColumn) else { return false }
             guard !(underline.level == 2 && underline.length < 3
                     && Self.definitionText(of: line, itemColumn: { column }) != nil && termAbove()) else { return false }
-            if Self.setextTitleDrawsNothing(allLines[min(paragraph.start, index)...index], renderer: renderer) {
+            let titleStart = Self.setextTitleStart(paragraph.start, through: index) {
+                linkDefinitionStarts.contains($0) || definitionContinuations.contains($0)
+            }
+            if Self.setextTitleDrawsNothing(allLines[titleStart...index], renderer: renderer) {
                 definitionTitleDrewNothing = index
                 return false
             }
@@ -1730,7 +1733,10 @@ struct MarkdownBlockParser: Sendable {
             // heading, and the text branch ends it with this line
             // (`titleDrewNothing`), as the definitions pre-pass does.
             func titleDrawsNothing(from start: Int) -> Bool {
-                guard Self.setextTitleDrawsNothing(allLines[min(start, sourceLine)...sourceLine],
+                let titleStart = Self.setextTitleStart(start, through: sourceLine) {
+                    linkDefinitionStarts.contains($0) || definitionContinuations.contains($0)
+                }
+                guard Self.setextTitleDrawsNothing(allLines[titleStart...sourceLine],
                                                    renderer: renderer) else { return false }
                 titleDrewNothing = sourceLine
                 return true
@@ -7878,6 +7884,21 @@ struct MarkdownBlockParser: Sendable {
             }
         }
         return !printable
+    }
+
+    /// Where the title of the paragraph from source line `start` through
+    /// `end` (the line over the underline) begins: past the link
+    /// definitions the paragraph began with (`isDefinitionLine`: a
+    /// definition's first line or a line it took). Both nestings start the
+    /// paragraph AT a definition (`ListNesting.definition`), but its lines
+    /// are no title — the heading branch's buffer holds none of them — so
+    /// `[r]: /u⏎<b></b>⏎===` is the text "===" as its comment twin is
+    /// (review N5). A definition cannot interrupt a paragraph, so its lines
+    /// are only ever a prefix: one walk, no allocation.
+    static func setextTitleStart(_ start: Int, through end: Int, isDefinitionLine: (Int) -> Bool) -> Int {
+        var from = min(start, end)
+        while from < end, isDefinitionLine(from) { from += 1 }
+        return from
     }
 
     /// Whether the paragraph over a Setext underline — its source lines,
