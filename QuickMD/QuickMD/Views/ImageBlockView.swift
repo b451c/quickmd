@@ -797,7 +797,9 @@ struct GraphicPreviewOverlay: View {
             case .image(let image, let title, let fileURL, let loadDetail):
                 VStack(spacing: 0) {
                     HStack {
-                        Text(title.isEmpty ? "Image" : title)
+                        // The title is the document's (shown as it is);
+                        // "Image" without one is ours, a key.
+                        (title.isEmpty ? Text("Image") : Text(verbatim: title))
                             .lineLimit(1)
                             .foregroundColor(theme.textColor)
                         Spacer()

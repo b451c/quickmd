@@ -214,8 +214,12 @@ enum ToCDepth {
     static let defaultsKey = "tocMaxHeadingLevel"
     /// Lists every heading (the default).
     static let all = 6
+    /// The menu's items (the sidebar's context menu, Settings ▸ General),
+    /// their titles looked up once per process; `Text(choice.title)` shows
+    /// them as they are.
     static let choices: [(maxLevel: Int, title: String)] = [
-        (all, "All Headings"), (2, "Up to H2"), (3, "Up to H3"), (4, "Up to H4"),
+        (all, L10n.tr("All Headings")), (2, L10n.tr("Up to H2")),
+        (3, L10n.tr("Up to H3")), (4, L10n.tr("Up to H4")),
     ]
 
     /// The stored value as one of `choices`. Only `defaults write` can store

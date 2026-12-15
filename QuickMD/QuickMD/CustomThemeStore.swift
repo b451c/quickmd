@@ -155,22 +155,19 @@ final class CustomThemeStore: ObservableObject {
     // MARK: - Messages (Settings ▸ Themes shows them under the list)
 
     /// One line per theme file: its name, then what is wrong with it. A key
-    /// of its own, not ": " typed between them (Chinese writes "：").
+    /// of its own, not ": " typed between them (Chinese writes "："); named
+    /// for this site (a key of placeholders only would be joined by any
+    /// other site that writes the same shape).
     static func fileProblem(_ fileName: String, _ problem: String) -> String {
-        L10n.tr("\(fileName): \(problem)")
+        L10n.tr(resource: LocalizedStringResource(
+            "theme.fileProblem", defaultValue: "\(fileName): \(problem)",
+            bundle: .atURL(L10n.tablesBundle.bundleURL),
+            comment: "Settings ▸ Themes, one line per faulty theme file under the theme list: the first %@ is the file's name, the second what is wrong with it (our sentence or the system's)."))
     }
 
     /// An import that was refused; `reason` is ours or the system's text.
     static func importFailed(_ reason: String) -> String {
         L10n.tr("Import failed: \(reason)")
-    }
-
-    /// Between two names in a list (the same key as
-    /// `ExternalEditorManager.listSeparator`).
-    static var listSeparator: String {
-        L10n.tr(resource: LocalizedStringResource(
-            "list.separator", defaultValue: ", ", bundle: .atURL(L10n.tablesBundle.bundleURL),
-            comment: "Between two names in a list inside a sentence (editor names, theme field names, font names)."))
     }
 
     // MARK: - Private
@@ -251,7 +248,7 @@ struct CustomThemeDTO: Decodable {
         let bad = colors.filter { !Self.isValidHexColor($0.value) }.map(\.field)
         guard bad.isEmpty else {
             // The field names are the JSON's own: never translated.
-            let fields = bad.joined(separator: CustomThemeStore.listSeparator)
+            let fields = bad.joined(separator: L10n.listSeparator)
             return L10n.tr("invalid hex color (expected 6 or 8 hex digits) in: \(fields)")
         }
         return nil
@@ -266,11 +263,14 @@ struct CustomThemeDTO: Decodable {
                 guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !value.isEmpty, !DocumentFonts.isInstalled(value) else { return nil }
                 // The field's JSON name, then the family it names in the
-                // language's own quotation marks.
-                return L10n.tr("\(field) \u{201C}\(value)\u{201D}")
+                // language's own quotation marks; named for this site.
+                return L10n.tr(resource: LocalizedStringResource(
+                    "theme.missingFont", defaultValue: "\(field) \u{201C}\(value)\u{201D}",
+                    bundle: .atURL(L10n.tablesBundle.bundleURL),
+                    comment: "Settings ▸ Themes, one item of a theme file's list of missing fonts: the first %@ is the theme's JSON field (bodyFontFamily or codeFontFamily, keep it), the second the font family it names; put your language's quotation marks around it."))
             }
         guard !missing.isEmpty else { return nil }
-        let fonts = missing.joined(separator: CustomThemeStore.listSeparator)
+        let fonts = missing.joined(separator: L10n.listSeparator)
         return L10n.tr("font not installed, using the system font instead: \(fonts)")
     }
 

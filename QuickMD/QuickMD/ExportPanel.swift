@@ -80,19 +80,22 @@ struct ExportPanelChoices: Equatable {
     var boxes: [Box] {
         var boxes: [Box] = []
         if let themeName {
-            boxes.append(Box(id: .currentTheme, title: Self.currentThemeTitle(themeName), isOn: usesCurrentTheme,
-                             name: themeName))
+            // The name as Settings ▸ Themes reads it (`ThemeName.displayName`).
+            let shown = ThemeName.displayName(themeName)
+            boxes.append(Box(id: .currentTheme, title: Self.currentThemeTitle(shown), isOn: usesCurrentTheme,
+                             name: shown))
         }
         boxes.append(Box(id: .pageNumbers, title: Self.pageNumbersTitle, isOn: pageNumbers))
         return boxes
     }
 
-    static let pageNumbersTitle = "Page numbers"
+    static var pageNumbersTitle: String { L10n.tr("Page numbers") }
 
-    /// "Use the current theme (Nord)": the theme's own name, as Settings
-    /// lists it (Auto is "Auto", a custom theme its name).
-    static func currentThemeTitle(_ themeName: String) -> String {
-        "Use the current theme (\(themeName))"
+    /// "Use the current theme (Nord)": the theme's name as Settings ▸ Themes
+    /// reads it (Auto in the reader's language, a custom theme its own name),
+    /// whole or shortened to fit (`ExportPanelAccessory.fittedTitle`).
+    static func currentThemeTitle(_ shownName: String) -> String {
+        L10n.tr("Use the current theme (\(shownName))")
     }
 
     /// The window shows the theme `name` now (switched while the panel is

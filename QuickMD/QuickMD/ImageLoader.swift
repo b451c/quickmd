@@ -983,20 +983,30 @@ final class FileDecodeCounter: @unchecked Sendable {
 enum ImageLabel {
     static let maxURLLength = 80
 
+    /// Every row and every printed placeholder asks: the texts are looked
+    /// up once per process (`L10n.Template`). The alt text and the address
+    /// are the document's, the words around them ours.
     static func errorText(alt: String, raw: String, source: ImageSource?,
                           failure: ImageLoadFailure? = nil) -> String {
-        if !alt.isEmpty { return "Image: \(alt)" }
+        if !alt.isEmpty { return named(alt) }
         if case .data(let uri)? = source {
             let tooLarge = failure == .tooLarge || uri.encodedByteCount > DataImageURI.maxEncodedBytes
-            return tooLarge
-                ? "Embedded image too large (\(uri.displayLabel))"
-                : "Embedded image could not be shown (\(uri.displayLabel))"
+            return tooLarge ? embeddedTooLarge(uri.displayLabel) : embeddedNotShown(uri.displayLabel)
         }
         // A `data:` URL that did not even parse (no comma): no label to offer,
         // and the text after `data:` is payload.
-        if DataImageURI.hasDataScheme(ImageSource.normalized(raw)) { return "Embedded image could not be shown" }
-        return "Image: \(DisplayString.middleTruncated(raw, maxLength: maxURLLength))"
+        if DataImageURI.hasDataScheme(ImageSource.normalized(raw)) { return embeddedNotShownBare }
+        return named(DisplayString.middleTruncated(raw, maxLength: maxURLLength))
     }
+
+    /// "Image: Logo" (the alt text) or "Image: pics/logo.png" (the address).
+    private static let named = L10n.Template(L10n.tr("Image: \(L10n.Template.slot(0))"))
+    /// The argument is `DataImageURI.displayLabel` ("embedded PNG image, 1.4 MB").
+    private static let embeddedTooLarge = L10n.Template(
+        L10n.tr("Embedded image too large (\(L10n.Template.slot(0)))"))
+    private static let embeddedNotShown = L10n.Template(
+        L10n.tr("Embedded image could not be shown (\(L10n.Template.slot(0)))"))
+    private static let embeddedNotShownBare = L10n.tr("Embedded image could not be shown")
 }
 
 enum DisplayString {

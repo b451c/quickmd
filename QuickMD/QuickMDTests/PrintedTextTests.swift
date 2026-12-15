@@ -1386,12 +1386,12 @@ final class PrintMeasureTests: XCTestCase {
         let source = try String(contentsOf: folder.appendingPathComponent("QuickMD/MarkdownExport.swift"), encoding: .utf8)
         XCTAssertTrue(source.contains("""
             guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
-                                Self.showError("Failed to generate PDF")
+                                Self.showError(L10n.tr("Failed to generate PDF"))
             """), "Export as PDF reports it")
         XCTAssertTrue(source.contains("""
             guard let pdfData = PDFExportManager.generateMultiPagePDF(document, documentURL: documentURL) else {
                         slot.end()
-                        showError("Failed to render document for printing")
+                        showError(L10n.tr("Failed to render document for printing"))
             """), "Print reports it")
     }
 

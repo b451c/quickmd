@@ -82,18 +82,8 @@ enum ExternalEditorManager {
     /// two can never disagree. ONE key with the names as its argument, never
     /// a sentence cut around them, so a language can word it its own way.
     static var lineLinkExplanation: String {
-        let names = lineLinkEditors.map(\.name).joined(separator: listSeparator)
+        let names = lineLinkEditors.map(\.name).joined(separator: L10n.listSeparator)
         return L10n.tr("\u{2318}E opens the document at the line you are reading (\(names)).")
-    }
-
-    /// What stands between two names of a list inside a sentence: a key of
-    /// its own, never ", " typed into a translated sentence (Chinese writes
-    /// "、"). The bundle as `.atURL`: the `Bundle` overload of this
-    /// initializer is newer than some SDKs CI builds with.
-    static var listSeparator: String {
-        L10n.tr(resource: LocalizedStringResource(
-            "list.separator", defaultValue: ", ", bundle: .atURL(L10n.tablesBundle.bundleURL),
-            comment: "Between two names in a list inside a sentence (editor names, theme field names, font names)."))
     }
 
     /// The URL that opens `fileURL` at `line` (1-based) in the editor with

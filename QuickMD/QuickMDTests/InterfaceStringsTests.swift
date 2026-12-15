@@ -5,87 +5,115 @@ import XCTest
 /// Every text these files build in code now comes from the String Catalog
 /// (`L10n.tr`), and in English it reads, byte for byte, as 1.18's base built
 /// it: the expected values below are what the base returned for the same
-/// inputs, written out. Two documented differences only: an argument in a
-/// right-to-left script comes back wrapped in Unicode isolates (display text,
-/// `L10nTests.testAnArgumentInARightToLeftScriptComesBackIsolated`), checked
-/// here by role; and the four three-dot texts became an ellipsis.
+/// inputs, written out. Documented differences only: an argument in a
+/// right-to-left script may come back wrapped in Unicode isolates (display
+/// text; whether it does is the OS's choice, measured, never assumed:
+/// `L10nTests.formattedArguments`), checked here by role; the four three-dot
+/// texts became an ellipsis; and the truncated folder note's English "one"
+/// reads "Showing the first 1 file" (K26).
 ///
 /// Constraint 28: the lookups read the test bundle's own English tables
 /// (`L10n`), whatever language the Mac runs in; the catalog is read as JSON
-/// from the source tree.
+/// from the source tree, the sources as text.
 ///
-/// Four sites live in files this target does not compile (QuickMDApp.swift
-/// holds `@main`; the views are not test sources): `Site` repeats each one's
-/// call exactly (the same literal, so the same key, and arguments of the same
-/// types). That each key comes from that site is what the sync's extraction
-/// records; the catalog holding it, with no English of its own that differs
-/// from the key, is pinned below. (English tables hold only what the key
-/// cannot say: the plural forms. A plain key's English IS the key.)
+/// Every composed text is built by a function this target compiles, and the
+/// window calls that very function (#69 part 2, N1): the views that show them
+/// (QuickMDApp.swift holds `@main`; the views are not test sources) only
+/// call `FolderListing.emptyFolderMessage`, `FolderBrowserStore.truncatedNote`,
+/// `UpdateStatusText.upToDate`, `TipJarText.verificationFailed`.
 final class InterfaceStringsTests: XCTestCase {
 
     private static let hebrew = "\u{05DE}\u{05E1}\u{05DE}\u{05DB}\u{05D9}\u{05DD}"        // "documents"
     private static let arabic = "\u{0645}\u{062D}\u{0631}\u{0631} \u{0627}\u{0644}\u{0646}\u{0635}\u{0648}\u{0635}"
 
-    /// The calls of the sites the test target cannot compile, as written there.
-    private enum Site {
-        /// QuickMDApp.swift, `OpenFolderFlow.emptyFolderMessage(name:isTruncated:)`.
-        static func emptyFolderMessage(name: String, isTruncated: Bool) -> String {
-            let shown = LocalLinkSafety.displayName(name)
-            return isTruncated ? L10n.tr("\u{201C}\(shown)\u{201D} is too large to list")
-                               : L10n.tr("No Markdown files in \u{201C}\(shown)\u{201D}")
-        }
-        /// Views/RecentDocumentsSidebar.swift, `truncatedNote(fileCount:)`.
-        static func truncatedNote(fileCount: Int) -> String { L10n.tr("Showing the first \(fileCount) files") }
-        /// QuickMDApp.swift, `UpdateMenuButton.upToDateText(version:)` (GitHub build).
-        static func upToDateText(version: String) -> String { L10n.tr("You're up to date (v\(version))") }
-        /// TipJarManager.swift, `verificationFailed(_:)` (App Store build).
-        static func verificationFailed(_ reason: String) -> String { L10n.tr("Verification failed: \(reason)") }
+    // MARK: - The catalog and the code (#69 part 2, S1)
+
+    /// The calls whose whole literal argument the compiler extracts as a
+    /// key: ours (`L10n.tr`, `LocalizedStringResource`) and SwiftUI's.
+    static let keyCalls: Set<String> = [
+        "tr", "LocalizedStringResource", "Text", "Button", "help", "accessibilityLabel", "accessibilityHint",
+        "Label", "Picker", "Toggle", "Menu", "CommandMenu", "Window", "Section", "Link", "TextField", "alert",
+        "confirmationDialog", "navigationTitle", "GroupBox", "LabeledContent", "ProgressView",
+    ]
+
+    /// The keys whose English is not their own text (site-named keys,
+    /// `L10n.tr(resource:)`): the English each must read (positions
+    /// dropped: `%1$@` reads `%@`).
+    static let siteNamedEnglish: [String: String] = [
+        "list.separator": ", ",
+        "zoom.percent": "%lld%%",
+        "theme.fileProblem": "%@: %@",
+        "theme.missingFont": "%@ \u{201C}%@\u{201D}",
+        "openRecent.sharedName": "%@ \u{2014} %@",
+    ]
+
+    /// Every key that varies by plural in English, with its "one" form (its
+    /// "other" form is the key). A key that varies by plural and is not
+    /// here, or is here and does not, fails.
+    static let englishSingular: [String: String] = [
+        "Showing the first %lld files": "Showing the first %lld file",
+        "Copied %lld commands": "Copied command",
+        "Copied %lld characters": "Copied %lld character",
+        "%lld diagrams exported as code: drawing them took too long":
+            "%lld diagram exported as code: drawing it took too long",
+        "%lld diagrams printed as code: drawing them took too long":
+            "%lld diagram printed as code: drawing it took too long",
+    ]
+
+    /// EVERY key of the catalog is a literal of the shipped code (no key
+    /// lives in the catalog alone: one renamed there, or left behind by a
+    /// change of the code, fails here with its name), and every literal the
+    /// shipped code hands to a key call is a key of the catalog. Read from
+    /// the sources as text, so CI needs no sync tool. The control runs every
+    /// time: the same check refuses the real catalog with one key renamed.
+    func testEveryKeyOfTheCatalogIsALiteralOfTheShippedCode() throws {
+        let strings = try Self.catalogStrings()
+        let code = try Self.shippedLiterals()
+        XCTAssertGreaterThan(code.files, 100, "the app's sources were found at \(L10nTests.sourcesURL.path)")
+        XCTAssertEqual(Self.keysNotInTheCode(Array(strings.keys), code: code.all), [],
+                       "keys in the catalog that no shipped code uses (renamed in the catalog alone, or stale: run l10n-sync.sh)")
+
+        let skeletons = Set(strings.keys.map(L10nTests.keySkeleton))
+        let notKeys = code.atKeyCalls.filter { !skeletons.contains($0.key) }
+            .map { "\($0.value): \"\($0.key)\"" }.sorted()
+        XCTAssertEqual(notKeys, [], "literals at a key call that the catalog does not hold (run l10n-sync.sh)")
+
+        let original = "Reset zoom to %@ (\u{2318}0)"
+        XCTAssertNotNil(strings[original], "the control's key is in the catalog")
+        let renamed = strings.keys.map { $0 == original ? "Reset the zoom to %@ (\u{2318}0)" : $0 }
+        XCTAssertEqual(Self.keysNotInTheCode(renamed, code: code.all), ["Reset the zoom to %@ (\u{2318}0)"],
+                       "control: a key renamed in the catalog alone is refused")
     }
 
-    /// The keys of this task's composed and counted sites and of the texts
-    /// SwiftUI looks up from these files: each is in the catalog, and its
-    /// English, where the catalog writes one, is the key's own text (the
-    /// positional `%1$@` the catalog writes for two arguments reads as the
-    /// key's `%@`). The plural is in the built English table.
+    /// Every key's English is the key's own text, except the site-named
+    /// keys (`siteNamedEnglish`) and the plural forms (`englishSingular`:
+    /// "other" is the key, "one" as listed; K26 made the folder note's
+    /// "one" singular). The plural is in the built English table.
     func testTheCatalogKeepsTheKeysEnglish() throws {
         let strings = try Self.catalogStrings()
-        let keys = [
-            "\u{201C}%@\u{201D} is too large to list", "No Markdown files in \u{201C}%@\u{201D}",
-            "Showing the first %lld files", "You're up to date (v%@)", "Verification failed: %@",
-            "Opened in %@", "Opened in %@ at line %@", "%@: %@", "Import failed: %@", "%@ \u{201C}%@\u{201D}",
-            "theme name \u{201C}%@\u{201D} collides with a built-in theme \u{2014} rename it",
-            "invalid hex color (expected 6 or 8 hex digits) in: %@",
-            "font not installed, using the system font instead: %@",
-            "Update check failed \u{2014} try again later", "Section", "Expand section", "Collapse section",
-            "Compact", "Comfortable", "Auto", "Small Tip", "Medium Tip", "Large Tip",
-            "Reset zoom", "Reset zoom to %@ (\u{2318}0)", "Copy source", "Reload", "Reload from disk (\u{2318}R)",
-            "Edit", "Side by Side",
-            "Edit source (\u{2325}\u{2318}E) \u{00B7} Option-click to edit side by side (\u{2325}\u{21E7}\u{2318}E)",
-            "Save", "Save (\u{2318}S)", "Editor Only", "Show the editor only (\u{2325}\u{21E7}\u{2318}E)",
-            "Show the rendered document beside the editor (\u{2325}\u{21E7}\u{2318}E)", "Done",
-            "Done editing (Esc)", "Tip Jar", "Support QuickMD", "Support",
-            "Can\u{2019}t read this folder", "This folder is too large to list", "No Markdown files",
-            "Body text", "Code", "System (San Francisco)", "System (SF Mono)",
-            "The quick brown fox jumps over the lazy dog \u{2014} 0123456789",
-            "OK", "Open", "Cancel", "Select", "Import", "Use This Editor", "Choose Your External Editor",
-            "Find\u{2026}", "Search\u{2026}", "Loading\u{2026}", "Processing\u{2026}",
-        ]
-        for key in keys {
-            guard let entry = strings[key] else { XCTFail("\"\(key)\" is not in the catalog"); continue }
+        var plurals = Set<String>()
+        for (key, entry) in strings {
             let english = (entry["localizations"] as? [String: Any])?["en"] as? [String: Any]
-            var texts: [String] = []
             if let unit = english?["stringUnit"] as? [String: Any], let value = unit["value"] as? String {
-                texts.append(value)
+                XCTAssertEqual(Self.sequential(value), Self.siteNamedEnglish[key] ?? key,
+                               "the catalog's English of \"\(key)\"")
+            } else {
+                XCTAssertNil(Self.siteNamedEnglish[key], "\"\(key)\" is site-named: its English is written")
             }
-            let forms = (english?["variations"] as? [String: Any])?["plural"] as? [String: [String: Any]] ?? [:]
-            texts += forms.values.compactMap { ($0["stringUnit"] as? [String: Any])?["value"] as? String }
-            for text in texts {
-                let sequential = text.replacingOccurrences(of: "%1$@", with: "%@")
-                    .replacingOccurrences(of: "%2$@", with: "%@")
-                XCTAssertEqual(sequential, key, "the catalog's English of \"\(key)\" is not the key")
+            guard let forms = (english?["variations"] as? [String: Any])?["plural"] as? [String: [String: Any]] else {
+                continue
             }
+            plurals.insert(key)
+            func form(_ category: String) -> String? {
+                ((forms[category]?["stringUnit"] as? [String: Any])?["value"] as? String).map(Self.sequential)
+            }
+            XCTAssertEqual(Set(forms.keys), ["one", "other"], "English plural categories of \"\(key)\"")
+            XCTAssertEqual(form("other"), key, "the English \"other\" of \"\(key)\"")
+            XCTAssertEqual(form("one"), Self.englishSingular[key], "the English \"one\" of \"\(key)\"")
         }
-        Self.assertInTable("Showing the first %lld files")
+        XCTAssertEqual(plurals, Set(Self.englishSingular.keys), "the keys that vary by plural in English")
+        for key in Self.englishSingular.keys { Self.assertInTable(key) }
+        XCTAssertEqual(Set(Self.siteNamedEnglish.keys).subtracting(strings.keys), [], "site-named keys in the catalog")
     }
 
     // MARK: - Composed sentences
@@ -104,13 +132,15 @@ final class InterfaceStringsTests: XCTestCase {
             ("a\nb", "\u{201C}a b\u{201D} is too large to list", "No Markdown files in \u{201C}a b\u{201D}"),
         ]
         for item in cases {
-            XCTAssertEqual(Site.emptyFolderMessage(name: item.name, isTruncated: true), item.large)
-            XCTAssertEqual(Site.emptyFolderMessage(name: item.name, isTruncated: false), item.empty)
+            XCTAssertEqual(FolderListing.emptyFolderMessage(name: item.name, isTruncated: true), item.large)
+            XCTAssertEqual(FolderListing.emptyFolderMessage(name: item.name, isTruncated: false), item.empty)
         }
-        Self.assertIsolated(Site.emptyFolderMessage(name: Self.hebrew, isTruncated: true),
-                            reads: "\u{201C}\(Self.hebrew)\u{201D} is too large to list")
-        Self.assertIsolated(Site.emptyFolderMessage(name: Self.hebrew, isTruncated: false),
-                            reads: "No Markdown files in \u{201C}\(Self.hebrew)\u{201D}")
+        Self.assertShown(FolderListing.emptyFolderMessage(name: Self.hebrew, isTruncated: true),
+                         "\u{201C}" + osShown(Self.hebrew) + "\u{201D} is too large to list",
+                         reads: "\u{201C}\(Self.hebrew)\u{201D} is too large to list")
+        Self.assertShown(FolderListing.emptyFolderMessage(name: Self.hebrew, isTruncated: false),
+                         "No Markdown files in \u{201C}" + osShown(Self.hebrew) + "\u{201D}",
+                         reads: "No Markdown files in \u{201C}\(Self.hebrew)\u{201D}")
     }
 
     /// The ⌘E toast: the line number is never grouped ("at line 1234", as
@@ -127,14 +157,16 @@ final class InterfaceStringsTests: XCTestCase {
         }
         XCTAssertEqual(ExternalEditorManager.toastText(for: .init(appName: "Visual Studio Code", line: 1234)),
                        "Opened in Visual Studio Code at line 1234")
-        Self.assertIsolated(ExternalEditorManager.toastText(for: .init(appName: Self.arabic, line: 7)),
-                            reads: "Opened in \(Self.arabic) at line 7")
+        // Both arguments as the OS formats them together (macOS 27 wraps the "7" too).
+        let shown = osShownAll([Self.arabic, "7"])
+        Self.assertShown(ExternalEditorManager.toastText(for: .init(appName: Self.arabic, line: 7)),
+                         "Opened in " + shown[0] + " at line " + shown[1], reads: "Opened in \(Self.arabic) at line 7")
     }
 
-    /// The editor list joins with the separator key, whose English is ", ".
+    /// The editor list and the theme messages join with the separator key
+    /// (one reading of it, `L10n.listSeparator`), whose English is ", ".
     func testTheListSeparatorIsACommaAndASpaceInEnglish() {
-        XCTAssertEqual(ExternalEditorManager.listSeparator, ", ")
-        XCTAssertEqual(CustomThemeStore.listSeparator, ", ")
+        XCTAssertEqual(L10n.listSeparator, ", ")
         XCTAssertEqual(ExternalEditorManager.lineLinkExplanation,
                        "\u{2318}E opens the document at the line you are reading "
                        + "(Visual Studio Code, VS Code Insiders, BBEdit, TextMate, Nova).")
@@ -147,7 +179,9 @@ final class InterfaceStringsTests: XCTestCase {
         XCTAssertEqual(CustomThemeStore.fileProblem("my \"theme\".json", "x"), "my \"theme\".json: x")
         XCTAssertEqual(CustomThemeStore.importFailed("The file couldn\u{2019}t be opened."),
                        "Import failed: The file couldn\u{2019}t be opened.")
-        Self.assertIsolated(CustomThemeStore.fileProblem("\(Self.hebrew).json", "x"), reads: "\(Self.hebrew).json: x")
+        let problem = osShownAll(["\(Self.hebrew).json", "x"], viaResource: true)
+        Self.assertShown(CustomThemeStore.fileProblem("\(Self.hebrew).json", "x"),
+                         problem[0] + ": " + problem[1], reads: "\(Self.hebrew).json: x")
 
         for name in ["Dracula", "Auto", "GitHub"] {
             XCTAssertEqual(try Self.theme(name: name).validationError,
@@ -169,32 +203,37 @@ final class InterfaceStringsTests: XCTestCase {
         XCTAssertEqual(try Self.theme(body: missing, code: "No \"Such\" Mono").fontWarning,
                        "font not installed, using the system font instead: bodyFontFamily \u{201C}\(missing)\u{201D}, "
                        + "codeFontFamily \u{201C}No \"Such\" Mono\u{201D}")
-        Self.assertIsolated(try XCTUnwrap(Self.theme(code: Self.arabic).fontWarning),
-                            reads: "font not installed, using the system font instead: codeFontFamily \u{201C}\(Self.arabic)\u{201D}")
+        // Two lookups: the item formats the family, the sentence the item.
+        let font = osShownAll(["codeFontFamily", Self.arabic], viaResource: true)
+        let item = font[0] + " \u{201C}" + font[1] + "\u{201D}"
+        Self.assertShown(try XCTUnwrap(Self.theme(code: Self.arabic).fontWarning),
+                         "font not installed, using the system font instead: " + osShown(item),
+                         reads: "font not installed, using the system font instead: codeFontFamily \u{201C}\(Self.arabic)\u{201D}")
     }
 
     /// The sidebar note under a folder a limit cut short: ONE plural key; in
-    /// English both forms read as the base did, number grouped as
-    /// `formatted()` groups it in an English locale.
+    /// English "other" reads as the base did, number grouped as `formatted()`
+    /// groups it in an English locale, and "one" is singular (K26: the base
+    /// read "Showing the first 1 files").
     func testTheTruncatedFolderNoteReadsAsBefore() {
-        let expected: [(Int, String)] = [(0, "Showing the first 0 files"), (1, "Showing the first 1 files"),
+        let expected: [(Int, String)] = [(0, "Showing the first 0 files"), (1, "Showing the first 1 file"),
                                          (2, "Showing the first 2 files"), (5, "Showing the first 5 files"),
                                          (1234, "Showing the first 1,234 files"),
                                          (2000, "Showing the first 2,000 files")]
         for (count, text) in expected {
-            XCTAssertEqual(Site.truncatedNote(fileCount: count), text)
+            XCTAssertEqual(FolderBrowserStore.truncatedNote(fileCount: count), text)
         }
     }
 
     /// The Tip Jar's verification failure and the update checker's status
     /// (the version goes in as text: never grouped).
     func testTipJarAndUpdateStatusesReadAsBefore() {
-        XCTAssertEqual(Site.verificationFailed("The transaction could not be verified."),
+        XCTAssertEqual(TipJarText.verificationFailed("The transaction could not be verified."),
                        "Verification failed: The transaction could not be verified.")
-        XCTAssertEqual(Site.verificationFailed(""), "Verification failed: ")
-        XCTAssertEqual(Site.upToDateText(version: "1.18"), "You're up to date (v1.18)")
-        XCTAssertEqual(Site.upToDateText(version: "1.18.1"), "You're up to date (v1.18.1)")
-        XCTAssertEqual(Site.upToDateText(version: "1234"), "You're up to date (v1234)")
+        XCTAssertEqual(TipJarText.verificationFailed(""), "Verification failed: ")
+        XCTAssertEqual(UpdateStatusText.upToDate(version: "1.18"), "You're up to date (v1.18)")
+        XCTAssertEqual(UpdateStatusText.upToDate(version: "1.18.1"), "You're up to date (v1.18.1)")
+        XCTAssertEqual(UpdateStatusText.upToDate(version: "1234"), "You're up to date (v1234)")
     }
 
     // MARK: - Labels
@@ -271,17 +310,47 @@ final class InterfaceStringsTests: XCTestCase {
         return text
     }
 
-    /// An argument in a right-to-left script: an isolate opens and closes,
-    /// and without the isolates the text is the base's.
-    private static func assertIsolated(_ got: String, reads expected: String,
-                                       file: StaticString = #filePath, line: UInt = #line) {
+    /// An argument in a right-to-left script: the text is `expected`, built
+    /// from the OS's MEASURED formatting of the lookup's arguments together
+    /// (`osShown`, `osShownAll`: isolates on a release that adds them, none on
+    /// one that does not; it assumes only that a release decides from the
+    /// arguments and the direction of the text around them, not from the
+    /// words), and without bidi controls it is the base's text.
+    private static func assertShown(_ got: String, _ expected: String, reads base: String,
+                                    file: StaticString = #filePath, line: UInt = #line) {
         let scalars = got.unicodeScalars.map { String(format: "%04X", $0.value) }.joined(separator: " ")
-        XCTAssertTrue(got.unicodeScalars.contains { (0x2066...0x2068).contains($0.value) }, "no isolate opens: \(scalars)",
-                      file: file, line: line)
-        XCTAssertTrue(got.unicodeScalars.contains { $0.value == 0x2069 }, "no isolate closes: \(scalars)",
-                      file: file, line: line)
+        XCTAssertEqual(got, expected, scalars, file: file, line: line)
         let plain = String(String.UnicodeScalarView(got.unicodeScalars.filter { !(0x2066...0x2069).contains($0.value) }))
-        XCTAssertEqual(plain, expected, scalars, file: file, line: line)
+        XCTAssertEqual(plain, base, scalars, file: file, line: line)
+    }
+
+    /// The literals of every shipped (not DEBUG-only) line of the app's
+    /// sources as skeletons; those at a key call (`keyCalls`) with the file
+    /// that holds them.
+    private static func shippedLiterals() throws -> (all: Set<String>, atKeyCalls: [String: String], files: Int) {
+        var all = Set<String>()
+        var atKeyCalls: [String: String] = [:]
+        var files = 0
+        let enumerator = FileManager.default.enumerator(at: L10nTests.sourcesURL, includingPropertiesForKeys: nil)
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift" else { continue }
+            files += 1
+            for literal in L10nTests.SwiftLiterals.scan(try String(contentsOf: url, encoding: .utf8)) where !literal.debugOnly {
+                all.insert(literal.skeleton)
+                if let call = literal.call, keyCalls.contains(call) { atKeyCalls[literal.skeleton] = url.lastPathComponent }
+            }
+        }
+        return (all, atKeyCalls, files)
+    }
+
+    /// The keys whose skeleton no shipped literal has, sorted.
+    private static func keysNotInTheCode(_ keys: [String], code: Set<String>) -> [String] {
+        keys.filter { !code.contains(L10nTests.keySkeleton($0)) }.sorted()
+    }
+
+    /// A catalog text with its positions dropped (`%1$@` reads `%@`).
+    private static func sequential(_ text: String) -> String {
+        text.replacingOccurrences(of: #"%([0-9]+)\$"#, with: "%", options: .regularExpression)
     }
 
     /// A custom theme as its JSON file would hold it; `colors` overrides.
@@ -307,4 +376,17 @@ final class InterfaceStringsTests: XCTestCase {
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
         return json?["strings"] as? [String: [String: Any]] ?? [:]
     }
+}
+
+/// How the OS formats the one argument of a lookup, measured
+/// (`L10nTests.formattedArguments`).
+func osShown(_ argument: String, viaResource: Bool = false) -> String {
+    L10nTests.formattedArgument(argument, viaResource: viaResource)
+}
+
+/// How the OS formats the arguments of one lookup together, measured
+/// (`L10nTests.formattedArguments`); always as many as were passed.
+func osShownAll(_ arguments: [String], viaResource: Bool = false) -> [String] {
+    let shown = L10nTests.formattedArguments(arguments, viaResource: viaResource)
+    return shown.count == arguments.count ? shown : arguments.map { _ in shown.joined() }
 }

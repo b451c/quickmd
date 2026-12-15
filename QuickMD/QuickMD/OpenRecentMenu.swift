@@ -39,8 +39,10 @@ final class OpenRecentMenu: NSObject, NSMenuDelegate {
         var clear: @MainActor () -> Void
     }
 
-    static let title = "Open Recent"
-    static let clearTitle = "Clear Menu"
+    /// The system's own words for the slot and its last item, from our
+    /// tables (the repair never finds the slot by its title).
+    static let title = L10n.tr("Open Recent")
+    static let clearTitle = L10n.tr("Clear Menu")
     /// Icon size of an entry, as the system menu draws it.
     static let iconSize = NSSize(width: 16, height: 16)
 
@@ -152,6 +154,15 @@ final class OpenRecentMenu: NSObject, NSMenuDelegate {
         fill(menu)
     }
 
+    /// An entry whose name another entry shares: the name, then its
+    /// folder's. A key named for the site (it holds only the two names).
+    static func sharedNameTitle(_ name: String, folder: String) -> String {
+        L10n.tr(resource: LocalizedStringResource(
+            "openRecent.sharedName", defaultValue: "\(name) \u{2014} \(folder)",
+            bundle: .atURL(L10n.tablesBundle.bundleURL),
+            comment: "File ▸ Open Recent: an entry whose file name another entry shares, as the system menu writes it. The first %@ is the file's name, the second its folder's name."))
+    }
+
     private func fill(_ menu: NSMenu) {
         menu.removeAllItems()
         let urls = environment.recents()
@@ -162,7 +173,7 @@ final class OpenRecentMenu: NSObject, NSMenuDelegate {
             // Two entries with one name: each says its folder, as the
             // system menu does.
             let title = (nameCounts[name] ?? 0) > 1
-                ? "\(name) \u{2014} \(url.deletingLastPathComponent().lastPathComponent)"
+                ? Self.sharedNameTitle(name, folder: url.deletingLastPathComponent().lastPathComponent)
                 : name
             let item = NSMenuItem(title: title, action: #selector(openEntry(_:)), keyEquivalent: "")
             item.target = self

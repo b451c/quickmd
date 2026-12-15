@@ -2,29 +2,205 @@
   "sourceLanguage" : "en",
   "strings" : {
     "" : {
+      "comment" : "(not translated) Empty text: a pill that shows only a symbol, and an empty first piece a printed paragraph is built on.",
       "shouldTranslate" : false
     },
-    "%@ (not installed)" : {
-      "comment" : "Settings ▸ Fonts, a row of the font menu: %@ is a font family the settings still name but this Mac no longer has."
+    "“%@” can’t be edited safely: saving would change parts of the file you did not edit." : {
+      "comment" : "Source Edit cannot start: the file's text would not survive a save unchanged (an encoding or bytes the editor cannot keep). %@ is the file's name; put your language's quotation marks around it."
     },
-    "%@ “%@”" : {
-      "comment" : "Settings ▸ Themes, one item of a theme file's list of missing fonts: the first %@ is the theme's JSON field (bodyFontFamily or codeFontFamily, keep it), the second the font family it names; put your language's quotation marks around it.",
+    "“%@” could not be read." : {
+      "comment" : "Source Edit cannot start: the file could not be read. %@ is the file's name; put your language's quotation marks around it."
+    },
+    "“%@” could not be saved: the file did not contain the saved text when read back." : {
+      "comment" : "Source Edit save failed: reading the file back after the save gave other text. %@ is the file's name; put your language's quotation marks around it."
+    },
+    "“%@” could not be saved." : {
+      "comment" : "Source Edit save failed (title of the alert). %@ is the file's name; put your language's quotation marks around it."
+    },
+    "“%@” has been changed by another application." : {
+      "comment" : "Alert title when Source Edit saves over a file another app changed meanwhile. %@ is the file's name; put your language's quotation marks around it."
+    },
+    "“%@” in “%@” can’t be edited safely: saving would change parts of the file you did not edit." : {
+      "comment" : "As \"“%@” can’t be edited safely…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "%1$@ “%2$@”"
+            "value" : "“%1$@” in “%2$@” can’t be edited safely: saving would change parts of the file you did not edit."
           }
         }
       }
     },
-    "%@: %@" : {
-      "comment" : "Settings ▸ Themes, one line per faulty theme file under the theme list: the first %@ is the file's name, the second what is wrong with it (our sentence or the system's).",
+    "“%@” in “%@” could not be read." : {
+      "comment" : "As \"“%@” could not be read.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "%1$@: %2$@"
+            "value" : "“%1$@” in “%2$@” could not be read."
+          }
+        }
+      }
+    },
+    "“%@” in “%@” could not be saved: the file did not contain the saved text when read back." : {
+      "comment" : "As \"“%@” could not be saved: the file did not contain…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” could not be saved: the file did not contain the saved text when read back."
+          }
+        }
+      }
+    },
+    "“%@” in “%@” could not be saved." : {
+      "comment" : "As \"“%@” could not be saved.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” could not be saved."
+          }
+        }
+      }
+    },
+    "“%@” in “%@” has been changed by another application." : {
+      "comment" : "As \"“%@” has been changed by another application.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” has been changed by another application."
+          }
+        }
+      }
+    },
+    "“%@” in “%@” is not a regular file and cannot be saved in place." : {
+      "comment" : "As \"“%@” is not a regular file…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” is not a regular file and cannot be saved in place."
+          }
+        }
+      }
+    },
+    "“%@” in “%@” is read-only." : {
+      "comment" : "As \"“%@” is read-only.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” is read-only."
+          }
+        }
+      }
+    },
+    "“%@” in “%@” is too large to edit here (the limit is 2 MB)." : {
+      "comment" : "As \"“%@” is too large to edit here…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” is too large to edit here (the limit is 2 MB)."
+          }
+        }
+      }
+    },
+    "“%@” in “%@” no longer exists." : {
+      "comment" : "As \"“%@” no longer exists.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” no longer exists."
+          }
+        }
+      }
+    },
+    "“%@” in “%@” uses %@, which cannot store some of the characters you typed." : {
+      "comment" : "As \"“%@” uses %@, which cannot store…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's (put your language's quotation marks around it), the third the encoding's name (keep it).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” uses %3$@, which cannot store some of the characters you typed."
+          }
+        }
+      }
+    },
+    "“%@” is not a regular file and cannot be saved in place." : {
+      "comment" : "Source Edit save failed: the path is no plain file (a folder, a device). %@ is the file's name; put your language's quotation marks around it."
+    },
+    "“%@” is read-only." : {
+      "comment" : "Source Edit cannot start or save: the file may not be written. %@ is the file's name; put your language's quotation marks around it."
+    },
+    "“%@” is too large to edit here (the limit is 2 MB)." : {
+      "comment" : "Source Edit cannot start: the file is over the editor's size limit. %@ is the file's name; put your language's quotation marks around it."
+    },
+    "“%@” is too large to list" : {
+      "comment" : "Alert after File ▸ Open Folder… stopped at a limit with nothing to open: %@ is the folder's name; put your language's quotation marks around it."
+    },
+    "“%@” no longer exists." : {
+      "comment" : "Source Edit cannot start or save: the file was deleted or moved. %@ is the file's name; put your language's quotation marks around it."
+    },
+    "“%@” uses %@, which cannot store some of the characters you typed." : {
+      "comment" : "Alert title when the file's text encoding cannot hold what was typed: the first %@ is the file's name (put your language's quotation marks around it), the second the encoding's name (UTF-16, ISO Latin 1; keep it).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” uses %2$@, which cannot store some of the characters you typed."
+          }
+        }
+      }
+    },
+    "%@ (not installed)" : {
+      "comment" : "Settings ▸ Fonts, a row of the font menu: %@ is a font family the settings still name but this Mac no longer has."
+    },
+    "%lld diagrams exported as code: drawing them took too long" : {
+      "comment" : "Toast after Export as PDF when some diagrams were exported as their source text because drawing them took too long. One key that varies by plural on %lld (English \"one\": \"1 diagram exported as code: drawing it took too long\").",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagram exported as code: drawing it took too long"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagrams exported as code: drawing them took too long"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld diagrams printed as code: drawing them took too long" : {
+      "comment" : "Toast after Print when some diagrams were printed as their source text because drawing them took too long. One key that varies by plural on %lld (English \"one\": \"1 diagram printed as code: drawing it took too long\").",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagram printed as code: drawing it took too long"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagrams printed as code: drawing them took too long"
+                }
+              }
+            }
           }
         }
       }
@@ -41,6 +217,13 @@
       },
       "shouldTranslate" : false
     },
+    "⌘E opens the document at the line you are reading (%@)." : {
+      "comment" : "Settings ▸ Editor, small print: %@ is a list of editor names (keep them)."
+    },
+    "☕" : {
+      "comment" : "(not translated) An emoji: the Support pill's icon (GitHub build).",
+      "shouldTranslate" : false
+    },
     "0 results" : {
       "comment" : "Search bar, in place of the match counter when nothing matches."
     },
@@ -49,6 +232,12 @@
     },
     "Actual Size" : {
       "comment" : "View menu item (⌘0): zooms the document back to the default size."
+    },
+    "All Headings" : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu: list every heading."
+    },
+    "Already editing the source." : {
+      "comment" : "Source Edit cannot start: the document is already being edited."
     },
     "Also in the sidebar's context menu." : {
       "comment" : "Settings ▸ General ▸ Contents Sidebar, small print under the Show menu: the same choice is in the Contents sidebar's right-click menu."
@@ -61,6 +250,9 @@
     },
     "Back" : {
       "comment" : "Go menu item (⌘[): back to the previous place in the document, as in a browser."
+    },
+    "Back to reference" : {
+      "comment" : "Spoken by VoiceOver for the arrow after a footnote that jumps back to where it is cited."
     },
     "Bigger" : {
       "comment" : "View menu item (⌘+): zooms the document in."
@@ -75,19 +267,26 @@
       "comment" : "(not translated) A donation service's name: Help ▸ Support QuickMD ☕ submenu item and the Support pill's menu (GitHub build).",
       "shouldTranslate" : false
     },
-    "Cancel" : {
-      "comment" : "Button of the \"Choose Your External Editor\" alert."
+    "Can’t load “%@”" : {
+      "comment" : "In a picture's place when the folder that holds it may not be read: %@ is the picture's file name; put your language's quotation marks around it."
     },
-    "Can’t load “%@”" : {},
-    "Can’t load “%@” — click to grant folder access" : {},
+    "Can’t load “%@” — click to grant folder access" : {
+      "comment" : "Tooltip over a picture the app may not read: %@ is its file name (put your language's quotation marks around it); a click asks for access to its folder."
+    },
     "Can’t read this folder" : {
       "comment" : "Sidebar, under an open folder QuickMD cannot read (no permission, or it is gone)."
+    },
+    "Cancel" : {
+      "comment" : "Button that closes an alert without doing what it asks: the close guard (\"Do you want to save…\"), the first-use editor chooser, the confirmations before a link opens a program or another app, and Source Edit's save-conflict and encoding alerts."
+    },
+    "Change its permissions in the Finder, or save a copy." : {
+      "comment" : "Source Edit save failed, the advice under the message: the file is read-only."
     },
     "Check for Updates…" : {
       "comment" : "Help menu item (GitHub build): asks GitHub whether a newer version exists."
     },
-    "Choose Your External Editor" : {
-      "comment" : "Title of the alert shown the first time ⌘E (Open in External Editor) is used."
+    "Choose a location to save the PDF" : {
+      "comment" : "Message of the save panel of File ▸ Export as PDF…"
     },
     "Choose one or more QuickMD theme JSON files to import." : {
       "comment" : "Message at the top of the file chooser of Settings ▸ Themes ▸ Import Theme…."
@@ -95,8 +294,14 @@
     "Choose the application ⌘E should open documents in." : {
       "comment" : "Message at the top of the app chooser (Settings ▸ Editor ▸ Other…, or Other… in the first-use alert)."
     },
+    "Choose Your External Editor" : {
+      "comment" : "Title of the alert shown the first time ⌘E (Open in External Editor) is used."
+    },
     "Clear list" : {
       "comment" : "Sidebar, Recent section: tooltip and spoken label of the trash button that empties the list of recent documents."
+    },
+    "Clear Menu" : {
+      "comment" : "File ▸ Open Recent, last item: empties the list (keep the system's own wording in your language)."
     },
     "Click to enlarge diagram" : {
       "comment" : "Tooltip over a Mermaid diagram in the document."
@@ -110,15 +315,23 @@
     "Close Folder" : {
       "comment" : "Sidebar: tooltip and spoken label of the x button that takes the open folder out of the sidebar."
     },
-    "Close Tab" : {},
     "Close search (Esc)" : {
       "comment" : "Search bar: tooltip of the x button."
+    },
+    "Close Tab" : {
+      "comment" : "Banner over a document whose file is gone: closes the tab."
     },
     "Code" : {
       "comment" : "Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of code."
     },
+    "Collapse" : {
+      "comment" : "Tooltip of the disclosure triangle of a folding block (a <details> block): folds it."
+    },
     "Collapse section" : {
       "comment" : "Spoken hint and tooltip of the chevron beside a heading whose section is open: pressing it folds (hides) the section."
+    },
+    "collapsed" : {
+      "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is folded (a state; lowercase, as it is read after the name)."
     },
     "Comfortable" : {
       "comment" : "Settings ▸ Fonts ▸ Spacing: one of two segments, the roomier line spacing (the other is Compact)."
@@ -132,7 +345,42 @@
     "Contents Sidebar" : {
       "comment" : "Settings ▸ General: section title (the Contents sidebar's settings)."
     },
+    "Copied %lld characters" : {
+      "comment" : "Toast after a copy of selected text: how many characters were copied (fewer than two words). One key that varies by plural on %lld.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copied %lld character"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copied %lld characters"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Copied %lld characters · %lld words" : {
+      "comment" : "Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Copied %1$lld characters · %2$lld words"
+          }
+        }
+      }
+    },
     "Copied %lld commands" : {
+      "comment" : "Toast after a copy of a code block of shell commands: how many commands were copied (the prompts left out). One key that varies by plural on %lld; the English \"one\" form leaves the number out.",
       "localizations" : {
         "en" : {
           "variations" : {
@@ -154,11 +402,17 @@
         }
       }
     },
-    "Copy Markdown" : {
-      "comment" : "Edit menu item (⇧⌘C): copies the whole document's Markdown source."
+    "Copy" : {
+      "comment" : "Document's context menu (right-click in the text): copies the selected text."
     },
     "Copy code" : {
       "comment" : "Tooltip and spoken label of the copy button on a code block."
+    },
+    "Copy Markdown" : {
+      "comment" : "Edit menu item (⇧⌘C): copies the whole document's Markdown source."
+    },
+    "Copy saved" : {
+      "comment" : "Toast after Source Edit's Save a Copy."
     },
     "Copy section" : {
       "comment" : "Tooltip of the copy button beside a heading and on a row of the Contents sidebar: copies that section's Markdown."
@@ -168,6 +422,18 @@
     },
     "Copy source" : {
       "comment" : "Document's top-right pill (its text shows on hover) and its tooltip: copies the whole Markdown source."
+    },
+    "Couldn’t find “%@”" : {
+      "comment" : "Toast or alert when a link to a local file points to nothing. %@ is the file's name; put your language's quotation marks around it."
+    },
+    "Couldn’t open “%@”" : {
+      "comment" : "Toast or alert when a link to a local file cannot open. %@ is the file's name; put your language's quotation marks around it."
+    },
+    "Couldn’t open “%@” without folder access" : {
+      "comment" : "Toast or alert when a link to a local file cannot open: the folder may not be read. %@ is the file's name; put your language's quotation marks around it."
+    },
+    "Couldn't read the file" : {
+      "comment" : "Toast after View ▸ Reload when the file could not be read."
     },
     "Custom" : {
       "comment" : "Settings ▸ Themes: title of the section listing the reader's own themes."
@@ -181,6 +447,20 @@
     "Discard Changes" : {
       "comment" : "File menu item while editing the source: throws away the unsaved edits."
     },
+    "Do you want to save the changes you made to “%@” in “%@”?" : {
+      "comment" : "As \"Do you want to save the changes you made to “%@”?\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Do you want to save the changes you made to “%1$@” in “%2$@”?"
+          }
+        }
+      }
+    },
+    "Do you want to save the changes you made to “%@”?" : {
+      "comment" : "Alert when a window with unsaved Source Edit changes closes (as the system asks in other apps). %@ is the file's name; put your language's quotation marks around it."
+    },
     "Documents" : {
       "comment" : "Title of the document sidebar (recent documents and the open folder)."
     },
@@ -189,6 +469,9 @@
     },
     "Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact." : {
       "comment" : "Settings ▸ Fonts, small print under Default zoom and Spacing. \"Comfortable\" and \"Compact\" are the two Spacing segments: use the same words as there."
+    },
+    "Don’t Save" : {
+      "comment" : "Button of the alert \"Do you want to save the changes…\": closes without saving (as the system writes it in other apps)."
     },
     "Done" : {
       "comment" : "Button that ends a mode: the Done pill of Source Edit (finish editing), and the button that closes an enlarged diagram or picture."
@@ -202,7 +485,9 @@
     "Edit" : {
       "comment" : "Document's top-right pill (its text shows on hover): edit the Markdown source in place (verb)."
     },
-    "Edit Side by Side" : {},
+    "Edit Side by Side" : {
+      "comment" : "File menu item (⌥⇧⌘E): edits the Markdown source with the rendered document beside it (the other state of \"Editor Only\")."
+    },
     "Edit Source" : {
       "comment" : "File menu item (⌥⌘E): edit the Markdown source in place (the other state of \"Done Editing\")."
     },
@@ -215,23 +500,94 @@
     "Editor Only" : {
       "comment" : "Source Edit pill and File menu item: turns side by side off, only the source editor shows (the other state of \"Side by Side\" / \"Edit Side by Side\")."
     },
-    "Enlarge SVG image" : {
-      "comment" : "Spoken label of an SVG image in the document (pressing it enlarges it). SVG is a format's name."
+    "embedded %@ image, %@" : {
+      "comment" : "Inside \"Embedded image could not be shown (…)\": the first %@ is the picture's type as its data names it (PNG, SVG), the second its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "embedded %1$@ image, %2$@"
+          }
+        }
+      }
+    },
+    "Embedded image could not be shown" : {
+      "comment" : "In the place of a picture embedded in the document (a data: address) that could not be shown."
+    },
+    "Embedded image could not be shown (%@)" : {
+      "comment" : "In the place of a picture embedded in the document that could not be shown: %@ is what it is, e.g. \"embedded PNG image, 3 KB\"."
+    },
+    "Embedded image too large (%@)" : {
+      "comment" : "In the place of a picture embedded in the document that is too large to show: %@ is what it is, e.g. \"embedded PNG image, 30 MB\"."
+    },
+    "embedded image, %@" : {
+      "comment" : "Inside \"Embedded image could not be shown (…)\" when the picture's type is not known: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence."
+    },
+    "embedded non-image data, %@" : {
+      "comment" : "Inside \"Embedded image could not be shown (…)\" when the embedded data is no picture: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence."
     },
     "Enlarge diagram" : {
       "comment" : "Spoken label of a Mermaid diagram in the document (pressing it enlarges it)."
     },
-    "Enlarge image" : {},
-    "Enlarge image: %@" : {},
+    "Enlarge image" : {
+      "comment" : "Tooltip of a picture's enlarge button, and the spoken label of a picture without a description: opens it enlarged."
+    },
+    "Enlarge image: %@" : {
+      "comment" : "Spoken label (VoiceOver) of a picture: opens it enlarged. %@ is its description (alt text) from the document."
+    },
+    "Enlarge SVG image" : {
+      "comment" : "Spoken label of an SVG image in the document (pressing it enlarges it). SVG is a format's name."
+    },
     "Exit Reading Mode" : {
       "comment" : "View menu item (⇧⌘R) while Reading Mode is on (the other state of \"Reading Mode\")."
+    },
+    "Expand" : {
+      "comment" : "Tooltip of the disclosure triangle of a folding block (a <details> block): unfolds it."
     },
     "Expand section" : {
       "comment" : "Spoken hint and tooltip of the chevron beside a heading whose section is folded: pressing it shows the section again."
     },
-    "Export as PDF…" : {},
+    "expanded" : {
+      "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is open (a state; lowercase, as it is read after the name)."
+    },
+    "Export as PDF" : {
+      "comment" : "Title of the save panel of File ▸ Export as PDF…"
+    },
+    "Export as PDF…" : {
+      "comment" : "File menu item: exports the document as a PDF file."
+    },
+    "Export Error" : {
+      "comment" : "Title of the alert when Export as PDF failed."
+    },
     "External editor" : {
       "comment" : "Settings ▸ Editor: label of the menu that picks the app ⌘E opens documents in."
+    },
+    "Failed to create PDF for printing" : {
+      "comment" : "Alert of File ▸ Print… when the pages could not be made."
+    },
+    "Failed to create print operation" : {
+      "comment" : "Alert of File ▸ Print… when the system's print job could not start."
+    },
+    "Failed to generate PDF" : {
+      "comment" : "Alert of Export as PDF when the PDF could not be made."
+    },
+    "Failed to render document for printing" : {
+      "comment" : "Alert of File ▸ Print… when the document could not be laid out for print."
+    },
+    "Failed to save PDF: %@" : {
+      "comment" : "Alert of Export as PDF when the file could not be written: %@ is the system's reason."
+    },
+    "File can’t be read at %@" : {
+      "comment" : "Banner over a document whose file can no longer be read: %@ is the file's path."
+    },
+    "File can’t be read at this location" : {
+      "comment" : "Banner over a document whose file can no longer be read, when its path is unknown."
+    },
+    "File no longer exists at %@" : {
+      "comment" : "Banner over a document whose file was deleted or moved: %@ is the file's path."
+    },
+    "File no longer exists at this location" : {
+      "comment" : "Banner over a document whose file was deleted or moved, when its path is unknown."
     },
     "Find…" : {
       "comment" : "Edit menu item (⌘F): search the document."
@@ -242,8 +598,14 @@
     "Fold All Sections" : {
       "comment" : "View menu item: folds (hides) the sections under their headings."
     },
+    "font not installed, using the system font instead: %@" : {
+      "comment" : "Settings ▸ Themes, after a theme file's name: %@ is a list of missing fonts, each \"field “family”\" (the field names stay English)."
+    },
     "Fonts" : {
       "comment" : "Settings tab title."
+    },
+    "Footnote %@" : {
+      "comment" : "Spoken by VoiceOver for a footnote reference in the text: %@ is the footnote's number."
     },
     "Forward" : {
       "comment" : "Go menu item (⌘]): forward again after Back, as in a browser."
@@ -254,12 +616,21 @@
     "Go" : {
       "comment" : "Title of the Go menu in the menu bar (Back, Forward), as in the Finder."
     },
-    "Grant Folder Access" : {},
-    "Grant Folder Access…" : {},
+    "Grant Access" : {
+      "comment" : "Button of the folder chooser that asks for access to the document's folder (App Store build)."
+    },
+    "Grant Folder Access" : {
+      "comment" : "Button in a picture's place when the folder that holds it may not be read: asks for access to that folder."
+    },
+    "Grant Folder Access…" : {
+      "comment" : "Context menu of a picture the app may not read: asks for access to its folder."
+    },
     "H" : {
+      "comment" : "(not translated) Measuring text: one line of print, never shown.",
       "shouldTranslate" : false
     },
     "H\nH" : {
+      "comment" : "(not translated) Measuring text: two lines of print, never shown.",
       "shouldTranslate" : false
     },
     "Hide recent documents" : {
@@ -274,16 +645,27 @@
     "Hide table of contents (⇧⌘T)" : {
       "comment" : "Contents sidebar: tooltip of the button that hides it."
     },
+    "Image" : {
+      "comment" : "A picture without a description: the label of its chip in a row of pictures, and the title of the window that shows it enlarged."
+    },
+    "Image: %@" : {
+      "comment" : "In a picture's place when it cannot be shown: %@ is its description (alt text) from the document, or its address."
+    },
     "Import" : {
       "comment" : "Button of the file chooser of Settings ▸ Themes ▸ Import Theme… (verb)."
-    },
-    "Import Theme…" : {
-      "comment" : "Settings ▸ Themes: button that opens a file chooser for theme files."
     },
     "Import failed: %@" : {
       "comment" : "Settings ▸ Themes, under the theme list: %@ says why a theme file could not be imported (our sentence or the system's)."
     },
-    "Keep My Version" : {},
+    "Import Theme…" : {
+      "comment" : "Settings ▸ Themes: button that opens a file chooser for theme files."
+    },
+    "invalid hex color (expected 6 or 8 hex digits) in: %@" : {
+      "comment" : "Settings ▸ Themes, after a theme file's name: %@ lists the theme's JSON fields with a bad colour (textColor, linkColor, …; they stay English)."
+    },
+    "Keep My Version" : {
+      "comment" : "Button of the Source Edit banner \"This file changed on disk…\": keeps the text in the editor."
+    },
     "Ko-fi" : {
       "comment" : "(not translated) A donation service's name: Help ▸ Support QuickMD ☕ submenu item and the Support pill's menu (GitHub build).",
       "shouldTranslate" : false
@@ -291,11 +673,32 @@
     "Large Tip" : {
       "comment" : "Tip Jar (App Store build): the name of the largest of three tips."
     },
-    "Link" : {},
-    "Link: %@" : {},
-    "Load Disk Version" : {},
+    "Link" : {
+      "comment" : "Spoken label (VoiceOver) of a picture without a description that is a link."
+    },
+    "Link: %@" : {
+      "comment" : "Spoken label (VoiceOver) of a picture that is a link: %@ is its description (alt text) from the document."
+    },
+    "list.separator" : {
+      "comment" : "Between two names in a list inside a sentence (editor names, theme field names, font names).",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : ", "
+          }
+        }
+      }
+    },
+    "Load Disk Version" : {
+      "comment" : "Button of the alert \"… has been changed by another application\" and of the Source Edit banner \"This file changed on disk…\": shows the file as it is on disk (Undo brings the edits back)."
+    },
     "Loading…" : {
       "comment" : "Tip Jar (App Store build): shown while the tips are fetched from the App Store."
+    },
+    "Look Up “%@”" : {
+      "comment" : "Document's context menu: looks up the word under the pointer in the dictionary. %@ is that word from the document; put your language's quotation marks around it."
     },
     "Medium Tip" : {
       "comment" : "Tip Jar (App Store build): the name of the middle tip."
@@ -306,11 +709,8 @@
     "Next match" : {
       "comment" : "Search bar: tooltip of the down-arrow button."
     },
-    "No Markdown files" : {
-      "comment" : "Sidebar, under an open folder that holds no Markdown file."
-    },
-    "No Markdown files in “%@”" : {
-      "comment" : "Alert after File ▸ Open Folder… found nothing to open: %@ is the folder's name; put your language's quotation marks around it."
+    "No document content to export" : {
+      "comment" : "Alert of Export as PDF when the document is empty."
     },
     "No documents opened yet" : {
       "comment" : "Sidebar, Recent section, when the list is empty."
@@ -318,26 +718,41 @@
     "No headings up to H%lld" : {
       "comment" : "Contents sidebar, when the chosen depth hides every heading: %lld is a heading level, 2 to 4 (H2 = a second-level heading)."
     },
+    "No Markdown files" : {
+      "comment" : "Sidebar, under an open folder that holds no Markdown file."
+    },
+    "No Markdown files in “%@”" : {
+      "comment" : "Alert after File ▸ Open Folder… found nothing to open: %@ is the folder's name; put your language's quotation marks around it."
+    },
     "OK" : {
-      "comment" : "Button of an alert with one message."
+      "comment" : "Button that acknowledges an alert with one message: Export and Print errors, File ▸ Open Folder… and opening failures, and the alert after a failed save in Source Edit."
     },
     "Open" : {
-      "comment" : "Button of the folder chooser of File ▸ Open Folder… (verb: open the chosen folder)."
+      "comment" : "Button that goes ahead and opens (verb): the folder chooser of File ▸ Open Folder…, and the confirmations before a link opens a program or another app."
     },
-    "Open Folder…" : {
-      "comment" : "File menu item (⇧⌘O): choose a folder whose Markdown files the sidebar lists."
+    "Open “%@:” link?" : {
+      "comment" : "Title of the alert before a link opens another app (mailto:, a custom scheme): %@ is the scheme (mailto); put your language's quotation marks around it, keep the colon."
     },
-    "Open Themes Folder" : {
-      "comment" : "Settings ▸ Themes: button that shows the custom themes folder in the Finder."
+    "Open “%@”?" : {
+      "comment" : "Title of the alert before a link opens a program or a script on this Mac: %@ is the file's name; put your language's quotation marks around it."
     },
     "Open documents in separate windows" : {
       "comment" : "Settings ▸ General ▸ Windows: checkbox (windows instead of tabs)."
+    },
+    "Open Folder…" : {
+      "comment" : "File menu item (⇧⌘O): choose a folder whose Markdown files the sidebar lists."
     },
     "Open in External Editor" : {
       "comment" : "File menu item (⌘E): opens the document in another app."
     },
     "Open in External Editor (⌘E)" : {
       "comment" : "Settings ▸ Editor: section title."
+    },
+    "Open Recent" : {
+      "comment" : "File menu: the system's Open Recent submenu, written back when the system leaves it blank (keep the system's own wording in your language)."
+    },
+    "Open Themes Folder" : {
+      "comment" : "Settings ▸ Themes: button that shows the custom themes folder in the Finder."
     },
     "Opened in %@" : {
       "comment" : "Toast after ⌘E: %@ is the app's name."
@@ -353,15 +768,42 @@
         }
       }
     },
+    "openRecent.sharedName" : {
+      "comment" : "File ▸ Open Recent: an entry whose file name another entry shares, as the system menu writes it. The first %@ is the file's name, the second its folder's name.",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ — %2$@"
+          }
+        }
+      }
+    },
     "Other…" : {
       "comment" : "Last item of the editor menu in the first-use alert, and a Settings ▸ Editor button: choose another app."
     },
-    "Parsing…" : {},
-    "Paste" : {},
+    "Page numbers" : {
+      "comment" : "Export as PDF's options under the save panel: a check box that prints page numbers."
+    },
+    "Parsing…" : {
+      "comment" : "In the document's place while a large document is being read."
+    },
+    "Paste" : {
+      "comment" : "Edit ▸ Undo / Redo in the source editor names the step: \"Undo Paste\" (the system adds Undo / Redo)."
+    },
+    "Preparing diagrams…" : {
+      "comment" : "Toast while Print or Export as PDF draws the document's diagrams."
+    },
     "Previous match" : {
       "comment" : "Search bar: tooltip of the up-arrow button."
     },
-    "Print…" : {},
+    "Print Error" : {
+      "comment" : "Title of the alert when Print failed."
+    },
+    "Print…" : {
+      "comment" : "File menu item (⌘P): prints the document."
+    },
     "Processing…" : {
       "comment" : "Tip Jar (App Store build): shown while a purchase is in progress."
     },
@@ -371,11 +813,17 @@
     "QuickMD is free and always will be. If you find it useful, consider leaving a tip!" : {
       "comment" : "Tip Jar (App Store build): the sentence under the title."
     },
+    "QuickMD needs access to this folder to display local images and open linked files. This is a one-time prompt per folder." : {
+      "comment" : "Message of the folder chooser that asks for access to the document's folder (App Store build)."
+    },
     "QuickMD will open documents in this app when you press ⌘E.\nYou can change it anytime in Settings → Editor." : {
       "comment" : "Text of the first-use \"Choose Your External Editor\" alert, two lines; \"Settings → Editor\" names the Settings tab: use the same words as there."
     },
     "Reading Mode" : {
-      "comment" : "View menu item (⇧⌘R): a narrower column without distractions."
+      "comment" : "View menu item (⇧⌘R): a narrower column without distractions; also the toast when it turns on while Source Edit owns Esc."
+    },
+    "Reading Mode (Esc to exit)" : {
+      "comment" : "Toast when Reading Mode turns on: Esc turns it off again."
     },
     "Recent" : {
       "comment" : "Sidebar: title of the recent documents section."
@@ -389,24 +837,56 @@
     "Reload from disk (⌘R)" : {
       "comment" : "Tooltip of the Reload pill."
     },
+    "Reloaded" : {
+      "comment" : "Toast after View ▸ Reload: the document was read again and changed."
+    },
+    "Reloaded · no changes" : {
+      "comment" : "Toast after View ▸ Reload: the document was read again and nothing had changed."
+    },
     "Remove from list" : {
       "comment" : "Sidebar, Recent section: tooltip and spoken label of the x on a recent document."
     },
-    "Rendering…" : {},
+    "Rendering…" : {
+      "comment" : "In the document's place while a large document is being laid out."
+    },
     "Reset zoom" : {
       "comment" : "Document's top-right pill (it shows the zoom percentage, this text on hover): back to the default zoom."
     },
     "Reset zoom to %@ (⌘0)" : {
       "comment" : "Tooltip of the zoom pill: %@ is the default zoom as a percentage (\"100%\")."
     },
-    "SVG could not be decoded" : {
-      "comment" : "Shown in place of an SVG image that cannot be drawn. SVG is a format's name."
-    },
     "Save" : {
-      "comment" : "File menu item (⌘S) and Source Edit pill: saves the edited source."
+      "comment" : "Saves the edited source (verb): File menu item (⌘S), the Source Edit pill, and the button of the alert \"Do you want to save the changes…\"."
     },
     "Save (⌘S)" : {
       "comment" : "Tooltip of the Save pill."
+    },
+    "Save a Copy" : {
+      "comment" : "Title of the save panel of Source Edit's Save a Copy."
+    },
+    "Save a copy to keep your changes." : {
+      "comment" : "Source Edit save failed, the advice under the message: the file is gone, a copy keeps the edits."
+    },
+    "Save a Copy…" : {
+      "comment" : "Button of the alert after a failed save in Source Edit: saves the edited text to another file."
+    },
+    "Save Anyway" : {
+      "comment" : "Button of the alert \"… has been changed by another application\": saves the edited text over the other version."
+    },
+    "Save Anyway replaces the other version with yours. Load Disk Version shows the file as it is on disk; Undo brings your text back." : {
+      "comment" : "Text of the alert \"… has been changed by another application\": what its buttons do (Save Anyway and Load Disk Version are the buttons' names: write them as you translate those keys)."
+    },
+    "Save as UTF-8" : {
+      "comment" : "Button of the alert \"… uses …, which cannot store some of the characters you typed\": saves the file as UTF-8 (keep UTF-8)."
+    },
+    "Saved" : {
+      "comment" : "Toast after a save in Source Edit."
+    },
+    "Saved · line endings unified to %@" : {
+      "comment" : "Toast after a save in Source Edit that made all line endings the same: %@ is their name (LF, CRLF or CR; keep it)."
+    },
+    "Saving as UTF-8 keeps every character you typed." : {
+      "comment" : "Text of the alert \"… uses …, which cannot store some of the characters you typed\"."
     },
     "Search…" : {
       "comment" : "Placeholder of the search field."
@@ -416,6 +896,9 @@
     },
     "Select" : {
       "comment" : "Button of the app chooser (Settings ▸ Editor ▸ Other…): takes the selected app."
+    },
+    "Select All" : {
+      "comment" : "Document's context menu (right-click in the text): selects the whole document."
     },
     "Selected text is copied to the clipboard as soon as you finish selecting. Off by default because it replaces whatever you copied in another app." : {
       "comment" : "Settings ▸ General ▸ Selection, small print under the checkbox."
@@ -432,7 +915,9 @@
     "Show Headings" : {
       "comment" : "Contents sidebar's right-click menu: submenu that picks which heading levels are listed."
     },
-    "Show recent documents (⇧⌘D)" : {},
+    "Show recent documents (⇧⌘D)" : {
+      "comment" : "Tooltip of the document's top-left sidebar button: shows the sidebar with recent documents."
+    },
     "Show the editor only (⌥⇧⌘E)" : {
       "comment" : "Tooltip of the Editor Only pill."
     },
@@ -448,7 +933,7 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Showing the first %lld files"
+                  "value" : "Showing the first %lld file"
                 }
               },
               "other" : {
@@ -483,17 +968,20 @@
     "Support QuickMD" : {
       "comment" : "Title line of the Tip Jar window, and the tooltip of the Tip Jar pill (App Store build)."
     },
-    "Support QuickMD development" : {
-      "comment" : "Tooltip of the Support pill (GitHub build)."
-    },
     "Support QuickMD ☕" : {
       "comment" : "Help menu submenu with the donation links (GitHub build)."
     },
-    "System (SF Mono)" : {
-      "comment" : "Settings ▸ Fonts ▸ Code: first row of the font menu, the system's monospaced font (SF Mono is its name)."
+    "Support QuickMD development" : {
+      "comment" : "Tooltip of the Support pill (GitHub build)."
+    },
+    "SVG could not be decoded" : {
+      "comment" : "Shown in place of an SVG image that cannot be drawn. SVG is a format's name."
     },
     "System (San Francisco)" : {
       "comment" : "Settings ▸ Fonts ▸ Body text: first row of the font menu, the system font (San Francisco is its name)."
+    },
+    "System (SF Mono)" : {
+      "comment" : "Settings ▸ Fonts ▸ Code: first row of the font menu, the system's monospaced font (SF Mono is its name)."
     },
     "System Default" : {
       "comment" : "Settings ▸ Editor: first row of the editor menu, the app the system opens Markdown files with."
@@ -504,18 +992,79 @@
     "Thank you for your support!" : {
       "comment" : "Tip Jar (App Store build): shown after a tip was bought."
     },
+    "The copy could not be saved: %@" : {
+      "comment" : "Toast when Source Edit's Save a Copy failed: %@ is the system's reason."
+    },
+    "The file was not changed. Your edits are still in the editor." : {
+      "comment" : "Source Edit save failed, the advice under the message: nothing was written."
+    },
+    "The file's previous content could not be restored, so it may be damaged. Your edits are still in the editor — save a copy." : {
+      "comment" : "Source Edit save failed, the advice under the message: the write failed and the old text could not be put back."
+    },
+    "The file's previous content was restored. Your edits are still in the editor." : {
+      "comment" : "Source Edit save failed, the advice under the message: the write failed and the old text was put back."
+    },
     "The quick brown fox jumps over the lazy dog — 0123456789" : {
       "comment" : "Settings ▸ Fonts: a sample line set in the chosen body font; any short line that shows your language's letters, and the digits, will do."
     },
     "Theme" : {
       "comment" : "Settings ▸ Themes: spoken label of the list of built-in themes (hidden on screen)."
     },
+    "theme name “%@” collides with a built-in theme — rename it" : {
+      "comment" : "Settings ▸ Themes, after a theme file's name: %@ is the name of a built-in theme (keep it); put your language's quotation marks around it."
+    },
+    "theme.fileProblem" : {
+      "comment" : "Settings ▸ Themes, one line per faulty theme file under the theme list: the first %@ is the file's name, the second what is wrong with it (our sentence or the system's).",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@: %2$@"
+          }
+        }
+      }
+    },
+    "theme.missingFont" : {
+      "comment" : "Settings ▸ Themes, one item of a theme file's list of missing fonts: the first %@ is the theme's JSON field (bodyFontFamily or codeFontFamily, keep it), the second the font family it names; put your language's quotation marks around it.",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ “%2$@”"
+          }
+        }
+      }
+    },
     "Themes" : {
       "comment" : "Settings tab title."
     },
-    "This file changed on disk while you were editing." : {},
+    "This document has no file to edit." : {
+      "comment" : "Source Edit cannot start: the document was not opened from a file."
+    },
+    "This file changed on disk while you were editing." : {
+      "comment" : "Banner in Source Edit: another app changed the file meanwhile."
+    },
     "This folder is too large to list" : {
       "comment" : "Sidebar, under an open folder whose listing stopped at a limit before any Markdown file was found."
+    },
+    "This link opens a program or script on your Mac." : {
+      "comment" : "Text of the alert \"Open “…”?\" before a link opens a program or a script."
+    },
+    "This link opens a program or script on your Mac.\n“%@” points to “%@”." : {
+      "comment" : "Text of the alert \"Open “…”?\" when the link is an alias or symbolic link: the first %@ is the link's name, the second the program it points to; put your language's quotation marks around it. Keep the line break.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This link opens a program or script on your Mac.\n“%1$@” points to “%2$@”."
+          }
+        }
+      }
+    },
+    "This link opens another application:\n%@" : {
+      "comment" : "Text of the alert \"Open “…:” link?\": %@ is the link's address on the next line. Keep the line break."
     },
     "Tip Jar" : {
       "comment" : "Title of the Tip Jar window, and the document's pill that opens it (App Store build)."
@@ -538,11 +1087,26 @@
     "Unfold All Sections" : {
       "comment" : "View menu item: shows every folded section again."
     },
+    "Untitled" : {
+      "comment" : "The name Source Edit uses for a document without a file name."
+    },
+    "Up to H2" : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu: list headings of level 1 and 2 (keep H2)."
+    },
+    "Up to H3" : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu: list headings of level 1 to 3 (keep H3)."
+    },
+    "Up to H4" : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu: list headings of level 1 to 4 (keep H4)."
+    },
     "Update Available — v%@" : {
       "comment" : "Help menu item (GitHub build): %@ is the newer version's number (\"1.19\"); choosing it opens the download page."
     },
     "Update check failed — try again later" : {
       "comment" : "Help menu item, greyed out for 3 seconds after Check for Updates… could not reach GitHub (GitHub build)."
+    },
+    "Use the current theme (%@)" : {
+      "comment" : "Export as PDF's options under the save panel: a check box that exports in the window's theme instead of the light print look. %@ is that theme's name as Settings ▸ Themes shows it."
     },
     "Use This Editor" : {
       "comment" : "Default button of the \"Choose Your External Editor\" alert."
@@ -553,11 +1117,20 @@
     "Visit qmd.app" : {
       "comment" : "Help menu item and an item of the Support pill's menu (GitHub build): opens the website qmd.app (keep the address)."
     },
+    "Window too narrow for side by side" : {
+      "comment" : "Toast when side by side is asked for in a window too narrow for two columns."
+    },
     "Windows" : {
       "comment" : "Settings ▸ General: section title (document windows and tabs)."
     },
     "You're up to date (v%@)" : {
       "comment" : "Help menu item, greyed out for 3 seconds after Check for Updates… (GitHub build): %@ is this app's version number (\"1.18\")."
+    },
+    "Your changes will be lost if you don’t save them." : {
+      "comment" : "Text of the alert \"Do you want to save the changes…\" (as the system writes it in other apps)."
+    },
+    "Zoom %lld%%" : {
+      "comment" : "Toast after a zoom change: the new zoom as a percentage (%lld is the number, 125 for 125%; %% is the percent sign: keep it or write your language's own)."
     },
     "Zoom diagram" : {
       "comment" : "Tooltip of the enlarge button over a Mermaid diagram."
@@ -568,42 +1141,17 @@
     "Zoom out" : {
       "comment" : "Tooltip of a button in the enlarged diagram view."
     },
-    "collapsed" : {
-      "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is folded (a state; lowercase, as it is read after the name)."
-    },
-    "expanded" : {
-      "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is open (a state; lowercase, as it is read after the name)."
-    },
-    "font not installed, using the system font instead: %@" : {
-      "comment" : "Settings ▸ Themes, after a theme file's name: %@ is a list of missing fonts, each \"field “family”\" (the field names stay English)."
-    },
-    "invalid hex color (expected 6 or 8 hex digits) in: %@" : {
-      "comment" : "Settings ▸ Themes, after a theme file's name: %@ lists the theme's JSON fields with a bad colour (textColor, linkColor, …; they stay English)."
-    },
-    "list.separator" : {
-      "comment" : "Between two names in a list inside a sentence (editor names, theme field names, font names).",
+    "zoom.percent" : {
+      "comment" : "A zoom as a percentage: the zoom pill's text, the items of Settings ▸ Fonts ▸ Default zoom and the zoom inside the pill's tooltip. %lld is the number (125 for 125%).",
       "extractionState" : "extracted_with_value",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : ", "
+            "value" : "%lld%%"
           }
         }
       }
-    },
-    "theme name “%@” collides with a built-in theme — rename it" : {
-      "comment" : "Settings ▸ Themes, after a theme file's name: %@ is the name of a built-in theme (keep it); put your language's quotation marks around it."
-    },
-    "“%@” is too large to list" : {
-      "comment" : "Alert after File ▸ Open Folder… stopped at a limit with nothing to open: %@ is the folder's name; put your language's quotation marks around it."
-    },
-    "⌘E opens the document at the line you are reading (%@)." : {
-      "comment" : "Settings ▸ Editor, small print: %@ is a list of editor names (keep them)."
-    },
-    "☕" : {
-      "comment" : "(not translated) An emoji: the Support pill's icon (GitHub build).",
-      "shouldTranslate" : false
     }
   },
   "version" : "1.0"

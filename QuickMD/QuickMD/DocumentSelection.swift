@@ -1833,21 +1833,15 @@ enum DocumentClipboard {
     /// Characters are `Character`s (what a reader counts: "é" is one, an emoji
     /// is one), words are whitespace-separated tokens. "1 character" is
     /// singular; the word count is left out below 2, where it says nothing
-    /// the character count did not. Numbers use the locale's grouping.
-    static func summary(for plain: String, locale: Locale = .current) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = locale
-        func format(_ value: Int) -> String {
-            formatter.string(from: NSNumber(value: value)) ?? String(value)
-        }
+    /// the character count did not. ONE key per case, each varying by plural
+    /// on its counts (the English "one" of the first: "Copied 1 character").
+    /// `locale` groups the numbers with its region's format; the plural rule
+    /// stays the tables' language's (`L10n.lookupLocale(for:)`).
+    static func summary(for plain: String, locale: Locale = L10n.locale) -> String {
         let characters = plain.count
-        var text = "Copied \(format(characters)) " + (characters == 1 ? "character" : "characters")
         let words = plain.split(whereSeparator: { $0.isWhitespace }).count
-        if words >= 2 {
-            text += " \u{00B7} \(format(words)) words"
-        }
-        return text
+        guard words >= 2 else { return L10n.tr("Copied \(characters) characters", locale: locale) }
+        return L10n.tr("Copied \(characters) characters \u{00B7} \(words) words", locale: locale)
     }
 }
 

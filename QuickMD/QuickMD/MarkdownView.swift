@@ -1529,9 +1529,9 @@ struct MarkdownView: View {
         let current = fileWatcher?.location ?? location
         guard FileManager.default.fileExists(atPath: current.contentURL.path) else { return }
         switch reloadFromDisk(current) {
-        case .changed: showToast("Reloaded")
-        case .unchanged: showToast("Reloaded \u{00B7} no changes")
-        case .unreadable: showToast("Couldn't read the file")
+        case .changed: showToast(L10n.tr("Reloaded"))
+        case .unchanged: showToast(L10n.tr("Reloaded \u{00B7} no changes"))
+        case .unreadable: showToast(L10n.tr("Couldn't read the file"))
         case .ownedBySession: break
         }
     }
@@ -1656,7 +1656,7 @@ struct MarkdownView: View {
         editSession.focusEditor()
     }
 
-    static let tooNarrowMessage = "Window too narrow for side by side"
+    static var tooNarrowMessage: String { L10n.tr("Window too narrow for side by side") }
 
     /// What only this window knows of its sidebars
     /// (`ColumnFloorController`): whether its document has headings (unknown
@@ -2294,7 +2294,7 @@ struct MarkdownView: View {
     private func applyZoom(_ zoom: MarkdownZoom) {
         let next = zoom.applied(to: fontScale, defaultScale: defaultZoom)
         fontScale = next
-        showToast("Zoom \(Int((next * 100).rounded()))%")
+        showToast(ZoomText.toast(next))
     }
 
     // MARK: - Reading Mode
@@ -2322,7 +2322,7 @@ struct MarkdownView: View {
         isReadingMode = on
         // While editing the first Esc leaves the editor, not Reading Mode —
         // the hint would be wrong there.
-        if on { showToast(editSession.isActive ? "Reading Mode" : "Reading Mode (Esc to exit)") }
+        if on { showToast(ReadingModeText.toast(isEditing: editSession.isActive)) }
     }
 
     private func showToast(_ message: String, for seconds: TimeInterval = 1.5) {
@@ -2524,11 +2524,9 @@ struct MarkdownView: View {
             // Any other scheme (shortcuts:, ssh:, vnc:, …) launches whatever app
             // registered it. Documents are untrusted input — confirm before
             // handing control to another application.
-            // Middle-truncated: a document can carry a multi-megabyte URL
-            // (a `data:` link, #32) and an alert does not scroll.
-            if confirmOpening(title: "Open \u{201C}\(scheme):\u{201D} link?",
-                              message: "This link opens another application:\n"
-                                + DisplayString.middleTruncated(url.absoluteString, maxLength: 200),
+            // The address middle-truncated (`SchemeLinkText.message`).
+            if confirmOpening(title: SchemeLinkText.title(scheme: scheme),
+                              message: SchemeLinkText.message(url: url),
                               cancelIsDefault: false) {
                 NSWorkspace.shared.open(url)
             }
@@ -2638,12 +2636,12 @@ struct MarkdownView: View {
         alert.informativeText = message
         alert.alertStyle = .warning
         if cancelIsDefault {
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Open")
+            alert.addButton(withTitle: L10n.tr("Cancel"))
+            alert.addButton(withTitle: L10n.tr("Open"))
             return alert.runModal() == .alertSecondButtonReturn
         }
-        alert.addButton(withTitle: "Open")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L10n.tr("Open"))
+        alert.addButton(withTitle: L10n.tr("Cancel"))
         return alert.runModal() == .alertFirstButtonReturn
     }
 
@@ -2785,8 +2783,11 @@ struct ContainerDisclosureControl: View {
     let firstLineInkTop: CGFloat?
     let toggle: () -> Void
 
-    /// What a click does: the control's tooltip and the caption's.
-    static func toolTip(isOpen: Bool) -> String { isOpen ? "Collapse" : "Expand" }
+    /// What a click does: the control's tooltip and the caption's. Looked
+    /// up once per process: every container row of a document asks.
+    static func toolTip(isOpen: Bool) -> String { isOpen ? collapseToolTip : expandToolTip }
+    private static let collapseToolTip = L10n.tr("Collapse")
+    private static let expandToolTip = L10n.tr("Expand")
 
     private typealias Metrics = BlockLayout.ContainerSummary
 

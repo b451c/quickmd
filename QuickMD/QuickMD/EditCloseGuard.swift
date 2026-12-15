@@ -383,20 +383,22 @@ enum UnsavedChangesAlert {
     static func makeAlert(fileName: SavedFileName, allowsCancel: Bool) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Do you want to save the changes you made to \(fileName.quoted)?"
-        alert.informativeText = "Your changes will be lost if you don’t save them."
+        alert.messageText = fileName.says(
+            { L10n.tr("Do you want to save the changes you made to \u{201C}\($0)\u{201D}?") },
+            inBundle: { L10n.tr("Do you want to save the changes you made to \u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D}?") })
+        alert.informativeText = L10n.tr("Your changes will be lost if you don’t save them.")
 
-        let save = alert.addButton(withTitle: "Save")
+        let save = alert.addButton(withTitle: L10n.tr("Save"))
         save.keyEquivalent = "\r"
         save.setAccessibilityIdentifier(saveIdentifier)
 
-        let discard = alert.addButton(withTitle: "Don’t Save")
+        let discard = alert.addButton(withTitle: L10n.tr("Don’t Save"))
         discard.keyEquivalent = "d"
         discard.keyEquivalentModifierMask = [.command]
         discard.setAccessibilityIdentifier(discardIdentifier)
 
         if allowsCancel {
-            let cancel = alert.addButton(withTitle: "Cancel")
+            let cancel = alert.addButton(withTitle: L10n.tr("Cancel"))
             cancel.keyEquivalent = "\u{1b}"
             cancel.setAccessibilityIdentifier(cancelIdentifier)
         }

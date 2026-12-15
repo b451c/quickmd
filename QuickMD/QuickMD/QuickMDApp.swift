@@ -184,20 +184,11 @@ enum OpenFolderFlow {
             guard let file = FolderListing.Result(groups: store.groups, isTruncated: store.isTruncated)
                 .preferredFile else {
                 // Truncated with nothing listed: there may well be files.
-                alert(emptyFolderMessage(name: name, isTruncated: store.isTruncated))
+                alert(FolderListing.emptyFolderMessage(name: name, isTruncated: store.isTruncated))
                 return
             }
             DocumentOpener.open(file) { alert($0) }
         }
-    }
-
-    /// What Open Folder says when the folder gave it nothing to open. One
-    /// whole sentence per case with the name AND its quotation marks inside
-    /// the key, so a language puts its own marks around it („…” in Polish).
-    static func emptyFolderMessage(name: String, isTruncated: Bool) -> String {
-        let shown = LocalLinkSafety.displayName(name)
-        return isTruncated ? L10n.tr("\u{201C}\(shown)\u{201D} is too large to list")
-                           : L10n.tr("No Markdown files in \u{201C}\(shown)\u{201D}")
     }
 
     /// The chooser: ONE panel, folders only, no message — a list to read
@@ -557,18 +548,12 @@ struct UpdateMenuButton: View {
         if fetched == nil {
             statusText = L10n.tr("Update check failed — try again later")
         } else if !updateAvailable {
-            statusText = Self.upToDateText(version: currentVersion)
+            statusText = UpdateStatusText.upToDate(version: currentVersion)
         } else {
             return
         }
         try? await Task.sleep(nanoseconds: 3_000_000_000)
         statusText = nil
-    }
-
-    /// The disabled menu item after a check that found this version current.
-    /// `version` is the app's own ("1.18"), never a translated text.
-    static func upToDateText(version: String) -> String {
-        L10n.tr("You're up to date (v\(version))")
     }
 }
 

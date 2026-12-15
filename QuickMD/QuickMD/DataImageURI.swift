@@ -114,20 +114,28 @@ struct DataImageURI: Sendable {
 
     /// "embedded JPEG image, 1.4 MB". Built only from the header (sanitised)
     /// and the byte count, so no payload text can reach a placeholder, a PDF
-    /// or an alert through it.
+    /// or an alert through it. Shown inside `ImageLabel.errorText`'s
+    /// sentence, per row: the words are looked up once per process
+    /// (`L10n.Template`); the size is the system's own text.
     var displayLabel: String {
         let size = ByteCountFormatter.string(fromByteCount: Int64(estimatedDecodedByteCount),
                                              countStyle: .file)
-        guard isImage else { return "embedded non-image data, \(size)" }
+        guard isImage else { return Self.nonImageLabel(size) }
         let subtype = mediaType.dropFirst("image/".count)
             .split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
         let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789.-")
         let clean = subtype.filter { allowed.contains($0) }
         guard !clean.isEmpty, clean.count <= 20, clean.count == subtype.count else {
-            return "embedded image, \(size)"
+            return Self.imageLabel(size)
         }
-        return "embedded \(clean.uppercased()) image, \(size)"
+        return Self.typedImageLabel(clean.uppercased(), size)
     }
+
+    private static let nonImageLabel = L10n.Template(L10n.tr("embedded non-image data, \(L10n.Template.slot(0))"))
+    private static let imageLabel = L10n.Template(L10n.tr("embedded image, \(L10n.Template.slot(0))"))
+    /// The image's type as the header names it ("PNG", "SVG"), then its size.
+    private static let typedImageLabel = L10n.Template(
+        L10n.tr("embedded \(L10n.Template.slot(0)) image, \(L10n.Template.slot(1))"))
 
     /// Base64 encodes 3 bytes in 4 characters; percent-encoding is reported at
     /// its encoded size (an upper bound — good enough for a label).
