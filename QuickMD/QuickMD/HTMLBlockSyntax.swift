@@ -131,6 +131,64 @@ enum HTMLBlockSyntax {
         case text(String)
         /// A closing container tag.
         case close
+        /// A layout tag (`<p align="center">`, `</div>`, `<center>`; #68
+        /// T3): it moves the page's alignment (`LayoutStack`) and ends the
+        /// paragraph above, as the HTML block it starts does.
+        case layout(LayoutTag)
+        /// A line that is one `<hr>` tag: the rule `---` draws.
+        case rule
+    }
+
+    /// A layout tag as the alignment stack reads it.
+    struct LayoutTag: Equatable {
+        /// `p`, `div` or `center` (`layoutTags`).
+        let name: String
+        let isClosing: Bool
+        /// What an opening tag asks for: its `align` (`alignment(ofValue:)`),
+        /// `.center` for `<center>`; nil without one (the tag takes the
+        /// alignment around it) and for a closing tag.
+        let alignment: MarkdownBlock.Alignment?
+    }
+
+    /// The tags that line a page's content up: their own lines are
+    /// paragraph boundaries and push or pop the alignment (`LayoutStack`).
+    /// `<center>` is no tag on GitHub (its sanitizer drops it); browsers
+    /// centre it, and so do we. `HTMLImageSyntax` reads the same names on
+    /// the lines it takes (`HTMLImageSyntax.Layout`).
+    static let layoutTags: Set<String> = ["p", "div", "center"]
+
+    /// A rule's tag: a line that is only it is the rule row (`.rule`).
+    private static let ruleTag = "hr"
+
+    /// The layout tag `tag` is, nil for any other tag.
+    static func layoutTag(_ tag: HTMLTag) -> LayoutTag? {
+        guard layoutTags.contains(tag.name) else { return nil }
+        let alignment: MarkdownBlock.Alignment?
+        if tag.isClosing {
+            alignment = nil
+        } else if tag.name == "center" {
+            alignment = .center
+        } else {
+            alignment = tag.attributes["align"].map { Self.alignment(ofValue: $0.utf8) }
+        }
+        return LayoutTag(name: tag.name, isClosing: tag.isClosing, alignment: alignment)
+    }
+
+    /// The alignment an `align` value asks for: `center` and `right`, in
+    /// any case, quoted or not (GitHub, `gh api markdown` 2026-12-15:
+    /// `<p align="CENTER">` and `<p align=center>` are centred); `left`,
+    /// `justify` and anything else are `.natural`. The ONE reading of the
+    /// value, for this reader and `HTMLImageSyntax`'s bytes alike.
+    static func alignment<Bytes: Collection>(ofValue value: Bytes) -> MarkdownBlock.Alignment
+        where Bytes.Element == UInt8 {
+        func equals(_ word: StaticString) -> Bool {
+            guard value.count == word.utf8CodeUnitCount else { return false }
+            let expected = UnsafeBufferPointer(start: word.utf8Start, count: word.utf8CodeUnitCount)
+            return zip(value, expected).allSatisfy { ($0 | 0x20) == $1 }
+        }
+        if equals("center") { return .center }
+        if equals("right") { return .right }
+        return .natural
     }
 
     /// Container tags: name → the kind its opening tag makes.
@@ -173,12 +231,30 @@ enum HTMLBlockSyntax {
     /// container line are that comment's up to its `-->`
     /// (`openCommentBlock`). GitHub: `<details> <!-- note⏎more⏎-->⏎
     /// <summary>X</summary>` captions "X".
+    ///
+    /// A layout line (#68 T3) starts with a layout tag (`layoutTags`) that
+    /// `HTMLImageSyntax` does not take (a line of pictures and wrappers
+    /// stays on the image path, which reports the same tags): its tags are
+    /// `.layout` events, and its text is ONE `.text` event, the line as
+    /// written, tags and all, where the text starts — the inline pass
+    /// draws a pair as its content and a lone tag as text (K12), as it drew
+    /// that line before, so `<p align="center">Hello⏎world</p>` still pairs
+    /// across the soft break. A line that is one `<hr>` tag is `.rule`.
     static func containerLine(in lines: [String], at index: Int,
                               firstLine: Substring? = nil) -> ContainerLine? {
         let first = (firstLine ?? lines[index][...]).drop(while: { $0 == " " || $0 == "\t" })
-        guard startsContainerLine(first) else { return nil }
+        guard let start = lineStart(first) else { return nil }
 
         var lexed = tags(in: first)
+        if start == .rule {
+            // Only the tag (white space around it): `<hr>text` stays text.
+            let onlyTheTag = !lexed.opensComment && lexed.pieces.allSatisfy { piece in
+                if case .text(let text) = piece { return text.allSatisfy(\.isWhitespace) }
+                return true
+            } && lexed.pieces.filter({ if case .tag = $0 { return true } else { return false } }).count == 1
+            guard onlyTheTag else { return nil }
+            return ContainerLine(events: [.rule], end: index + 1, opensComment: false, endsInText: false)
+        }
         var end = index + 1
         if leavesSummaryOpen(lexed.pieces) {
             var next = index + 1
@@ -197,7 +273,65 @@ enum HTMLBlockSyntax {
                 next += 1
             }
         }
-        return ContainerLine(events: events(in: lexed.pieces), end: end, opensComment: lexed.opensComment)
+        if start == .layout, !lexed.opensComment, let events = layoutEvents(in: lexed.pieces, line: first) {
+            return ContainerLine(events: events, end: end, opensComment: false,
+                                 endsInText: events.contains { if case .text = $0 { return true } else { return false } })
+        }
+        let events = events(in: lexed.pieces)
+        let endsInText: Bool
+        if case .text = events.last { endsInText = true } else { endsInText = false }
+        return ContainerLine(events: events, end: end, opensComment: lexed.opensComment, endsInText: endsInText)
+    }
+
+    /// What a line starts with, for `containerLine`.
+    private enum LineStart {
+        /// A container tag or an opening `<summary>`.
+        case container
+        /// A layout tag on a line `HTMLImageSyntax` does not take.
+        case layout
+        /// An opening `<hr>`.
+        case rule
+    }
+
+    private static func lineStart(_ text: Substring) -> LineStart? {
+        guard let tag = leadingTag(text) else { return nil }
+        if containerTags[tag.name] != nil || (tag.name == summaryTag && !tag.isClosing) { return .container }
+        if tag.name == ruleTag { return tag.isClosing ? nil : .rule }
+        guard layoutTags.contains(tag.name) else { return nil }
+        // The order rule: pictures and wrapper-only lines (`<p
+        // align="center">`, `<p …><img></p>`, an `<img` that goes on below)
+        // are the image path's.
+        switch HTMLImageSyntax.scan(text) {
+        case .tags?, .unterminatedImage?: return nil
+        case nil: return .layout
+        }
+    }
+
+    /// A layout line's events (`containerLine`): its layout tags, and its
+    /// text — the line as written — once, where the text starts. Nil when
+    /// the line holds a container or summary tag too: such a line is read
+    /// as every container line is (`events`).
+    private static func layoutEvents(in pieces: [Piece], line: Substring) -> [ContainerEvent]? {
+        var events: [ContainerEvent] = []
+        var hasText = false
+        for piece in pieces {
+            switch piece {
+            case .tag(let tag):
+                if containerTags[tag.name] != nil || tag.name == summaryTag { return nil }
+                if let layout = layoutTag(tag) {
+                    events.append(.layout(layout))
+                    continue
+                }
+            case .text(let text):
+                if text.allSatisfy(\.isWhitespace) { continue }
+            }
+            // Text, or an inline tag (`<b>`, `<a href>`, `<br>`): the line's text.
+            if !hasText {
+                hasText = true
+                events.append(.text(line.trimmingCharacters(in: .whitespaces)))
+            }
+        }
+        return events
     }
 
     /// A container line as `containerLine` reads it.
@@ -209,14 +343,13 @@ enum HTMLBlockSyntax {
         /// goes on from `end` (`openCommentBlock`).
         let opensComment: Bool
 
-        /// Its last event is text: the line ends in paragraph text. The ONE
-        /// answer both passes give the list nesting
+        /// Its last event is text — a layout line: it has text — so the
+        /// line ends in paragraph text (a layout line's text is read as the
+        /// line was before, an HTML block's start: `ListNesting.text`). The
+        /// ONE answer both passes give the list nesting
         /// (`ListNesting.containerLine`) — decided by the line alone, never
         /// by what the block loop's buffer holds.
-        var endsInText: Bool {
-            if case .text = events.last { return true }
-            return false
-        }
+        let endsInText: Bool
     }
 
     /// Whether a summary starts on the line: what `containerLine` would read
@@ -237,7 +370,9 @@ enum HTMLBlockSyntax {
         if nameStart < text.endIndex, text[nameStart] == "/" { nameStart = text.index(after: nameStart) }
         let name = text[nameStart...].prefix(while: { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
             .lowercased()
-        guard containerTags[name] != nil || name == summaryTag else { return nil }
+        guard containerTags[name] != nil || name == summaryTag || layoutTags.contains(name) || name == ruleTag else {
+            return nil
+        }
         return tag(in: text, at: text.startIndex)?.0
     }
 
@@ -306,6 +441,12 @@ enum HTMLBlockSyntax {
                     addText(pending)
                     pending = ""
                     events.append(tag.isClosing ? .close : .open(kind(tag)))
+                } else if let layout = layoutTag(tag) {
+                    // A layout tag beside a container tag (`<div
+                    // align="center"><details>`): it moves the alignment too.
+                    addText(pending)
+                    pending = ""
+                    events.append(.layout(layout))
                 } else {
                     // Another tag between them (`<p>`, `<br>`) is dropped; its
                     // text is kept, as a browser shows it.
@@ -780,11 +921,11 @@ enum HTMLBlockSyntax {
         return opensComment(line[index...]) ? index : nil
     }
 
-    /// Whether `text` starts with a container tag or an opening `<summary>`
-    /// — what `containerLine` takes for a container line.
+    /// Whether `text` starts with what `containerLine` takes for a
+    /// container line: a container tag, an opening `<summary>`, a layout
+    /// tag on a line `HTMLImageSyntax` does not take, an `<hr>`.
     static func startsContainerLine(_ text: Substring) -> Bool {
-        guard let tag = leadingTag(text) else { return false }
-        return containerTags[tag.name] != nil || (tag.name == summaryTag && !tag.isClosing)
+        lineStart(text) != nil
     }
 
     /// Where the first `<!--` of `text` that has no `-->` after it starts,
@@ -1038,4 +1179,61 @@ struct HTMLTag: Equatable {
     let attributes: [String: String]
 
     func hasAttribute(_ name: String) -> Bool { attributes[name] != nil }
+}
+
+/// The HTML layout containers open at a point of the page (`<p
+/// align="center">`, `<div align="right">`, `<center>`; #68 T3): what the
+/// block loop stamps on every block it appends there (`MarkdownBlock
+/// .alignment`). Block loop only — it draws, and tells the list nesting
+/// and footnote numbering nothing, so the pre-pass needs none.
+///
+/// HTML's rules, bounded: an opener pushes its alignment (its own `align`,
+/// or the one around it); a closer pops back to the innermost open tag of
+/// its name (a stray one does nothing); a block start (`<p>`, `<div>`,
+/// `<center>`, `<hr>`) closes an open `<p>`, and so does the end of the
+/// HTML block it is in (a blank line, `closeParagraph`: GitHub, `gh api
+/// markdown` 2026-12-15: an unclosed `<p align="center">` ends there), so a
+/// forgotten `</p>` never centres the rest of the document; `<div>` and
+/// `<center>` stay open to their closer or the document's end. At most
+/// `depthLimit` are open: deeper openers are counted per name and their
+/// closers absorbed, so no closer searches more than `depthLimit` entries
+/// (4000 unclosed `<div>`s cost what 16 do per line).
+struct LayoutStack {
+    static let depthLimit = 16
+    private var open: [(name: String, alignment: MarkdownBlock.Alignment)] = []
+    private var ignored: [String: Int] = [:]
+
+    /// The alignment of what is appended now.
+    var alignment: MarkdownBlock.Alignment { open.last?.alignment ?? .natural }
+
+    /// A `<p>` is open (always the innermost: every block start closes it):
+    /// the block loop closes it at the next blank line.
+    var paragraphIsOpen: Bool { open.last?.name == Self.paragraph || ignored[Self.paragraph] != nil }
+
+    private static let paragraph = "p"
+
+    mutating func apply(_ tag: HTMLBlockSyntax.LayoutTag) {
+        guard tag.isClosing else {
+            closeParagraph()
+            if open.count < Self.depthLimit {
+                open.append((tag.name, tag.alignment ?? alignment))
+            } else {
+                ignored[tag.name, default: 0] += 1
+            }
+            return
+        }
+        if let count = ignored[tag.name] {
+            ignored[tag.name] = count > 1 ? count - 1 : nil
+            return
+        }
+        guard let index = open.lastIndex(where: { $0.name == tag.name }) else { return }
+        open.removeSubrange(index...)
+    }
+
+    /// An open `<p>` ends: at a block start (`apply`, a rule) or at the end
+    /// of its HTML block (a blank line).
+    mutating func closeParagraph() {
+        ignored[Self.paragraph] = nil
+        if open.last?.name == Self.paragraph { open.removeLast() }
+    }
 }

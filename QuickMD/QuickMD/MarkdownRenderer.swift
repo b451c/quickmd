@@ -244,19 +244,30 @@ struct MarkdownRenderer: Sendable {
     /// drawn as it is, not laid out twice. `levels[i]` (when given) is item
     /// line `i`'s list level — its depth in the nesting — which the walk
     /// counted it at (`orderedMarkers(levels:)`).
+    ///
+    /// `alignment`: the row's layout containers' (`MarkdownBlock.alignment`,
+    /// #68 T3). Only a plain paragraph's line is drawn so (`aligned`): an
+    /// item's line, an item's paragraph or rule, and a rule keep their
+    /// side (lists are never drawn centred).
     func render(joined lines: [String], markers: [OrderedMarker?], itemColumns: [ListItemColumn?] = [],
                 parents: [ListItemColumn?] = [], layouts: [ItemLineLayout?] = [],
-                levels: [Int?] = []) -> AttributedString {
+                levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural) -> AttributedString {
         var result = AttributedString()
         for (index, line) in lines.enumerated() {
             if index < itemColumns.count, let column = itemColumns[index] {
                 result.append(Self.isThematicBreak(line) ? renderItemRule(column: column)
                                                          : renderItemParagraph(line, column: column))
             } else {
-                result.append(renderLine(line, marker: index < markers.count ? markers[index] : nil,
-                                         parent: index < parents.count ? parents[index] : nil,
-                                         layout: index < layouts.count ? layouts[index] : nil,
-                                         level: index < levels.count ? levels[index] : nil))
+                let marker = index < markers.count ? markers[index] : nil
+                let rendered = renderLine(line, marker: marker,
+                                          parent: index < parents.count ? parents[index] : nil,
+                                          layout: index < layouts.count ? layouts[index] : nil,
+                                          level: index < levels.count ? levels[index] : nil)
+                if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
+                    result.append(Self.aligned(rendered, alignment))
+                } else {
+                    result.append(rendered)
+                }
             }
             result.append(AttributedString("\n"))
         }
@@ -4929,6 +4940,36 @@ struct MarkdownRenderer: Sendable {
         // its own lines the notes' line, `leadFootnoteLine`).
         leadPlainLine(&lines, .linesOfSpace)
         return lines
+    }
+
+    /// `line` (one paragraph) lined up as `alignment`: the alignment set
+    /// on each of its paragraph styles, everything else they say kept
+    /// (Comfortable's line height, a hard break's lines, a right-to-left
+    /// paragraph's direction), a style made for a run without one. Read
+    /// through `NSAttributedString` (reading the AppKit key off an
+    /// `AttributedString` run warns: `NSParagraphStyle` is not `Sendable`)
+    /// and written back run by run, so the document's own attributes
+    /// (links, footnote marks, formulas) stay as they are. TextKit wraps a
+    /// line the same at any alignment: the measured height does not change.
+    static func aligned(_ line: AttributedString, _ alignment: MarkdownBlock.Alignment) -> AttributedString {
+        let textAlignment: NSTextAlignment
+        switch alignment {
+        case .natural: return line
+        case .center: textAlignment = .center
+        case .right: textAlignment = .right
+        }
+        guard let appKit = try? NSAttributedString(line, including: \.appKit), appKit.length > 0 else { return line }
+        var result = line
+        appKit.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: appKit.length)) { value, range, _ in
+            guard let target = Range(range, in: result) else { return }
+            let style = ((value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle)
+                ?? NSMutableParagraphStyle()
+            style.alignment = textAlignment
+            if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+                result[target].mergeAttributes(container, mergePolicy: .keepNew)
+            }
+        }
+        return result
     }
 
     /// Whether a rendered paragraph draws nothing a reader could see: no

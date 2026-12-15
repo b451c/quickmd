@@ -202,13 +202,15 @@ final class ImageRowTests: XCTestCase {
 
     /// `<a href="https://example.com/"><img src="a.png" alt="x"></a>` →
     /// `<p><a href="https://example.com/"><img></a></p>`: the picture is the
-    /// link. An `<a>` on a line of its own is not carried to the next line.
+    /// link. An `<a href>` on a line of its own carries its link to the
+    /// picture lines up to its `</a>` (1.18, as GitHub renders it:
+    /// `HTMLLayoutTests.testAnALineCarriesItsLinkToThePictureLinesUpToItsCloser`).
     func testHTMLLinkAroundAnImageOnOneLine() {
         XCTAssertEqual(shape("<a href=\"https://example.com/\"><img src=\"a.png\" alt=\"x\"></a>"),
                        ["img:x→https://example.com/"])
         XCTAssertEqual(shape("<p align=\"center\"><a href='https://e.com/?a=1&amp;b=2'><img src=\"a.png\" alt=\"x\"></a> <img src=\"b.png\" alt=\"y\"></p>"),
                        ["row:x→https://e.com/?a=1&b=2_y"], "only the picture inside the <a> is linked")
-        XCTAssertEqual(shape("<a href=\"https://e.com\">\n<img src=\"a.png\" alt=\"x\">\n</a>"), ["img:x"])
+        XCTAssertEqual(shape("<a href=\"https://e.com\">\n<img src=\"a.png\" alt=\"x\">\n</a>"), ["img:x→https://e.com"])
         XCTAssertEqual(shape("<a name=\"top\"><img src=\"a.png\" alt=\"x\"></a>"), ["img:x"], "no href, no link")
     }
 

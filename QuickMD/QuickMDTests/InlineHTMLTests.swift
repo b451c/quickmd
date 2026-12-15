@@ -144,13 +144,15 @@ final class InlineHTMLTests: XCTestCase {
     /// characters written as text (`&lt;`) — the three prose lines GitHub
     /// would hide ("pr holds", "if x" + bold, italic to the end), an opener
     /// without its closer, a closer without its opener, a self-closed
-    /// `<b/>`, a lone `<span>` or `<hr>`, the tag a CDATA section holds, an
-    /// opener the lexer refuses with its closer after it.
+    /// `<b/>`, a lone `<span>` or an `<hr>` in running text, the tag a CDATA
+    /// section holds, an opener the lexer refuses with its closer after it.
+    /// (A LINE that is only `<hr>` is the rule row since 1.18:
+    /// `HTMLLayoutTests.testALoneHRLineIsTheRuleRow`.)
     func testHalfATagIsDrawnAsText() {
         let inputs = [
             "p<a or q>r holds", "if x<b and y>z then done", "List<i> of items, Pair<b> too",
             "<b>open only", "x </b> y", "stray </b> closer </i> and </a> here </code>", "a <b/>b c", "x<span/>y",
-            "a <b/>b</b> c", "<span>", "</b>", "a <hr> b", "<hr>", "<hr/>", "a <hr>b</hr> c", "x <![CDATA[<b>]]> y",
+            "a <b/>b</b> c", "<span>", "</b>", "a <hr> b", "<hr> x", "x <hr/>", "a <hr>b</hr> c", "x <![CDATA[<b>]]> y",
             "<b title=\"$\">y</b>", "< b>y</b>", "<b>x</strong>y", "un <b>closed\n\nnext <code>c\n\n- item",
         ]
         for input in inputs {

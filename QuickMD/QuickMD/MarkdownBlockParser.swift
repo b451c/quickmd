@@ -396,7 +396,7 @@ struct MarkdownBlockParser: Sendable {
                let first = line.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }),
                first == UInt8(ascii: "!") || first == UInt8(ascii: "[") || first == UInt8(ascii: "<") {
                 switch imageParagraph(at: index, in: allLines, references: referenceDefinitions, containerColumn: column) {
-                case .images(_, let end):
+                case .images(_, let end, _):
                     _ = definitionNesting.text(line, sourceLine: index)
                     nestingQuietUntil = end
                     textAbove = nil
@@ -947,6 +947,13 @@ struct MarkdownBlockParser: Sendable {
         var hiddenStarts: [(position: Int, owner: ListNesting.Owner?)] = []
         var containerOwners: [Int: ListNesting.Owner] = [:]
 
+        // HTML layout containers (#68 T3: `<p align="center">`, `<div>`,
+        // `<center>`): the ones open now (`LayoutStack`), and where in
+        // `blocks` the alignment changed — every block from `from` up to
+        // the next change has `alignment` (`stamping`, at the end).
+        var layout = LayoutStack()
+        var alignmentRuns: [(from: Int, alignment: MarkdownBlock.Alignment)] = []
+
         // HTML containers (`HTMLBlockSyntax.containerLine`, `<details>`):
         // the open ones, innermost last, and the block positions each one's
         // body took (`assignContainers` tags those blocks at the end).
@@ -1011,6 +1018,24 @@ struct MarkdownBlockParser: Sendable {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
             }
         }
+        // A layout tag moves the alignment: the text above is flushed
+        // FIRST, so a row is wholly inside or outside a container, and the
+        // blocks appended from here on take the new alignment. A tag on a
+        // line a list item owns is read as no `align` (an opener takes the
+        // alignment around it): a layout tag in an item is not covered —
+        // the item draws as before — while its pair still opens and closes
+        // in step, so a `</div>` in an item never closes a `<div>` around
+        // the list early.
+        func applyLayout(_ tag: HTMLBlockSyntax.LayoutTag, ownedByItem: Bool) {
+            let read = ownedByItem ? HTMLBlockSyntax.LayoutTag(name: tag.name, isClosing: tag.isClosing, alignment: nil) : tag
+            changeLayout { $0.apply(read) }
+        }
+        func changeLayout(_ change: (inout LayoutStack) -> Void) {
+            flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+            let before = layout.alignment
+            change(&layout)
+            if layout.alignment != before { alignmentRuns.append((from: blocks.count, alignment: layout.alignment)) }
+        }
         // A container line (`<details>`, `<summary>…</summary>`,
         // `</details>`, or several on one line): opens and closes
         // containers and gives them their summary rows. The blocks between
@@ -1070,6 +1095,18 @@ struct MarkdownBlockParser: Sendable {
                         appendText(text)
                     case .close:
                         closeContainer(closingLine: sourceLine)
+                    case .layout(let tag):
+                        summarizeIfAwaiting()
+                        applyLayout(tag, ownedByItem: owner != nil)
+                    case .rule:
+                        // The rule `---` draws (an item's rule in an item,
+                        // as `---` there), a row of its own; it closes an
+                        // open `<p>`, as any block start does.
+                        summarizeIfAwaiting()
+                        changeLayout { $0.closeParagraph() }
+                        if let owner { ruleOwners[sourceLine] = owner }
+                        textBuffer.append((line: "---", originalIndex: sourceLine))
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
                     }
                 }
                 if let owner {
@@ -1282,6 +1319,10 @@ struct MarkdownBlockParser: Sendable {
                 line = text
             }
 
+            // The end of the HTML block an open `<p>` is in: a blank line
+            // closes it (`LayoutStack.closeParagraph`).
+            if layout.paragraphIsOpen, Self.isBlank(line) { changeLayout { $0.closeParagraph() } }
+
             // A container's first line of content that is not its summary:
             // the container gets the default one before it. A comment
             // between the tag and `<summary>` is no content (a browser
@@ -1471,9 +1512,13 @@ struct MarkdownBlockParser: Sendable {
             if i >= imageParagraphSkip, Self.noParagraphOpen(textBuffer) {
                 switch imageParagraph(at: i, in: lines, references: referenceDefinitions,
                                       containerColumn: nesting.contentColumn(owning: line)) {
-                case .images(let images, let end):
+                case .images(let images, let end, let layoutTags):
                     notePictured(i..<end)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                    // The paragraph's block takes the alignment at its
+                    // first picture; the rest of its tags move it after.
+                    let ownedByItem = !layoutTags.isEmpty && nesting.contentColumn(owning: line) > 0
+                    for event in layoutTags where event.beforeImage == 0 { applyLayout(event.tag, ownedByItem: ownedByItem) }
                     // Paragraph text for the list nesting, as an image line
                     // always was (an item's paragraph; the picture or row is
                     // drawn at the item's text, like a lone image). Its other
@@ -1486,6 +1531,7 @@ struct MarkdownBlockParser: Sendable {
                         blocks.append(.imageRow(index: blockIndex, images: images, sourceLine: sourceLine))
                     }
                     blockIndex += 1
+                    for event in layoutTags where event.beforeImage > 0 { applyLayout(event.tag, ownedByItem: ownedByItem) }
                     i = end
                     continue
                 case .notImages(let checkedUntil):
@@ -1540,6 +1586,12 @@ struct MarkdownBlockParser: Sendable {
             // same way (`wrapperOnlyLine`).
             if let html = htmlImageLine(lines, at: i) {
                 if html.images.isEmpty {
+                    // A wrapper-only layout line (`<p align="center">`,
+                    // `</div>`): a paragraph boundary that moves the alignment.
+                    if !html.layout.isEmpty {
+                        let ownedByItem = nesting.contentColumn(owning: line) > 0
+                        for event in html.layout { applyLayout(event.tag, ownedByItem: ownedByItem) }
+                    }
                     if html.lineBreakOnly, let last = textBuffer.indices.last, !Self.isBlank(textBuffer[last].line) {
                         Self.foldLineBreaks(line, into: &textBuffer[last].line,
                                             recording: &lineBreakFolds[textBuffer[last].originalIndex])
@@ -1560,13 +1612,23 @@ struct MarkdownBlockParser: Sendable {
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
                     // Inline HTML in a paragraph for CommonMark: as an image line.
                     turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
-                    for tag in html.images {
-                        // `<a href="…"><img></a>` on one line: the picture is the link.
+                    // Its layout tags move the alignment between its pictures
+                    // (`<p align="center"><img></p>`: the picture inside).
+                    var nextLayout = 0
+                    let ownedByItem = !html.layout.isEmpty && nesting.contentColumn(owning: line) > 0
+                    for (number, tag) in html.images.enumerated() {
+                        while nextLayout < html.layout.count, html.layout[nextLayout].beforeImage <= number {
+                            applyLayout(html.layout[nextLayout].tag, ownedByItem: ownedByItem)
+                            nextLayout += 1
+                        }
+                        // `<a href="…"><img></a>` (on one line, or an `<a
+                        // href>` line over picture lines): the picture is the link.
                         blocks.append(.image(index: blockIndex, url: tag.url, alt: tag.alt, width: tag.width,
                                              link: tag.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
                                              sourceLine: lineMap[i + tag.lineOffset]))
                         blockIndex += 1
                     }
+                    for event in html.layout[nextLayout...] { applyLayout(event.tag, ownedByItem: ownedByItem) }
                 }
                 i = html.end
                 continue
@@ -2261,7 +2323,7 @@ struct MarkdownBlockParser: Sendable {
             pendingRows = pendingRows.map { Self.drawingItemDefinitions($0, items: itemDefinitionLines) }
         }
         let drawingNothing = renderPendingRows(
-            pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
+            pendingRows, in: &blocks, allLines: allLines, using: activeRenderer, alignments: alignmentRuns,
             owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
                                itemLevels: itemLevels,
                                everyBlock: everyBlockOwner, definitionLists: definitionLists,
@@ -2274,6 +2336,7 @@ struct MarkdownBlockParser: Sendable {
                   let opened = blocks[position].opensContainer, opened.id == id else { continue }
             blocks[position] = blocks[position].opening(opened.closed(at: line))
         }
+        if !alignmentRuns.isEmpty { Self.stamping(alignmentRuns, into: &blocks) }
         // Last of all position-keyed work: rows that draw nothing go.
         Self.removingRowsThatDrawNothing(drawingNothing, from: &blocks)
 
@@ -3557,8 +3620,7 @@ struct MarkdownBlockParser: Sendable {
                 || first == UInt8(ascii: "[") else { return false }
         let marker = markerLine(line)
         if startsMathBlock(marker) { return true }
-        if case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),
-           !images.isEmpty || lineBreakOnly {
+        if case .tags(let tags)? = HTMLImageSyntax.scan(line[...]), !tags.images.isEmpty || tags.lineBreakOnly {
             return !startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
         }
         return InlineSyntaxScanner.standaloneImages(in: line[...], references: references) != nil
@@ -4264,8 +4326,10 @@ struct MarkdownBlockParser: Sendable {
     /// What `imageParagraph` found at a line.
     enum ImageParagraph {
         /// The paragraph is these pictures and nothing else; it ends before
-        /// line `end`.
-        case images([RowImage], end: Int)
+        /// line `end`. `layout`: the layout tags of its HTML lines
+        /// (`HTMLImageSyntax.Layout`, `beforeImage` counted over the whole
+        /// paragraph): the block loop moves the page's alignment there.
+        case images([RowImage], end: Int, layout: [HTMLImageSyntax.Layout])
         /// It is not: no image paragraph starts before line `checkedUntil`.
         case notImages(checkedUntil: Int)
     }
@@ -4300,6 +4364,7 @@ struct MarkdownBlockParser: Sendable {
     func imageParagraph(at start: Int, in lines: [String], references: [String: String],
                         containerColumn: Int = 0) -> ImageParagraph {
         var images: [RowImage] = []
+        var layout: [HTMLImageSyntax.Layout] = []
         var lineBreakBefore = false
         var startsHTMLBlock = false
         var index = start
@@ -4310,7 +4375,7 @@ struct MarkdownBlockParser: Sendable {
             if index > start, paragraphEnds(after: index - 1, in: lines, containerColumn: containerColumn) {
                 // A `\` hard break needs a line after it IN the paragraph.
                 return Self.endsWithBackslashBreak(lines[index - 1])
-                    ? .notImages(checkedUntil: index) : .images(images, end: index)
+                    ? .notImages(checkedUntil: index) : .images(images, end: index, layout: layout)
             }
             let line = lines[index]
             let backslash = Self.endsWithBackslashBreak(line)
@@ -4320,6 +4385,9 @@ struct MarkdownBlockParser: Sendable {
                     return .notImages(checkedUntil: index)
                 }
                 if index == start { startsHTMLBlock = Self.startsHTMLBlock(line, marker: Self.markerLine(line)) }
+                for event in html.layout {
+                    layout.append(.init(tag: event.tag, beforeImage: images.count + event.beforeImage))
+                }
                 for (offset, tag) in html.images.enumerated() {
                     let separator: RowImage.Separator
                     if images.isEmpty {
@@ -4355,7 +4423,7 @@ struct MarkdownBlockParser: Sendable {
             index += 1
         }
         return Self.endsWithBackslashBreak(lines[index - 1])
-            ? .notImages(checkedUntil: index) : .images(images, end: index)
+            ? .notImages(checkedUntil: index) : .images(images, end: index, layout: layout)
     }
 
     #if DEBUG
@@ -4522,9 +4590,8 @@ struct MarkdownBlockParser: Sendable {
     /// `<br>`, …) — the lines the block loop skips without a block. Nil when
     /// the line is anything else; otherwise whether it is `<br>`-only.
     private static func wrapperOnlyLine(_ line: String) -> Bool? {
-        guard case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),
-              images.isEmpty else { return nil }
-        return lineBreakOnly
+        guard case .tags(let tags)? = HTMLImageSyntax.scan(line[...]), tags.images.isEmpty else { return nil }
+        return tags.lineBreakOnly
     }
 
     /// Whether the block loop's HTML branches take `lines[index]` whole — a
@@ -4580,23 +4647,67 @@ struct MarkdownBlockParser: Sendable {
         return (breaks, end)
     }
 
-    /// How many lines AFTER an unterminated `<img` line may complete the tag.
+    /// How many lines AFTER an unterminated `<img` line may complete the tag,
+    /// and how far an `<a href>` line's `</a>` is looked for (and back).
     private static let htmlImageContinuationLimit = 10
 
+    /// An HTML image line as `htmlImageLine` reads it.
+    struct HTMLImageLine {
+        /// Its `<img>` tags: EMPTY for a wrapper-only line.
+        let images: [HTMLImageSyntax.Tag]
+        let lineBreakOnly: Bool
+        let endsWithBreak: Bool
+        /// Its layout tags (`HTMLImageSyntax.Layout`): the block loop moves
+        /// the page's alignment there (`LayoutStack`).
+        let layout: [HTMLImageSyntax.Layout]
+        /// The first line after it.
+        let end: Int
+
+        init(_ tags: HTMLImageSyntax.Tags, end: Int, lineBreakOnly: Bool? = nil) {
+            images = tags.images
+            self.lineBreakOnly = lineBreakOnly ?? tags.lineBreakOnly
+            endsWithBreak = tags.endsWithBreak
+            layout = tags.layout
+            self.end = end
+        }
+    }
+
     /// The HTML image line starting at `index` (see `HTMLImageSyntax`): its
-    /// `<img>` tags (EMPTY for a wrapper-only line) and the index of the first
-    /// line after it. When the line ends inside an `<img` tag, following lines
-    /// are joined until the tag closes — at most `htmlImageContinuationLimit`
-    /// of them, and never across a blank line; if it does not close, nil, and
-    /// every one of those lines is ordinary text again.
-    private func htmlImageLine<Lines: RandomAccessCollection>(_ lines: Lines, at index: Int)
-        -> (images: [HTMLImageSyntax.Tag], lineBreakOnly: Bool, endsWithBreak: Bool, end: Int)?
+    /// `<img>` tags (EMPTY for a wrapper-only line), its layout tags and the
+    /// index of the first line after it. When the line ends inside an
+    /// `<img` tag, following lines are joined until the tag closes — at most
+    /// `htmlImageContinuationLimit` of them, and never across a blank line;
+    /// if it does not close, nil, and every one of those lines is ordinary
+    /// text again.
+    ///
+    /// An `<a href>` left open at the end of such a line (#68 T3, the
+    /// "markdownify" header: `<a href="…">⏎  <img src="…">⏎</a>`) takes the
+    /// lines below up to its `</a>` in the same HTML block (no blank line,
+    /// at most `htmlImageContinuationLimit`): when they are all such lines,
+    /// they are ONE line, scanned joined, so its pictures carry the link
+    /// (GitHub draws exactly that: `gh api markdown`, 2026-12-15). When
+    /// there is text among them, the `<a href>` line and its `</a>` line
+    /// are no image lines (nil): they join the paragraph, and the inline
+    /// pass links the text between them. Without an `</a>` in reach the
+    /// line reads as before (the link is not carried). A pure function of
+    /// `lines` and `index`, as both passes and every look-ahead ask it.
+    private func htmlImageLine<Lines: RandomAccessCollection>(_ lines: Lines, at index: Int) -> HTMLImageLine?
         where Lines.Element == String, Lines.Index == Int {
         switch HTMLImageSyntax.scan(lines[index][...]) {
         case nil:
             return nil
-        case .tags(let images, let lineBreakOnly, let endsWithBreak)?:
-            return (images, lineBreakOnly, endsWithBreak, index + 1)
+        case .tags(let tags)?:
+            if tags.opensLink, let content = Self.linkContent(lines, after: index) {
+                if content.allTags, case .tags(let all)? = HTMLImageSyntax.scan(
+                    lines[index...content.closer].joined(separator: "\n")[...]) {
+                    return HTMLImageLine(all, end: content.closer + 1, lineBreakOnly: false)
+                }
+                // Text inside: a wrapper-only `<a href>` line is that
+                // paragraph's first line (a line of pictures stays one).
+                if !content.allTags, tags.images.isEmpty { return nil }
+            }
+            if tags.closesLinkAbove, tags.images.isEmpty, Self.linkTextAbove(lines, before: index) { return nil }
+            return HTMLImageLine(tags, end: index + 1)
         case .unterminatedImage?:
             var joined = lines[index]
             var end = index + 1
@@ -4611,13 +4722,79 @@ struct MarkdownBlockParser: Sendable {
                 // once per line).
                 guard next.utf8.contains(UInt8(ascii: ">")) else { continue }
                 switch HTMLImageSyntax.scan(joined[...]) {
-                case .tags(let images, _, let endsWithBreak)?: return (images, false, endsWithBreak, end)
+                case .tags(let tags)?: return HTMLImageLine(tags, end: end, lineBreakOnly: false)
                 case .unterminatedImage?: continue   // the `>` was inside a quoted value
                 case nil: return nil
                 }
             }
             return nil
         }
+    }
+
+    /// The lines under an `<a href>` left open at the end of the image line
+    /// `lines[index]`, up to its `</a>` (`htmlImageLine`): the closer's
+    /// line, and whether every line from there up is an image line too — an
+    /// `<img>` whose attributes run over several lines (`<img src="b.svg"⏎
+    /// alt="B">`) is one, joined as `htmlImageLine` joins it. Nil when no
+    /// `</a>` closes it within `htmlImageContinuationLimit` lines of the
+    /// same HTML block (a blank line ends it).
+    private static func linkContent<Lines: RandomAccessCollection>(_ lines: Lines, after index: Int)
+        -> (closer: Int, allTags: Bool)? where Lines.Element == String, Lines.Index == Int {
+        var allTags = true
+        var openImage: String?
+        var next = index + 1
+        let limit = min(lines.endIndex, next + htmlImageContinuationLimit)
+        while next < limit {
+            let line = lines[next]
+            if isBlank(line) { return nil }
+            next += 1
+            let text: String
+            if let open = openImage {
+                text = open + "\n" + line
+                // No `>` on this line: the tag cannot have closed (no re-scan).
+                guard line.utf8.contains(UInt8(ascii: ">")) else {
+                    openImage = text
+                    continue
+                }
+                openImage = nil
+            } else {
+                text = line
+            }
+            switch HTMLImageSyntax.scan(text[...]) {
+            case .tags(let tags)?:
+                if tags.closesLinkAbove { return (next - 1, allTags) }
+                // Another `<a href>` opens before this one closed: not this
+                // link's content any more.
+                if tags.opensLink { return nil }
+            case .unterminatedImage?:
+                openImage = text
+            case nil:
+                allTags = false
+            }
+        }
+        return nil
+    }
+
+    /// Whether the `</a>` line `lines[index]` closes an `<a href>` line
+    /// above with text between them (`linkContent` from that line: not all
+    /// image lines): then it is that paragraph's text, as its opener is.
+    private static func linkTextAbove<Lines: RandomAccessCollection>(_ lines: Lines, before index: Int) -> Bool
+        where Lines.Element == String, Lines.Index == Int {
+        var previous = index - 1
+        let limit = max(lines.startIndex, index - htmlImageContinuationLimit)
+        while previous >= limit {
+            let line = lines[previous]
+            if isBlank(line) { return false }
+            if case .tags(let tags)? = HTMLImageSyntax.scan(line[...]) {
+                if tags.opensLink {
+                    guard tags.images.isEmpty, let content = linkContent(lines, after: previous) else { return false }
+                    return content.closer == index && !content.allTags
+                }
+                if tags.closesLinkAbove { return false }
+            }
+            previous -= 1
+        }
+        return false
     }
 
     /// The trailing lines of the text buffer that are the TERM(s) of the
@@ -7330,8 +7507,13 @@ struct MarkdownBlockParser: Sendable {
     /// Returns the positions of the rows that draw nothing
     /// (`MarkdownRenderer.drawsNothing`), ascending, for
     /// `removingRowsThatDrawNothing`.
+    ///
+    /// `alignments`: where the page's alignment changes (`stamping`): a row
+    /// inside a centred or right-aligned layout container draws its plain
+    /// paragraphs so (`MarkdownRenderer.render(joined:…alignment:)`).
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
+                                   alignments: [(from: Int, alignment: MarkdownBlock.Alignment)] = [],
                                    owners: ListOwners) -> [Int] {
         guard !pending.isEmpty || !owners.headingItems.isEmpty else { return [] }
         var lines: [String] = []
@@ -7402,7 +7584,10 @@ struct MarkdownBlockParser: Sendable {
             layout.column(ofItem: owner)
         }
         var drawingNothing: [Int] = []
+        // The alignment run each row is in, walked with the rows (both ascend).
+        var run = -1
         for (row, start) in zip(pending, starts) {
+            while run + 1 < alignments.count, alignments[run + 1].from <= row.position { run += 1 }
             let itemColumns = owners.paragraphs.isEmpty && owners.rules.isEmpty ? [] : row.sources.map { source in
                 (owners.paragraphs[source] ?? owners.rules[source]).flatMap(column(ofItem:))
             }
@@ -7411,7 +7596,8 @@ struct MarkdownBlockParser: Sendable {
                                            itemColumns: itemColumns,
                                            parents: layout.hasParents ? rows.map(layout.parentColumn(atRow:)) : [],
                                            layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
-                                           levels: Array(lineLevels[rows]))
+                                           levels: Array(lineLevels[rows]),
+                                           alignment: run >= 0 ? alignments[run].alignment : .natural)
             // A row that draws nothing (#68 F1) is left out once every
             // position is used (`removingRowsThatDrawNothing`); its lines
             // have stood in the walk above as text with their owner, as a
@@ -7435,6 +7621,21 @@ struct MarkdownBlockParser: Sendable {
             blocks[position] = blocks[position].withListIndent(column.textIndent)
         }
         return drawingNothing
+    }
+
+    /// `blocks` stamped with the alignment of the layout containers they
+    /// are in (`MarkdownBlock.alignment`): every block from a run's `from`
+    /// up to the next run's has its `alignment` — every kind, so views and
+    /// print can read it (#68 T3). Called once the text rows are rendered
+    /// (they replace their placeholders) and before any block is left out
+    /// (positions still the loop's).
+    static func stamping(_ runs: [(from: Int, alignment: MarkdownBlock.Alignment)],
+                         into blocks: inout [MarkdownBlock]) {
+        for (number, run) in runs.enumerated() where run.alignment != .natural {
+            let end = number + 1 < runs.count ? min(runs[number + 1].from, blocks.count) : blocks.count
+            guard run.from < end else { continue }
+            for position in run.from..<end { blocks[position] = blocks[position].aligned(run.alignment) }
+        }
     }
 
     /// `blocks` without the text rows at `positions` (ascending), which
