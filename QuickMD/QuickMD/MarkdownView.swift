@@ -762,11 +762,12 @@ struct MarkdownView: View {
         commands.bind { perform($0) }
         return documentStack
         .disabled(graphicPreview != nil)
-        // Pictures of a document in Source Edit never raise the folder panel
-        // by themselves (`SandboxAccessManager.setEditing`).
+        // While any window is in Source Edit no picture raises the folder
+        // panel by itself (`SandboxAccessManager.setEditing`, `mayRaisePanel`).
         .onChange(of: editSession.isActive) { active in
-            // The text file: the URL the pictures and links of this window
-            // ask with (one URL, or "never automatic while editing" breaks).
+            // The text file: the URL the pictures of this window resolve
+            // with (one URL, or the edited document's remote pictures stop
+            // waiting for a URL that stands still).
             SandboxAccessManager.shared.setEditing(location?.contentURL, window: editAccessToken, active)
             // Source Edit let go: a TextBundle's text file another app renamed
             // meanwhile is picked again now (no false "missing" banner).
@@ -1475,10 +1476,19 @@ struct MarkdownView: View {
     private func reloadFromDisk(_ location: DocumentLocation? = nil) -> DiskReload {
         guard let reloaded = location ?? self.location else { return .unreadable }
         let url = reloaded.contentURL
-        // Every reload: this window's local pictures look again (one `stat`
-        // each when nothing changed; `ImageLoader.picturesMayHaveChanged`),
-        // addressed by the folder they resolve from (a re-picked text file
-        // keeps it).
+        // Every reload, reading or editing: this window's local pictures look
+        // again (one `stat` each when nothing changed;
+        // `ImageLoader.picturesMayHaveChanged`), addressed by the folder they
+        // resolve from (a re-picked text file keeps it), so every window on
+        // that folder looks again. While Source Edit owns the file that
+        // includes the echo of the window's own save: another program that
+        // writes the SAME text (a generator re-run that also redrew a
+        // picture) is indistinguishable from the echo (the session commits
+        // nothing for either), and skipping it left the old picture in the
+        // side-by-side preview, in the rows under the editor, after Done and
+        // in other windows on the folder (rev-b5 finding 1). The echo costs
+        // one `stat` per picture row and nothing else: a look never raises
+        // the folder panel (`PictureViewTests.testALookAgainNeverAsksForFolderAccess`).
         NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)
         if editSession.isActive {
             // The session reads the disk itself and keeps the rendered text

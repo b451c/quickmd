@@ -202,9 +202,9 @@ enum ImageLoader {
         let size: Int64
         let seconds: Int
         let nanoseconds: Int
-        /// Taken within `racyWindow` of the file's date (or before it): a
-        /// write in the same timestamp tick, after the stamp, would leave the
-        /// date as it is — on a volume with whole-second or two-second dates
+        /// Taken within `racyWindow` of the file's date (or up to `clockSkew`
+        /// before it): a write in the same timestamp tick, after the stamp,
+        /// would leave the date as it is — on a volume with whole-second or two-second dates
         /// (HFS+, exFAT) even a write of the same size. Such a stamp is never
         /// trusted (`isCurrent`): the next look decodes again and stamps
         /// anew, until the file's date is old enough. Git's "racy" rule.
@@ -229,11 +229,26 @@ enum ImageLoader {
         /// that differs from the volume's (a network share).
         static let racyWindow: TimeInterval = 3
 
+        /// How far AHEAD of this Mac's clock a file written just now can be
+        /// dated: a write takes "now" from the clock of the machine that
+        /// wrote it, and a network share's server may run ahead. Five
+        /// minutes is Kerberos' default limit for clock skew, beyond which an
+        /// authenticated SMB share stops working at all. A date further ahead
+        /// was SET (a camera whose clock or time zone is ahead, a wrong camera
+        /// year, `touch -t`, a copy that keeps such a date): no write now
+        /// carries it, and a write would move it, so the stamp is trusted.
+        /// Before, any date ahead counted as "written just now" for as long as
+        /// it stayed ahead (for ever, for a wrong year): never served from the
+        /// cache, so 5 rows scrolled back in were 5 decodes (rev-b4).
+        static let clockSkew: TimeInterval = 300
+
         /// A stamp taken at `takenAt` of a file dated `modified` (both Unix
         /// seconds) is racy when less than `racyWindow` lies between them, or
-        /// the date is later than the stamp (another clock, or a date set).
+        /// the date is later than the stamp by less than `clockSkew` (the
+        /// writer's clock ahead of ours).
         static func isRacy(modified: TimeInterval, takenAt: TimeInterval) -> Bool {
-            takenAt - modified < racyWindow
+            let age = takenAt - modified
+            return age < racyWindow && age > -clockSkew
         }
 
         static func == (lhs: FileStamp, rhs: FileStamp) -> Bool {
@@ -580,6 +595,7 @@ enum ImageLoader {
     private nonisolated static func decodeFile(_ url: URL, maxPixel: Int) -> NSImage? {
         #if DEBUG
         fileDecodes.willDecode(url)
+        defer { fileDecodes.didDecode(url) }
         #endif
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
            let image = downsampledBitmap(from: source, maxPixel: maxPixel) {
@@ -829,8 +845,12 @@ final class ImageCache<Value: AnyObject> {
 /// only files under a folder a test watches (its own temporary folder) are
 /// counted. A process-wide count was disturbed by any decode another test
 /// left running — a detached decode outlives the test that started it.
-/// A test can also HOLD the decodes of one file (`hold`), so "a load is in
-/// flight" is a state the test waits for, never a timing it hopes for.
+/// A test can also HOLD the decodes of one file, so "a load is in flight" is
+/// a state the test waits for, never a timing it hopes for: before the
+/// decode reads the file (`hold`: it then reads what the test wrote
+/// meanwhile) or after it has read it (`holdAfterDecode`: the load carries
+/// the bytes it read, whatever the test writes now — the case that tells a
+/// look asked "now" from one that would take any running load's answer).
 final class FileDecodeCounter: @unchecked Sendable {
     /// The decodes of one held file wait in `pass()` until `open()` (or 30 s,
     /// so a failing test can never hang the run).
@@ -865,8 +885,9 @@ final class FileDecodeCounter: @unchecked Sendable {
     /// Watched folder path ending in "/" -> decodes / shared loads joined.
     private var decodeCounts: [String: Int] = [:]
     private var joinCounts: [String: Int] = [:]
-    /// Held file path -> its gate.
+    /// Held file path -> its gate, before / after the decode reads it.
     private var gates: [String: Gate] = [:]
+    private var gatesAfterDecode: [String: Gate] = [:]
 
     private static func prefix(_ folder: URL) -> String {
         let path = folder.standardizedFileURL.path
@@ -888,8 +909,11 @@ final class FileDecodeCounter: @unchecked Sendable {
         joinCounts[prefix] = nil
         let opened = gates.filter { $0.key.hasPrefix(prefix) }
         for path in opened.keys { gates[path] = nil }
+        let openedAfter = gatesAfterDecode.filter { $0.key.hasPrefix(prefix) }
+        for path in openedAfter.keys { gatesAfterDecode[path] = nil }
         lock.unlock()
         opened.values.forEach { $0.open() }
+        openedAfter.values.forEach { $0.open() }
     }
 
     /// Local files under `folder` decoded since `watch`.
@@ -913,12 +937,31 @@ final class FileDecodeCounter: @unchecked Sendable {
         return gate
     }
 
+    /// From now on every decode of `file` waits at the returned gate once it
+    /// has READ the file (the decoded picture in hand, not yet returned).
+    func holdAfterDecode(_ file: URL) -> Gate {
+        let gate = Gate()
+        lock.lock()
+        gatesAfterDecode[file.standardizedFileURL.path] = gate
+        lock.unlock()
+        return gate
+    }
+
     /// `decodeFile`, on the decoding thread, before it reads the file.
     func willDecode(_ file: URL) {
         let path = file.standardizedFileURL.path
         lock.lock()
         for (prefix, count) in decodeCounts where path.hasPrefix(prefix) { decodeCounts[prefix] = count + 1 }
         let gate = gates[path]
+        lock.unlock()
+        gate?.pass()
+    }
+
+    /// `decodeFile`, on the decoding thread, after it read the file.
+    func didDecode(_ file: URL) {
+        let path = file.standardizedFileURL.path
+        lock.lock()
+        let gate = gatesAfterDecode[path]
         lock.unlock()
         gate?.pass()
     }

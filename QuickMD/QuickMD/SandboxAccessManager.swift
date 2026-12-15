@@ -106,15 +106,19 @@ final class SandboxAccessManager {
     /// button, so an earlier decline does not count.
     func requestAccess(forFileAt file: URL, documentURL: URL?, explicit: Bool) async -> Bool {
         await broker.requestAccess(forFileAt: file, documentURL: documentURL, explicit: explicit,
-                                   mayAsk: explicit || !isEditing(documentURL))
+                                   mayAsk: mayRaisePanel(explicit: explicit))
     }
 
     /// The same request for a picture, with what it shows when refused
-    /// (`FolderAccessBroker.pictureAccess`).
-    func pictureAccess(forFileAt file: URL, documentURL: URL?,
-                       explicit: Bool) async -> FolderAccessBroker.PictureAccess {
-        await broker.pictureAccess(forFileAt: file, documentURL: documentURL, explicit: explicit,
-                                   mayAsk: explicit || !isEditing(documentURL))
+    /// (`FolderAccessBroker.pictureAccess`). `mayAsk` false: never a panel
+    /// (a look again). `broker`: the one deciding, this manager's unless a
+    /// test hands in one with a fake environment
+    /// (`PictureView.folderAccessForTesting`), so the rule is the same line
+    /// in the app and in its tests.
+    func pictureAccess(forFileAt file: URL, documentURL: URL?, explicit: Bool, mayAsk: Bool = true,
+                       broker: FolderAccessBroker? = nil) async -> FolderAccessBroker.PictureAccess {
+        await (broker ?? self.broker).pictureAccess(forFileAt: file, documentURL: documentURL, explicit: explicit,
+                                                    mayAsk: mayAsk && mayRaisePanel(explicit: explicit))
     }
 
     /// File ▸ Open Folder: the folder the reader picked in the chooser is
@@ -131,20 +135,42 @@ final class SandboxAccessManager {
 
     /// Documents with an active Source Edit session, by the windows editing
     /// them (`MarkdownView` reports start and end with its own token, so a
-    /// repeated report is harmless). Their pictures never raise a
-    /// panel by themselves: the side-by-side preview re-parses the buffer
-    /// after every pause, half-typed paths included (`![l](assets/)`), and
-    /// an app-modal panel would take the keyboard mid-edit. Remote pictures
-    /// wait until their URL stands still (`RemoteFetchGate`). Keyed by the
-    /// path at activation, ended by the token (`SourceEditRegistry`).
+    /// repeated report is harmless). While any is open no picture raises a
+    /// panel by itself (`mayRaisePanel`). Remote pictures of an edited
+    /// document wait until their URL stands still (`RemoteFetchGate`).
+    /// Keyed by the path at activation, ended by the token
+    /// (`SourceEditRegistry`).
     private var editing = SourceEditRegistry()
 
     func setEditing(_ documentURL: URL?, window: UUID, _ active: Bool) {
         editing.set(documentURL, window: window, active: active)
     }
 
+    /// This document is being edited: its remote pictures wait for a URL
+    /// that stands still (`RemoteFetchGate`; its preview re-parses
+    /// half-typed URLs, another document's does not).
     func isEditing(_ documentURL: URL?) -> Bool {
         editing.isEditing(documentURL)
+    }
+
+    /// Some window, any document, has a Source Edit session open.
+    var isEditingAnywhere: Bool {
+        editing.isEditingAnywhere
+    }
+
+    /// Whether a request may raise the folder panel: the reader's click
+    /// (`explicit`) always; an automatic one (a picture loading) only while
+    /// NO window edits. The panel is app-modal, so a picture of any document
+    /// (a row another program added to the document of a second window)
+    /// took the keyboard from the window being edited (rev-b5 finding 3;
+    /// constraint 26: never while editing). Such a row shows its Grant card
+    /// and the reader's click asks. When the last session ends nothing asks
+    /// by itself: a card stays until it is clicked, a grant covers it, or
+    /// its row is created anew (scrolled far out and back, the window
+    /// opened again), whose first load may ask then; a reload's look passes
+    /// a card by (`PictureView`).
+    func mayRaisePanel(explicit: Bool) -> Bool {
+        explicit || !isEditingAnywhere
     }
 
     /// A saved grant covering `file`, restored silently; never a panel

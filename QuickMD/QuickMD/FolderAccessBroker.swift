@@ -30,10 +30,12 @@ import Foundation
 ///   in the background, the click activated it) takes that panel's answer
 ///   and never raises a second one.
 /// - An AUTOMATIC request (a picture loading) may be told not to ask at
-///   all (`mayAsk: false`): while the window's document is in Source Edit,
-///   whose preview re-renders half-typed paths every pause. The picture
-///   shows its denied placeholder, nothing is marked declined, and its
-///   Grant button (explicit) still asks.
+///   all (`mayAsk: false`): while ANY window is in Source Edit
+///   (`SandboxAccessManager.mayRaisePanel`; the app-modal panel would take
+///   that window's keyboard, and its preview re-renders half-typed paths
+///   every pause), and always for a look again. The picture shows its
+///   denied placeholder, nothing is marked declined, and its Grant button
+///   (explicit) still asks.
 /// - Not sandboxed (GitHub/Homebrew build): never asks — an unreadable file
 ///   there is a POSIX permission, which a folder panel cannot fix.
 ///
@@ -406,8 +408,9 @@ final class FolderAccessBroker {
 /// path AT ACTIVATION and is removed by the token alone: a document renamed
 /// or moved while editing (the view is re-created with the new URL and the
 /// same token) never leaves its old path marked as editing — which would
-/// keep a later document there from ever asking for folder access and make
-/// its remote pictures wait. Pure, unit-tested.
+/// keep every picture from asking for folder access by itself
+/// (`isEditingAnywhere`) and make the remote pictures of a later document
+/// there wait. Pure, unit-tested.
 struct SourceEditRegistry {
     private var documents: [UUID: String] = [:]
 
@@ -425,4 +428,7 @@ struct SourceEditRegistry {
         let path = documentURL.standardizedFileURL.path
         return documents.values.contains(path)
     }
+
+    /// Some window has a Source Edit session open, whatever its document.
+    var isEditingAnywhere: Bool { !documents.isEmpty }
 }
