@@ -860,9 +860,14 @@ class MTTypesetter {
             denominatorStyle = .display
         } else {
             // Regular fractions use adaptive style; \dfrac and \tfrac start both parts with the style to use
+            // QuickMD (v1.18): a switch the author wrote, not a group's marker (`MTMathStyle.isSwitch`):
+            // `\frac{{\scriptstyle a} b}{c}` sets only `a` in script style, `b` in the numerator's.
             let fractionStyle = self.fractionStyle;
-            numeratorStyle = (frac.numerator?.atoms.first as? MTMathStyle)?.style ?? fractionStyle()
-            denominatorStyle = (frac.denominator?.atoms.first as? MTMathStyle)?.style ?? fractionStyle()
+            func leadingSwitch(_ part: MTMathList?) -> MTLineStyle? {
+                (part?.atoms.first as? MTMathStyle).flatMap { $0.isSwitch ? $0.style : nil }
+            }
+            numeratorStyle = leadingSwitch(frac.numerator) ?? fractionStyle()
+            denominatorStyle = leadingSwitch(frac.denominator) ?? fractionStyle()
         }
 
         let numeratorDisplay = MTTypesetter.createLineForMathList(frac.numerator, font:Self.font(font, from: style, to: numeratorStyle), style:numeratorStyle, cramped:false)
