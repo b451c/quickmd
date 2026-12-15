@@ -1513,7 +1513,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "osadzone dane, nie obrazek, %@"
+            "value" : "osadzone dane niebędące obrazkiem, %@"
           }
         }
       }
@@ -2319,7 +2319,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Otwarto w aplikacji %1$@ w wierszu %2$@"
+            "value" : "Otwarto w aplikacji %1$@, wiersz %2$@"
           }
         }
       }
@@ -2458,7 +2458,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "QuickMD jest bezpłatny i zawsze taki będzie. Jeśli Ci się przydaje, zostaw napiwek!"
+            "value" : "QuickMD jest bezpłatny i zawsze taki będzie. Jeśli Ci się przydaje, możesz zostawić napiwek."
           }
         }
       }
@@ -2469,7 +2469,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "QuickMD potrzebuje dostępu do tego folderu, aby pokazywać lokalne obrazki i otwierać pliki z łączy. To pytanie pojawia się raz dla każdego folderu."
+            "value" : "QuickMD potrzebuje dostępu do tego folderu, aby pokazywać lokalne obrazki i otwierać pliki, do których prowadzą łącza. To pytanie pojawia się raz dla każdego folderu."
           }
         }
       }
@@ -2612,7 +2612,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Przywróć powiększenie %@ (⌘0)"
+            "value" : "Przywróć powiększenie do %@ (⌘0)"
           }
         }
       }
@@ -2689,7 +2689,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "„Zachowaj mimo to” zapisze Twoją wersję w miejsce tamtej. „Wczytaj wersję z dysku” pokaże plik taki, jaki jest na dysku; Cofnij przywróci Twój tekst."
+            "value" : "„Zachowaj mimo to” zastąpi tamtą wersję Twoją. „Wczytaj wersję z dysku” pokaże plik taki, jaki jest na dysku; Cofnij przywróci Twój tekst."
           }
         }
       }
@@ -2909,7 +2909,7 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Pokazano tylko pierwszy plik"
+                  "value" : "Pokazano pierwszy plik"
                 }
               },
               "other" : {
@@ -3116,7 +3116,7 @@
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nie można przywrócić poprzedniej zawartości pliku, więc może być uszkodzony. Twoje zmiany są nadal w edytorze — zachowaj kopię."
+            "value" : "Nie można przywrócić poprzedniej zawartości pliku, więc plik może być uszkodzony. Twoje zmiany są nadal w edytorze — zachowaj kopię."
           }
         }
       }

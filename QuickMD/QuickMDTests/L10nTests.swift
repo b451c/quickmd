@@ -292,7 +292,8 @@ final class L10nTests: XCTestCase {
     /// categories, specifiers kept, no-interface keys left alone) passes; it
     /// fails while the language does not ship. The real catalog's own Polish
     /// is set aside first (`withoutLanguage`), so the fabricated one is what
-    /// the audit reads, and the shipped list is the real one plus Chinese.
+    /// the audit reads, and the shipped list is English plus the fabricated
+    /// language (`["en", language]`), then English alone.
     func testTheRealCatalogTranslatedInFullPasses() throws {
         for language in ["pl", "zh-Hans"] {
             let json = Self.translated(Self.withoutLanguage("pl", try Self.catalogJSON("Localizable")), into: language)
