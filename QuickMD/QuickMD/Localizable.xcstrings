@@ -2,7 +2,7 @@
   "sourceLanguage" : "en",
   "strings" : {
     "" : {
-
+      "shouldTranslate" : false
     },
     "%@ (not installed)" : {
 
@@ -15,7 +15,8 @@
             "value" : "%1$lld/%2$lld"
           }
         }
-      }
+      },
+      "shouldTranslate" : false
     },
     "0 results" : {
 
@@ -45,7 +46,7 @@
 
     },
     "Buy Me a Coffee" : {
-
+      "shouldTranslate" : false
     },
     "Can’t load “%@”" : {
 
@@ -208,10 +209,10 @@
 
     },
     "H" : {
-
+      "shouldTranslate" : false
     },
     "H\nH" : {
-
+      "shouldTranslate" : false
     },
     "Hide recent documents" : {
 
@@ -232,7 +233,7 @@
 
     },
     "Ko-fi" : {
-
+      "shouldTranslate" : false
     },
     "Link" : {
 
@@ -430,7 +431,7 @@
 
     },
     "☕" : {
-
+      "shouldTranslate" : false
     }
   },
   "version" : "1.0"

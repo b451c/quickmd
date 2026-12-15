@@ -67,8 +67,9 @@ enum CopiedCode {
     /// The toast after the button copied `commands` commands without their
     /// prompts: "Copied command", "Copied 3 commands", "Copied 1,234
     /// commands". ONE plural key: the catalog's English "one" form has no
-    /// number, and `locale` groups the number (as `DocumentClipboard.summary`
-    /// does) and picks the plural rule, so it defaults to `L10n.locale`.
+    /// number. `locale` groups the number (as `DocumentClipboard.summary`
+    /// does) with its region's format; the plural rule stays the tables'
+    /// language's whatever is passed (`L10n.lookupLocale(for:)`).
     static func toast(commands: Int, locale: Locale = L10n.locale) -> String {
         L10n.tr("Copied \(commands) commands", locale: locale)
     }
