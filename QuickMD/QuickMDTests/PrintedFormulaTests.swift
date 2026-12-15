@@ -2111,6 +2111,20 @@ final class PrintedFormulaTests: XCTestCase {
         try await assertTallStackStaysBelowThePreviousLine(faces: faces, quoted: false)
     }
 
+    /// The system face prints a formula paragraph line by line too (1.18),
+    /// so the same holds there, in a paragraph and in a quote: the tall
+    /// formulas stay above the next line, the superscript stack below the
+    /// previous one. (One `Text` gave such a line h + d + 3 pt, room for
+    /// any picture; the line path gives the window's line grown only by
+    /// what the drawn picture needs.)
+    func testATallFormulaInTheSystemFaceStaysOffTheLinesAroundIt() async throws {
+        let system = [("the system face", DocumentFonts.system)]
+        for quoted in [false, true] {
+            try await assertTallFormulasStayAboveTheNextLine(faces: system, quoted: quoted)
+            try await assertTallStackStaysBelowThePreviousLine(faces: system, quoted: quoted)
+        }
+    }
+
     /// A superscript stack that only rises, well above a line's ascent.
     private static let tallStack = "x^{2^{3^4}}"
 
