@@ -60,6 +60,16 @@ final class InterfaceStringsTests: XCTestCase {
             "%lld diagram printed as code: drawing it took too long",
     ]
 
+    /// Every key whose English counts SEVERAL things in one sentence: each
+    /// number varies on its own (a substitution per number, as Xcode's editor
+    /// writes them), so the audit holds a translation to every number (part
+    /// 2's review, S1: a flat "3 słów" passed while only the source decided).
+    /// Per substitution its "one" form; its "other" form holds the key's own
+    /// words, so the sentence with every "other" is the key.
+    static let englishSingularSubstitutions: [String: [String: String]] = [
+        "Copied %lld characters \u{00B7} %lld words": ["characters": "%arg character", "words": "%arg word"],
+    ]
+
     /// EVERY key of the catalog is a literal of the shipped code (no key
     /// lives in the catalog alone: one renamed there, or left behind by a
     /// change of the code, fails here with its name), and every literal the
@@ -86,15 +96,35 @@ final class InterfaceStringsTests: XCTestCase {
     }
 
     /// Every key's English is the key's own text, except the site-named
-    /// keys (`siteNamedEnglish`) and the plural forms (`englishSingular`:
+    /// keys (`siteNamedEnglish`), the plural forms (`englishSingular`:
     /// "other" is the key, "one" as listed; K26 made the folder note's
-    /// "one" singular). The plural is in the built English table.
+    /// "one" singular) and the sentences that count two things
+    /// (`englishSingularSubstitutions`: with every "other" form the key).
+    /// The plurals are in the built English table.
     func testTheCatalogKeepsTheKeysEnglish() throws {
         let strings = try Self.catalogStrings()
         var plurals = Set<String>()
+        var substituted = Set<String>()
         for (key, entry) in strings {
             let english = (entry["localizations"] as? [String: Any])?["en"] as? [String: Any]
-            if let unit = english?["stringUnit"] as? [String: Any], let value = unit["value"] as? String {
+            if let unit = english?["stringUnit"] as? [String: Any], var value = unit["value"] as? String {
+                if let substitutions = english?["substitutions"] as? [String: [String: Any]] {
+                    substituted.insert(key)
+                    var singular: [String: String] = [:]
+                    for (name, substitution) in substitutions {
+                        let forms = (substitution["variations"] as? [String: Any])?["plural"] as? [String: [String: Any]] ?? [:]
+                        func form(_ category: String) -> String? {
+                            (forms[category]?["stringUnit"] as? [String: Any])?["value"] as? String
+                        }
+                        XCTAssertEqual(Set(forms.keys), ["one", "other"], "English plural categories of \(name) in \"\(key)\"")
+                        XCTAssertEqual(substitution["formatSpecifier"] as? String, "lld", "\(name) in \"\(key)\"")
+                        singular[name] = form("one")
+                        value = value.replacingOccurrences(
+                            of: "%#@\(name)@",
+                            with: (form("other") ?? "").replacingOccurrences(of: "%arg", with: "%lld"))
+                    }
+                    XCTAssertEqual(singular, Self.englishSingularSubstitutions[key], "the English \"one\" forms of \"\(key)\"")
+                }
                 XCTAssertEqual(Self.sequential(value), Self.siteNamedEnglish[key] ?? key,
                                "the catalog's English of \"\(key)\"")
             } else {
@@ -112,7 +142,10 @@ final class InterfaceStringsTests: XCTestCase {
             XCTAssertEqual(form("one"), Self.englishSingular[key], "the English \"one\" of \"\(key)\"")
         }
         XCTAssertEqual(plurals, Set(Self.englishSingular.keys), "the keys that vary by plural in English")
+        XCTAssertEqual(substituted, Set(Self.englishSingularSubstitutions.keys),
+                       "the keys that vary by plural on several numbers in English")
         for key in Self.englishSingular.keys { Self.assertInTable(key) }
+        for key in Self.englishSingularSubstitutions.keys { Self.assertInTable(key) }
         XCTAssertEqual(Set(Self.siteNamedEnglish.keys).subtracting(strings.keys), [], "site-named keys in the catalog")
     }
 

@@ -234,7 +234,7 @@
       "comment" : "View menu item (⌘0): zooms the document back to the default size."
     },
     "All Headings" : {
-      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu: list every heading."
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list every heading."
     },
     "Already editing the source." : {
       "comment" : "Source Edit cannot start: the document is already being edited."
@@ -373,8 +373,50 @@
       "localizations" : {
         "en" : {
           "stringUnit" : {
-            "state" : "new",
-            "value" : "Copied %1$lld characters · %2$lld words"
+            "state" : "translated",
+            "value" : "Copied %#@characters@ · %#@words@"
+          },
+          "substitutions" : {
+            "characters" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg character"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg characters"
+                    }
+                  }
+                }
+              }
+            },
+            "words" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg word"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg words"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -1091,13 +1133,13 @@
       "comment" : "The name Source Edit uses for a document without a file name."
     },
     "Up to H2" : {
-      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu: list headings of level 1 and 2 (keep H2)."
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 and 2 (keep H2)."
     },
     "Up to H3" : {
-      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu: list headings of level 1 to 3 (keep H3)."
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 3 (keep H3)."
     },
     "Up to H4" : {
-      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu: list headings of level 1 to 4 (keep H4)."
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 4 (keep H4)."
     },
     "Update Available — v%@" : {
       "comment" : "Help menu item (GitHub build): %@ is the newer version's number (\"1.19\"); choosing it opens the download page."

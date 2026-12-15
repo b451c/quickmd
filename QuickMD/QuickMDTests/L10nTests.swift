@@ -1094,7 +1094,8 @@ final class L10nTests: XCTestCase {
 
     /// `json` translated into `language` as a translator would: every
     /// interface key, plurals with the language's own categories (each form
-    /// from the English "other"), format arguments kept.
+    /// from the English "other"), substitutions likewise (S1: "Copied %lld
+    /// characters · %lld words" varies on both numbers), format arguments kept.
     private static func translated(_ json: [String: Any], into language: String) -> [String: Any] {
         var json = json
         var strings = Self.strings(json)
@@ -1102,7 +1103,20 @@ final class L10nTests: XCTestCase {
         for (key, entry) in strings where (entry["shouldTranslate"] as? Bool) != false {
             var localizations = entry["localizations"] as? [String: Any] ?? [:]
             let english = localizations["en"] as? [String: Any] ?? [:]
-            if let plural = (english["variations"] as? [String: Any])?["plural"] as? [String: Any] {
+            if let substitutions = english["substitutions"] as? [String: [String: Any]],
+               let format = (english["stringUnit"] as? [String: Any])?["value"] as? String {
+                var translatedSubstitutions: [String: Any] = [:]
+                for (name, substitution) in substitutions {
+                    let forms = (substitution["variations"] as? [String: Any])?["plural"] as? [String: Any] ?? [:]
+                    let other = ((forms["other"] as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String ?? "%arg"
+                    var changed = substitution
+                    changed["variations"] = ["plural": Dictionary(uniqueKeysWithValues: categories.map { ($0, unit("\(language) " + other)) })]
+                    translatedSubstitutions[name] = changed
+                }
+                var localization = unit("\(language) " + format)
+                localization["substitutions"] = translatedSubstitutions
+                localizations[language] = localization
+            } else if let plural = (english["variations"] as? [String: Any])?["plural"] as? [String: Any] {
                 let other = ((plural["other"] as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String ?? key
                 localizations[language] = Self.plural(Dictionary(uniqueKeysWithValues: categories.map { ($0, "\(language) " + other) }))
             } else {

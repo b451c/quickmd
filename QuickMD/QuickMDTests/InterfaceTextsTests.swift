@@ -122,6 +122,36 @@ final class InterfaceTextsTests: XCTestCase {
                        "Copied 1,234 characters \u{00B7} 617 words")
     }
 
+    /// The sentence with two counts varies on BOTH (part 2's review, S1),
+    /// and its English reads as the base's flat text for every count the
+    /// toast can show: through the lookup the toast makes, for 0, 2, 5 and
+    /// 1234 of each, byte for byte. The one difference, on purpose: a count
+    /// of 1 is singular ("1 character", "1 word"), which this toast never
+    /// shows (two words or more are at least three characters) but a
+    /// translator reads as the "one" form. Through `summary`: every case
+    /// with two words or more.
+    func testTheCopiedSentenceWithTwoCountsReadsAsBefore() {
+        let english = Locale(identifier: "en_US")
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = english
+        func written(_ count: Int) -> String { formatter.string(from: NSNumber(value: count)) ?? "" }
+        for characters in [0, 1, 2, 5, 1234] {
+            for words in [0, 1, 2, 5, 1234] {
+                let got = L10n.tr("Copied \(characters) characters \u{00B7} \(words) words", locale: english)
+                let base = "Copied \(written(characters)) characters \u{00B7} \(written(words)) words"
+                let expected = base
+                    .replacingOccurrences(of: "Copied 1 characters", with: "Copied 1 character")
+                    .replacingOccurrences(of: "\u{00B7} 1 words", with: "\u{00B7} 1 word")
+                XCTAssertEqual(got, expected, "\(characters) characters, \(words) words")
+                if characters != 1, words != 1 { XCTAssertEqual(got, base, "byte-equal with the base") }
+            }
+        }
+        XCTAssertEqual(DocumentClipboard.summary(for: "a b", locale: english), "Copied 3 characters \u{00B7} 2 words")
+        XCTAssertEqual(DocumentClipboard.summary(for: "a\u{00A0}b c\u{1F600}", locale: english),
+                       "Copied 6 characters \u{00B7} 3 words")
+    }
+
     // MARK: - Texts in document rows
 
     /// The text an image that could not be shown stands as, and the chip of
