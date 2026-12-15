@@ -471,7 +471,9 @@ final class L10nTests: XCTestCase {
     /// indentation (a `#if` line in their text is no directive), raw literals
     /// with their interpolations, a `// comment` after `#if DEBUG`, keys
     /// with `%.1f`-style specifiers, and the call a literal is the whole
-    /// argument of (none after a label, beside an operator, in a ternary).
+    /// argument of: the first unlabelled one, a labelled one (`call:label`),
+    /// either branch of a literal ternary that is the whole argument; none
+    /// beside an operator, in a later unlabelled argument or a dictionary.
     func testTheDebugScanReadsSwiftAsTheCompilerDoes() {
         let source = [
             #"Text("Shipped \(count) items")  // "a comment, no literal""#,
@@ -492,9 +494,27 @@ final class L10nTests: XCTestCase {
         XCTAssertEqual(found.map { $0.skeleton }, ["Shipped \u{1} items", "Debug only", "%.1f MB", "Raw \u{1} \"quoted\" \\n",
                                                "<p class=\"note\">\n#if text, no directive\nLine \u{1}", "After"])
         XCTAssertEqual(found.map { $0.debugOnly }, [false, true, false, false, false, false])
-        XCTAssertEqual(found.map { $0.call }, ["Text", "Text", nil, "Text", nil, "Text"])
+        XCTAssertEqual(found.map { $0.call }, ["Text", "Text", "String:format", "Text", nil, "Text"])
         let calls = SwiftLiterals.scan(#"L10n.tr( "a" ); Text("b" + c); Text(verbatim: "d"); f(x ? "e" : "f"); .help("g", x)"#)
-        XCTAssertEqual(calls.map { $0.call }, ["tr", nil, nil, nil, nil, "help"])
+        XCTAssertEqual(calls.map { $0.call }, ["tr", nil, "Text:verbatim", "f", "f", "help"])
+        // Part 2's review, N1: the sites the key scan did not see.
+        let shapes = [
+            #"ChromePill(theme: t, title: "h", help: "i", action: a) { }"#,
+            #"ChromePill("#,
+            #"    theme: theme,"#,
+            #"    title: isOptionDown ? "j" : "k","#,
+            #"    help: flag?.on == true ? "l" : "m\(n)")"#,
+            #"header("o"); familyPicker("p", selection: $s, systemLabel: "q")"#,
+            #"g(a, "r"); Text(a ? "s" + x : "t"); Text(c("u") ? "v" : "w"); d(["x": "y", z: "z"])"#,
+            #"Color(hex: dark ? "1" : "2"); f(x ?? "3"); Text(a ? "4" : b)"#,
+        ].joined(separator: "\n")
+        let seen = SwiftLiterals.scan(shapes)
+        XCTAssertEqual(seen.map { $0.skeleton }, ["h", "i", "j", "k", "l", "m\u{1}", "o", "p", "q", "r", "s", "t", "u", "v", "w",
+                                              "x", "y", "z", "1", "2", "3", "4"])
+        XCTAssertEqual(seen.map { $0.call }, ["ChromePill:title", "ChromePill:help", "ChromePill:title", "ChromePill:title",
+                                          "ChromePill:help", "ChromePill:help", "header", "familyPicker",
+                                          "familyPicker:systemLabel", nil, nil, nil, "c", nil, nil,
+                                          nil, nil, nil, "Color:hex", "Color:hex", nil, nil])
         XCTAssertEqual(Self.keySkeleton("%.1f MB"), "\u{1} MB")
         XCTAssertEqual(Self.keySkeleton("%1$@ of %2$lld, 100%%"), "\u{1} of \u{1}, 100%")
         XCTAssertEqual(Self.keySkeleton("always use 100% and Compact."), "always use 100% and Compact.")
@@ -867,11 +887,23 @@ final class L10nTests: XCTestCase {
         private var branches: [(condition: String, debug: Bool)] = []
         private var found: [Found] = []
 
+        /// Per open bracket, innermost last: the name of the call it opens
+        /// (`Text` for `Text(`), nil for a `(` without a name, `[` and `{`.
+        private var brackets: [String?] = []
+        /// The second branch of a literal ternary whose first branch was
+        /// just read: where it starts and the call both branches belong to.
+        private var ternaryElse: (start: Int, call: String)?
+
         /// One literal: its skeleton (every interpolation U+0001), whether
-        /// only DEBUG code holds it, and the call it is the whole first
-        /// unlabelled argument of (`tr` in `L10n.tr("…")`, `Text` in
-        /// `Text("…")`; nil after a label, an operator or a `?`, and when an
-        /// operator follows it).
+        /// only DEBUG code holds it, and the call it is the WHOLE argument
+        /// of, the argument being the first unlabelled one (`tr` in
+        /// `L10n.tr("…")`, `Text` in `Text("…")`) or a labelled one, named
+        /// `call:label` (`ChromePill:title` in `ChromePill(theme: t, title:
+        /// "…")`). A branch of a literal ternary that is the whole argument
+        /// belongs to that call too (`help` for both texts of
+        /// `.help(a ? "A" : "B")`). Nil beside an operator, in a later
+        /// unlabelled argument, and in a ternary whose condition holds a
+        /// literal (not read).
         typealias Found = (skeleton: String, debugOnly: Bool, call: String?)
 
         static func scan(_ text: String) -> [Found] {
@@ -897,9 +929,16 @@ final class L10nTests: XCTestCase {
                 }
                 if scalar == "/", at(index + 1) == "*" { index = endOfBlockComment(from: index); continue }
                 if scalar == "\"" || scalar == "#", let read = literal(at: index) {
-                    found.append((read.skeleton, branches.contains { $0.debug }, call(around: index, end: read.end)))
+                    let call = call(around: index, end: read.end)
+                    found.append((read.skeleton, branches.contains { $0.debug }, call))
                     index = read.end
                     continue
+                }
+                switch scalar {
+                case "(": brackets.append(identifier(endingAt: index - 1))
+                case "[", "{": brackets.append(nil)
+                case ")", "]", "}": _ = brackets.popLast()
+                default: break
                 }
                 index += 1
             }
@@ -926,21 +965,91 @@ final class L10nTests: XCTestCase {
             return true
         }
 
-        private func call(around start: Int, end: Int) -> String? {
-            func isSpace(_ scalar: Unicode.Scalar?) -> Bool { scalar == " " || scalar == "\t" || scalar == "\n" }
-            var cursor = start - 1
-            while cursor >= 0, isSpace(scalars[cursor]) { cursor -= 1 }
-            guard cursor >= 0, scalars[cursor] == "(" else { return nil }
-            cursor -= 1
+        /// The call the literal from `start` to `end` is the whole argument
+        /// of, or a branch of the literal ternary that is (see `Found`).
+        private mutating func call(around start: Int, end: Int) -> String? {
+            if let pending = ternaryElse, pending.start == start {
+                ternaryElse = nil
+                return pending.call
+            }
+            let before = skipBack(from: start - 1)
+            let after = skipForward(from: end)
+            guard before >= 0 else { return nil }
+            if at(after) == ")" || at(after) == "," {
+                return argumentCall(headEndingAt: before)
+            }
+            // `cond ? "A" : "B"` as the whole argument: `?` with a space
+            // before it (no optional chaining), then `: "B"` and the end.
+            guard scalars[before] == "?", before > 0, isSpace(scalars[before - 1]), at(after) == ":" else { return nil }
+            let elseStart = skipForward(from: after + 1)
+            guard let elseBranch = literal(at: elseStart) else { return nil }
+            let elseAfter = skipForward(from: elseBranch.end)
+            guard at(elseAfter) == ")" || at(elseAfter) == "," else { return nil }
+            var cursor = before - 1
+            var depth = 0
+            scan: while cursor >= 0 {
+                switch scalars[cursor] {
+                case "\"": return nil   // a literal in the condition: not read
+                case ")", "]", "}": depth += 1
+                case "(", "[", "{":
+                    if depth == 0 { break scan }
+                    depth -= 1
+                case ",", ":": if depth == 0 { break scan }
+                default: break
+                }
+                cursor -= 1
+            }
+            guard cursor >= 0, let call = argumentCall(headEndingAt: cursor) else { return nil }
+            ternaryElse = (elseStart, call)
+            return call
+        }
+
+        /// The call of an argument whose value starts after `position` (the
+        /// last scalar before the value, spaces skipped): the call's name
+        /// after its `(`, `name:label` after `label:`, nil after a `,` (a
+        /// later unlabelled argument) or anything else.
+        private func argumentCall(headEndingAt position: Int) -> String? {
+            var cursor = skipBack(from: position)
+            guard cursor >= 0 else { return nil }
+            if scalars[cursor] == "(" { return identifier(endingAt: cursor - 1) }
+            guard scalars[cursor] == ":" else { return nil }
+            cursor = skipBack(from: cursor - 1)
+            guard let label = identifier(endingAt: cursor) else { return nil }
+            let open = skipBack(from: cursor - label.unicodeScalars.count)
+            guard open >= 0 else { return nil }
+            let name: String?
+            switch scalars[open] {
+            case "(": name = identifier(endingAt: open - 1)
+            case ",": name = brackets.last ?? nil
+            default: return nil
+            }
+            return name.map { "\($0):\(label)" }
+        }
+
+        /// The identifier whose last scalar is at `position` (none when that
+        /// is no identifier scalar: a call's name touches its `(`).
+        private func identifier(endingAt position: Int) -> String? {
+            var cursor = position
             var name = ""
             while cursor >= 0, CharacterSet.alphanumerics.contains(scalars[cursor]) || scalars[cursor] == "_" {
                 name.unicodeScalars.insert(scalars[cursor], at: name.unicodeScalars.startIndex)
                 cursor -= 1
             }
-            var after = end
-            while isSpace(at(after)) { after += 1 }
-            guard at(after) == ")" || at(after) == ",", !name.isEmpty else { return nil }
-            return name
+            return name.isEmpty ? nil : name
+        }
+
+        private func isSpace(_ scalar: Unicode.Scalar?) -> Bool { scalar == " " || scalar == "\t" || scalar == "\n" }
+
+        private func skipBack(from position: Int) -> Int {
+            var cursor = position
+            while cursor >= 0, isSpace(scalars[cursor]) { cursor -= 1 }
+            return cursor
+        }
+
+        private func skipForward(from position: Int) -> Int {
+            var cursor = position
+            while isSpace(at(cursor)) { cursor += 1 }
+            return cursor
         }
 
         private func endOfBlockComment(from start: Int) -> Int {

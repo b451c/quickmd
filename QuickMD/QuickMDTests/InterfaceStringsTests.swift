@@ -29,11 +29,16 @@ final class InterfaceStringsTests: XCTestCase {
     // MARK: - The catalog and the code (#69 part 2, S1)
 
     /// The calls whose whole literal argument the compiler extracts as a
-    /// key: ours (`L10n.tr`, `LocalizedStringResource`) and SwiftUI's.
+    /// key: ours (`L10n.tr`, `LocalizedStringResource`), SwiftUI's, and the
+    /// parameters of our views and helpers that take a `LocalizedStringKey`
+    /// (`call:label` for a labelled one, `L10nTests.SwiftLiterals.Found`). A
+    /// new such parameter must be added here (part 2's review, N1).
     static let keyCalls: Set<String> = [
         "tr", "LocalizedStringResource", "Text", "Button", "help", "accessibilityLabel", "accessibilityHint",
         "Label", "Picker", "Toggle", "Menu", "CommandMenu", "Window", "Section", "Link", "TextField", "alert",
         "confirmationDialog", "navigationTitle", "GroupBox", "LabeledContent", "ProgressView",
+        "ChromePill:title", "ChromePill:help", "ChromePillLabel:title", "header", "familyPicker",
+        "familyPicker:systemLabel",
     ]
 
     /// The keys whose English is not their own text (site-named keys,
@@ -87,12 +92,55 @@ final class InterfaceStringsTests: XCTestCase {
         let notKeys = code.atKeyCalls.filter { !skeletons.contains($0.key) }
             .map { "\($0.value): \"\($0.key)\"" }.sorted()
         XCTAssertEqual(notKeys, [], "literals at a key call that the catalog does not hold (run l10n-sync.sh)")
+        for (site, key) in [("ChromeButtons.swift", "Reset zoom"), ("ChromeButtons.swift", "Side by Side"),
+                            ("ChromeButtons.swift", "Support"), ("FontPickerView.swift", "Size and spacing"),
+                            ("FontPickerView.swift", "System (SF Mono)"), ("ImageBlockView.swift", "Link: \u{1}"),
+                            ("MarkdownView.swift", "Parsing\u{2026}")] {
+            XCTAssertEqual(code.atKeyCalls[key], site, "\"\(key)\" is seen at its key call")
+        }
 
         let original = "Reset zoom to %@ (\u{2318}0)"
         XCTAssertNotNil(strings[original], "the control's key is in the catalog")
         let renamed = strings.keys.map { $0 == original ? "Reset the zoom to %@ (\u{2318}0)" : $0 }
         XCTAssertEqual(Self.keysNotInTheCode(renamed, code: code.all), ["Reset the zoom to %@ (\u{2318}0)"],
                        "control: a key renamed in the catalog alone is refused")
+    }
+
+    /// The control of the code -> catalog half at the call shapes part 2's
+    /// review found unseen (N1): a NEW literal at a pill's `title:` /
+    /// `help:`, at `header(…)`, at `familyPicker(…, systemLabel:)` and in
+    /// either branch of a ternary inside `.help(…)` / `title:` is refused;
+    /// the same shapes with keys of the catalog pass.
+    func testANewLiteralAtEveryKeyCallShapeIsRefused() throws {
+        let skeletons = Set(try Self.catalogStrings().keys.map(L10nTests.keySkeleton))
+        func refused(_ source: String) -> [String] {
+            L10nTests.SwiftLiterals.scan(source)
+                .filter { $0.call.map(Self.keyCalls.contains) == true && !skeletons.contains($0.skeleton) }
+                .map(\.skeleton)
+        }
+        let shapes = #"""
+            ChromePill(theme: theme, title: "%1$@", help: "%2$@", action: action) { }
+            ChromePill(
+                theme: theme,
+                title: isSideBySide ? "%3$@" : "%4$@",
+                help: "x", action: action) { }
+            ChromePillLabel(theme: theme, title: "%5$@") { }
+            header("%6$@"); familyPicker("%7$@", selection: $family, systemLabel: "%8$@")
+            .help(flag ? "%9$@" : "%10$@")
+            .accessibilityLabel(alt.isEmpty ? "%11$@" : "%12$@: \(alt)")
+            """#
+        let fresh = (1...12).map { "Brand-new text \($0)" }
+        var source = shapes
+        for (index, text) in fresh.enumerated().reversed() { source = source.replacingOccurrences(of: "%\(index + 1)$@", with: text) }
+        var expected = fresh
+        expected[11] += ": \u{1}"
+        expected.insert("x", at: 4)   // a help: that is no key either
+        XCTAssertEqual(refused(source), expected)
+        let known = ["Reset zoom", "Copy source", "Editor Only", "Side by Side", "Support", "Size and spacing", "Code",
+                     "System (SF Mono)", "Collapse", "Expand", "Enlarge image", "Enlarge image"]
+        source = shapes.replacingOccurrences(of: "help: \"x\"", with: "help: \"Save (\u{2318}S)\"")
+        for (index, text) in known.enumerated().reversed() { source = source.replacingOccurrences(of: "%\(index + 1)$@", with: text) }
+        XCTAssertEqual(refused(source), [], "the same shapes with the catalog's keys")
     }
 
     /// Every key's English is the key's own text, except the site-named
