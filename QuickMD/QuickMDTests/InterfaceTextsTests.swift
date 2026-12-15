@@ -279,7 +279,8 @@ final class InterfaceTextsTests: XCTestCase {
 
     /// The negative control of the catalog audit on this part's plural keys:
     /// a Polish entry with the four forms passes, one flattened to a single
-    /// text is refused.
+    /// text is refused. The entry is the real one, so its other shipped
+    /// languages (Chinese) stay in and the audit ships them too.
     func testTheAuditRefusesThisPartsPluralsFlattened() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("QuickMD/Localizable.xcstrings")
@@ -302,10 +303,10 @@ final class InterfaceTextsTests: XCTestCase {
             func catalog(_ entry: [String: Any]) -> [String: Any] {
                 ["sourceLanguage": "en", "version": "1.0", "strings": [key: entry]]
             }
-            XCTAssertEqual(L10nTests.audit(catalog(entry), name: "L", shipped: ["en", "pl"]), [], key)
+            XCTAssertEqual(L10nTests.audit(catalog(entry), name: "L", shipped: L10nTests.shippedLanguages), [], key)
             localizations["pl"] = unit(forms["many"] ?? "")
             entry["localizations"] = localizations
-            XCTAssertEqual(L10nTests.audit(catalog(entry), name: "L", shipped: ["en", "pl"]),
+            XCTAssertEqual(L10nTests.audit(catalog(entry), name: "L", shipped: L10nTests.shippedLanguages),
                            ["L: \"\(key)\" [pl] argument 1 varies by plural in the source, not here"])
         }
     }

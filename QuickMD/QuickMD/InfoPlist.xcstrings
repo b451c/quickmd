@@ -23,6 +23,12 @@
             "state" : "translated",
             "value" : "Dokument Markdown"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Markdown文档"
+          }
         }
       }
     },
@@ -41,6 +47,12 @@
             "state" : "translated",
             "value" : "Copyright © 2025 Falami Studio. All rights reserved."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © 2025 Falami Studio. All rights reserved."
+          }
         }
       }
     },
@@ -52,6 +64,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tekst zwykły"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "纯文本"
           }
         }
       }
