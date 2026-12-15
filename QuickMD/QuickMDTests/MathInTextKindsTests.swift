@@ -999,6 +999,7 @@ final class MathInTextKindsTests: XCTestCase {
                 case .formula(let latex, let top, let bottom, _): return "<$$\(latex)$$ \(top)/\(bottom)>"
                 case .code(let code, _, _): return "<code \(code)>"
                 case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
+                case .table(let headers, _, _, _): return "<table \(headers)>"
                 }
             }
         }

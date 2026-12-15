@@ -435,7 +435,7 @@ struct MarkdownBlockParser: Sendable {
                 textAbove = nil
                 return
             }
-            if let end = tableEnd(allLines, at: index) {
+            if let end = Self.tableEnd(allLines, at: index) {
                 if let held = Self.markerTable(line), definitionNesting.opensItem(line, sourceLine: index) {
                     // An item whose first content is the header row: the
                     // item, then the table at its content column, as the
@@ -1690,7 +1690,7 @@ struct MarkdownBlockParser: Sendable {
             }
 
             // Table detection (`tableEnd`, the pre-pass's reading too).
-            if let tableEnd = tableEnd(lines, at: i) {
+            if let tableEnd = Self.tableEnd(lines, at: i) {
                 var header = line
                 if let held = Self.markerTable(line), nesting.opensItem(line, sourceLine: sourceLine) {
                     // An item whose first content is the header row (`1. | a |
@@ -1721,20 +1721,13 @@ struct MarkdownBlockParser: Sendable {
                 }
                 turnOwner = (nesting.block(startingAt: header), blocks.count)
 
-                var alignments = parseTableAlignments(lines[i + 1])
-                // The separator row is authoritative for column count: a header row
-                // of entirely empty cells (`| | |`, a headerless table) parses to zero
-                // cells, which would otherwise collapse the whole table to nothing.
-                var headers = parseTableRow(header)
-                let columnCount = max(headers.count, alignments.count)
-                // The body rows: after the header and the separator.
-                var rows = lines[(i + 2)..<tableEnd].map(parseTableRow)
+                // The cells: header, separator, the body rows after them
+                // (`tableCells`, a quote's body reads its tables with it too).
+                let cells = Self.tableCells(header: header, separator: lines[i + 1], rows: lines[(i + 2)..<tableEnd])
+                var headers = cells.headers
+                var rows = cells.rows
+                let alignments = cells.alignments
                 i = tableEnd
-
-                // Normalize: ensure headers, rows, and alignments match column count
-                headers = normalizeArray(headers, to: columnCount, default: "")
-                alignments = normalizeArray(alignments, to: columnCount, default: .leading)
-                rows = rows.map { normalizeArray($0, to: columnCount, default: "") }
                 // Cells are rendered later without the definitions (`ReferenceLinks`).
                 if !referenceDefinitions.isEmpty || !footnoteDefinitions.isEmpty {
                     headers = headers.map {
@@ -1836,12 +1829,23 @@ struct MarkdownBlockParser: Sendable {
                     // After a hard break whose line end turns out to be
                     // inside a code span it is the span's text, joined after
                     // all once the group is read (`lazyUnderlinesInCode`).
+                    //
+                    // Under a line holding two pipes it is never joined
+                    // either (v1.18, list item 17): a body draws its tables
+                    // (`quotedBodyLinesIndexed`), and `> | h |⏎===⏎> | - |`
+                    // joined made "| h | ===" the header row of a table over
+                    // "| - |". Escaped on a line of its own it reads as the
+                    // same text ("| h | === | - |"), no header and no heading.
                     var lazyUnderlinesAfterBreaks: [Int] = []
                     func appendLazyGroupLine(_ line: String, underHTMLText: Bool) {
                         if SetextUnderline(line) != nil,
                            MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) == nil,
                            let last = groupLines.indices.last, Self.isQuoteTextLine(groupLines[last]),
                            AlertKind(markerLine: Self.markerLine(groupLines[last])) == nil {
+                            if Self.holdsTwoPipes(groupLines[last]) {
+                                appendGroupLine(Self.lazyQuoteLine(line))
+                                return
+                            }
                             guard MarkdownRenderer.endsWithHardBreak(groupLines[last]) else {
                                 let underline = String(line.drop(while: { $0 == " " || $0 == "\t" }))
                                 if Self.takesLazyUnderline(groupLines[last], underHTMLText: underHTMLText) {
@@ -2341,6 +2345,14 @@ struct MarkdownBlockParser: Sendable {
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         content.append(activeRenderer.quotedCode(lines, language: language))
                         endsWithFormula = false
+                    case .table(let headers, let rows, _):
+                        // Not produced for a note either (a quote's body
+                        // reads its tables, v1.18; a note's text none):
+                        // its cells as one line of text if it ever is.
+                        if lineIndex > 0 { content.append(AttributedString("\n")) }
+                        content.append(activeRenderer.renderInline(
+                            ([headers] + rows).map { $0.joined(separator: " | ") }.joined(separator: " ")))
+                        endsWithFormula = false
                     case .emptyLines(let count):
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         var space = activeRenderer.emptyLines(count)
@@ -2780,7 +2792,11 @@ struct MarkdownBlockParser: Sendable {
     /// GitHub, whose header there has three cells to the separator's two.
     /// (With as many cells as the separator GitHub draws a table under the
     /// bullet whose first header cell is "[ ]"; QuickMD reads it as text.)
-    private func tableEnd(_ lines: [String], at index: Int) -> Int? {
+    ///
+    /// A quote's or an alert's body reads its tables with it as well
+    /// (`MarkdownRenderer.quotedBodyLinesIndexed`, v1.18), on its lines
+    /// outside its fenced blocks and formula paragraphs.
+    static func tableEnd(_ lines: [String], at index: Int) -> Int? {
         guard Self.startsTable(lines, at: index) else { return nil }
         var end = index + 2
         while end < lines.count && lines[end].unicodeScalars.contains("|") && !Self.isTableSeparator(lines[end])
@@ -2814,7 +2830,7 @@ struct MarkdownBlockParser: Sendable {
     /// The scan walks unicode SCALARS, as GFM works on code points: a `|`
     /// followed by a combining mark (U+0301…) is one Swift `Character`, and a
     /// Character scan neither split the cell there nor counted the pipe.
-    private func parseTableRow(_ line: String) -> [String] {
+    static func parseTableRow(_ line: String) -> [String] {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var cells: [String] = []
@@ -2849,7 +2865,7 @@ struct MarkdownBlockParser: Sendable {
 
     /// Parse column alignments from separator row
     /// - `:---` = left, `:---:` = center, `---:` = right
-    private func parseTableAlignments(_ separatorLine: String) -> [TextAlignment] {
+    static func parseTableAlignments(_ separatorLine: String) -> [TextAlignment] {
         let cells = parseTableRow(separatorLine)
         return cells.map { cell in
             let t = cell.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2863,10 +2879,27 @@ struct MarkdownBlockParser: Sendable {
     }
 
     /// Normalize array to exact count - pad with default or trim excess
-    private func normalizeArray<T>(_ array: [T], to count: Int, default defaultValue: T) -> [T] {
+    private static func normalizeArray<T>(_ array: [T], to count: Int, default defaultValue: T) -> [T] {
         if array.count == count { return array }
         if array.count > count { return Array(array.prefix(count)) }
         return array + Array(repeating: defaultValue, count: count - array.count)
+    }
+
+    /// The cells of the table `tableEnd` found: its header row, its
+    /// separator row and its body rows, each row normalized to the table's
+    /// column count — THE one reading of a table's cells, the block loop's
+    /// table branch and a quote's or an alert's body alike (v1.18). The
+    /// separator row is authoritative for column count: a header row of
+    /// entirely empty cells (`| | |`, a headerless table) parses to zero
+    /// cells, which would otherwise collapse the whole table to nothing.
+    static func tableCells<Rows: Sequence>(header: String, separator: String, rows: Rows)
+        -> (headers: [String], rows: [[String]], alignments: [TextAlignment]) where Rows.Element == String {
+        let alignments = parseTableAlignments(separator)
+        let headers = parseTableRow(header)
+        let columnCount = max(headers.count, alignments.count)
+        return (normalizeArray(headers, to: columnCount, default: ""),
+                rows.map { normalizeArray(parseTableRow($0), to: columnCount, default: "") },
+                normalizeArray(alignments, to: columnCount, default: .leading))
     }
 
     // MARK: - Definition Lists (PHP Markdown Extra / Pandoc)

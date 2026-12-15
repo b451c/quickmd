@@ -342,11 +342,13 @@ class SelfSizingTextView: DocumentCellTextView {
         return measuredHeight
     }
 
-    /// The height of the laid-out text in `container`: `ceil(usedRect)`.
-    /// Overridden by `TableTextView`, whose string ends in an extra line
-    /// fragment that is not part of the table (`TableTextBuilder.tableHeight`).
+    /// The height of the laid-out text in `container`: `ceil(usedRect)`, or
+    /// for a quote's body ending in a table (v1.18) the table's rule — the
+    /// measurer's function (`TableTextBuilder.textHeight`). Overridden by
+    /// `TableTextView`, whose string ends in an extra line fragment that is
+    /// not part of the table (`TableTextBuilder.tableHeight`).
     func layoutHeight(layoutManager: NSLayoutManager, container: NSTextContainer) -> CGFloat {
-        ceil(layoutManager.usedRect(for: container).height)
+        TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
     }
 
     /// `sizeThatFits` implementation shared by both wrappers. A concrete width
@@ -407,7 +409,9 @@ class SelfSizingTextView: DocumentCellTextView {
     /// `point`, in view coordinates. TextKit's own answer for text rows;
     /// `TableTextView` confines it to the cell under the point.
     func selectionCharacterIndex(at point: NSPoint) -> Int {
-        characterIndexForInsertion(at: point)
+        // In a table of a quote's body (v1.18): confined to the cell, as in
+        // a table row.
+        quotedTableCharacterIndex(at: point) ?? characterIndexForInsertion(at: point)
     }
 
     /// Join (or move to) the document selection named by the environment the
@@ -479,11 +483,20 @@ class SelfSizingTextView: DocumentCellTextView {
     /// temporary attributes, which NSTextView draws after this method returns
     /// (`applyNSSearchHighlight` needs no change and still wins visually).
     /// A quote's code boxes (1.17) go under the selection.
+    /// A quote's tables (v1.18) go under the selection too.
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         let layoutManager = layoutManager as? DocumentSelectionLayoutManager
         layoutManager?.drawQuotedCodeBoxes(in: rect, of: self)
+        drawQuotedTableGrounds(quotedTables(), in: rect)
         layoutManager?.drawSelection(in: rect, of: self)
+    }
+
+    /// A quote's tables (v1.18): their corners clipped, their rules and
+    /// outlines over the text (`drawQuotedTables`, where the tests reach
+    /// it; a string without one draws as before after one lookup).
+    override func draw(_ dirtyRect: NSRect) {
+        drawQuotedTables(in: dirtyRect) { super.draw(dirtyRect) }
     }
 
     // Accessibility reports the DOCUMENT selection's part in this view, so

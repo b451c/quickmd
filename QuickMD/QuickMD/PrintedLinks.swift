@@ -477,11 +477,19 @@ enum PrintedLinks {
             // reading order, never left unplaced or placed in the code.
             var title: [(AttributedString, Unit.Band?)] = []
             if case .alert(let kind, _) = block.content { title = [(AttributedString(kind.title), nil)] }
-            strings = title + PrintedText.quoteRuns(renderer.printedQuotedBody(content)).compactMap { line in
+            // A table (v1.18) is its cells, each a unit, in the order the
+            // printed table reads them (`PrintedQuotedTable`), as a table
+            // block's below — no band: a quote is never cut between rows.
+            strings = title + PrintedText.quoteRuns(renderer.printedQuotedBody(content)).flatMap {
+                line -> [(AttributedString, Unit.Band?)] in
                 switch line {
-                case .text(let text), .heading(let text, _): return (text, nil)
-                case .code(let code, _, _): return (AttributedString(code), nil)
-                case .blank, .formula: return nil
+                case .text(let text), .heading(let text, _): return [(text, nil)]
+                case .code(let code, _, _): return [(AttributedString(code), nil)]
+                case .table(let headers, let rows, _, _):
+                    let showsHeader = headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                    return ((showsHeader ? headers : []) + rows.flatMap { $0 })
+                        .map { (renderer.renderInline($0), nil) }
+                case .blank, .formula: return []
                 }
             }
         case .table(let headers, let rows, _, let style):

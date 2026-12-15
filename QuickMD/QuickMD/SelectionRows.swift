@@ -224,8 +224,49 @@ enum SelectionRows {
             }
             let part = string.attributedSubstring(from: covered)
             if case .codeBlock = block.content { return .code(part) }
-            return .text(part)
+            switch block.content {
+            case .blockquote, .alert: return .text(quotedTablesAsText(part))
+            default: return .text(part)
+            }
         }
+    }
+
+    /// A covered part of a quote's or an alert's body with its tables
+    /// (v1.18, `.quotedTable`) as a table's covered cells copy: each band
+    /// one line, its cells tab-separated — a cell's "\n" with another cell
+    /// after it in its band (`.quotedTableCellEnd`) becomes a tab, so the
+    /// rows paste as TSV lines, as a table row's cells do (`tablePiece`) —
+    /// and without the cells' text blocks and the columns' alignment
+    /// (`withoutCellLayout`'s reason: pasted RTF must not turn the words into
+    /// one-cell tables or centred paragraphs). A body without a table comes
+    /// back as it is, after one scan for the attribute.
+    static func quotedTablesAsText(_ text: NSAttributedString) -> NSAttributedString {
+        let full = NSRange(location: 0, length: text.length)
+        var tables: [NSRange] = []
+        text.enumerateAttribute(.quotedTable, in: full, options: .longestEffectiveRangeNotRequired) { value, range, _ in
+            if value != nil { tables.append(range) }
+        }
+        guard !tables.isEmpty else { return text }
+        let result = NSMutableAttributedString(attributedString: text)
+        var ends: [Int] = []
+        result.enumerateAttribute(.quotedTableCellEnd, in: full) { value, range, _ in
+            guard value != nil else { return }
+            ends.append(contentsOf: range.location..<NSMaxRange(range))
+        }
+        for index in ends where result.mutableString.character(at: index) == 0x0A {
+            // Same length: the ranges stay valid; the tab keeps the cell's attributes.
+            result.replaceCharacters(in: NSRange(location: index, length: 1), with: "\t")
+        }
+        for range in tables {
+            result.enumerateAttribute(.paragraphStyle, in: range) { value, styled, _ in
+                guard let style = value as? NSParagraphStyle, !style.textBlocks.isEmpty || style.alignment != .natural,
+                      let plain = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+                plain.textBlocks = []
+                plain.alignment = .natural
+                result.addAttribute(.paragraphStyle, value: plain, range: styled)
+            }
+        }
+        return result
     }
 
     /// The piece for the `covered` part of a table's string (TS-D8):
