@@ -6962,8 +6962,10 @@ struct MarkdownBlockParser: Sendable {
         let marker = markerLine(line)
         if HTMLBlockSyntax.opensComment(marker[...]) || declarationBlock(marker) != nil { return nil }
         guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return nil }
-        let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
-        return !(rawHTMLTags.contains(name) && marker.range(of: "</\(name)>", options: .caseInsensitive) != nil)
+        // The name as the start conditions read it (`leadingTagName`, bytes):
+        // one reading of a tag's name, never a second one over Characters.
+        guard let tag = leadingTagName(marker), !tag.closing, rawHTMLTags.contains(tag.name) else { return true }
+        return marker.range(of: "</\(tag.name)>", options: .caseInsensitive) == nil
     }
 
     /// Whether `line` makes the paragraph it starts (`paragraphOpen` false)

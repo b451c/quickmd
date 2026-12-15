@@ -1673,7 +1673,14 @@ final class QuoteListTests: XCTestCase {
     /// columns in stays the paragraph's.
     func testAQuoteThatAlternatesLoneTagsAndTextReadsATagOnlyWhereALaterLineNeedsIt() {
         let savedReads = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
-        defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedReads }
+        let savedWhole = MarkdownBlockParser.quoteBodyReadWholeForTesting
+        defer {
+            MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedReads
+            MarkdownBlockParser.quoteBodyReadWholeForTesting = savedWhole
+        }
+        // The items read lazily (the shipping setting), whatever another
+        // test left the switch at.
+        MarkdownBlockParser.quoteBodyReadWholeForTesting = false
         let renderer = MarkdownRenderer(theme: theme)
         func linesRead(_ lines: [String]) -> Int {
             MarkdownBlockParser.quoteBodyItemLinesReadForTesting = 0
