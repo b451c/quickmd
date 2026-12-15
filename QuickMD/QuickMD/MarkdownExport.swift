@@ -491,6 +491,10 @@ struct PrintableImageView: View {
     var column: CGFloat = PrintableMath.columnWidth
     /// The placeholder's and the caption's colours (`ExportOptions.palette`).
     let palette: PrintPalette
+    /// How the picture and its caption are lined up in the column, as in the
+    /// window (`MarkdownBlock.drawnAlignment`, #68 T6); natural in a row
+    /// (the row lines up its lines, `PrintableImageRowView`).
+    var alignment: MarkdownBlock.Alignment = .natural
 
     /// The image width rule applies as on screen (`PrintImageLayout.displayWidth`, the
     /// page cap, the column): an image is never drawn wider than its own
@@ -499,7 +503,7 @@ struct PrintableImageView: View {
 
     var body: some View {
         let source = ImageSource.resolve(url, documentURL: documentURL)
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: alignment.horizontal, spacing: 4) {
             if let source, let nsImage = Self.load(raw: url, source: source) {
                 Image(nsImage: nsImage)
                     .resizable()
@@ -529,6 +533,7 @@ struct PrintableImageView: View {
                     .italic()
             }
         }
+        .printedAligned(alignment, column: column)
     }
 
     /// Local files first get the folder's SAVED bookmark restored, silently:
@@ -558,9 +563,12 @@ struct PrintableImageRowView: View {
     var column: CGFloat = PrintableMath.columnWidth
     /// As `PrintableImageView.palette`.
     let palette: PrintPalette
+    /// As the window's row (`ImageRowView.alignment`): each line of pictures
+    /// at that side of the column, broken where a natural row breaks.
+    var alignment: MarkdownBlock.Alignment = .natural
 
     var body: some View {
-        ImageFlowLayout(separators: images.map(\.separator), fontScale: 1) {
+        ImageFlowLayout(separators: images.map(\.separator), fontScale: 1, alignment: alignment) {
             ForEach(images.indices, id: \.self) { index in
                 // The row's `<img width>` too, as the screen and a lone image honour it.
                 PrintableImageView(url: images[index].url, alt: images[index].alt, width: images[index].width,
@@ -568,6 +576,9 @@ struct PrintableImageRowView: View {
                                    palette: palette)
             }
         }
+        // Lined up in the column itself (the flow places its lines in its
+        // bounds); natural: as before.
+        .printedAligned(alignment, column: column)
     }
 }
 
@@ -670,11 +681,13 @@ struct MarkdownPrintableBlockView: View {
 
             case .image(let url, let alt, let width, _):
                 PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL,
-                                   column: PrintableMath.columnWidth - listIndent, palette: palette)
+                                   column: PrintableMath.columnWidth - listIndent, palette: palette,
+                                   alignment: block.drawnAlignment)
 
             case .imageRow(let images):
                 PrintableImageRowView(images: images, documentURL: documentURL,
-                                      column: PrintableMath.columnWidth - listIndent, palette: palette)
+                                      column: PrintableMath.columnWidth - listIndent, palette: palette,
+                                      alignment: block.drawnAlignment)
 
             case .blockquote(let content, let level):
                 PrintableBlockquoteView(content: content, level: level, options: options, listIndent: listIndent,
@@ -699,11 +712,14 @@ struct MarkdownPrintableBlockView: View {
                     .foregroundColor(palette.text)
                 } else {
                     // Its lines after a hard break read as the window's do.
+                    // Lined up as the window draws it (`drawnAlignment`): its
+                    // lines centred on the column or ending at its edge.
                     PrintableMath.text(from: PrintedText.naturalLines(renderer.renderHeading(title, level: level,
                                                                                              row: nil)),
                                        palette: palette, fontSize: renderer.headerFontSize(level: level),
                                        column: PrintableMath.columnWidth - listIndent)
                         .foregroundColor(palette.text)
+                        .printedAligned(block.drawnAlignment, column: PrintableMath.columnWidth - listIndent)
                 }
 
             case .mathBlock(let latex):
