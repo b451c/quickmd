@@ -610,7 +610,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// (a placeholder is ink to the line cuts), never lost at a page end,
     /// never twice.
     func testFormulasOnLinesAtAPageCutPrintOnceEachWhole() async throws {
-        let count = 90
+        let count = 150
         let sentences = (1...count).map { "Line \($0) holds $\\dfrac{a_{\($0 % 10)}}{\\dfrac{b}{c}}$ in it." }
         let data = try await export(sentences.joined(separator: " "), options())
         let printed = try pages(data)
@@ -1679,6 +1679,7 @@ final class PrintedFormulaTests: XCTestCase {
         var checked = 0
         var compared = 0
         var lineHighBoxes = 0
+        var unreadable: Set<String> = []
         for family in families {
             let options = ExportOptions.standard(fonts: DocumentFonts(body: family))
             for latex in [#"\binom{n}{k}"#, #"\sum_i"#] {
@@ -1692,6 +1693,23 @@ final class PrintedFormulaTests: XCTestCase {
                 let formula = try XCTUnwrap(placeholders(page).first, label)
                 let string = (text.string ?? "") as NSString
                 let below = string.range(of: "below")
+                // A symbol face whose glyphs PDFKit reads back as private-use
+                // characters (Webdings, printed line by line for its formula
+                // since 1.18: its page's text is "A link here and" and
+                // U+F077 U+F06F ...) has no "below" in the page's text: its
+                // next line is not found, not looked at. Only that face is
+                // skipped: a page whose text holds no private-use character
+                // and still lacks the next line's words lost or split them,
+                // which is a failure, never a skip.
+                guard below.location != NSNotFound else {
+                    let pageText = string as String
+                    if pageText.unicodeScalars.contains(where: { (0xE000...0xF8FF).contains($0.value) }) {
+                        unreadable.insert(family)
+                    } else {
+                        XCTFail("\(label): the next line's words are not in the page's text: \(pageText.debugDescription)")
+                    }
+                    continue
+                }
                 let word: [CGRect] = (below.location..<NSMaxRange(below)).map { text.characterBounds(at: $0) }
                     .filter { !$0.isEmpty }
                 // The next line's ink is placed by PDFKit's character boxes, which must be the glyphs' own
@@ -1770,12 +1788,14 @@ final class PrintedFormulaTests: XCTestCase {
                 checked += 1
             }
         }
+        let skipped = "\(unreadable.count) faces skipped, their text read back as private-use characters"
+            + (unreadable.isEmpty ? "" : ": " + unreadable.sorted().joined(separator: ", "))
         guard checked > 0 else {
-            throw XCTSkip(lineHighBoxes > 0
+            throw XCTSkip((lineHighBoxes > 0
                 ? "PDFKit's character boxes are a line high on this system (\(lineHighBoxes) pages): they do not place the next line's ink"
-                : "no installed face sets the next line close under a linked formula")
+                : "no installed face sets the next line close under a linked formula") + " (\(skipped))")
         }
-        XCTAssertGreaterThan(compared, 0, "a page compared with its unlinked twin")
+        XCTAssertGreaterThan(compared, 0, "a page compared with its unlinked twin (\(checked) checked; \(skipped))")
     }
 
     /// A printed formula's look does not depend on where it falls on the
@@ -2099,6 +2119,20 @@ final class PrintedFormulaTests: XCTestCase {
             }
         guard !faces.isEmpty else { throw XCTSkip("no installed face prints a formula paragraph line by line") }
         try await assertTallStackStaysBelowThePreviousLine(faces: faces, quoted: false)
+    }
+
+    /// The system face prints a formula paragraph line by line too (1.18),
+    /// so the same holds there, in a paragraph and in a quote: the tall
+    /// formulas stay above the next line, the superscript stack below the
+    /// previous one. (One `Text` gave such a line h + d + 3 pt, room for
+    /// any picture; the line path gives the window's line grown only by
+    /// what the drawn picture needs.)
+    func testATallFormulaInTheSystemFaceStaysOffTheLinesAroundIt() async throws {
+        let system = [("the system face", DocumentFonts.system)]
+        for quoted in [false, true] {
+            try await assertTallFormulasStayAboveTheNextLine(faces: system, quoted: quoted)
+            try await assertTallStackStaysBelowThePreviousLine(faces: system, quoted: quoted)
+        }
     }
 
     /// A superscript stack that only rises, well above a line's ascent.
