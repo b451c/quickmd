@@ -2025,12 +2025,13 @@ struct MarkdownView: View {
             case .image(let url, let alt, let width, let link):
                 ImageBlockView(url: url, alt: alt, width: width, link: link, theme: theme, documentURL: location?.contentURL,
                                fontScale: scale, contentWidth: column, heightCache: heightCache,
+                               alignment: block.drawnAlignment,
                                onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .imageRow(let images):
                 ImageRowView(images: images, theme: theme, documentURL: location?.contentURL, fontScale: scale,
-                             contentWidth: column, heightCache: heightCache,
+                             contentWidth: column, heightCache: heightCache, alignment: block.drawnAlignment,
                              onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
@@ -2072,7 +2073,8 @@ struct MarkdownView: View {
                     fold: containers.canFold(blockId: block.id)
                         ? HeadingBlockView.Fold(isFolded: containers.isFolded(blockId: block.id),
                                                 toggle: { toggleFold(block.id) })
-                        : nil
+                        : nil,
+                    alignment: block.drawnAlignment
                 )
 
             case .mathBlock(let latex):

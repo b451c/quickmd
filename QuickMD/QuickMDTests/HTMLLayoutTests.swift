@@ -909,3 +909,335 @@ extension HTMLLayoutTests {
         }
     }
 }
+
+// MARK: - Aligned drawing (#68 T5)
+
+/// Pictures, rows of pictures and headings inside a layout container are
+/// DRAWN at its stamp (`MarkdownBlock.drawnAlignment`), as GitHub draws a
+/// README header; the measurer never reads the alignment, so a row is as tall
+/// at every alignment. Pins by role: where the ink lies in the column, the
+/// row's height against the measurer's, the rule's kinds.
+extension HTMLLayoutTests {
+
+    /// Only a picture, a row of pictures and a heading draw their stamp,
+    /// and none of them under a list item (lists are never aligned, as the
+    /// renderer keeps an item's lines at their side); every kind keeps its
+    /// stamp, so the rule is the drawing's, not the parse's.
+    func testOnlyPicturesRowsAndHeadingsOutsideAListDrawTheirStamp() {
+        let inside = [
+            "para", "- item", "1. one", "```\ncode\n```", "| a |\n|---|\n| b |", "> quote", "> [!NOTE]\n> alert",
+            "$$\nx^2\n$$", "```mermaid\ngraph TD\nA-->B\n```", "# Heading", "![a](a.png)", "![a](a.png) ![b](b.png)",
+            "---", "<details><summary>S</summary>\n\nbody\n\n</details>", "Term\n: definition", "mark[^1]",
+            "- # Item heading", "- owner\n\n  ![owned](o.png)",
+        ].joined(separator: "\n\n")
+        for (tag, alignment) in [("center", MarkdownBlock.Alignment.center), ("right", .right)] {
+            let blocks = parse("<div align=\"\(tag)\">\n\n\(inside)\n\n</div>\n\n# After\n\n![z](z.png)\n\n[^1]: note")
+            let drawn = blocks.filter { $0.drawnAlignment != .natural }
+            XCTAssertEqual(drawn.map(Self.kind), ["heading", "image", "imageRow"], tag)
+            XCTAssertTrue(drawn.allSatisfy { $0.drawnAlignment == alignment }, tag)
+            // Under a list item: stamped, drawn at its side.
+            let owned = blocks.filter { $0.listIndent > 0 || $0.itemHeading != nil }
+                .filter { ["heading", "image"].contains(Self.kind($0)) }
+            XCTAssertEqual(owned.map(Self.kind), ["heading", "image"], tag)
+            XCTAssertTrue(owned.allSatisfy { $0.alignment == alignment && $0.drawnAlignment == .natural }, tag)
+            // After the `</div>`: natural.
+            let after = blocks.filter { block in
+                switch block.content {
+                case .heading(_, let title, _): return title == "After"
+                case .image(let url, _, _, _): return url == "z.png"
+                default: return false
+                }
+            }
+            XCTAssertEqual(after.map(\.drawnAlignment), [.natural, .natural], tag)
+        }
+    }
+
+    fileprivate static func kind(_ block: MarkdownBlock) -> String {
+        switch block.content {
+        case .heading: return "heading"
+        case .image: return "image"
+        case .imageRow: return "imageRow"
+        case .text: return "text"
+        default: return "other"
+        }
+    }
+
+    /// A folder holding `pic.png`, `pixels` in one solid blue (and nothing
+    /// else), removed after the test.
+    fileprivate func pictureFolder(pixels: CGSize) throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HTMLLayoutTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let context = try XCTUnwrap(CGContext(data: nil, width: Int(pixels.width), height: Int(pixels.height),
+                                              bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.1, green: 0.3, blue: 0.95, alpha: 1)
+        context.fill(CGRect(origin: .zero, size: pixels))
+        let image = try XCTUnwrap(context.makeImage())
+        let output = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        try (output as Data).write(to: folder.appendingPathComponent("pic.png"))
+        try Data("x\n".utf8).write(to: folder.appendingPathComponent("doc.md"))
+        return folder
+    }
+
+    /// Where a hosted row draws, in points from its leading edge: the
+    /// picture's blue pixels and every other inked pixel (a caption, a
+    /// placeholder), each as the span of columns they cover; and its height.
+    fileprivate struct Ink {
+        var height: CGFloat = 0
+        var picture: ClosedRange<CGFloat>?
+        var other: ClosedRange<CGFloat>?
+    }
+
+    /// `view` hosted `width` wide in an offscreen window (as a cell is) and
+    /// drawn at 2 pixels per point.
+    @MainActor
+    fileprivate func ink(of view: some View, width: CGFloat) throws -> Ink {
+        let hosted = Self.hosted(view, width: width)
+        defer { hosted.window.contentView = nil; hosted.window.close() }
+        return try ink(of: hosted.host, width: width)
+    }
+
+    /// `view` `width` wide in a hosting view in an offscreen window.
+    @MainActor
+    fileprivate static func hosted<V: View>(_ view: V, width: CGFloat) -> (window: NSWindow, host: NSView) {
+        let host = NSHostingView(rootView: view.frame(width: width))
+        let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: width + 40, height: 1_000),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width + 40, height: 1_000))
+        window.contentView = container
+        host.frame = NSRect(x: 0, y: 0, width: width, height: max(1, host.fittingSize.height))
+        container.addSubview(host)
+        return (window, host)
+    }
+
+    /// What the hosting view `host` draws now, at its fitting height.
+    @MainActor
+    fileprivate func ink(of host: NSView, width: CGFloat) throws -> Ink {
+        let scale: CGFloat = 2
+        host.layoutSubtreeIfNeeded()
+        let height = host.fittingSize.height
+        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(width * scale), pixelsHigh: Int(ceil(height) * scale),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = NSSize(width: width, height: ceil(height))
+        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance {
+            host.cacheDisplay(in: NSRect(x: 0, y: 0, width: width, height: ceil(height)), to: bitmap)
+        }
+        let pixels = try XCTUnwrap(bitmap.bitmapData)
+        var result = Ink(height: height)
+        var picture: (Int, Int)?, other: (Int, Int)?
+        func widen(_ span: inout (Int, Int)?, _ x: Int) { span = span.map { (min($0.0, x), max($0.1, x)) } ?? (x, x) }
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                let index = y * bitmap.bytesPerRow + x * 4
+                let (r, g, b, a) = (Int(pixels[index]), Int(pixels[index + 1]), Int(pixels[index + 2]), Int(pixels[index + 3]))
+                guard a > 100 else { continue }
+                if b > 200, r < 80, g > 40, g < 120 { widen(&picture, x) } else { widen(&other, x) }
+            }
+        }
+        result.picture = picture.map { CGFloat($0.0) / scale...CGFloat($0.1 + 1) / scale }
+        result.other = other.map { CGFloat($0.0) / scale...CGFloat($0.1 + 1) / scale }
+        return result
+    }
+
+    /// An image block's row as the cell builds it (`VirtualBlockList.rootView`
+    /// around `MarkdownView.blockView`'s `.image` case).
+    @MainActor
+    fileprivate func imageRow(_ block: MarkdownBlock, theme: MarkdownTheme, scale: CGFloat, width: CGFloat,
+                              documentURL: URL, alignment: MarkdownBlock.Alignment? = nil) throws -> some View {
+        guard case .image(let url, let alt, let htmlWidth, let link) = block.content else {
+            throw XCTSkip("not a picture")
+        }
+        return VStack(alignment: .leading, spacing: BlockLayout.ImageBlock.captionSpacing) {
+            ImageBlockView(url: url, alt: alt, width: htmlWidth, link: link, theme: theme, documentURL: documentURL,
+                           fontScale: scale, contentWidth: width, alignment: alignment ?? block.drawnAlignment)
+                .padding(.vertical, BlockLayout.Document.imageOuterVerticalPadding)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A picture with its caption in a centred and a right-aligned container
+    /// draws at that side of the column — the caption too — and its row is
+    /// exactly as tall as the measurer says and as the same picture without
+    /// the container: five widths, both spacings, three zooms. Without the
+    /// container it draws at the leading edge, as always.
+    @MainActor
+    func testAnAlignedPictureDrawsAtItsSideAndIsMeasuredAsDrawn() throws {
+        let pixels = CGSize(width: 160, height: 60)
+        let folder = try pictureFolder(pixels: pixels)
+        let document = folder.appendingPathComponent("doc.md")
+        ImageLoader.retainCachedEntriesForTesting(true)
+        defer { ImageLoader.retainCachedEntriesForTesting(false) }
+        _ = try XCTUnwrap(ImageLoader.loadSync(raw: "pic.png", source: .file(folder.appendingPathComponent("pic.png")),
+                                               maxPixel: ImageLoader.displayMaxPixel))
+        let picture = "![a caption under it](pic.png)"
+        var checked = 0
+        for (wrapper, alignment) in [("", MarkdownBlock.Alignment.natural), ("center", .center), ("right", .right)] {
+            let markdown = wrapper.isEmpty ? picture : "<div align=\"\(wrapper)\">\n\n\(picture)\n\n</div>"
+            for spacing in [BodySpacing.comfortable, .compact] {
+                let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+                let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+                let block = try XCTUnwrap(blocks.first)
+                XCTAssertEqual(block.drawnAlignment, alignment)
+                for scale in [CGFloat(1), 1.5, 2] {
+                    for width in [CGFloat(97), 180, 320, 520, 800] {
+                        let label = "\(alignment) \(spacing) ×\(scale) @\(Int(width))"
+                        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
+                                                                   contentWidth: width,
+                                                                   imageSizes: ["pic.png": pixels], math: nil)
+                        let drawn = try ink(of: imageRow(block, theme: theme, scale: scale, width: width,
+                                                         documentURL: document), width: width)
+                        XCTAssertEqual(measured.table.heights[0], drawn.height, accuracy: 0.5, label)
+                        let shown = BlockLayout.ImageBlock.pictureSize(imageSize: pixels, htmlWidth: nil,
+                                                                       fontScale: scale, contentWidth: width)
+                        let span = try XCTUnwrap(drawn.picture, label)
+                        XCTAssertEqual(span.upperBound - span.lowerBound, shown.width, accuracy: 1, label)
+                        let caption = try XCTUnwrap(drawn.other, "\(label): the caption")
+                        switch alignment {
+                        case .natural:
+                            XCTAssertEqual(span.lowerBound, 0, accuracy: 0.5, label)
+                            XCTAssertLessThan(caption.lowerBound, 2, label)
+                        case .center:
+                            XCTAssertEqual((span.lowerBound + span.upperBound) / 2, width / 2, accuracy: 0.5, label)
+                            XCTAssertEqual((caption.lowerBound + caption.upperBound) / 2, width / 2, accuracy: 2, label)
+                        case .right:
+                            XCTAssertEqual(span.upperBound, width, accuracy: 0.5, label)
+                            XCTAssertGreaterThan(caption.upperBound, width - 2, label)
+                        }
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 90)
+    }
+
+    /// A picture that cannot be shown draws its placeholder where the
+    /// picture would be: centred, at the right edge, or at the leading edge.
+    @MainActor
+    func testAPictureThatCannotLoadShowsItsPlaceholderAtItsSide() throws {
+        let folder = try pictureFolder(pixels: CGSize(width: 4, height: 4))
+        let document = folder.appendingPathComponent("doc.md")
+        var ended = 0
+        PictureView.loadDidEndForTesting = { url, cancelled, _, _ in if url == "gone.png", !cancelled { ended += 1 } }
+        defer { PictureView.loadDidEndForTesting = nil }
+        let theme = MarkdownTheme.cached(for: .light)
+        let width: CGFloat = 520
+        for (wrapper, alignment) in [("", MarkdownBlock.Alignment.natural), ("center", .center), ("right", .right)] {
+            let markdown = wrapper.isEmpty ? "![](gone.png)" : "<div align=\"\(wrapper)\">\n\n![](gone.png)\n\n</div>"
+            let block = try XCTUnwrap(MarkdownBlockParser(theme: theme).parse(markdown).first)
+            let view = try imageRow(block, theme: theme, scale: 1, width: width, documentURL: document)
+            let (window, host) = Self.hosted(view, width: width)
+            defer { window.contentView = nil; window.close() }
+            let before = ended
+            // An upper bound only (constraint 28): the load's answer ends it.
+            let deadline = Date(timeIntervalSinceNow: 15)
+            while ended == before, Date() < deadline {
+                autoreleasepool { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005)) }
+            }
+            XCTAssertGreaterThan(ended, before, "\(alignment): the load answered")
+            // The state it set reaches the view in the next turn.
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            let drawn = try ink(of: host, width: width)
+            let chip = try XCTUnwrap(drawn.other, "\(alignment): the placeholder draws")
+            XCTAssertLessThan(chip.upperBound - chip.lowerBound, width / 2, "\(alignment): a chip, not the column")
+            switch alignment {
+            case .natural: XCTAssertEqual(chip.lowerBound, 0, accuracy: 1)
+            case .center: XCTAssertEqual((chip.lowerBound + chip.upperBound) / 2, width / 2, accuracy: 1)
+            case .right: XCTAssertEqual(chip.upperBound, width, accuracy: 1)
+            }
+        }
+    }
+
+    /// A heading in a centred or right-aligned container wraps exactly as
+    /// the same heading without it (the title keeps its width,
+    /// `Heading.titleInsets`), so the measurer's row — which never reads the
+    /// alignment — is the drawn row; every line of its title is centred on
+    /// the COLUMN's middle or ends at the column's edge: five widths, both
+    /// spacings, three zooms, a wrapped title included. Its controls keep
+    /// their places relative to the column: the copy button (and a folded
+    /// section's hint) in the gutter after it, inside the row's padding,
+    /// covered by the hover; natural, right after the title as always.
+    func testAnAlignedHeadingWrapsAsANaturalOneAndLinesUpOnTheColumn() throws {
+        typealias Metrics = BlockLayout.Heading
+        let title = "A heading long enough to wrap at the narrower widths under test, twice at the narrowest"
+        var wrapped = 0, checked = 0
+        for spacing in [BodySpacing.comfortable, .compact] {
+            let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+            for scale in [CGFloat(1), 1.5, 2] {
+                let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
+                let attributed = renderer.renderHeading(title, level: 2, row: nil)
+                for width in [CGFloat(260), 400, 520, 720, 1000] {
+                    let natural = BlockHeightMeasurer.measure(blocks: parse("## \(title)"), theme: theme,
+                                                              fontScale: scale, contentWidth: width, math: Self.mathStub)
+                    let wrap = Metrics.titleWrapWidth(rowWidth: width)
+                    let naturalString = try XCTUnwrap(natural.converted.values.first)
+                    let naturalLines = try laidOut(naturalString, width: wrap)
+                    for (tag, alignment) in [("center", MarkdownBlock.Alignment.center), ("right", .right)] {
+                        let label = "\(tag) \(spacing) ×\(scale) @\(Int(width))"
+                        let blocks = MarkdownBlockParser(theme: theme).parse("<div align=\"\(tag)\">\n\n## \(title)\n\n</div>")
+                        XCTAssertEqual(blocks.first?.drawnAlignment, alignment, label)
+                        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
+                                                                   contentWidth: width, math: Self.mathStub)
+                        XCTAssertEqual(measured.table.heights.first, natural.table.heights.first, label)
+                        // The title the view draws: the aligned string, at the
+                        // title's width wherever its insets put it.
+                        let insets = Metrics.titleInsets(alignment: alignment)
+                        XCTAssertEqual(insets.leading + insets.trailing, Metrics.copyButtonReservedWidth, label)
+                        let string = BlockTextConverter.headingTitle(MarkdownRenderer.aligned(attributed, alignment),
+                                                                     level: 2, renderer: renderer, math: Self.mathStub)
+                        let (view, height) = try laidOut(string, width: wrap)
+                        XCTAssertEqual(height, naturalLines.height, label)
+                        let layoutManager = try XCTUnwrap(view.layoutManager)
+                        let container = try XCTUnwrap(view.textContainer)
+                        let text = string.string as NSString
+                        var lines = 0
+                        layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(for: container)) {
+                            _, _, _, glyphs, _ in
+                            var characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+                            while characters.length > 0,
+                                  CharacterSet.whitespacesAndNewlines.contains(
+                                    UnicodeScalar(text.character(at: NSMaxRange(characters) - 1)) ?? " ") {
+                                characters.length -= 1
+                            }
+                            let ink = layoutManager.boundingRect(
+                                forGlyphRange: layoutManager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil),
+                                in: container)
+                            if alignment == .center {
+                                XCTAssertEqual(insets.leading + ink.midX, width / 2, accuracy: 1, label)
+                            } else {
+                                XCTAssertEqual(insets.leading + ink.maxX, width, accuracy: 1, label)
+                            }
+                            lines += 1
+                        }
+                        if lines > 1 { wrapped += 1 }
+                        // The controls: in the gutter after the column, inside
+                        // the row's padding; the hover reaches over them.
+                        let button = Metrics.copyButtonLeading(titleUsedWidth: 120, rowWidth: width, alignment: alignment)
+                        XCTAssertGreaterThanOrEqual(button, width + 1, label)
+                        XCTAssertLessThanOrEqual(button + Metrics.copyButtonWidth, width + BlockLayout.Document.contentHorizontalPadding, label)
+                        XCTAssertGreaterThanOrEqual(width + Metrics.trailingControlReach(alignment: alignment),
+                                                    button + Metrics.copyButtonWidth, label)
+                        checked += 1
+                    }
+                    XCTAssertEqual(Metrics.copyButtonLeading(titleUsedWidth: 120, rowWidth: width, alignment: .natural),
+                                   Metrics.copyButtonLeading(titleUsedWidth: 120, rowWidth: width))
+                    XCTAssertEqual(Metrics.trailingControlReach(alignment: .natural), 0)
+                    XCTAssertTrue(Metrics.titleInsets(alignment: .natural) == (0, Metrics.copyButtonReservedWidth))
+                }
+            }
+        }
+        XCTAssertEqual(checked, 60)
+        XCTAssertGreaterThanOrEqual(wrapped, 12, "the narrow widths wrap the title")
+    }
+}

@@ -672,6 +672,49 @@ enum BlockLayout {
             max(0, min(titleUsedWidth + copyButtonSpacing, rowWidth - copyButtonWidth))
         }
 
+        // MARK: An aligned heading (v1.18, #68 T5)
+
+        /// The title's insets in its row for a heading lined up as
+        /// `alignment` (`MarkdownBlock.drawnAlignment`): natural = the
+        /// reserved strip after the title, as always; centred = half of it on
+        /// each side, so the title's lines centre on the COLUMN's middle (as
+        /// a centred paragraph's do, and GitHub's centred heading); right =
+        /// the whole strip before it, so its lines end at the column's edge.
+        /// The title's width — what it wraps at — is the same in all three,
+        /// so the measurer's height (`headingRow`, at `titleWrapWidth`) is
+        /// the drawn height at every alignment.
+        static func titleInsets(alignment: MarkdownBlock.Alignment) -> (leading: CGFloat, trailing: CGFloat) {
+            switch alignment {
+            case .natural: return (0, copyButtonReservedWidth)
+            case .center: return (copyButtonReservedWidth / 2, copyButtonReservedWidth / 2)
+            case .right: return (copyButtonReservedWidth, 0)
+            }
+        }
+
+        /// Leading edge of the copy button (and of a folded section's hint)
+        /// in a heading row `rowWidth` wide lined up as `alignment`. Natural:
+        /// right after the title's widest line (`copyButtonLeading`). Aligned:
+        /// in the gutter right after the COLUMN, `copyButtonSpacing` past its
+        /// edge, as the fold chevron sits in the gutter before it — the
+        /// controls keep their places relative to the column and never move
+        /// with the text: after a centred title's widest line the button would
+        /// cover the next line's words, and a right-aligned title fills the
+        /// strip the button lives in. `trailingControlReach` is how far that
+        /// reaches past the column (the hover covers it).
+        static func copyButtonLeading(titleUsedWidth: CGFloat, rowWidth: CGFloat,
+                                      alignment: MarkdownBlock.Alignment) -> CGFloat {
+            alignment == .natural ? copyButtonLeading(titleUsedWidth: titleUsedWidth, rowWidth: rowWidth)
+                                  : rowWidth + copyButtonSpacing
+        }
+
+        /// How far a heading's controls reach past the column's trailing
+        /// edge: nothing for a natural heading, the button's slot in the
+        /// gutter for an aligned one (`copyButtonLeading(…alignment:)`),
+        /// inside the row's horizontal padding (`Document.contentHorizontalPadding`).
+        static func trailingControlReach(alignment: MarkdownBlock.Alignment) -> CGFloat {
+            alignment == .natural ? 0 : copyButtonReservedWidth
+        }
+
         /// Width of the widest line TextKit 1 lays `title` out in at
         /// `wrapWidth` — the same settings the title's `SelfSizingTextView`
         /// uses (`lineFragmentPadding = 0`, unbounded height).
@@ -1234,6 +1277,53 @@ enum BlockLayout {
         let byLayoutManager = NSLayoutManager().defaultLineHeight(for: font)
         let byMetrics = ceil(font.ascender) + ceil(-font.descender)
         return max(byLayoutManager, byMetrics)
+    }
+}
+
+// MARK: - Aligned drawing (v1.18, #68 T5 / T6)
+
+extension MarkdownBlock {
+    /// How this block's VIEW lines it up in its column, the window's and
+    /// the page's alike: its layout containers' stamp (`alignment`) for a
+    /// picture, a row of pictures and a heading — as GitHub draws a README
+    /// header — and `.natural` for everything else. A text row needs no
+    /// answer here: the renderer has set its plain paragraphs' style
+    /// already (`MarkdownRenderer.aligned`, read as it is by the window's
+    /// text view and by print's `PrintedText`). Never aligned: a block a
+    /// list item owns (`listIndent`, an item's heading row) — lists are
+    /// never drawn aligned, as the renderer keeps an item's lines at their
+    /// side — and lists, code, tables, quotes, alerts, formulas, diagrams,
+    /// `<details>` captions, definitions, footnotes and rules (by design,
+    /// #68 T3). THE one reader of the stamp for views and print: the views
+    /// align what they draw, never what the measurer counts, so a row is
+    /// as tall at every alignment (pinned per kind).
+    var drawnAlignment: Alignment {
+        guard alignment != .natural, listIndent == 0, itemHeading == nil else { return .natural }
+        switch content {
+        case .image, .imageRow, .heading: return alignment
+        default: return .natural
+        }
+    }
+}
+
+extension MarkdownBlock.Alignment {
+    /// The SwiftUI frame alignment of a view lined up so in its column.
+    var horizontal: HorizontalAlignment {
+        switch self {
+        case .natural: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    /// The SwiftUI text alignment of its lines (a picture's caption, a
+    /// printed paragraph or heading).
+    var textAlignment: TextAlignment {
+        switch self {
+        case .natural: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
     }
 }
 
@@ -5881,15 +5971,25 @@ struct ImageCaption: View {
     let color: Color
     let fontScale: CGFloat
     let contentWidth: CGFloat
+    /// The picture's (`ImageBlockView`, #68 T5): a caption of several lines
+    /// lines each of them up so; natural draws exactly what it always drew.
+    var alignment: MarkdownBlock.Alignment = .natural
 
     var body: some View {
-        Text(alt)
+        let caption = Text(alt)
             .font(.system(size: BlockLayout.ImageBlock.captionFontSize * fontScale))
             .foregroundColor(color)
             .italic()
-            .frame(minHeight: BlockLayout.ImageBlock.captionHeight(alt: alt, fontScale: fontScale,
-                                                                   contentWidth: contentWidth),
-                   alignment: .topLeading)
+        Group {
+            if alignment == .natural {
+                caption
+            } else {
+                caption.multilineTextAlignment(alignment.textAlignment)
+            }
+        }
+        .frame(minHeight: BlockLayout.ImageBlock.captionHeight(alt: alt, fontScale: fontScale,
+                                                               contentWidth: contentWidth),
+               alignment: .topLeading)
     }
 }
 
