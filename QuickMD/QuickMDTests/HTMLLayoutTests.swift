@@ -245,10 +245,12 @@ final class HTMLLayoutTests: XCTestCase {
 
     // MARK: Cost: no pass over ordinary text
 
-    /// Each ordinary row is looked at for one character, however long it
-    /// is, and no ordinary quote's body is rendered to ask: the test of an
-    /// empty rendering costs a document without empty pairs nothing that
-    /// grows with its text.
+    /// No ordinary row is looked at (`MarkdownBlockParser.mayDrawNothing`:
+    /// no `<`, `&`, `[` or `\` and printable ASCII), a row that may draw
+    /// nothing for one character, however long it is, and no ordinary
+    /// quote's body is rendered to ask: the test of an empty rendering
+    /// costs a document without empty pairs nothing that grows with its
+    /// text (review C1: the paragraph path at 1.17's cost).
     func testOrdinaryTextIsLookedAtForOneCharacterPerRow() {
         let words = Array(repeating: "word", count: 200).joined(separator: " ")
         let markdown = Array(repeating: words, count: 50).joined(separator: "\n\n")
@@ -257,7 +259,12 @@ final class HTMLLayoutTests: XCTestCase {
         let bodies = MarkdownBlockParser.quoteBodiesRenderedForTesting.count
         let blocks = parse(markdown)
         XCTAssertEqual(blocks.count, 51)
-        XCTAssertEqual(MarkdownRenderer.drawsNothingCharactersForTesting.count - characters, 50)
+        XCTAssertEqual(MarkdownRenderer.drawsNothingCharactersForTesting.count - characters, 0)
+        // A row with a tag in it is looked at, for one character.
+        let tagged = Array(repeating: "<b>" + words + "</b>", count: 50).joined(separator: "\n\n")
+        let taggedBefore = MarkdownRenderer.drawsNothingCharactersForTesting.count
+        XCTAssertEqual(parse(tagged).count, 50)
+        XCTAssertEqual(MarkdownRenderer.drawsNothingCharactersForTesting.count - taggedBefore, 50)
         XCTAssertEqual(MarkdownBlockParser.quoteBodiesRenderedForTesting.count - bodies, 0)
         // A quote of tags only is rendered once to ask.
         let before = MarkdownBlockParser.quoteBodiesRenderedForTesting.count
@@ -278,18 +285,34 @@ final class HTMLLayoutTests: XCTestCase {
     }
 
     /// The test the parser asks before it renders a quote's body
-    /// (`MarkdownBlockParser.bodyIsOnlyTags`): tags and white space only.
-    /// Anything drawn between the tags, an autolink, `<` that opens no tag,
-    /// a tag over a line break or left open answers no.
-    func testOnlyABodyOfTagsAndWhiteSpaceIsRenderedToAsk() {
-        let onlyTags = ["<b></b>", "<b></b>\n<i></i>", "  <span class=\"x\"> </span>\t", "<br/>", "</div>",
-                        "<my-tag></my-tag>", "<a title=\"a>b\"></a>", "<a title='x'></a>", "<!-- c --><b></b>",
-                        "<H1></H1>", "<b></b>\n\n<i></i>"]
+    /// (`MarkdownBlockParser.bodyMayDrawNothing`): tags, character
+    /// references and white space only. Anything drawn between them, an
+    /// autolink, `<` that opens no tag, `&` that ends no reference, a tag
+    /// over a line break or left open answers no.
+    func testOnlyABodyOfTagsReferencesAndWhiteSpaceIsRenderedToAsk() {
+        let asked = ["<b></b>", "<b></b>\n<i></i>", "  <span class=\"x\"> </span>\t", "<br/>", "</div>",
+                     "<my-tag></my-tag>", "<a title=\"a>b\"></a>", "<a title='x'></a>", "<!-- c --><b></b>",
+                     "<H1></H1>", "<b></b>\n\n<i></i>", "<b></b>&nbsp;", "&#32;", "&#x20; &amp;", "<b>&#9;</b>"]
         let drawsText = ["", "\n  \n", "x", "<b>x</b>", "<b></b> x", "text <b></b>", "<https://e.com>", "<a@b.com>",
                          "< b>", "<>", "<1>", "<b", "<b\n></b>", "<a title=\"x\n\"></a>", "<!-- c\n-->",
-                         "<b></b>&nbsp;", "<b>\nx", "<b></b>\n- a"]
-        for body in onlyTags { XCTAssertTrue(MarkdownBlockParser.bodyIsOnlyTags(body), body) }
-        for body in drawsText { XCTAssertFalse(MarkdownBlockParser.bodyIsOnlyTags(body), body) }
+                         "<b>\nx", "<b></b>\n- a", "&", "&;", "&#32", "& #32;", "&#3 2;",
+                         "&" + String(repeating: "a", count: 40) + ";"]
+        for body in asked { XCTAssertTrue(MarkdownBlockParser.bodyMayDrawNothing(body), body) }
+        for body in drawsText { XCTAssertFalse(MarkdownBlockParser.bodyMayDrawNothing(body), body) }
+    }
+
+    /// A quote whose body is a character reference of white space draws
+    /// no quote, as `>` alone (review N2); a reference that draws — a
+    /// no-break space, an ampersand — keeps it, and so does an empty link,
+    /// which the quote's test does not ask (as 1.17).
+    func testAQuoteOfAWhiteSpaceReferenceDrawsNoQuote() {
+        XCTAssertEqual(drawn("a\n\n> &#32;\n\nb"), drawn("a\n\n>\n\nb"))
+        XCTAssertEqual(drawn("a\n\n> &#32;\n\nb"), ["text \"a\"", "text \"b\""])
+        XCTAssertEqual(drawn("> <b></b>&#9;"), [])
+        for markdown in ["> &nbsp;", "> &amp;", "> <b></b>&nbsp;", "> []()"] {
+            XCTAssertEqual(drawn(markdown).count, 1, markdown)
+            XCTAssertTrue(drawn(markdown).first?.hasPrefix("quote1 ") == true, markdown)
+        }
     }
 }
 
@@ -766,6 +789,15 @@ extension HTMLLayoutTests {
             "<div align=\"center\">\n\n- a\n  <p align=\"right\">b</p>\n- c\n\n</div>",
             "- a\n  <a href=\"https://x.y\">\n  <img src=\"a.png\">\n  </a>\n- b",
             "- a\n  <p align=\"center\">x\n\n  y</p>\n- b", "text\n<hr>\n- a\n  <center>c</center>",
+            // After the review: F2-F5, N1, N5.
+            "- x\n\n  <a href=\"https://x.y\">\n  text\n  </a>\n  ---\n- y", "<a href=\"w\">\ntext\n</a>\n===\n- a",
+            "- a\n  <div>\n  text\n  <p align=\"center\">Hello</p>\n  more\n- b",
+            "1. a\n   <p align=\"center\">Hello</p>\n   more\n2. b",
+            "- a\n  <a href=\"u\">\n  ![m](a.png)\n  </a>\n- b",
+            "<pre>\n<p align=\"center\">x</p>\n</pre>\n- a\n  <div align=\"center\">\n- b",
+            "<pre>\n\n- a\n  <p align=\"center\">x</p>\n\n</pre>\n- b",
+            "- a\n  <p align=\"center\">x</p> tail\n      more\n- b",
+            "- a\n\n  <b></b>\n  ===\n- b", "<b></b>\n---\n- a\n\n  <span></span>\n  ---\n  - c",
         ]
         for document in documents {
             let markdown = document + tail
@@ -863,13 +895,20 @@ extension HTMLLayoutTests {
         XCTAssertEqual(checked, 12)
     }
 
+    /// The first block of a copy test's document is no text row.
+    private struct NoTextRow: Error, CustomStringConvertible {
+        let markdown: String
+        var description: String { "no text row: " + markdown }
+    }
+
     /// A copy keeps the alignment in its rich text (and the RTF written
     /// from it); its plain text is the same characters as without it.
     func testACopyKeepsTheAlignmentInRichTextOnly() throws {
         let theme = MarkdownTheme.cached(for: .light)
         func copied(_ markdown: String) throws -> DocumentCopyOutput {
             let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
-            guard case .text(let text)? = blocks.first?.content else { throw XCTSkip("no text") }
+            // No text row is a failure (a thrown error fails the test), never a skip (review N6).
+            guard case .text(let text)? = blocks.first?.content else { throw NoTextRow(markdown: markdown) }
             let string = BlockTextConverter.makeNSAttributedString(
                 from: text, hasInlineMath: false, theme: theme, fontScale: 1, math: Self.mathStub)
             return DocumentCopyBuilder.build([SelectionPiece.text(string)])
@@ -1239,5 +1278,291 @@ extension HTMLLayoutTests {
         }
         XCTAssertEqual(checked, 60)
         XCTAssertGreaterThanOrEqual(wrapped, 12, "the narrow widths wrap the title")
+    }
+}
+
+// MARK: - After the review (rev-h3l: F1-F5, N1-N5, C1)
+
+/// The review's documents as pins by ROLE: kinds, the characters drawn,
+/// stamps, containers, Contents — never fonts or colours.
+extension HTMLLayoutTests {
+
+    // MARK: F1 (ordered, K30): a layout-led line holding details opens it
+
+    /// A line led by a layout tag that holds `<details>` / `<summary>` opens
+    /// the container as a `<details>` line does, inside the layout tag's
+    /// alignment (the lead's order K30): the caption of
+    /// `<div align="center"><details>…<summary>T` is "T", its body centred;
+    /// `<details><div align="center"><summary>Title` has the default
+    /// caption and "Title" is a centred body row; an unclosed one hides what
+    /// follows exactly as a bare `<details>` line does.
+    func testALayoutLedLineHoldingDetailsOpensTheContainer() {
+        XCTAssertEqual(stamped("<div align=\"center\"><details>\n<summary>T</summary>\n\nbody\n\n</details></div>"),
+                       ["text \"T\" @C", "text \"body\" @container @C"])
+        XCTAssertEqual(stamped("<details><div align=\"center\"><summary>Title</summary>\n\nbody\n\n</div></details>"),
+                       ["text \"Details\"", "text \"Title\" @container @C", "text \"body\" @container @C"])
+        let unclosed = "para\n<div align=\"center\"><details>\n\nbody\n\nmore"
+        let bare = "para\n<details>\n\nbody\n\nmore"
+        XCTAssertEqual(drawn(unclosed), drawn(bare))
+        XCTAssertEqual(parse(unclosed).map(\.container), parse(bare).map(\.container))
+        XCTAssertEqual(ToCEntry.entries(of: parse(unclosed)).map(\.title), ToCEntry.entries(of: parse(bare)).map(\.title))
+    }
+
+    // MARK: F2: an `<a href>` opener line makes its paragraph no heading
+
+    /// A lone `<a href>` line the image path refuses (text up to its
+    /// `</a>`) opens the paragraph as an HTML block's text: an underline
+    /// under it is that block's next line — never a heading, never a
+    /// Contents entry with tags — on the page, under a paragraph line, in
+    /// an item's later paragraph and in a quote: `---` stays the rule and
+    /// `===` text, as at the base, the text now linked.
+    func testAnALineOpeningAParagraphMakesNoHeadingOfIt() throws {
+        let rule = "text \"\(Self.ruleCharacters)\""
+        let cases: [(String, [String])] = [
+            ("<a href=\"w\">\ntext\n</a>\n---", ["text \"text\"", rule]),
+            ("<a href=\"w\">\ntext\n</a>\n===", ["text \"text ===\""]),
+            ("para\n<a href=\"w\">\ntext\n</a>\n---", ["text \"para text\"", rule]),
+            ("para\n<a href=\"w\">\ntext\n</a>\n===", ["text \"para text ===\""]),
+            ("- x\n\n  <a href=\"w\">\n  text\n  </a>\n  ---", ["text \"• x\"", "text \"    text\"", "text \"    \(Self.ruleCharacters)\""]),
+            ("- x\n\n  <a href=\"w\">\n  text\n  </a>\n  ===", ["text \"• x\"", "text \"    text ===\""]),
+            ("<a href=\"w\">\ntext\n</a>\nmore\n---", ["text \"text more\"", rule]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(drawn(markdown), expected, markdown)
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).count, 0, markdown)
+        }
+        for markdown in ["> <a href=\"w\">\n> text\n> </a>\n> ---", "> <a href=\"w\">\n> text\n> </a>\n> ===",
+                         "<a href=\"w\">\n===\n</a>", "- <a href=\"w\">\n  text\n  </a>\n  ==="] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(ToCEntry.entries(of: blocks).count, 0, markdown)
+            XCTAssertFalse(blocks.contains { if case .heading = $0.content { return true } else { return false } }, markdown)
+        }
+        guard case .text(let text)? = parse("<a href=\"https://x.y\">\ntext\n</a>\n---").first?.content else {
+            return XCTFail("no text row")
+        }
+        XCTAssertEqual(text.runs.compactMap(\.link), [try XCTUnwrap(URL(string: "https://x.y"))])
+        // A line of pictures under the same opener still carries the link.
+        XCTAssertEqual(pictures("<a href=\"https://x.y\">\n<img src=\"a.png\">\n</a>\ntext\n==="), ["a.png→https://x.y"])
+        XCTAssertEqual(ToCEntry.entries(of: parse("<a href=\"https://x.y\">\n<img src=\"a.png\">\n</a>\ntext\n===")).map(\.title),
+                       ["text"])
+    }
+
+    // MARK: F3: a layout tag an item owns ends no paragraph
+
+    /// A layout tag on a line a list item owns moves no alignment, so it is
+    /// no row boundary: the item's text goes on across it as at the base
+    /// (`- a⏎  <p align="center">Hello</p>⏎  more` is "a" and "Hello
+    /// more"). Only a closer that closes a container around the list moves
+    /// the alignment — and ends the row there.
+    func testALayoutTagAnItemOwnsEndsNoParagraph() {
+        let cases: [(String, [String])] = [
+            ("- a\n  <p align=\"center\">Hello</p>\n  more", ["text \"• a\"", "text \"    Hello more\""]),
+            ("- a\n  <div align=\"center\">\n  Hello\n  </div>\n  more", ["text \"• a\"", "text \"    Hello more\""]),
+            ("- a\n  <div>\n  text\n  <p align=\"center\">Hello</p>\n  more", ["text \"• a\"", "text \"    text Hello more\""]),
+            ("1. a\n   <p align=\"center\">Hello</p>\n   more\n2. b", ["text \"1. a\"", "text \"    Hello more\"", "text \"2. b\""]),
+            ("<div align=\"center\">\n\n- a\n  </div>\n  more", ["text \"• a\" @C", "text \"    more\""]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(stamped(markdown), expected, markdown)
+        }
+    }
+
+    // MARK: F4: `<a href>` around a Markdown picture line
+
+    /// A line of Markdown pictures under an `<a href>` line is picture
+    /// content, not text: the `<a href>` and `</a>` lines stay the wrapper
+    /// lines they were at the base (no row, no raw tags) and the picture is
+    /// drawn as at the base, without the link — the image path cannot read
+    /// Markdown inside HTML, so the link is not carried.
+    func testAnALineAroundMarkdownPicturesStaysAWrapper() {
+        XCTAssertEqual(pictures("<a href=\"u\">\n![m](a.png)\n</a>"), ["a.png→-"])
+        XCTAssertEqual(drawn("<a href=\"u\">\n![m](a.png)\n</a>"), ["image"])
+        XCTAssertEqual(pictures("<a href=\"u\">\n![m](a.png) ![n](b.png)\n</a>"), ["a.png→-", "b.png→-"])
+        let linked = parse("<a href=\"u\">\n[![m](a.png)](v)\n</a>")
+        XCTAssertEqual(linked.count, 1)
+        XCTAssertEqual(linked.first?.sourceLine, 1, "the picture's own line, the opener taken")
+        XCTAssertFalse(drawn("<a href=\"u\">\n[![m](a.png)](v)\n</a>").joined().contains("<a"))
+    }
+
+    // MARK: F5: no layout inside a raw-text block
+
+    /// Inside an open raw-text HTML block (`<pre>`, `<script>`, `<style>`,
+    /// `<textarea>`: CommonMark kind 1) a layout tag is that block's text:
+    /// nothing after it is centred, the lines draw as at the base. Only the
+    /// closing tag ends the block (a blank line does not) — or the end of
+    /// the list item holding it; after either, layout tags are read again.
+    /// A `<pre>` in a fence, a formula, a comment, indented code, a quote,
+    /// running text or a cell opens no raw-text block.
+    func testNoLayoutTagIsReadInsideARawTextBlock() {
+        let cases: [(String, [String])] = [
+            ("<pre>\n<div align=\"center\">\n</pre>\n\ntext", ["text \"<pre> </pre>\"", "text \"text\""]),
+            ("<script>\n<div align=\"center\">\n</script>\n\ntext", ["text \"<script> </script>\"", "text \"text\""]),
+            ("<style>\n<center>\n</style>\n\ntext", ["text \"<style> </style>\"", "text \"text\""]),
+            ("<textarea>\n<p align=\"center\">x</p>\n</textarea>\n\ntext", ["text \"<textarea> x </textarea>\"", "text \"text\""]),
+            ("<pre>\n<p align=\"center\">x</p>\n</pre>\n\ntext", ["text \"<pre> x </pre>\"", "text \"text\""]),
+            ("<pre>\n\n<div align=\"center\">\n\n</pre>\n\ntext", ["text \"<pre>\"", "text \"</pre>\"", "text \"text\""]),
+            ("<pre>x</pre>\n<div align=\"center\">\n\ncentred", ["text \"<pre>x</pre>\"", "text \"centred\" @C"]),
+            ("<PRE>\nx\n</Pre>\n<div align=\"center\">\n\ncentred", ["text \"<PRE> x </Pre>\"", "text \"centred\" @C"]),
+            ("- a\n  <pre>\n\n<div align=\"center\">\n\ncentred", ["text \"• a\"", "text \"    <pre>\"", "text \"centred\" @C"]),
+            ("- a\n\n  <pre>\n  x\n\n  <div align=\"center\">\n\n  y\n\n<div align=\"center\">\n\ncentred",
+             ["text \"• a\"", "text \"    <pre> x\"", "text \"    y\"", "text \"centred\" @C"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(stamped(markdown), expected, markdown)
+        }
+        let after = "\n<div align=\"center\">\n\ncentred"
+        for opener in ["```\n<pre>\n```", "$$\n<pre>\n$$", "<!--\n<pre>\n-->", "    <pre>\n", "> <pre>\n", "text <pre>\n",
+                       "| <pre> |\n|---|\n| a |\n"] {
+            XCTAssertEqual(stamped(opener + after).last, "text \"centred\" @C", opener)
+        }
+    }
+
+    // MARK: N1: text after a pair closed on its own line
+
+    /// Text after a layout pair the line opens and closes draws the line as
+    /// at the base, natural: `<p align="center">x</p> tail` is "x tail"
+    /// (one text drawn inside the pair would centre what a browser leaves
+    /// outside it). The pair alone, or followed by another tag, is layout.
+    func testTextAfterAPairClosedOnItsLineDrawsTheLineAsBefore() {
+        XCTAssertEqual(stamped("<p align=\"center\">x</p> tail"), ["text \"x tail\""])
+        XCTAssertEqual(stamped("<div align=\"center\">x</div> tail"), ["text \"x tail\""])
+        XCTAssertEqual(stamped("<p align=\"center\">x</p> <b>t</b>"), ["text \"x t\""])
+        XCTAssertEqual(stamped("<center>x</center>tail\nmore"), ["text \"xtail more\""])
+        XCTAssertEqual(stamped("<p align=\"center\">x</p>"), ["text \"x\" @C"])
+    }
+
+    // MARK: N2: rows that draw nothing for another reason
+
+    /// A row that draws nothing draws nothing (ordered): a white-space
+    /// reference or an empty link alone is no row, as `>` alone is no quote.
+    func testARowOfAWhiteSpaceReferenceOrAnEmptyLinkIsNoRow() {
+        for markdown in ["&#32;", "[]()", "[ ](x)", "a\n\n&#32;\n\nb"] {
+            XCTAssertEqual(drawn(markdown), drawn(markdown.replacingOccurrences(of: "&#32;", with: "<!-- c -->")
+                .replacingOccurrences(of: "[ ](x)", with: "<!-- c -->").replacingOccurrences(of: "[]()", with: "<!-- c -->")),
+                           markdown)
+        }
+    }
+
+    // MARK: N4: the stack past its limit
+
+    /// A closer of an outer container closes the openers held past the
+    /// depth limit inside it: a later `</div>` closes a real `<div>`.
+    func testAnOuterCloserClosesTheOpenersPastTheLimit() {
+        var stack = LayoutStack()
+        let right = HTMLBlockSyntax.LayoutTag(name: "div", isClosing: false, alignment: .right)
+        for _ in 0..<(LayoutStack.depthLimit - 1) { stack.apply(right) }
+        stack.apply(HTMLBlockSyntax.LayoutTag(name: "center", isClosing: false, alignment: .center))
+        for _ in 0..<3 { stack.apply(right) }   // past the limit: counted, not held
+        XCTAssertEqual(stack.alignment, .center)
+        stack.apply(HTMLBlockSyntax.LayoutTag(name: "center", isClosing: true, alignment: nil))
+        XCTAssertEqual(stack.alignment, .right)
+        for _ in 0..<(LayoutStack.depthLimit - 1) {
+            stack.apply(HTMLBlockSyntax.LayoutTag(name: "div", isClosing: true, alignment: nil))
+        }
+        XCTAssertEqual(stack.alignment, .natural, "each </div> closed a held <div>")
+    }
+
+    // MARK: N5: an underline under a paragraph that draws nothing
+
+    /// A Setext underline under a paragraph that draws nothing reads as
+    /// under the paragraph's comment twin: no heading, no Contents entry —
+    /// `<b></b>⏎===` is the text "===", `<b></b>⏎---` the rule — on the page
+    /// and in an item's later paragraph. A paragraph that draws keeps its
+    /// heading.
+    func testAnUnderlineUnderAParagraphThatDrawsNothingIsItsCommentTwin() {
+        let twins = [("<b></b>\n===", "<!-- c -->\n==="), ("<b></b>\n---", "<!-- c -->\n---"),
+                     ("<span></span>\n===", "<!-- c -->\n==="), ("&#32;\n===", "<!-- c -->\n==="),
+                     ("<b></b>\n<i></i>\n===", "<!-- c -->\n<!-- d -->\n==="),
+                     ("<b></b>\n===\n===", "<!-- c -->\n===\n==="),
+                     ("- a\n\n  <b></b>\n  ===", "- a\n\n  <!-- c -->\n  ==="),
+                     ("text\n\n<b></b>\n---\n\nmore", "text\n\n<!-- c -->\n---\n\nmore"),
+                     // Past the link definitions the paragraph began with.
+                     ("[r]: /u\n<b></b>\n===", "[r]: /u\n<!-- c -->\n==="),
+                     ("[r]: /u\n\"t\"\n[s]: /v\n<b></b>\n---\n\nend", "[r]: /u\n\"t\"\n[s]: /v\n<!-- c -->\n---\n\nend")]
+        for (shape, twin) in twins {
+            XCTAssertEqual(drawn(shape), drawn(twin), shape)
+            XCTAssertEqual(ToCEntry.entries(of: parse(shape)).map(\.title), ToCEntry.entries(of: parse(twin)).map(\.title), shape)
+        }
+        XCTAssertEqual(drawn("<b></b>\n==="), ["text \"===\""])
+        for markdown in ["<b>T</b>\n---", "[x](u)\n===", "Title\n===", "[r]: /u\nTitle\n===", "[r]: /u\n[x][r]\n==="] {
+            XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).count, 1, markdown)
+        }
+    }
+
+    // MARK: C1: the cost against 1.17
+
+    /// A closing layout tag alone on its line is answered by its bytes: the
+    /// image syntax takes it as a wrapper-only line for every layout name
+    /// and spelling (what `lineStart` would otherwise ask it), so it is no
+    /// container line — and no layout-led line the image path takes has
+    /// its tag read with its attributes (`layoutTagReadsForTesting`).
+    func testALoneLayoutCloserIsTheImageSyntaxsWrapperLine() {
+        for line in ["</div>", "</p>", "</center>", "</DIV>", "</Center>", "</div >", "</div\t>", "</div>  ", "  </p>"] {
+            guard case .tags(let tags)? = HTMLImageSyntax.scan(line[...]) else { return XCTFail(line) }
+            XCTAssertEqual(tags.layout.count, 1, line)
+            XCTAssertEqual(tags.layout.first?.tag.isClosing, true, line)
+            XCTAssertTrue(tags.images.isEmpty, line)
+            XCTAssertNil(HTMLBlockSyntax.containerLine(in: [line], at: 0), line)
+        }
+        let wrappers = "<div align=\"center\">\n\n" + String(repeating: "para\n</div>\n<div align=\"center\">\n\n", count: 200)
+            + "</div>"
+        let before = HTMLBlockSyntax.layoutTagReadsForTesting.count
+        XCTAssertEqual(parse(wrappers).count, 200)
+        XCTAssertEqual(HTMLBlockSyntax.layoutTagReadsForTesting.count - before, 0)
+        // A layout line with text is read, once per line and pass.
+        let texts = String(repeating: "<p align=\"center\">x</p>\n\n", count: 50)
+        let textBefore = HTMLBlockSyntax.layoutTagReadsForTesting.count
+        XCTAssertEqual(parse(texts).count, 50)
+        XCTAssertGreaterThan(HTMLBlockSyntax.layoutTagReadsForTesting.count - textBefore, 0)
+    }
+
+    /// The gate on the test of an empty rendering (`MarkdownBlockParser
+    /// .mayDrawNothing`) asks every row that may draw nothing: of every row
+    /// of up to three characters over an alphabet without `<`, `&`, `[` and
+    /// `\` (emphasis, strike, highlight, code, math, list and rule marks),
+    /// none it lets pass draws nothing. Rows with one of the four, or with
+    /// no printable ASCII character, are asked.
+    func testTheGateAsksEveryRowThatMayDrawNothing() {
+        for row in ["<b></b>", "&#32;", "[]()", "\\", " ", "\t", "\u{00A0}", "é", "x <b></b>"] {
+            XCTAssertTrue(MarkdownBlockParser.mayDrawNothing([row]), row)
+        }
+        for row in ["word", "** **", "__ __", "~~ ~~", "== ==", "` `", "$ $", "*x*", "- ", "1.", "***"] {
+            XCTAssertFalse(MarkdownBlockParser.mayDrawNothing([row]), row)
+        }
+        let alphabet = [" ", "*", "_", "~", "=", "`", "$", "-", "+", "^", ":", "x", "1", ".", "|", "#", "!", "(", ")", "]"]
+        var rows = alphabet
+        for first in alphabet { for second in alphabet { rows.append(first + second) } }
+        for pair in rows.suffix(alphabet.count * alphabet.count) { for last in alphabet { rows.append(pair + last) } }
+        var checked = 0
+        for row in rows where !MarkdownBlockParser.mayDrawNothing([row]) {
+            for block in parse(row) {
+                guard case .text(let text) = block.content else { continue }
+                checked += 1
+                XCTAssertFalse(MarkdownRenderer.drawsNothing(text), "\u{201C}\(row)\u{201D} draws nothing but was not asked")
+            }
+        }
+        XCTAssertGreaterThan(checked, 7_000)
+    }
+
+    /// The new readings cost linear time: closing `</div>` lines in a div,
+    /// one-line paragraphs, raw-text blocks with layout lines inside, and
+    /// empty pairs over underlines (CPU at n and 8n, `CostScaling`).
+    func testTheReviewFixesReadInLinearTime() {
+        let parser = MarkdownBlockParser(theme: theme)
+        let shapes: [(String, (Int) -> String)] = [
+            ("closing div lines", { "<div align=\"center\">\n\n" + String(repeating: "para\n</div>\n<div align=\"center\">\n\n", count: $0) }),
+            ("one-line paragraphs", { String(repeating: "word word word\n\n", count: $0) }),
+            ("raw text with layout lines", { String(repeating: "<pre>\n<div align=\"center\">\n</pre>\n\n", count: $0) }),
+            ("an unclosed pre", { "<pre>\n" + String(repeating: "<div align=\"center\">\ntext\n\n", count: $0) }),
+            ("empty pairs over underlines", { String(repeating: "<b></b>\n===\n\n", count: $0) }),
+            ("item layout lines", { "- a\n" + String(repeating: "  <p align=\"center\">x</p>\n  more\n", count: $0) }),
+        ]
+        for (name, make) in shapes {
+            let cost = CostScaling.compare(small: 500, limit: 24) { count in
+                let markdown = make(count)
+                return { _ = parser.parse(markdown) }
+            }
+            XCTAssertLessThan(cost.ratio, 24, "\(name): \(cost)")
+        }
     }
 }

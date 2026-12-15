@@ -64,6 +64,24 @@ enum HTMLImageSyntax {
         let beforeImage: Int
     }
 
+    /// The layout tags of a scanned text, in order. The first is kept in
+    /// place: a line of one layout tag (`</div>`, `<p align="center">`, the
+    /// usual case) allocates nothing, and the parser scans such a line
+    /// several times (review C1: a `</div>` line costs what it did before
+    /// layout tags were read).
+    struct LayoutList: RandomAccessCollection, Equatable {
+        private var first: Layout?
+        private var rest: [Layout] = []
+
+        var startIndex: Int { 0 }
+        var endIndex: Int { first == nil ? 0 : 1 + rest.count }
+        subscript(position: Int) -> Layout { position == 0 ? first! : rest[position - 1] }
+
+        mutating func append(_ layout: Layout) {
+            if first == nil { first = layout } else { rest.append(layout) }
+        }
+    }
+
     /// What a line of nothing but recognised tags holds (`LineScan.tags`).
     struct Tags: Equatable {
         /// EMPTY for a wrapper-only line (`<p align="center">`, `</p>`, …).
@@ -75,7 +93,7 @@ enum HTMLImageSyntax {
         /// starts a new line of the row).
         let endsWithBreak: Bool
         /// Its layout tags, in order.
-        var layout: [Layout] = []
+        var layout = LayoutList()
         /// An `<a href>` is still open at its end: the lines below, up to
         /// its `</a>`, may be its content (`MarkdownBlockParser
         /// .htmlImageLine` joins them).
@@ -111,13 +129,19 @@ enum HTMLImageSyntax {
         // Unicode-whitespace trim like `InlineSyntaxScanner.standaloneImages`;
         // only the two ends are walked.
         let scalars = line.unicodeScalars
-        guard let first = scalars.firstIndex(where: { !$0.properties.isWhitespace }),
-              let last = scalars.lastIndex(where: { !$0.properties.isWhitespace }) else { return nil }
-        let trimmed = Substring(scalars[first...last])
-        // Cheap reject for every non-HTML line, BEFORE any buffer access
-        // (which may have to copy a bridged multi-MB string).
-        guard trimmed.utf8.first == UInt8(ascii: "<") else { return nil }
-        return withBytes(trimmed) { scanTags($0) }
+        // Cheap reject for every non-HTML line, BEFORE the end is walked and
+        // before any buffer access (which may have to copy a bridged multi-MB
+        // string). Every line of a document is scanned several times.
+        guard let first = scalars.firstIndex(where: { !isUnicodeWhitespace($0) }), scalars[first] == "<",
+              let last = scalars.lastIndex(where: { !isUnicodeWhitespace($0) }) else { return nil }
+        return withBytes(Substring(scalars[first...last])) { scanTags($0) }
+    }
+
+    /// `Unicode.Scalar.Properties.isWhitespace`, an ASCII scalar answered
+    /// without the property table (White_Space in ASCII: U+0009–U+000D and
+    /// the space): the trim asks it at both ends of every scanned line.
+    private static func isUnicodeWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.isASCII ? scalar.value == 0x20 || (0x09...0x0D).contains(scalar.value) : scalar.properties.isWhitespace
     }
 
     /// `width` attribute → `ImageWidth`: `120` / `120px` → 120 pt at 100 %
@@ -277,7 +301,7 @@ enum HTMLImageSyntax {
         // What stood between the previous image and the next one.
         var pendingSpace = false
         var pendingBreak = false
-        var layout: [Layout] = []
+        var layout = LayoutList()
         var closesLinkAbove = false
         var sawLink = false
         var leadsWithLayout = false
@@ -373,6 +397,12 @@ enum HTMLImageSyntax {
         return Tag(url: url, alt: alt, width: width, lineOffset: lineOffset)
     }
 
+    /// `HTMLBlockSyntax.layoutTags` asked by comparison, not hashing: every
+    /// wrapper tag of every scan asks it.
+    private static func isLayoutName(_ name: String) -> Bool {
+        name == "div" || name == "p" || name == "center"
+    }
+
     /// One tag starting at `start` (a `<`).
     private static func scanTag(_ bytes: Bytes, at start: Int) -> TagResult {
         var i = start + 1
@@ -390,14 +420,13 @@ enum HTMLImageSyntax {
             guard closingWrappers.contains(name) || name == "br" else { return .invalid }
             while i < bytes.count, isWhitespace(bytes[i]) { i += 1 }
             guard i < bytes.count, bytes[i] == UInt8(ascii: ">") else { return .invalid }
-            let layout = HTMLBlockSyntax.layoutTags.contains(name)
-                ? HTMLBlockSyntax.LayoutTag(name: name, isClosing: true, alignment: nil) : nil
+            let layout = isLayoutName(name) ? HTMLBlockSyntax.LayoutTag(name: name, isClosing: true, alignment: nil) : nil
             return .wrapper(end: i + 1, isLineBreak: name == "br", closesLink: name == "a", layout: layout)
         }
 
         let isImage = name == "img"
         let isLink = name == "a"
-        let isLayout = HTMLBlockSyntax.layoutTags.contains(name)
+        let isLayout = isLayoutName(name)
         guard isImage || openingWrappers.contains(name) else { return .invalid }
         // Running off the end is only interesting for `<img`: the parser
         // joins the following lines and tries again.
