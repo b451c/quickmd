@@ -182,6 +182,9 @@ struct PictureView: View {
     @State private var takenURL: String?
     /// The request whose run ended last, not cancelled (`isAnsweringGrantClick`).
     @State private var endedSerial = 0
+    /// A reload asked for a look while a Grant click was answered: asked
+    /// once that click's run ends (`runLoad`), never dropped.
+    @State private var lookHeardWhileAnswering = false
 
     init(url: String, alt: String, width: ImageWidth?, link: URL?, theme: MarkdownTheme, documentURL: URL?,
          fontScale: CGFloat, contentWidth: CGFloat, heightCache: BlockHeightCache?, style: Style,
@@ -248,10 +251,17 @@ struct PictureView: View {
         // the reload (`ImageLoader.picturesMayHaveChanged`). A row waiting on
         // its Grant card stays as it is: the grant reloads it. A Grant click
         // not yet answered is never replaced by a look (the click would be
-        // lost: the look never asks, so a declined folder stayed unasked).
+        // lost: the look never asks, so a declined folder stayed unasked);
+        // the look waits for the click's run instead (its retry may have
+        // read the picture before the reload), never dropped (rev-b5
+        // finding 2).
         .onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged)) { note in
             guard ImageLoader.isBaseFolder(note.object, of: documentURL),
-                  case .file? = source, accessDeniedURL == nil, !isAnsweringGrantClick else { return }
+                  case .file? = source, accessDeniedURL == nil else { return }
+            if isAnsweringGrantClick {
+                lookHeardWhileAnswering = true
+                return
+            }
             ask(.lookAgain)
         }
         #if DEBUG
@@ -266,7 +276,8 @@ struct PictureView: View {
 
     /// The Grant button's request is pending (not taken up yet) or running
     /// (its load or its panel not done): until it ends, a look again would
-    /// cancel it.
+    /// cancel it, so a look heard meanwhile waits for it
+    /// (`lookHeardWhileAnswering`).
     private var isAnsweringGrantClick: Bool {
         request.kind == .explicitAccess && endedSerial != request.serial
     }
@@ -319,6 +330,14 @@ struct PictureView: View {
             case .explicitAccess: await loadImage(explicitAccess: true)
             }
             if !Task.isCancelled, endedSerial != request.serial { endedSerial = request.serial }
+            // A look a reload asked for while this run answered a Grant
+            // click: now (a run that ends with the Grant card skips it, as
+            // a look on the card does; a cancelled run leaves it to the run
+            // that replaces it).
+            if !Task.isCancelled, lookHeardWhileAnswering {
+                lookHeardWhileAnswering = false
+                if accessDeniedURL == nil { ask(.lookAgain) }
+            }
         }
         #if DEBUG
         Self.loadDidEndForTesting?(url, Task.isCancelled, image, accessDeniedURL)

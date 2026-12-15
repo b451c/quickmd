@@ -299,6 +299,135 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(panels.asked.count, 2, "the click asked again: \(panels.asked)")
     }
 
+    /// A look heard while a Grant click is answered is deferred to the end
+    /// of the click's run, never dropped (rev-b5 finding 2). The panel
+    /// grants; the click's retry has read the old picture (100×400, held
+    /// after its decode); another program replaces it (20×80) and the window
+    /// reloads; the hold opens: the click's run shows what it read, then the
+    /// look shows the new picture at its height. Before, the look was
+    /// dropped and the row kept the old picture until the next reload.
+    @MainActor
+    func testALookWhileAGrantClickIsAnsweredIsDeferredNeverDropped() throws {
+        let document = dir.appendingPathComponent("doc.md")
+        try Data("x\n".utf8).write(to: document)
+        let file = dir.appendingPathComponent("p.png")
+        let old = Date(timeIntervalSinceNow: -3600)
+        try Self.png(width: 100, height: 400).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        let panels = Panels()
+        var retry: FileDecodeCounter.Gate?
+        PictureView.folderAccessForTesting = FolderAccessBroker(environment: .init(
+            isSandboxed: true,
+            savedFolders: { [] },
+            restore: { _ in .notSaved },
+            waitUntilReady: {},
+            prompt: { folder in
+                // The first load's panel is declined; the click's grants:
+                // the picture is readable now, and its retry's decode held.
+                panels.asked.append(FolderAccessBroker.canonicalPath(folder))
+                if panels.asked.count == 1 { return nil }
+                try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+                retry = ImageLoader.fileDecodes.holdAfterDecode(file)
+                return folder
+            },
+            save: { _ in true },
+            didGrant: { _ in }))
+        let ends = Ends()
+        PictureView.loadDidEndForTesting = { ends.value.append(End(url: $0, cancelled: $1, shown: $2, grantCardFile: $3)) }
+        defer { PictureView.folderAccessForTesting = nil; PictureView.loadDidEndForTesting = nil }
+        let (window, host) = self.host(picture("p.png", documentURL: document))
+        defer { close(window) }
+        spin(until: { ends.value.contains { !$0.cancelled } }, "the first load answered")
+        XCTAssertEqual(ends.value.last?.grantCardFile?.lastPathComponent, "p.png", "control: the Grant card")
+
+        let clicked = ends.value.count
+        pressGrant()
+        spin(until: { (retry?.arrivals ?? 0) == 1 }, "the click's retry has read the old bytes")
+        try Self.png(width: 20, height: 80).write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: dir)
+        retry?.open()
+        spin(until: { ends.value.dropFirst(clicked).contains { !$0.cancelled } }, "the click's run ended")
+        XCTAssertEqual(ends.value.dropFirst(clicked).first { !$0.cancelled }?.shown?.size,
+                       NSSize(width: 100, height: 400), "control: the click's run showed what it had read")
+        spin(until: { ends.value.last?.shown?.size == NSSize(width: 20, height: 80) }, "the deferred look")
+        XCTAssertEqual(ends.value.last?.shown?.size, NSSize(width: 20, height: 80),
+                       "the picture after the reload, never the bytes the click read before it")
+        XCTAssertEqual(height(host), Self.shownHeight(20, 80), accuracy: 0.5)
+        XCTAssertEqual(panels.asked.count, 2, "control: the first load and the click asked, the look never")
+    }
+
+    /// The deferral's read case: a cell reused for another local picture
+    /// right after a Grant click runs that picture's first load under the
+    /// click's request, and a look heard during it waits for it, never
+    /// dropped. q.png's first load has read the old picture (held after its
+    /// decode); q.png is replaced and the window reloads; the hold opens:
+    /// the row ends on the new picture.
+    @MainActor
+    func testALookDuringTheFirstLoadOfACellReusedAfterAGrantClickIsNeverDropped() throws {
+        let (_, window, ends) = try declinedRow()
+        defer { close(window) }
+        defer { PictureView.folderAccessForTesting = nil; PictureView.loadDidEndForTesting = nil }
+        let host = try XCTUnwrap(window.contentView as? NSHostingView<PictureView>)
+        let old = Date(timeIntervalSinceNow: -3600)
+        let q = dir.appendingPathComponent("q.png")
+        try Self.png(width: 100, height: 400).write(to: q)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: q.path)
+        let read = ImageLoader.fileDecodes.holdAfterDecode(q)
+        let clicked = ends.value.count
+        pressGrant()
+        host.rootView = picture("q.png", documentURL: dir.appendingPathComponent("doc.md"))
+        spin(until: { read.arrivals == 1 }, "q's first load has read the old bytes")
+        try Self.png(width: 20, height: 80).write(to: q, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: q.path)
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: dir)
+        read.open()
+        let firstLoad = { ends.value.dropFirst(clicked).first { $0.url == "q.png" && !$0.cancelled } }
+        spin(until: { firstLoad() != nil }, "q's first load ended")
+        XCTAssertEqual(firstLoad()?.shown?.size, NSSize(width: 100, height: 400),
+                       "control: the first load showed what it had read")
+        spin(until: { ends.value.last?.shown?.size == NSSize(width: 20, height: 80) }, "the deferred look")
+        XCTAssertEqual(ends.value.last?.shown?.size, NSSize(width: 20, height: 80), "the picture after the reload")
+        XCTAssertEqual(height(host), Self.shownHeight(20, 80), accuracy: 0.5)
+    }
+
+    /// The guard never sticks (rev-b5 P2): the click's run is cancelled
+    /// (the row left the window while its load was held), the row comes
+    /// back with the picture readable meanwhile and shows it, and a later
+    /// reload's look still reaches it.
+    @MainActor
+    func testAfterACancelledGrantClickALaterReloadStillReachesTheRow() throws {
+        let (_, window, ends) = try declinedRow()
+        defer { close(window) }
+        defer { PictureView.folderAccessForTesting = nil; PictureView.loadDidEndForTesting = nil }
+        let file = dir.appendingPathComponent("p.png")
+        let host = try XCTUnwrap(window.contentView as? NSHostingView<PictureView>)
+        let gate = ImageLoader.fileDecodes.hold(file)
+        let clicked = ends.value.count
+        pressGrant()
+        spin(until: { gate.arrivals == 1 }, "the click's first load running")
+        window.contentView = nil
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)],
+                                              ofItemAtPath: file.path)
+        gate.open()
+        spin(until: { ends.value.count > clicked }, "the click's run ended")
+        XCTAssertTrue(ends.value[clicked].cancelled, "control: out of the window cancels the click's run")
+        let back = ends.value.count
+        window.contentView = host
+        spin(until: { ends.value.dropFirst(back).contains { !$0.cancelled } }, "the row's run after it came back")
+        XCTAssertEqual(ends.value.last?.shown?.size, NSSize(width: 20, height: 20), "readable now: shown")
+
+        try Self.png(width: 20, height: 80).write(to: file, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)],
+                                              ofItemAtPath: file.path)
+        let looked = ends.value.count
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: dir)
+        spin(until: { ends.value.dropFirst(looked).contains { !$0.cancelled } }, "the later look ran")
+        XCTAssertEqual(ends.value.last?.shown?.size, NSSize(width: 20, height: 80), "the later look shows the new picture")
+    }
+
     // MARK: - The sequence
 
     /// A (40×40) shown; A rewritten in place (100×400) and the window
