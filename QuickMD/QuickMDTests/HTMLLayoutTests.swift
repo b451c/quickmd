@@ -3,7 +3,8 @@
 //  QuickMDTests
 //
 //  HTML that shapes the page rather than the text: a paragraph that draws
-//  nothing (#68 F1).
+//  nothing (#68 F1), layout lines and the alignment stamp, `<hr>` lines and
+//  `<a href>` wrapper lines (#68 T3).
 //
 
 import XCTest
@@ -262,5 +263,578 @@ final class HTMLLayoutTests: XCTestCase {
         let before = MarkdownBlockParser.quoteBodiesRenderedForTesting.count
         XCTAssertTrue(parse("> <b></b>\n> <i></i>").isEmpty)
         XCTAssertEqual(MarkdownBlockParser.quoteBodiesRenderedForTesting.count - before, 1)
+    }
+}
+
+// MARK: - Layout lines and the alignment stamp (#68 T3)
+
+/// `<p>`, `<div>` and `<center>` lines are layout: a stack of containers
+/// (`LayoutStack`) whose alignment (`align="center"` / `"right"`, `<center>`)
+/// every block appended inside is stamped with (`MarkdownBlock.alignment`).
+/// Only text paragraphs draw it; every other kind is stamped and drawn as
+/// before (headings and pictures: T5). Markdown between layout lines is
+/// read as Markdown (K7). GitHub facts quoted below were read through its
+/// Markdown API on 2026-12-15.
+extension HTMLLayoutTests {
+
+    /// Each block's role (`drawn`) with its stamp: " @C" centre, " @R"
+    /// right, nothing for natural.
+    fileprivate func stamped(_ markdown: String) -> [String] {
+        zip(parse(markdown), drawn(markdown)).map { block, role in role + Self.label(block.alignment) }
+    }
+
+    fileprivate static func label(_ alignment: MarkdownBlock.Alignment) -> String {
+        switch alignment {
+        case .natural: return ""
+        case .center: return " @C"
+        case .right: return " @R"
+        }
+    }
+
+    /// How each paragraph of a text block is DRAWN: "C", "R", or "-" for
+    /// the natural side; "" for any other kind. A hard break (U+2028)
+    /// stays inside its paragraph.
+    fileprivate static func drawnAlignment(_ block: MarkdownBlock) -> String {
+        guard case .text(let text) = block.content,
+              let string = try? NSAttributedString(text, including: \.appKit) else { return "" }
+        return drawnAlignment(string)
+    }
+
+    fileprivate static func drawnAlignment(_ string: NSAttributedString) -> String {
+        let text = string.string as NSString
+        var letters = ""
+        var start = 0
+        while start < text.length {
+            let paragraph = text.paragraphRange(for: NSRange(location: start, length: 0))
+            switch (string.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil)
+                    as? NSParagraphStyle)?.alignment {
+            case .center?: letters += "C"
+            case .right?: letters += "R"
+            default: letters += "-"
+            }
+            start = NSMaxRange(paragraph)
+        }
+        return letters
+    }
+
+    // MARK: Stamps
+
+    /// Every block kind inside a centred `<div>` is stamped; only the
+    /// paragraphs are drawn centred — an item, a rule, a summary caption, a
+    /// definition and every other kind exactly as without the `<div>`.
+    func testEveryBlockKindInACentredDivIsStampedAndOnlyItsParagraphsDrawCentred() {
+        let inside = [
+            "para", "- item", "1. one", "```\ncode\n```", "| a |\n|---|\n| b |", "> quote", "> [!NOTE]\n> alert",
+            "$$\nx^2\n$$", "```mermaid\ngraph TD\nA-->B\n```", "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n```",
+            "# Heading", "![a](a.png)", "![a](a.png) ![b](b.png)", "---",
+            "<details><summary>S</summary>\n\nbody\n\n</details>", "Term\n: definition", "mark[^1]",
+        ].joined(separator: "\n\n")
+        let blocks = parse("<div align=\"center\">\n\n\(inside)\n\n</div>\n\nafter\n\n[^1]: note")
+        let plain = parse("\(inside)\n\nafter\n\n[^1]: note")
+        let after = try? XCTUnwrap(blocks.firstIndex { block in
+            if case .text(let text) = block.content { return String(text.characters) == "after" }
+            return false
+        })
+        guard let after else { return }
+        XCTAssertEqual(blocks.count, plain.count)
+        XCTAssertTrue(blocks[..<after].allSatisfy { $0.alignment == .center })
+        XCTAssertTrue(blocks[after...].allSatisfy { $0.alignment == .natural }, "the footnote list is outside")
+        let kinds = Set(blocks[..<after].map { String(String(describing: $0.content).prefix { $0 != "(" }) })
+        XCTAssertEqual(kinds, ["text", "table", "codeBlock", "image", "imageRow", "blockquote", "alert", "heading",
+                               "mathBlock", "mermaidDiagram", "svgImage"])
+        var centred: [String] = []
+        for (position, (block, twin)) in zip(blocks, plain).enumerated() {
+            XCTAssertEqual(block.id, twin.id)
+            // Two layout lines (and their blank lines) above, four after.
+            XCTAssertEqual(block.sourceLine, twin.sourceLine + (position < after ? 2 : 4))
+            guard case .text(let text) = block.content else {
+                // A heading's content holds its line: two lower here.
+                XCTAssertEqual(String(describing: block.content).replacingOccurrences(
+                                   of: "sourceLine: \(block.sourceLine)", with: "sourceLine: \(twin.sourceLine)"),
+                               String(describing: twin.content), "drawn as before")
+                continue
+            }
+            let drawn = Self.drawnAlignment(block)
+            if drawn.contains("C") { centred.append(String(text.characters)) }
+            XCTAssertTrue(drawn.allSatisfy { $0 == "C" } || !drawn.contains("C"), drawn)
+            XCTAssertEqual(Self.drawnAlignment(twin).filter { $0 != "-" }, "")
+        }
+        XCTAssertEqual(centred, ["para", "body", "mark¹"])
+    }
+
+    /// A paragraph stamped right draws right; one outside every container
+    /// is stamped natural and draws as before, Markdown inside read as
+    /// Markdown (K7).
+    func testARightAlignedParagraphIsStampedAndDrawnRight() {
+        let blocks = parse("<p align=\"right\">\n**bold** and [a link](https://example.com/)\n</p>\n\nplain")
+        XCTAssertEqual(blocks.map(\.alignment), [.right, .natural])
+        XCTAssertEqual(blocks.map(Self.drawnAlignment), ["R", "-"])
+        XCTAssertEqual(drawn("<p align=\"right\">\n**bold** and [a link](https://example.com/)\n</p>\n\nplain"),
+                       drawn("**bold** and [a link](https://example.com/)\n\nplain"))
+    }
+
+    // MARK: The stack
+
+    /// GitHub: an unclosed `<p align="center">` ends at the blank line (the
+    /// end of its HTML block); an unclosed `<div>` runs to the document's
+    /// end; `<div align="center">` + blank line + Markdown + blank line +
+    /// `</div>` centres the Markdown paragraphs. An opener with text and no
+    /// closer keeps its tag as text (K12: half of a pair is text) and its
+    /// line is aligned up to the blank line.
+    func testAnUnclosedParagraphEndsAtItsBlankLineAndADivAtTheDocumentsEnd() {
+        XCTAssertEqual(stamped("<p align=\"center\">\nHello\n\nafter"), ["text \"Hello\" @C", "text \"after\""])
+        XCTAssertEqual(stamped("<div align=\"center\">\nHello\n\nafter\n\n- item"),
+                       ["text \"Hello\" @C", "text \"after\" @C", "text \"• item\" @C"])
+        XCTAssertEqual(stamped("<div align=\"center\">\n\n**Bold** para\n\n</div>\n\nafter"),
+                       ["text \"Bold para\" @C", "text \"after\""])
+        XCTAssertEqual(stamped("<p align=\"right\">a\n\nb"), ["text \"<p align=\"right\">a\" @R", "text \"b\""])
+        // A pair over two lines is one paragraph (the inline pass pairs
+        // it). Only a LINE is a boundary: a closer at the end of a text line
+        // ends no paragraph, so a line right under it continues it (GitHub
+        // starts a line of its own there; K7's lenient reading, #68 §3).
+        XCTAssertEqual(stamped("<p align=\"center\">Hello\nworld</p>\n\nafter"),
+                       ["text \"Hello world\" @C", "text \"after\""])
+        XCTAssertEqual(stamped("<p align=\"center\">Hello\nworld</p>\nafter"), ["text \"Hello world after\" @C"])
+        // A block start closes an open `<p>`, as a browser does.
+        XCTAssertEqual(stamped("<p align=\"right\">\nr\n<div>\nd\n</div>"), ["text \"r\" @R", "text \"d\""])
+        XCTAssertEqual(stamped("<p align=\"center\">\na\n<hr>\nb\n</p>"),
+                       ["text \"a\" @C", "text \"\(Self.ruleCharacters)\"", "text \"b\""])
+    }
+
+    /// GitHub: a nested `<p align="right">` inside a centred `<div>` is
+    /// right and the div's own text centred. An opener without `align`
+    /// takes the alignment around it. `<center>` centres (GitHub strips the
+    /// tag; browsers centre it and the owner listed it). `align` reads
+    /// `center` and `right` in any case, quoted or not; anything else is
+    /// the natural side.
+    func testNestedContainersTakeTheInnermostAlignment() {
+        XCTAssertEqual(stamped("<div align=\"center\">\n\na\n\n<p align=\"right\">r</p>\n\nc\n\n</div>"),
+                       ["text \"a\" @C", "text \"r\" @R", "text \"c\" @C"])
+        XCTAssertEqual(stamped("<div align=\"center\">\n<div>\nin\n</div>\nout\n</div>"),
+                       ["text \"in\" @C", "text \"out\" @C"])
+        XCTAssertEqual(stamped("<div align=\"right\">\n<div align=\"center\">\nc\n</div>\nr\n</div>\nn"),
+                       ["text \"c\" @C", "text \"r\" @R", "text \"n\""])
+        XCTAssertEqual(stamped("<center>\n\n**x**\n\n</center>\n\ny"), ["text \"x\" @C", "text \"y\""])
+        XCTAssertEqual(stamped("<center>Centred</center>"), ["text \"Centred\" @C"])
+        for (tag, label) in [("<p align=CENTER>", " @C"), ("<p align='Right'>", " @R"), ("<div align=\"center\">", " @C"),
+                             ("<p align=\"left\">", ""), ("<p align=\"justify\">", ""), ("<p align=\"middle\">", ""),
+                             ("<p align=\" center\">", ""), ("<p>", "")] {
+            XCTAssertEqual(stamped("\(tag)\nx\n\n"), ["text \"x\"\(label)"], tag)
+        }
+    }
+
+    /// The stack holds 16 containers; openers past that are counted, and
+    /// their closers take the count down before they close a held one — so
+    /// a deep document neither grows the stack nor searches it for long.
+    func testTheStackIsBoundedAtSixteenAndCountsWhatItDoesNotHold() {
+        let markdown = String(repeating: "<div align=\"right\">\n", count: 16)
+            + String(repeating: "<div align=\"center\">\n", count: 4) + "x\n\n"
+            + String(repeating: "</div>\n", count: 4) + "\ny\n\n"
+            + String(repeating: "</div>\n", count: 16) + "\nz"
+        XCTAssertEqual(stamped(markdown), ["text \"x\" @R", "text \"y\" @R", "text \"z\""])
+        var stack = LayoutStack()
+        let right = HTMLBlockSyntax.LayoutTag(name: "div", isClosing: false, alignment: .right)
+        let closer = HTMLBlockSyntax.LayoutTag(name: "div", isClosing: true, alignment: nil)
+        for _ in 0..<1_000 { stack.apply(right) }
+        for _ in 0..<(1_000 - LayoutStack.depthLimit) { stack.apply(closer) }
+        XCTAssertEqual(stack.alignment, .right)
+        stack.apply(closer)
+        for _ in 1..<LayoutStack.depthLimit { stack.apply(closer) }
+        XCTAssertEqual(stack.alignment, .natural)
+        stack.apply(closer)
+        XCTAssertEqual(stack.alignment, .natural, "a stray closer changes nothing")
+    }
+
+    /// A closer nothing opened changes nothing: on a line of its own it
+    /// draws nothing (as at the base), in running text it is text (K12), and
+    /// it never closes a container of another name.
+    func testStrayClosersChangeNothing() {
+        XCTAssertEqual(stamped("</div>\n\na\n\n</p>\n\nb\n\n</center>"), ["text \"a\"", "text \"b\""])
+        XCTAssertEqual(stamped("a </p> b\n\nx </div> y"), ["text \"a </p> b\"", "text \"x </div> y\""])
+        XCTAssertEqual(stamped("<div align=\"center\">\n</p>\n</center>\na\n</div>\nb"),
+                       ["text \"a\" @C", "text \"b\""])
+    }
+
+    /// A layout tag in a quote, an alert, a list item, a table cell or a
+    /// footnote is not read as layout (NOT covered, #68 section 4): those
+    /// draw exactly as at the base (pinned from the base's output), every
+    /// block natural. Inside an item the pair still opens and closes in
+    /// step, so it never moves the alignment around the list.
+    func testALayoutTagInAQuoteAlertItemCellOrFootnoteDrawsAsAtTheBase() {
+        let cases: [(String, [String])] = [
+            ("> <p align=\"center\">\n> a\n> </p>", ["quote1 \"a\""]),
+            ("> [!NOTE]\n> <div align=\"center\">\n> a\n> </div>", ["alert.note \"a\""]),
+            ("> a\n> <hr>\n> b", ["quote1 \"a <hr> b\""]),
+            ("- <p align=\"center\">a</p>", ["text \"• a\""]),
+            ("- a\n\n  <div align=\"center\">\n  b\n  </div>", ["text \"• a\"", "text \"    b\""]),
+            ("- a\n  <p align=\"center\">b</p>", ["text \"• a\"", "text \"    b\""]),
+            ("- a\n  <div align=\"center\">\n  b\n\nc", ["text \"• a\"", "text \"    b\"", "text \"c\""]),
+            ("| h |\n|---|\n| <p align=\"center\">a</p> |", ["table [h]|[a]"]),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(stamped(markdown), expected, markdown)
+        }
+        let note = parse("x[^1]\n\n[^1]: <p align=\"center\">a</p>")
+        XCTAssertEqual(note.map(\.alignment), [.natural, .natural])
+        XCTAssertEqual(note.map(Self.drawnAlignment).joined().filter { $0 != "-" }, "")
+        XCTAssertEqual(drawn("x[^1]\n\n[^1]: <p align=\"center\">a</p>"), drawn("x[^1]\n\n[^1]: a"))
+        // A quote inside a centred div is stamped; its body draws as before.
+        XCTAssertEqual(stamped("<div align=\"center\">\n\n> q\n> <p align=\"right\">r</p>\n\n</div>"),
+                       ["quote1 \"q r\" @C"])
+    }
+
+    // MARK: `<hr>` lines
+
+    fileprivate static func renderedText(_ block: MarkdownBlock) -> AttributedString? {
+        if case .text(let text) = block.content { return text }
+        return nil
+    }
+
+    fileprivate static var ruleCharacters: String {
+        let blocks = MarkdownBlockParser(theme: MarkdownTheme.cached(for: .light)).parse("---")
+        guard case .text(let text)? = blocks.first?.content else { return "?" }
+        return String(text.characters)
+    }
+
+    /// A line that is only `<hr>` (`<hr/>`, `<hr …>`, any case, up to three
+    /// spaces in) draws what `---` draws, also right under a paragraph line
+    /// (GitHub: an `<hr>` line interrupts a paragraph) and as a list
+    /// item's rule. An `<hr>` with text on its line or in running text
+    /// stays text (K12); in a quote it stays as at the base.
+    func testALoneHRLineIsTheRuleRow() {
+        let rule = drawn("a\n\n---\n\nb")
+        // The rendered text with every attribute (an AttributedString's
+        // description lists them in no fixed order: compared by value).
+        let ruleText = parse("a\n\n---\n\nb").map(Self.renderedText)
+        for line in ["<hr>", "<hr/>", "<hr />", "<hr class=\"x\">", "<HR>", "   <hr>", "<hr>  "] {
+            XCTAssertEqual(drawn("a\n\n\(line)\n\nb"), rule, line)
+            XCTAssertEqual(parse("a\n\n\(line)\n\nb").map(Self.renderedText), ruleText, line)
+        }
+        XCTAssertEqual(drawn("text\n<hr>\nmore"), drawn("text\n\n---\n\nmore"))
+        XCTAssertEqual(drawn("- a\n  <hr>"), drawn("- a\n\n  ---"))
+        XCTAssertEqual(drawn("- a\n  <hr>").last, "text \"    \(Self.ruleCharacters)\"")
+        for text in ["<hr>text", "<hr> x", "a <hr> b", "</hr>", "<hr><hr>"] {
+            XCTAssertEqual(drawn(text), ["text \"\(text)\""], text)
+        }
+        XCTAssertEqual(drawn("> a\n> <hr>\n> b"), ["quote1 \"a <hr> b\""])
+    }
+
+    // MARK: `<a href>` wrapper lines
+
+    fileprivate func pictures(_ markdown: String) -> [String] {
+        parse(markdown).compactMap { block in
+            switch block.content {
+            case .image(let url, _, _, let link): return url + "→" + (link?.absoluteString ?? "-")
+            case .imageRow(let images): return images.map { $0.url + "→" + ($0.link?.absoluteString ?? "-") }.joined(separator: " ")
+            default: return nil
+            }
+        }
+    }
+
+    /// An `<a href>` line carries its link to the picture lines under it up
+    /// to its `</a>` in the same HTML block (GitHub renders exactly that) —
+    /// an `<img>` whose attributes run over two lines too; a blank line, or
+    /// no `</a>` within the bound, carries nothing (as at the base).
+    func testAnALineCarriesItsLinkToThePictureLinesUpToItsCloser() {
+        XCTAssertEqual(pictures("<a href=\"https://x.y\">\n<img src=\"a.png\">\n</a>"), ["a.png→https://x.y"])
+        XCTAssertEqual(pictures("<a href=\"https://x.y\">\n  <img src=\"a.png\">\n  <img src=\"b.png\">\n</a>"),
+                       ["a.png→https://x.y b.png→https://x.y"])
+        XCTAssertEqual(pictures("<a href=\"https://x.y\">\n  <img src=\"a.png\"\n       alt=\"A\">\n</a>"),
+                       ["a.png→https://x.y"])
+        XCTAssertEqual(pictures("<p align=\"center\">\n  <a href=\"https://x.y\"><img src=\"a.png\"></a>\n"
+                                + "  <a href=\"https://z.w\">\n    <img src=\"b.png\">\n  </a>\n</p>"),
+                       ["a.png→https://x.y b.png→https://z.w"])
+        XCTAssertEqual(pictures("<a href=\"https://x.y\">\n<img src=\"a.png\">\n\n</a>"), ["a.png→-"])
+        XCTAssertEqual(pictures("<a href=\"https://x.y\">\n" + String(repeating: "<img src=\"a.png\">\n", count: 12)
+                                + "</a>").first, "a.png→-")
+        // A `javascript:` link is the URL a Markdown link to it carries:
+        // the click goes through `handleLinkActivation`, which asks first.
+        let markdown = parse("[x](javascript:alert(1))")
+        guard case .text(let text)? = markdown.first?.content else { return XCTFail("no link") }
+        let link = text.runs.compactMap(\.link).first
+        XCTAssertNotNil(link)
+        XCTAssertEqual(pictures("<a href=\"javascript:alert(1)\">\n<img src=\"a.png\">\n</a>"),
+                       ["a.png→" + (link?.absoluteString ?? "?")])
+    }
+
+    /// An `<a href>` line over TEXT joins that paragraph, so the inline
+    /// pass links the text.
+    func testAnALineOverTextLinksTheText() throws {
+        let blocks = parse("<a href=\"https://x.y\">\n  text\n</a>\n\nafter")
+        XCTAssertEqual(drawn("<a href=\"https://x.y\">\n  text\n</a>\n\nafter"), ["text \"text\"", "text \"after\""])
+        guard case .text(let text)? = blocks.first?.content else { return XCTFail("no text") }
+        XCTAssertEqual(text.runs.compactMap(\.link), [try XCTUnwrap(URL(string: "https://x.y"))])
+    }
+
+    // MARK: README headers
+
+    /// QuickMD's own README header (`README.md:3-19`): picture, tagline,
+    /// badges, links, the donation picture and its line — all centred, the
+    /// text drawn centred; the `</div>` ends it.
+    func testTheReadmeHeaderIsCentred() {
+        let header = """
+        <div align="center">
+
+        <img src="QuickMD/AppIcon/quickmd-icon.svg" width="128" height="128" alt="QuickMD app icon">
+
+        **Lightning-fast native macOS Markdown viewer**
+
+        [![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-lightgrey.svg)](https://www.apple.com/macos)
+        [![Swift](https://img.shields.io/badge/Swift-5.9-orange.svg)](https://swift.org)
+        [![Build & Test](https://github.com/b451c/quickmd/actions/workflows/build.yml/badge.svg)](https://github.com/b451c/quickmd/actions/workflows/build.yml)
+        [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
+        [Features](#features) • [Installation](#installation) • [Usage](#usage) • [Under the Hood](#under-the-hood) • [Support](#support)
+
+        [![Donation goal](https://qmd.app/api/donation-goal.svg)](https://qmd.app/#support-goal)
+
+        **QuickMD is free. Donations help renew the qmd.app domain - [Buy Me a Coffee or Ko-fi](#support-development).**
+
+        </div>
+
+        ---
+
+        ## Overview
+        """
+        XCTAssertEqual(stamped(header), [
+            "image @C", "text \"Lightning-fast native macOS Markdown viewer\" @C", "imageRow @C",
+            "text \"Features • Installation • Usage • Under the Hood • Support\" @C", "image @C",
+            "text \"QuickMD is free. Donations help renew the qmd.app domain - Buy Me a Coffee or Ko-fi.\" @C",
+            "text \"\(Self.ruleCharacters)\"", "h2 Overview",
+        ])
+        XCTAssertEqual(parse(header).map(Self.drawnAlignment), ["", "C", "", "C", "", "C", "-", ""])
+        // `README.md:316-322`
+        XCTAssertEqual(stamped("""
+        <div align="center">
+
+        **Built with Swift and SwiftUI. No dependencies, no compromises.**
+
+        If QuickMD is useful to you, a star helps others find it.
+
+        </div>
+        """), ["text \"Built with Swift and SwiftUI. No dependencies, no compromises.\" @C",
+               "text \"If QuickMD is useful to you, a star helps others find it.\" @C"])
+    }
+
+    /// `test-files/test-images-extended.md:87-93`: a `<p align="center">`
+    /// around a picture line, a plain picture, a one-line centred picture.
+    func testCentredPictureParagraphsAreStamped() {
+        XCTAssertEqual(stamped("""
+        <p align="center">
+          <img src="images-extended/photo 800.jpg" width="200" alt="centered html photo">
+        </p>
+
+        <img src="images-extended/icon-48.png" alt="plain html icon">
+
+        <p align="center"><img src="images-extended/badge-90.png" width="180"></p>
+        """), ["image @C", "image", "image @C"])
+    }
+
+    /// The widely copied header with an HTML title (T4: drawn as at the
+    /// base, never stamped here), linked badges whose `<a href>` stands on
+    /// its own line (one with its `<img>` over two lines), a centred line of
+    /// links and a bold line after; and Best-README-Template's right-aligned
+    /// "back to top".
+    func testCommonReadmeHeaderShapes() {
+        let header = """
+        <h1 align="center">
+          <br>
+          <a href="https://example.com/app"><img src="logo.png" alt="Logo" width="200"></a>
+          <br>
+          Appname
+          <br>
+        </h1>
+
+        <h4 align="center">A small tool built on <a href="https://example.com/fw">a framework</a>.</h4>
+
+        <p align="center">
+          <a href="https://example.com/one">
+            <img src="https://img.example/one.svg"
+                 alt="One">
+          </a>
+          <a href="https://example.com/two"><img src="https://img.example/two.svg"></a>
+          <a href="https://example.com/three">
+              <img src="https://img.example/three.svg">
+          </a>
+        </p>
+
+        <p align="center">
+          <a href="#key-features">Key Features</a> •
+          <a href="#how-to-use">How To Use</a> •
+          <a href="#license">License</a>
+        </p>
+
+        **A bold line**
+        """
+        let blocks = parse(header)
+        let headings = blocks.prefix { block in
+            if case .imageRow = block.content { return false }
+            return true
+        }
+        XCTAssertTrue(headings.allSatisfy { $0.alignment == .natural }, "HTML headings are T4")
+        XCTAssertEqual(Array(stamped(header).suffix(3)), [
+            "imageRow @C", "text \"Key Features • How To Use • License\" @C", "text \"A bold line\"",
+        ])
+        XCTAssertEqual(pictures(header).last, "https://img.example/one.svg→https://example.com/one "
+                       + "https://img.example/two.svg→https://example.com/two "
+                       + "https://img.example/three.svg→https://example.com/three")
+        XCTAssertEqual(stamped("<a id=\"readme-top\"></a>\n\ntext\n\n<p align=\"right\">(<a href=\"#readme-top\">back to top</a>)</p>"),
+                       ["text \"text\"", "text \"(back to top)\" @R"])
+    }
+
+    // MARK: Both passes
+
+    /// The definitions pre-pass reads layout, `<hr>` and `<a href>` lines
+    /// as the block loop does: every line is owned by the same item in both
+    /// (`NestingTrace`), and a reference defined after them resolves.
+    func testThePrePassAndTheBlockLoopAgreeOnLayoutLines() throws {
+        let tail = "\n\n[docs]: https://example.com\nSee [docs]."
+        let documents = [
+            "1. Step\n   <p align=\"center\">\n2. Step two", "1. Step\n   <hr>\n2. Step two",
+            "- a\n  <hr>\n- b", "- a\n\n  <div align=\"center\">\n  b\n  </div>\n\n      code?",
+            "<div align=\"center\">\n\n- a\n  <p align=\"right\">b</p>\n- c\n\n</div>",
+            "- a\n  <a href=\"https://x.y\">\n  <img src=\"a.png\">\n  </a>\n- b",
+            "- a\n  <p align=\"center\">x\n\n  y</p>\n- b", "text\n<hr>\n- a\n  <center>c</center>",
+        ]
+        for document in documents {
+            let markdown = document + tail
+            var blocks: [MarkdownBlock] = []
+            let trace = MarkdownBlockParser.tracingNesting { blocks = parse(markdown) }
+            XCTAssertEqual(trace.loop.count, trace.prePass.count, markdown)
+            for line in trace.loop.keys.sorted() {
+                XCTAssertEqual(trace.prePass[line], trace.loop[line], "line \(line) of \(markdown)")
+            }
+            guard case .text(let text)? = blocks.last?.content else { return XCTFail(markdown) }
+            XCTAssertEqual(String(text.characters), "See docs.", markdown)
+            XCTAssertEqual(text.runs.compactMap(\.link), [try XCTUnwrap(URL(string: "https://example.com"))], markdown)
+        }
+    }
+
+    // MARK: Measured as drawn
+
+    fileprivate static let mathStub = MathRendering(
+        inlineImage: { _, _, _ in NSImage(size: NSSize(width: 24, height: 12)) },
+        displayHeight: { _, _, _ in 40 }
+    )
+
+    /// The row's text view with `string` laid out `width` wide, configured
+    /// as `BlockTextView` is; its sizing stack agrees with its own layout.
+    fileprivate func laidOut(_ string: NSAttributedString, width: CGFloat) throws -> (view: NSTextView, height: CGFloat) {
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: width, height: 10))
+        view.configureForSelfSizing()
+        view.installDocumentSelectionLayoutManager()
+        view.textStorage?.setAttributedString(string)
+        let layoutManager = try XCTUnwrap(view.layoutManager)
+        let container = try XCTUnwrap(view.textContainer)
+        layoutManager.ensureLayout(for: container)
+        let drawn = ceil(layoutManager.usedRect(for: container).height)
+        let sizing = view.addMeasuringStack()
+        sizing.container.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        sizing.layoutManager.ensureLayout(for: sizing.container)
+        XCTAssertEqual(ceil(sizing.layoutManager.usedRect(for: sizing.container).height), drawn)
+        return (view, drawn)
+    }
+
+    /// A centred and a right-aligned paragraph with a wrapped line, an
+    /// inline formula, a footnote mark, a hard break and a link: measured
+    /// as drawn at three widths in both spacings; the converted string the
+    /// row shows keeps the alignment; the link's characters lie where the
+    /// text is drawn (the click there reaches `handleLinkActivation` with
+    /// the link: the text view hands it the character's `.link`), and a
+    /// Find highlight lands on its match.
+    func testAnAlignedParagraphIsMeasuredAsDrawnAndClickedWhereDrawn() throws {
+        let wrap = "long enough to wrap at the narrowest width under test, twice at least"
+        var checked = 0
+        for (align, letter) in [("center", "C"), ("right", "R")] {
+            let markdown = "<p align=\"\(align)\">\nWords \(wrap) with $x^2$ inline and a mark[^n]  \n"
+                + "[short link](https://example.com/)\n</p>\n\n[^n]: The note."
+            for spacing in [BodySpacing.comfortable, .compact] {
+                let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+                let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+                let block = try XCTUnwrap(blocks.first)
+                XCTAssertEqual(Self.drawnAlignment(block), letter)
+                for width in [CGFloat(300), 520, 800] {
+                    let label = "\(align) \(spacing) @\(Int(width))"
+                    let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
+                                                               contentWidth: width, math: Self.mathStub)
+                    let string = try XCTUnwrap(measured.converted[block.id], label)
+                    XCTAssertEqual(Self.drawnAlignment(string), letter, label)
+                    let (view, height) = try laidOut(string, width: width)
+                    XCTAssertEqual(measured.table.heights[0], height, accuracy: 0.5, label)
+                    // The link's line: short, so its place shows the alignment.
+                    let layoutManager = try XCTUnwrap(view.layoutManager)
+                    let container = try XCTUnwrap(view.textContainer)
+                    let linkRange = (string.string as NSString).range(of: "short link")
+                    let glyphs = layoutManager.glyphRange(forCharacterRange: linkRange, actualCharacterRange: nil)
+                    var rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: container)
+                    rect = rect.offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+                    let usable = container.size.width - 2 * container.lineFragmentPadding
+                    if letter == "C" {
+                        XCTAssertEqual(rect.midX - view.textContainerOrigin.x - container.lineFragmentPadding,
+                                       usable / 2, accuracy: 2, label)
+                    } else {
+                        XCTAssertEqual(rect.maxX - view.textContainerOrigin.x - container.lineFragmentPadding,
+                                       usable, accuracy: 2, label)
+                    }
+                    let index = layoutManager.characterIndex(
+                        for: NSPoint(x: rect.midX - view.textContainerOrigin.x, y: rect.midY - view.textContainerOrigin.y),
+                        in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+                    XCTAssertTrue(NSLocationInRange(index, linkRange), label)
+                    XCTAssertEqual(string.attribute(.link, at: index, effectiveRange: nil) as? URL,
+                                   URL(string: "https://example.com/"), label)
+                    let match = try XCTUnwrap(view.searchMatchRect(term: "short", occurrence: 0), label)
+                    let hit = view.characterIndexForInsertion(at: NSPoint(x: match.midX, y: match.midY))
+                    XCTAssertTrue(NSLocationInRange(hit, NSRange(location: linkRange.location, length: 6)), label)
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 12)
+    }
+
+    /// A copy keeps the alignment in its rich text (and the RTF written
+    /// from it); its plain text is the same characters as without it.
+    func testACopyKeepsTheAlignmentInRichTextOnly() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        func copied(_ markdown: String) throws -> DocumentCopyOutput {
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            guard case .text(let text)? = blocks.first?.content else { throw XCTSkip("no text") }
+            let string = BlockTextConverter.makeNSAttributedString(
+                from: text, hasInlineMath: false, theme: theme, fontScale: 1, math: Self.mathStub)
+            return DocumentCopyBuilder.build([SelectionPiece.text(string)])
+        }
+        let centred = try copied("<p align=\"center\">\n**Centred** text with [a link](https://example.com/)\n</p>")
+        let natural = try copied("**Centred** text with [a link](https://example.com/)")
+        XCTAssertEqual(centred.plain, natural.plain)
+        XCTAssertEqual(Self.drawnAlignment(centred.rtf), "C")
+        XCTAssertEqual(Self.drawnAlignment(natural.rtf), "-")
+        let range = NSRange(location: 0, length: centred.rtf.length)
+        let data = try XCTUnwrap(centred.rtf.rtf(from: range, documentAttributes: [:]))
+        let read = try XCTUnwrap(NSAttributedString(rtf: data, documentAttributes: nil))
+        XCTAssertEqual(Self.drawnAlignment(read).prefix(1), "C")
+    }
+
+    // MARK: Cost
+
+    /// Layout and `<hr>` lines are read once each: N lines cost linear
+    /// time, a document of 4000 unclosed `<div>` openers and one of 4000
+    /// stray closers too (CPU at n and 8n, `CostScaling`; never the clock).
+    func testLayoutAndRuleLinesAreReadInLinearTime() {
+        let parser = MarkdownBlockParser(theme: theme)
+        let shapes: [(String, (Int) -> String)] = [
+            ("layout lines", { String(repeating: "<p align=\"center\">text</p>\n<div align=\"right\">\nmore\n</div>\n\n", count: $0) }),
+            ("hr lines", { String(repeating: "text\n<hr>\n", count: $0) }),
+            ("unclosed div openers", { String(repeating: "<div align=\"center\">\n", count: $0) + "end" }),
+            ("unclosed openers with text", { String(repeating: "<div align=\"center\">\nx\n\n", count: $0) }),
+            ("stray closers", { String(repeating: "</div>\n", count: $0) + "end" }),
+            ("a-href lines", { String(repeating: "<a href=\"https://x.y\">\n<img src=\"a.png\">\n</a>\n\n", count: $0) }),
+        ]
+        for (name, make) in shapes {
+            let cost = CostScaling.compare(small: 500, limit: 24) { count in
+                let markdown = make(count)
+                return { _ = parser.parse(markdown) }
+            }
+            XCTAssertLessThan(cost.ratio, 24, "\(name): \(cost)")
+        }
     }
 }
