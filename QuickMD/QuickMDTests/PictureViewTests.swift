@@ -131,6 +131,46 @@ final class PictureViewTests: XCTestCase {
         spin(until: { ends.last?.shown?.size == NSSize(width: 100, height: 400) }, "the new picture after the re-pick")
     }
 
+    /// The view asks with "now" (`ask` stamps each request with
+    /// `ImageLoader.now()`), so a look after a reload never takes the answer
+    /// of a load that read the file BEFORE the reload. A's first load has
+    /// read the old bytes (100×400) and is held after its decode; A is
+    /// replaced by another file (20×80) and the window reloads; the look
+    /// joins the running load, which then ends: the row shows the new
+    /// picture at its height. With the request's moment at 0 (rev-b4's
+    /// control) every running load was taken, and the row kept the old
+    /// picture at 400 pt instead of 80. The old hold point (before the read)
+    /// cannot show it: the held load then reads the new bytes itself.
+    @MainActor
+    func testALookAfterAReloadNeverTakesALoadThatReadTheOldFile() throws {
+        let document = dir.appendingPathComponent("doc.md")
+        try Data("x\n".utf8).write(to: document)
+        let old = Date(timeIntervalSinceNow: -3600)
+        let a = dir.appendingPathComponent("a.png")
+        try Self.png(width: 100, height: 400).write(to: a)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: a.path)
+        let read = ImageLoader.fileDecodes.holdAfterDecode(a)
+        var ends: [End] = []
+        PictureView.loadDidEndForTesting = { ends.append(End(url: $0, cancelled: $1, shown: $2)) }
+        defer { PictureView.loadDidEndForTesting = nil }
+        let (window, host) = self.host(picture("a.png", documentURL: document))
+        defer { close(window) }
+        spin(until: { read.arrivals == 1 }, "A's first load has read the old bytes")
+
+        // Another file in A's place (a new inode), dated as the old one.
+        try Self.png(width: 20, height: 80).write(to: a, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: a.path)
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged,
+                                        object: document.deletingLastPathComponent())
+        spin(until: { ImageLoader.fileDecodes.joins(in: dir) == 1 }, "the look waits for the running load")
+        read.open()
+        spin(until: { ends.contains { !$0.cancelled } }, "the look ended")
+        XCTAssertEqual(ends.last?.shown?.size, NSSize(width: 20, height: 80), "the new picture, never the old one")
+        XCTAssertEqual(height(host), Self.shownHeight(20, 80), accuracy: 0.5)
+        XCTAssertEqual(ends.map(\.cancelled), [true, false], "control: the look overtook the first load")
+        XCTAssertEqual(read.arrivals, 2, "control: the look decoded the new file itself")
+    }
+
     // MARK: - The sequence
 
     /// A (40×40) shown; A rewritten in place (100×400) and the window
@@ -212,12 +252,14 @@ final class PictureViewTests: XCTestCase {
         let a = dir.appendingPathComponent("a.png")
         try Self.png(width: 40, height: 40).write(to: a)
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: a.path)
-        func shownHeight(_ width: CGFloat, _ height: CGFloat) -> CGFloat {
-            BlockLayout.ImageBlock.pictureSize(imageSize: CGSize(width: width, height: height), htmlWidth: nil,
-                                               fontScale: 1, contentWidth: 400).height
-        }
-        return Fixture(document: document, a: a, b: b, old: old, aHeight: shownHeight(40, 40),
-                       newAHeight: shownHeight(100, 400), bHeight: shownHeight(20, 80))
+        return Fixture(document: document, a: a, b: b, old: old, aHeight: Self.shownHeight(40, 40),
+                       newAHeight: Self.shownHeight(100, 400), bHeight: Self.shownHeight(20, 80))
+    }
+
+    /// The row height of a picture of this pixel size in the 400 pt column.
+    private static func shownHeight(_ width: CGFloat, _ height: CGFloat) -> CGFloat {
+        BlockLayout.ImageBlock.pictureSize(imageSize: CGSize(width: width, height: height), htmlWidth: nil,
+                                           fontScale: 1, contentWidth: 400).height
     }
 
     @MainActor

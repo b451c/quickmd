@@ -595,6 +595,7 @@ enum ImageLoader {
     private nonisolated static func decodeFile(_ url: URL, maxPixel: Int) -> NSImage? {
         #if DEBUG
         fileDecodes.willDecode(url)
+        defer { fileDecodes.didDecode(url) }
         #endif
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
            let image = downsampledBitmap(from: source, maxPixel: maxPixel) {
@@ -844,8 +845,12 @@ final class ImageCache<Value: AnyObject> {
 /// only files under a folder a test watches (its own temporary folder) are
 /// counted. A process-wide count was disturbed by any decode another test
 /// left running — a detached decode outlives the test that started it.
-/// A test can also HOLD the decodes of one file (`hold`), so "a load is in
-/// flight" is a state the test waits for, never a timing it hopes for.
+/// A test can also HOLD the decodes of one file, so "a load is in flight" is
+/// a state the test waits for, never a timing it hopes for: before the
+/// decode reads the file (`hold`: it then reads what the test wrote
+/// meanwhile) or after it has read it (`holdAfterDecode`: the load carries
+/// the bytes it read, whatever the test writes now — the case that tells a
+/// look asked "now" from one that would take any running load's answer).
 final class FileDecodeCounter: @unchecked Sendable {
     /// The decodes of one held file wait in `pass()` until `open()` (or 30 s,
     /// so a failing test can never hang the run).
@@ -880,8 +885,9 @@ final class FileDecodeCounter: @unchecked Sendable {
     /// Watched folder path ending in "/" -> decodes / shared loads joined.
     private var decodeCounts: [String: Int] = [:]
     private var joinCounts: [String: Int] = [:]
-    /// Held file path -> its gate.
+    /// Held file path -> its gate, before / after the decode reads it.
     private var gates: [String: Gate] = [:]
+    private var gatesAfterDecode: [String: Gate] = [:]
 
     private static func prefix(_ folder: URL) -> String {
         let path = folder.standardizedFileURL.path
@@ -903,8 +909,11 @@ final class FileDecodeCounter: @unchecked Sendable {
         joinCounts[prefix] = nil
         let opened = gates.filter { $0.key.hasPrefix(prefix) }
         for path in opened.keys { gates[path] = nil }
+        let openedAfter = gatesAfterDecode.filter { $0.key.hasPrefix(prefix) }
+        for path in openedAfter.keys { gatesAfterDecode[path] = nil }
         lock.unlock()
         opened.values.forEach { $0.open() }
+        openedAfter.values.forEach { $0.open() }
     }
 
     /// Local files under `folder` decoded since `watch`.
@@ -928,12 +937,31 @@ final class FileDecodeCounter: @unchecked Sendable {
         return gate
     }
 
+    /// From now on every decode of `file` waits at the returned gate once it
+    /// has READ the file (the decoded picture in hand, not yet returned).
+    func holdAfterDecode(_ file: URL) -> Gate {
+        let gate = Gate()
+        lock.lock()
+        gatesAfterDecode[file.standardizedFileURL.path] = gate
+        lock.unlock()
+        return gate
+    }
+
     /// `decodeFile`, on the decoding thread, before it reads the file.
     func willDecode(_ file: URL) {
         let path = file.standardizedFileURL.path
         lock.lock()
         for (prefix, count) in decodeCounts where path.hasPrefix(prefix) { decodeCounts[prefix] = count + 1 }
         let gate = gates[path]
+        lock.unlock()
+        gate?.pass()
+    }
+
+    /// `decodeFile`, on the decoding thread, after it read the file.
+    func didDecode(_ file: URL) {
+        let path = file.standardizedFileURL.path
+        lock.lock()
+        let gate = gatesAfterDecode[path]
         lock.unlock()
         gate?.pass()
     }
