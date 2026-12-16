@@ -255,9 +255,12 @@ enum FootnoteLinks {
 
     /// What accessibility is told a reference and a back link are: their
     /// glyphs alone read as "superscript two" and "leftwards arrow with
-    /// hook". English, like the app's other accessibility labels.
-    static func referenceWords(_ number: Int) -> String { "Footnote \(number)" }
-    static let backLinkWords = "Back to reference"
+    /// hook". In the reader's language; every reference of a document asks,
+    /// so the words are looked up once per process (`L10n.Template`). The
+    /// number is the document's, as digits.
+    static func referenceWords(_ number: Int) -> String { referenceTemplate(String(number)) }
+    private static let referenceTemplate = L10n.Template(L10n.tr("Footnote \(L10n.Template.slot(0))"))
+    static let backLinkWords = L10n.tr("Back to reference")
 
     /// Puts `words` on `text` as its custom accessibility text (`AXCustom`,
     /// in the AppKit scope, so every text view's string carries it and the

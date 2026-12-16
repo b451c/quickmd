@@ -195,6 +195,38 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertTrue(host.addedTabs.isEmpty)
     }
 
+    /// List item 75: the fallback added the new tab right after whichever
+    /// window the registry listed first (pointer order), so in the middle of
+    /// a group about half the time; added again at the end, AppKit's tab bar
+    /// kept the old labels (titles and documents swapped). The new tab goes
+    /// after the group's LAST tab whatever order the windows come in (also
+    /// when only the first tab, the selected one, is visible), and a lone
+    /// host still takes it.
+    func testANewTabJoinsAfterTheGroupsLastTab() {
+        for (order, lastVisible) in [([0, 1], true), ([1, 0], true), ([1, 0], false)] {
+            let first = FakeWindow()
+            let last = FakeWindow()
+            for tab in [first, last] {
+                tab.fakeTabs = [first, last]
+            }
+            first.fakeVisible = true
+            last.fakeVisible = lastVisible
+            let new = FakeWindow()
+            let among = order.map { [first, last][$0] } + [new]
+            XCTAssertTrue(WindowTabbing.joinExistingTabs(new, among: among, in: defaults))
+            XCTAssertTrue(last.addedTabs.count == 1 && last.addedTabs.first === new,
+                          "after the group's last tab (windows listed as \(order))")
+            XCTAssertTrue(first.addedTabs.isEmpty, "never in the middle (windows listed as \(order))")
+            first.fakeTabs = nil  // the tab lists hold the windows strongly
+            last.fakeTabs = nil
+        }
+        let lone = FakeWindow()
+        lone.fakeVisible = true
+        let new = FakeWindow()
+        XCTAssertTrue(WindowTabbing.joinExistingTabs(new, among: [lone, new], in: defaults))
+        XCTAssertTrue(lone.addedTabs.count == 1 && lone.addedTabs.first === new, "a window without tabs takes it")
+    }
+
     // MARK: - First size, then the column's floor
 
     /// Runs the main queue until what is already queued on it has run.
@@ -266,6 +298,225 @@ final class WindowTabbingTests: XCTestCase {
         drainMainQueue()
         XCTAssertEqual(sized, 1)
         XCTAssertEqual(window.frame.width, 800, "a tab keeps the group's frame")
+    }
+
+    // MARK: - Side by side gives its width back (list item 77)
+
+    /// A window side by side grew from 800 to 926 beside Documents (or from
+    /// `before` to `grown`): while side by side shows, and the sidebars stay
+    /// as they were, the window's minimum is the width it grew to.
+    private func windowSideBySideGrew(from before: CGFloat = 800, to grown: CGFloat = 926) -> FakeWindow {
+        let window = FakeWindow(width: grown, height: 600)
+        window.contentMinSize = NSSize(width: grown, height: 300)
+        WindowSizeMemory.sideBySideDidGrow(window, from: NSSize(width: before, height: window.frame.height))
+        return window
+    }
+
+    /// What SwiftUI's next update does once side by side ended: the viewer's
+    /// floor beside Documents (400 + 226).
+    private func lowerTheMinimum(of window: NSWindow) {
+        window.contentMinSize = NSSize(width: 626, height: 300)
+    }
+
+    private func isGrown(_ window: NSWindow) -> Bool {
+        WindowSizeMemory.sideBySideGrowth.isGrown(group: [ObjectIdentifier(window).hashValue])
+    }
+
+    /// Runs ONE turn of the main queue: the blocks queued now run, the ones
+    /// they queue wait for a later turn (`run(mode:before:)` returns after
+    /// one callback; the date is only an upper bound for the wait).
+    /// `drainMainQueue` spins for 10 ms and so runs any number of turns.
+    private func runOneMainQueueTurn() {
+        var ran = false
+        DispatchQueue.main.async { ran = true }
+        while !ran { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(1)) }
+    }
+
+    private func setWidth(_ width: CGFloat, of window: NSWindow) {
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: width, height: window.frame.height)),
+                        display: false)
+    }
+
+    /// The reproduction (lead, 2026-12-15: 800 → side by side → 926 → Done →
+    /// still 926): the give-back ran before SwiftUI lowered the window's
+    /// minimum, was clamped to that minimum (926 again) and forgot the
+    /// growth; nothing tried again. An attempt the minimum forbids gives and
+    /// forgets nothing; a later turn gives the width back.
+    func testLeavingSideBySideGivesTheWidthBackOnceTheMinimumDrops() {
+        let window = windowSideBySideGrew()
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 926, "never under the minimum the window still has")
+        XCTAssertTrue(isGrown(window), "nothing given back: nothing forgotten")
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 800, "closed now: the size from before")
+        lowerTheMinimum(of: window)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 800, "given back once the minimum dropped")
+        XCTAssertFalse(isGrown(window))
+    }
+
+    /// How the wait ends when the minimum never drops: after its turns
+    /// nothing retries; the window keeps its width and the state the growth
+    /// (the size to remember stays the one from before).
+    func testTheGiveBackWaitsAtMostItsTurns() {
+        let window = windowSideBySideGrew()
+        WindowSizeMemory.sideBySideDidEnd(window)
+        for _ in 0..<WindowSizeMemory.giveBackTurns { runOneMainQueueTurn() }
+        lowerTheMinimum(of: window)
+        drainMainQueue()
+        XCTAssertEqual(window.frame.width, 926, "nothing retries after the last turn")
+        XCTAssertTrue(isGrown(window))
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 800)
+        XCTAssertEqual(WindowSizeMemory.attemptGiveBack(to: window), .finished, "still owed")
+        XCTAssertEqual(window.frame.width, 800)
+    }
+
+    func testTheWidthIsGivenBackOnce() {
+        let window = windowSideBySideGrew()
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()  // the first attempt waits; the next one is queued
+        lowerTheMinimum(of: window)
+        XCTAssertEqual(WindowSizeMemory.attemptGiveBack(to: window), .finished)
+        XCTAssertEqual(window.frame.width, 800)
+        // The reader widens the window by hand: the attempt still queued,
+        // and any later one, find nothing owed.
+        setWidth(1000, of: window)
+        drainMainQueue()
+        XCTAssertEqual(WindowSizeMemory.attemptGiveBack(to: window), .finished)
+        XCTAssertEqual(window.frame.width, 1000)
+    }
+
+    /// Side by side shown again while the give-back waited: the window
+    /// keeps its width, whatever the minimum (lowered here on purpose: the
+    /// state decides, not the minimum); leaving again gives it back.
+    func testNothingIsGivenBackAfterSideBySideShowedAgain() {
+        let window = windowSideBySideGrew()
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        WindowSizeMemory.sideBySideDidShow(window)
+        lowerTheMinimum(of: window)
+        drainMainQueue()
+        XCTAssertEqual(WindowSizeMemory.attemptGiveBack(to: window), .finished)
+        XCTAssertEqual(window.frame.width, 926)
+        XCTAssertTrue(isGrown(window))
+        WindowSizeMemory.sideBySideDidEnd(window)
+        drainMainQueue()
+        XCTAssertEqual(window.frame.width, 800)
+        XCTAssertFalse(isGrown(window))
+    }
+
+    /// Full screen entered while the give-back waited: nothing in full
+    /// screen; the width goes back after the exit, as when side by side was
+    /// left in full screen.
+    func testAGiveBackThatFindsFullScreenWaitsForTheExit() {
+        let window = windowSideBySideGrew()
+        WindowSizeMemory.track(window)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        window.fakeFullScreen = true
+        lowerTheMinimum(of: window)
+        drainMainQueue()
+        XCTAssertEqual(WindowSizeMemory.attemptGiveBack(to: window), .finished)
+        XCTAssertEqual(window.frame.width, 926, "nothing in full screen")
+        window.fakeFullScreen = false
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        drainMainQueue()
+        XCTAssertEqual(window.frame.width, 800, "given back after the exit")
+        XCTAssertFalse(isGrown(window))
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
+    }
+
+    /// The window closed while the give-back waited: the state forgot it,
+    /// and the attempt still queued does nothing.
+    func testNothingIsGivenBackAfterTheWindowClosed() {
+        let window = windowSideBySideGrew()
+        WindowSizeMemory.track(window)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
+        XCTAssertFalse(isGrown(window))
+        lowerTheMinimum(of: window)
+        drainMainQueue()
+        XCTAssertEqual(WindowSizeMemory.attemptGiveBack(to: window), .finished)
+        XCTAssertEqual(window.frame.width, 926)
+    }
+
+    /// Review F1: Documents dragged from 220 to 160 while side by side
+    /// showed (a drag never resizes the window) put side by side's minimum
+    /// at 700 + 166 = 866, below the 926 the window grew to. The first
+    /// attempt still saw it (before SwiftUI's update), gave back only down
+    /// to 866 and forgot the growth (7d819e2: 866, not 800). Side by side's
+    /// minimum read at the leave holds the attempt; the viewer's floor
+    /// beside Documents at 160 (400 + 166) lets it through.
+    func testADocumentsSidebarNarrowedDuringSideBySideStillHoldsTheGiveBack() {
+        let window = windowSideBySideGrew()
+        window.contentMinSize = NSSize(width: 866, height: 300)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 926, "side by side's own minimum, lowered by the drag: nothing given back")
+        XCTAssertTrue(isGrown(window), "nothing given back: nothing forgotten")
+        window.contentMinSize = NSSize(width: 566, height: 300)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 800, "the width from before side by side")
+        XCTAssertFalse(isGrown(window))
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 800)
+    }
+
+    /// The same with Contents hidden during side by side (review G2): 880
+    /// beside Documents and Contents (floor 400 + 226 + 221 = 847) grew to
+    /// 700 + 447 = 1147; hiding Contents gives nothing back and puts side by
+    /// side's minimum at 700 + 226 = 926. The width goes back to 880, not 926.
+    func testContentsHiddenDuringSideBySideStillHoldsTheGiveBack() {
+        let window = windowSideBySideGrew(from: 880, to: 1147)
+        window.contentMinSize = NSSize(width: 926, height: 300)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 1147, "side by side's own minimum, lowered by the hide: nothing given back")
+        XCTAssertTrue(isGrown(window))
+        window.contentMinSize = NSSize(width: 626, height: 300)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 880, "the width from before side by side")
+        XCTAssertFalse(isGrown(window))
+    }
+
+    /// A minimum that never drops to the width from before (the reader's own
+    /// layout needs more): 800 beside Documents grew to 926; Contents shown
+    /// during side by side grew it to 700 + 226 + 221 = 1147 (still owing
+    /// 800); Documents then dragged to 180: side by side's minimum 700 + 186
+    /// + 221 = 1107. After the leave the viewer's floor is 400 + 186 + 221 =
+    /// 807: the window ends there, the growth is forgotten and 807 is the
+    /// size remembered (7d819e2: 1107).
+    func testAMinimumThatNeverDropsToTheOldWidthIsWhereTheWindowEnds() {
+        let window = windowSideBySideGrew()
+        setWidth(1147, of: window)
+        WindowSizeMemory.sideBySideDidGrow(window, from: NSSize(width: 926, height: window.frame.height))
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 800, "a regrow keeps the width from before")
+        window.contentMinSize = NSSize(width: 1107, height: 300)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 1147, "side by side's own minimum: nothing given back")
+        XCTAssertTrue(isGrown(window))
+        window.contentMinSize = NSSize(width: 807, height: 300)
+        runOneMainQueueTurn()
+        XCTAssertEqual(window.frame.width, 807, "the viewer's floor beside the sidebars shown now")
+        XCTAssertFalse(isGrown(window), "the growth is forgotten")
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 807)
+    }
+
+    /// A minimum read at the leave that never drops, below the grown width:
+    /// already the viewer's floor (847 beside Documents and Contents, in a
+    /// window grown from 800 to 1147), as if SwiftUI's update had come
+    /// before the leave was seen. Waiting on it alone would keep the whole
+    /// growth; the wait's last turn judges without it, so the window ends at
+    /// its true minimum and the growth is forgotten.
+    func testAMinimumReadAtTheLeaveThatNeverDropsIsWhereTheWindowEndsAfterTheWait() {
+        let window = windowSideBySideGrew(from: 800, to: 1147)
+        window.contentMinSize = NSSize(width: 847, height: 300)
+        WindowSizeMemory.sideBySideDidEnd(window)
+        for _ in 0..<WindowSizeMemory.giveBackTurns { runOneMainQueueTurn() }
+        XCTAssertEqual(window.frame.width, 847, "the window's true minimum")
+        XCTAssertFalse(isGrown(window), "the growth is forgotten")
+        XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 847)
     }
 
     // MARK: - WindowSizeMemory in full screen

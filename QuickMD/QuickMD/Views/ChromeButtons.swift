@@ -114,7 +114,7 @@ struct HeadingBlockView: View {
         // What the chevron is called: the heading's text as its view shows
         // it, formulas left out (as a `<details>` control speaks its caption).
         let spokenTitle = fold == nil ? "" : DocumentContainers.spokenCaption(
-            shown: shownTitle(headingAttr), rendered: headingAttr, fallback: "Section")
+            shown: shownTitle(headingAttr), rendered: headingAttr, fallback: HeadingFoldChevron.untitledName)
 
         TextBlockView(
             blockId: id,
@@ -287,8 +287,16 @@ struct HeadingFoldChevron: View {
 
     private typealias Metrics = BlockLayout.Heading.Fold
 
+    /// The chevron's name for a heading with no text, and its hint (also
+    /// its tool tip). Looked up ONCE per process: this view's body runs per
+    /// heading row, again on every hover in and out, and the tool tip is an
+    /// AppKit `String` (the language cannot change while the app runs).
+    static let untitledName = L10n.tr("Section")
+    private static let expandHint = L10n.tr("Expand section")
+    private static let collapseHint = L10n.tr("Collapse section")
+
     var body: some View {
-        let what = isFolded ? "Expand section" : "Collapse section"
+        let what = isFolded ? Self.expandHint : Self.collapseHint
         Image(systemName: "chevron.right")
             .font(.system(size: Metrics.glyphSize, weight: .semibold))
             .foregroundColor(isShown ? theme.secondaryTextColor : .clear)
@@ -429,7 +437,10 @@ extension View {
 /// a parent cluster when present, otherwise from local hover.
 struct ChromePillLabel<Icon: View>: View {
     let theme: MarkdownTheme
-    let title: String
+    /// A key, not a String: the literal at each pill is what SwiftUI looks
+    /// up and what the compiler extracts into the catalog (a String would
+    /// be shown as it is, in English, in every language).
+    let title: LocalizedStringKey
     var tint: Color = .secondary
     @ViewBuilder var icon: () -> Icon
 
@@ -500,8 +511,10 @@ private struct ChromePillTracking: ViewModifier {
 /// when the visible label is collapsed.
 struct ChromePill<Icon: View>: View {
     let theme: MarkdownTheme
-    let title: String
-    let help: String
+    /// Keys, as in `ChromePillLabel`: title, tool tip and accessibility
+    /// label are looked up by SwiftUI from the literals at the call sites.
+    let title: LocalizedStringKey
+    let help: LocalizedStringKey
     var tint: Color = .secondary
     let action: () -> Void
     @ViewBuilder var icon: () -> Icon
@@ -531,11 +544,11 @@ struct ZoomResetButton: View {
     let defaultScale: Double
     let action: () -> Void
 
-    private var percentText: String { DefaultZoom.title(for: fontScale) }
+    private var percentText: String { ZoomText.percent(fontScale) }
 
     var body: some View {
         ChromePill(theme: theme, title: "Reset zoom",
-                   help: "Reset zoom to \(DefaultZoom.title(for: defaultScale)) (⌘0)", action: action) {
+                   help: "Reset zoom to \(ZoomText.percent(defaultScale)) (⌘0)", action: action) {
             Text(percentText)
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
         }

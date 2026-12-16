@@ -45,11 +45,15 @@ extension BlockLayout {
         static let chipMaxWidth: CGFloat = 240
 
         /// What a chip shows: the alt text on one line, or "Image" without one.
+        /// The view and the measurer both ask, per row: the word is looked up
+        /// once per process.
         static func chipLabel(alt: String) -> String {
             let line = alt.split(whereSeparator: { $0.isNewline }).joined(separator: " ")
                 .trimmingCharacters(in: .whitespaces)
-            return line.isEmpty ? "Image" : line
+            return line.isEmpty ? untitledChip : line
         }
+
+        private static let untitledChip = L10n.tr("Image")
 
         static func chipFont(fontScale: CGFloat) -> NSFont {
             NSFont.systemFont(ofSize: chipFontSize * fontScale)

@@ -885,6 +885,10 @@ struct PrintableBlockquoteView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
+                case .table(let headers, let rows, let alignments, let indent):
+                    // A table (v1.18): printed as a table block, in the body's column.
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
+                                       column: maxWidth, options: options)
                 }
             }
         }
@@ -988,6 +992,11 @@ struct PrintableAlertView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
+                case .table(let headers, let rows, let alignments, let indent):
+                    // A table (v1.18): printed as a table block, in the body's column.
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
+                                       column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
+                                       options: options)
                 }
             }
         }
@@ -1044,7 +1053,7 @@ class PDFExportManager {
     static func exportToPDF(documentText: String, suggestedName: String = "document",
                             documentURL: URL? = nil, context: ExportWindowContext? = nil) {
         guard !documentText.isEmpty else {
-            showError("No document content to export")
+            showError(L10n.tr("No document content to export"))
             return
         }
         // One export per window at a time, as Print: from the command until
@@ -1072,8 +1081,8 @@ class PDFExportManager {
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.pdf]
         savePanel.nameFieldStringValue = "\(suggestedName).pdf"
-        savePanel.title = "Export as PDF"
-        savePanel.message = "Choose a location to save the PDF"
+        savePanel.title = L10n.tr("Export as PDF")
+        savePanel.message = L10n.tr("Choose a location to save the PDF")
         savePanel.accessoryView = accessory?.view
         savePanels[key] = savePanel
         // The box names the theme the window shows:
@@ -1121,13 +1130,13 @@ class PDFExportManager {
                 toast?.end()
                 guard let url, let document = pages else { return }
                 guard let pdfData = Self.generateMultiPagePDF(document, documentURL: documentURL) else {
-                    Self.showError("Failed to generate PDF")
+                    Self.showError(L10n.tr("Failed to generate PDF"))
                     return
                 }
                 do {
                     try pdfData.write(to: url)
                 } catch {
-                    Self.showError("Failed to save PDF: \(error.localizedDescription)")
+                    Self.showError(L10n.tr("Failed to save PDF: \(error.localizedDescription)"))
                     return
                 }
                 if let message = DiagramPictures.outOfTimeMessage(count: document.diagramsOutOfTime, exported: true) {
@@ -1683,10 +1692,10 @@ class PDFExportManager {
 
     private static func showError(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "Export Error"
+        alert.messageText = L10n.tr("Export Error")
         alert.informativeText = message
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L10n.tr("OK"))
         alert.runModal()
     }
 }
@@ -1792,14 +1801,14 @@ class PrintManager {
         // Use the same multi-page PDF generation as export
         guard let pdfData = PDFExportManager.generateMultiPagePDF(document, documentURL: documentURL) else {
             slot.end()
-            showError("Failed to render document for printing")
+            showError(L10n.tr("Failed to render document for printing"))
             return
         }
 
         // Create PDFDocument from data
         guard let pdfDocument = PDFDocument(data: pdfData) else {
             slot.end()
-            showError("Failed to create PDF for printing")
+            showError(L10n.tr("Failed to create PDF for printing"))
             return
         }
 
@@ -1822,7 +1831,7 @@ class PrintManager {
             autoRotate: false
         ) else {
             slot.end()
-            showError("Failed to create print operation")
+            showError(L10n.tr("Failed to create print operation"))
             return
         }
 
@@ -1845,10 +1854,10 @@ class PrintManager {
 
     private static func showError(_ message: String) {
         let alert = NSAlert()
-        alert.messageText = "Print Error"
+        alert.messageText = L10n.tr("Print Error")
         alert.informativeText = message
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L10n.tr("OK"))
         alert.runModal()
     }
 }
@@ -1983,16 +1992,20 @@ enum PrintableMath {
         let measured = inWindowsBox ? PrintedLineBox.measured(attributed) : nil
         let dominant = measured?.dominant
         var face = measured?.lines
+        let holdsMath = BlockTextConverter.containsInlineMath(attributed)
         // A script written without spaces keeps SwiftUI's own box, as before
         // 1.17: with more room between its lines (the window's box, or a
         // `Text` per line) PDFKit ends a line at every wrap, and a copy or a
-        // search breaks inside its words ("漢字⏎かな漢字").
-        if face.map({ $0.box != .none }) == true,
+        // search breaks inside its words ("漢字⏎かな漢字"). A face whose box is
+        // `none` (the system face) is printed line by line only for a formula
+        // (1.18): only then is it looked for there, so a paragraph without
+        // one reads its scalars no more than in 1.17.
+        if let lines = face, lines.box != .none || holdsMath,
            attributed.unicodeScalars.contains(where: PrintedText.isWrittenWithoutSpaces) {
             face = nil
         }
         let box = face?.box ?? .none
-        guard BlockTextConverter.containsInlineMath(attributed) else {
+        guard holdsMath else {
             return PrintedLines.windowLines(of: [.text(attributed)], in: attributed, dominant: dominant, face: face,
                                             column: column)
                 ?? PrintedLines(Text(attributed), box: box)
@@ -2000,7 +2013,10 @@ enum PrintableMath {
 
         var result = Text("")
         // The same pieces for a paragraph printed line by line: `result` is
-        // left as it was built before (one `Text`, the system face's path).
+        // left as it was built before (one `Text`: no column, right-to-left
+        // script, a soft hyphen, a table cell, a script written without
+        // spaces — `PrintedLines.windowLines`). A typeset formula is a
+        // `.picture` part: that alone sends the system face line by line.
         var parts: [PrintedLines.Part] = []
         var index = attributed.startIndex
         var holdsRightToLeft: Bool?   // read once, for a source (`printedSource`)

@@ -155,18 +155,22 @@ enum LocalLinkSafety {
     }
 
     /// The confirmation's message: what happens, and — when the link's own
-    /// name is not the file it opens (a symlink, an alias) — which file.
+    /// name is not the file it opens (a symlink, an alias) — which file. One
+    /// whole key per case, the names and their quotation marks inside it.
     static func confirmationMessage(link: URL, check: Check) -> String {
-        var message = "This link opens a program or script on your Mac."
-        if link.lastPathComponent != check.target.lastPathComponent {
-            message += "\n\u{201C}\(displayName(link.lastPathComponent))\u{201D} points to "
-                + "\u{201C}\(displayName(check.target.lastPathComponent))\u{201D}."
+        guard link.lastPathComponent != check.target.lastPathComponent else {
+            return L10n.tr("This link opens a program or script on your Mac.")
         }
-        return message
+        let name = displayName(link.lastPathComponent)
+        let target = displayName(check.target.lastPathComponent)
+        return L10n.tr("""
+            This link opens a program or script on your Mac.
+            \u{201C}\(name)\u{201D} points to \u{201C}\(target)\u{201D}.
+            """)
     }
 
     static func confirmationTitle(check: Check) -> String {
-        "Open \u{201C}\(displayName(check.target.lastPathComponent))\u{201D}?"
+        L10n.tr("Open \u{201C}\(displayName(check.target.lastPathComponent))\u{201D}?")
     }
 }
 
@@ -296,13 +300,14 @@ enum LocalLinkOpening {
         return first.st_dev == second.st_dev && first.st_ino == second.st_ino
     }
 
-    /// The toast for a failure, naming the target (cleaned for display).
+    /// The toast for a failure, naming the target (cleaned for display),
+    /// its quotation marks inside each key.
     static func message(for failure: Failure, name: String) -> String {
-        let shown = "\u{201C}\(LocalLinkSafety.displayName(name))\u{201D}"
+        let shown = LocalLinkSafety.displayName(name)
         switch failure {
-        case .accessDeclined: return "Couldn\u{2019}t open \(shown) without folder access"
-        case .notFound: return "Couldn\u{2019}t find \(shown)"
-        case .openFailed: return "Couldn\u{2019}t open \(shown)"
+        case .accessDeclined: return L10n.tr("Couldn\u{2019}t open \u{201C}\(shown)\u{201D} without folder access")
+        case .notFound: return L10n.tr("Couldn\u{2019}t find \u{201C}\(shown)\u{201D}")
+        case .openFailed: return L10n.tr("Couldn\u{2019}t open \u{201C}\(shown)\u{201D}")
         }
     }
 }

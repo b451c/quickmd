@@ -76,20 +76,20 @@ final class CustomThemeStore: ObservableObject {
                     let data = try Data(contentsOf: url)
                     let dto = try decoder.decode(CustomThemeDTO.self, from: data)
                     if let problem = dto.validationError {
-                        errors.append("\(url.lastPathComponent): \(problem)")
+                        errors.append(Self.fileProblem(url.lastPathComponent, problem))
                         logger.warning("Rejected theme \(url.lastPathComponent, privacy: .public): \(problem, privacy: .public)")
                     } else {
                         // Font warnings don't reject the theme — it loads with
                         // the system font in place of the missing family.
                         if let warning = dto.fontWarning {
-                            errors.append("\(url.lastPathComponent): \(warning)")
+                            errors.append(Self.fileProblem(url.lastPathComponent, warning))
                             logger.warning("Theme \(url.lastPathComponent, privacy: .public): \(warning, privacy: .public)")
                         }
                         loaded.append(dto.toTheme())
                     }
                 } catch {
                     let name = url.lastPathComponent
-                    errors.append("\(name): \(error.localizedDescription)")
+                    errors.append(Self.fileProblem(name, error.localizedDescription))
                     logger.warning("Failed to load theme \(name, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
             }
@@ -122,7 +122,7 @@ final class CustomThemeStore: ObservableObject {
             let data = try Data(contentsOf: sourceURL)
             let dto = try JSONDecoder().decode(CustomThemeDTO.self, from: data)
             if let problem = dto.validationError {
-                let message = "Import failed: \(problem)"
+                let message = Self.importFailed(problem)
                 DispatchQueue.main.async {
                     self.lock.lock()
                     self._lastError = message
@@ -140,7 +140,7 @@ final class CustomThemeStore: ObservableObject {
             reload()
             return true
         } catch {
-            let message = "Import failed: \(error.localizedDescription)"
+            let message = Self.importFailed(error.localizedDescription)
             DispatchQueue.main.async {
                 self.lock.lock()
                 self._lastError = message
@@ -150,6 +150,24 @@ final class CustomThemeStore: ObservableObject {
             logger.error("Theme import failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
+    }
+
+    // MARK: - Messages (Settings ▸ Themes shows them under the list)
+
+    /// One line per theme file: its name, then what is wrong with it. A key
+    /// of its own, not ": " typed between them (Chinese writes "："); named
+    /// for this site (a key of placeholders only would be joined by any
+    /// other site that writes the same shape).
+    static func fileProblem(_ fileName: String, _ problem: String) -> String {
+        L10n.tr(resource: LocalizedStringResource(
+            "theme.fileProblem", defaultValue: "\(fileName): \(problem)",
+            bundle: .atURL(L10n.tablesBundle.bundleURL),
+            comment: "Settings ▸ Themes, one line per faulty theme file under the theme list: the first %@ is the file's name, the second what is wrong with it (our sentence or the system's)."))
+    }
+
+    /// An import that was refused; `reason` is ours or the system's text.
+    static func importFailed(_ reason: String) -> String {
+        L10n.tr("Import failed: \(reason)")
     }
 
     // MARK: - Private
@@ -216,7 +234,7 @@ struct CustomThemeDTO: Decodable {
     /// (built-ins win in `MarkdownTheme.theme(named:)`).
     var validationError: String? {
         if name == ThemeName.auto || ThemeName.allBuiltIn.contains(name) {
-            return "theme name \u{201C}\(name)\u{201D} collides with a built-in theme — rename it"
+            return L10n.tr("theme name \u{201C}\(name)\u{201D} collides with a built-in theme — rename it")
         }
         let colors: [(field: String, value: String)] = [
             ("textColor", textColor), ("secondaryTextColor", secondaryTextColor),
@@ -229,7 +247,9 @@ struct CustomThemeDTO: Decodable {
         ]
         let bad = colors.filter { !Self.isValidHexColor($0.value) }.map(\.field)
         guard bad.isEmpty else {
-            return "invalid hex color (expected 6 or 8 hex digits) in: \(bad.joined(separator: ", "))"
+            // The field names are the JSON's own: never translated.
+            let fields = bad.joined(separator: L10n.listSeparator)
+            return L10n.tr("invalid hex color (expected 6 or 8 hex digits) in: \(fields)")
         }
         return nil
     }
@@ -242,10 +262,16 @@ struct CustomThemeDTO: Decodable {
             .compactMap { field, value -> String? in
                 guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !value.isEmpty, !DocumentFonts.isInstalled(value) else { return nil }
-                return "\(field) \u{201C}\(value)\u{201D}"
+                // The field's JSON name, then the family it names in the
+                // language's own quotation marks; named for this site.
+                return L10n.tr(resource: LocalizedStringResource(
+                    "theme.missingFont", defaultValue: "\(field) \u{201C}\(value)\u{201D}",
+                    bundle: .atURL(L10n.tablesBundle.bundleURL),
+                    comment: "Settings ▸ Themes, one item of a theme file's list of missing fonts: the first %@ is the theme's JSON field (bodyFontFamily or codeFontFamily, keep it), the second the font family it names; put your language's quotation marks around it."))
             }
         guard !missing.isEmpty else { return nil }
-        return "font not installed, using the system font instead: \(missing.joined(separator: ", "))"
+        let fonts = missing.joined(separator: L10n.listSeparator)
+        return L10n.tr("font not installed, using the system font instead: \(fonts)")
     }
 
     /// Same trimming rules as `Color(hex:)`: optional `#`, surrounding whitespace.

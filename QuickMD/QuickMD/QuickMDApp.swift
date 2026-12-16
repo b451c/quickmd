@@ -183,9 +183,8 @@ enum OpenFolderFlow {
                   store.folder == folder.standardizedFileURL else { return }
             guard let file = FolderListing.Result(groups: store.groups, isTruncated: store.isTruncated)
                 .preferredFile else {
-                let shown = "\u{201C}\(LocalLinkSafety.displayName(name))\u{201D}"
                 // Truncated with nothing listed: there may well be files.
-                alert(store.isTruncated ? "\(shown) is too large to list" : "No Markdown files in \(shown)")
+                alert(FolderListing.emptyFolderMessage(name: name, isTruncated: store.isTruncated))
                 return
             }
             DocumentOpener.open(file) { alert($0) }
@@ -200,7 +199,7 @@ enum OpenFolderFlow {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
-        panel.prompt = "Open"
+        panel.prompt = L10n.tr("Open")
         if let current { panel.directoryURL = current.deletingLastPathComponent() }
         guard panel.runModal() == .OK else { return nil }
         return panel.url
@@ -249,7 +248,7 @@ enum MessageAlert {
     static func run(_ message: String) {
         let alert = NSAlert()
         alert.messageText = message
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: L10n.tr("OK"))
         alert.runModal()
     }
 }
@@ -490,7 +489,7 @@ struct FindMenuCommand: View {
     @FocusedValue(\.searchAction) var searchAction
 
     var body: some View {
-        Button("Find...") {
+        Button("Find\u{2026}") {
             searchAction?()
         }
         .keyboardShortcut("f", modifiers: .command)
@@ -547,9 +546,9 @@ struct UpdateMenuButton: View {
         let fetched = await UpdateChecker.fetchLatestVersion()
         latestVersion = fetched
         if fetched == nil {
-            statusText = "Update check failed — try again later"
+            statusText = L10n.tr("Update check failed — try again later")
         } else if !updateAvailable {
-            statusText = "You're up to date (v\(currentVersion))"
+            statusText = UpdateStatusText.upToDate(version: currentVersion)
         } else {
             return
         }

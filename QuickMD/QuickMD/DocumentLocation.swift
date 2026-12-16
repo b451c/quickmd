@@ -122,11 +122,17 @@ struct SavedFileName: Equatable, ExpressibleByStringLiteral {
                   bundle: TextBundle.isTextBundle(folder) ? folder.lastPathComponent : nil)
     }
 
-    /// The name as the messages write it, in curly quotes.
-    var quoted: String {
-        let file = "\u{201C}\(self.file)\u{201D}"
-        guard let bundle else { return file }
-        return "\(file) in \u{201C}\(bundle)\u{201D}"
+    /// A message that names the file. ONE key per sentence and per form —
+    /// a plain file (“notes.md” …), a TextBundle's file in its bundle
+    /// (“text.md” in “X.textbundle” …) — with the names and their quotation
+    /// marks inside the key, so a language words and quotes both its own
+    /// way. The caller writes both sentences as literals:
+    /// `name.says({ L10n.tr("\u{201C}\($0)\u{201D} is read-only.") },
+    ///            inBundle: { L10n.tr("\u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} is read-only.") })`.
+    func says(_ plain: (_ file: String) -> String,
+              inBundle: (_ file: String, _ bundle: String) -> String) -> String {
+        guard let bundle else { return plain(file) }
+        return inBundle(file, bundle)
     }
 }
 

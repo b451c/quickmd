@@ -290,7 +290,8 @@ struct FootnoteNumbering {
     /// group's `level`, and which `group` it belongs to. A group is read
     /// when it ends, as the quote draws it (`quoteBodyDrawn`,
     /// `MarkdownRenderer.quotedBodyLines`): its lines of text, soft breaks
-    /// joined — not its display formulas, which cite nothing.
+    /// joined, and its tables' cells (v1.18) — not its display formulas,
+    /// which cite nothing.
     mutating func keepQuoted(_ text: String, level: Int, group: Int) {
         if quote?.group != group {
             flush()
@@ -374,9 +375,16 @@ struct FootnoteNumbering {
         defer { quoteHasReference = false }
         guard quoteHasReference else { return }
         let body = MarkdownBlockParser.quoteBodyDrawn(open.lines, level: open.level)
-        for line in MarkdownRenderer.quotedBodyLines(body, definitions: .none) {
+        let (raw, lines) = MarkdownRenderer.quotedBodyLinesIndexed(body, definitions: .none)
+        for (line, first) in lines {
             switch line {
             case .text(let text), .heading(_, let text, _): add(text)
+            case .table(_, let rows, _):
+                // A table (v1.18): its lines as the page reads a table's
+                // (`keep`: each row line alone, whole) — the header line,
+                // then the rows, in reading order; a reference in a cell
+                // past the separator's columns counts there too.
+                for index in first..<min(raw.count, first + 2 + rows.count) { add(raw[index]) }
             default: break
             }
         }

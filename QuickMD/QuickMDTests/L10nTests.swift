@@ -133,24 +133,93 @@ final class L10nTests: XCTestCase {
 
     // MARK: - Arguments in right-to-left scripts
 
-    /// Formatting with a locale (every lookup has one) wraps an argument that
-    /// holds right-to-left letters in Unicode isolates; Latin arguments come
-    /// back untouched. Pinned by ROLE: an isolate opens (U+2066…U+2068) and
-    /// closes (U+2069), and they are the only change. This is why file names,
+    /// How the OS formats the `%@` arguments of ONE lookup, MEASURED on this
+    /// Mac through the same API with a plain reference, never assumed. macOS
+    /// 27 wraps EVERY argument of a lookup in a Unicode isolate (U+2066…U+2068
+    /// … U+2069) as soon as one of them holds right-to-left letters (a Latin
+    /// "7" beside an Arabic name included), and leaves a lookup of Latin
+    /// arguments as it is; another release may wrap otherwise or not at all
+    /// (CI runs macOS 15). The reference is built in code (no literal: no
+    /// key, never in the table): a Latin letter, like the English around
+    /// every real argument, then the arguments between private-use
+    /// separators. The lookup falls back to formatting it exactly as it
+    /// formats every plain key (plain keys have no English of their own in
+    /// the table). `viaResource`: the same through `L10n.tr(resource:)`, the
+    /// path of the site-named keys. What it assumes: the OS decides from the
+    /// arguments and the direction of the text around them, not from the
+    /// words.
+    static func formattedArguments(_ arguments: [String], viaResource: Bool = false) -> [String] {
+        let separator = "\u{E000}"
+        var value = String.LocalizationValue.StringInterpolation(literalCapacity: 2 + arguments.count,
+                                                                 interpolationCount: arguments.count)
+        value.appendLiteral("x" + separator)
+        for argument in arguments {
+            value.appendInterpolation(argument)
+            value.appendLiteral(separator)
+        }
+        let reference = String.LocalizationValue(stringInterpolation: value)
+        let got = viaResource
+            ? L10n.tr(resource: LocalizedStringResource(reference, bundle: .atURL(L10n.tablesBundle.bundleURL)))
+            : L10n.tr(reference)
+        let pieces = got.components(separatedBy: separator)
+        guard pieces.count == arguments.count + 2, pieces.first == "x", pieces.last == "" else { return [got] }
+        return Array(pieces[1...arguments.count])
+    }
+
+    /// `formattedArguments` of a lookup with one argument.
+    static func formattedArgument(_ argument: String, viaResource: Bool = false) -> String {
+        formattedArguments([argument], viaResource: viaResource).first ?? argument
+    }
+
+    /// An argument comes back as the OS formats it (`formattedArguments`,
+    /// measured): the sentence is the base's with the argument replaced by
+    /// its measured form. By ROLE, on every release: the only change the
+    /// formatter may make is ONE isolate pair around the whole argument
+    /// (opened by U+2066, U+2067 or U+2068, closed by U+2069), never inside
+    /// it, and a lookup of Latin arguments only is never touched. This is why file names,
     /// settings values, identifiers and clipboard text never go through
     /// `L10n.tr` (L10n.swift's header).
-    func testAnArgumentInARightToLeftScriptComesBackIsolated() {
+    ///
+    /// On macOS 15 (CI): the equalities hold whether that release wraps or
+    /// not (both sides come from the same formatter). The role assertions
+    /// fail only if a release changes an argument in some other way than one
+    /// pair around it, or wraps a lookup of Latin arguments only: then every
+    /// English pin with a plain argument in this suite fails with them,
+    /// which is the signal.
+    func testAnArgumentInARightToLeftScriptComesBackAsTheOSFormatsIt() {
+        let prefix = "\u{2318}E opens the document at the line you are reading ("
         for name in ["\u{05E2}\u{05D5}\u{05E8}\u{05DA}", "\u{0645}\u{062D}\u{0631}\u{0631} \u{0627}\u{0644}\u{0646}\u{0635}\u{0648}\u{0635}",
                      "TextMate, \u{05E2}\u{05D5}\u{05E8}\u{05DA}"] {
             let got = L10n.tr("\u{2318}E opens the document at the line you are reading (\(name)).")
-            let plain = "\u{2318}E opens the document at the line you are reading (" + name + ")."
+            let shown = Self.formattedArgument(name)
             let scalars = got.unicodeScalars.map { String(format: "%04X", $0.value) }.joined(separator: " ")
-            XCTAssertTrue(got.unicodeScalars.contains { (0x2066...0x2068).contains($0.value) }, "no isolate opens: \(scalars)")
-            XCTAssertTrue(got.unicodeScalars.contains { $0.value == 0x2069 }, "no isolate closes: \(scalars)")
-            XCTAssertEqual(Self.withoutBidiControls(got), plain, scalars)
+            XCTAssertEqual(got, prefix + shown + ").", scalars)
+            XCTAssertEqual(Self.withoutBidiControls(got), prefix + name + ").", scalars)
+            XCTAssertTrue(Self.isTheArgumentOrOneIsolateAroundIt(shown, name), scalars)
+            XCTAssertEqual(Self.formattedArgument(name, viaResource: true), shown, "both lookup paths format alike")
         }
+        for latin in ["TextMate, BBEdit", "Visual Studio Code", "My \"Editor\"", "1234"] {
+            XCTAssertEqual(Self.formattedArgument(latin), latin, "a lookup of Latin arguments is never touched")
+            XCTAssertEqual(Self.formattedArgument(latin, viaResource: true), latin)
+        }
+        let pair = Self.formattedArguments(["\u{05E2}\u{05D5}\u{05E8}\u{05DA}", "7"])
+        XCTAssertEqual(pair.count, 2)
+        XCTAssertTrue(zip(pair, ["\u{05E2}\u{05D5}\u{05E8}\u{05DA}", "7"]).allSatisfy(Self.isTheArgumentOrOneIsolateAroundIt),
+                      "\(pair)")
         let latin = L10n.tr("\u{2318}E opens the document at the line you are reading (\("TextMate, BBEdit")).")
         XCTAssertEqual(latin, "\u{2318}E opens the document at the line you are reading (TextMate, BBEdit).")
+    }
+
+    /// True when `shown` is `argument` itself, or `argument` inside one
+    /// isolate pair and nothing else.
+    static func isTheArgumentOrOneIsolateAroundIt(_ shown: String, _ argument: String) -> Bool {
+        if shown == argument { return true }
+        let scalars = Array(shown.unicodeScalars)
+        guard scalars.count >= 2, let first = scalars.first, let last = scalars.last,
+              (0x2066...0x2068).contains(first.value), last.value == 0x2069 else { return false }
+        var inner = String.UnicodeScalarView()
+        inner.append(contentsOf: scalars[1..<(scalars.count - 1)])
+        return String(inner) == argument
     }
 
     /// The four sites T1 converted read byte for byte as before the lookup.
@@ -183,8 +252,9 @@ final class L10nTests: XCTestCase {
     /// and panels while ours stay half English. English is the source (its
     /// text is the key). T4 / T5 add "pl" / "zh-Hans" here when the language
     /// is translated and reviewed, never before; no other language may appear
-    /// in a catalog (any entry compiles its `.lproj` into the app).
-    static let shippedLanguages = ["en"]
+    /// in a catalog (any entry compiles its `.lproj` into the app). Polish
+    /// since #69 T4 (`project.pbxproj` `knownRegions` names it too).
+    static let shippedLanguages = ["en", "pl"]
 
     /// Keys the code shows that are no interface text: a measuring "H"
     /// (`PrintedText` takes print's line metrics from it), an empty `Text`, a
@@ -220,13 +290,30 @@ final class L10nTests: XCTestCase {
     /// The audit against every real key: the catalog translated into Polish
     /// and into Chinese as a translator would (plurals with the language's
     /// categories, specifiers kept, no-interface keys left alone) passes; it
-    /// fails while the language does not ship.
+    /// fails while the language does not ship. The real catalog's own Polish
+    /// is set aside first (`withoutLanguage`), so the fabricated one is what
+    /// the audit reads, and the shipped list is English plus the fabricated
+    /// language (`["en", language]`), then English alone.
     func testTheRealCatalogTranslatedInFullPasses() throws {
         for language in ["pl", "zh-Hans"] {
-            let json = Self.translated(try Self.catalogJSON("Localizable"), into: language)
+            let json = Self.translated(Self.withoutLanguage("pl", try Self.catalogJSON("Localizable")), into: language)
             XCTAssertEqual(Self.audit(json, name: "L", shipped: ["en", language]), [], language)
             XCTAssertEqual(Self.audit(json, name: "L", shipped: ["en"]).count, 1, language)
         }
+    }
+
+    /// `json` with no entry of `language` (the catalog as it was before that
+    /// language came in).
+    private static func withoutLanguage(_ language: String, _ json: [String: Any]) -> [String: Any] {
+        var json = json
+        json["strings"] = strings(json).mapValues { entry -> [String: Any] in
+            var entry = entry
+            var localizations = entry["localizations"] as? [String: Any] ?? [:]
+            localizations[language] = nil
+            entry["localizations"] = localizations
+            return entry
+        }
+        return json
     }
 
     /// The review's input (a): one Polish entry while Polish does not ship.
@@ -400,8 +487,11 @@ final class L10nTests: XCTestCase {
     /// The scan reads literals as the compiler does: comments skipped (also
     /// a `#if` inside one), multi-line literals whole and without their
     /// indentation (a `#if` line in their text is no directive), raw literals
-    /// with their interpolations, a `// comment` after `#if DEBUG`, and keys
-    /// with `%.1f`-style specifiers.
+    /// with their interpolations, a `// comment` after `#if DEBUG`, keys
+    /// with `%.1f`-style specifiers, and the call a literal is the whole
+    /// argument of: the first unlabelled one, a labelled one (`call:label`),
+    /// either branch of a literal ternary that is the whole argument; none
+    /// beside an operator, in a later unlabelled argument or a dictionary.
     func testTheDebugScanReadsSwiftAsTheCompilerDoes() {
         let source = [
             #"Text("Shipped \(count) items")  // "a comment, no literal""#,
@@ -422,6 +512,27 @@ final class L10nTests: XCTestCase {
         XCTAssertEqual(found.map { $0.skeleton }, ["Shipped \u{1} items", "Debug only", "%.1f MB", "Raw \u{1} \"quoted\" \\n",
                                                "<p class=\"note\">\n#if text, no directive\nLine \u{1}", "After"])
         XCTAssertEqual(found.map { $0.debugOnly }, [false, true, false, false, false, false])
+        XCTAssertEqual(found.map { $0.call }, ["Text", "Text", "String:format", "Text", nil, "Text"])
+        let calls = SwiftLiterals.scan(#"L10n.tr( "a" ); Text("b" + c); Text(verbatim: "d"); f(x ? "e" : "f"); .help("g", x)"#)
+        XCTAssertEqual(calls.map { $0.call }, ["tr", nil, "Text:verbatim", "f", "f", "help"])
+        // Part 2's review, N1: the sites the key scan did not see.
+        let shapes = [
+            #"ChromePill(theme: t, title: "h", help: "i", action: a) { }"#,
+            #"ChromePill("#,
+            #"    theme: theme,"#,
+            #"    title: isOptionDown ? "j" : "k","#,
+            #"    help: flag?.on == true ? "l" : "m\(n)")"#,
+            #"header("o"); familyPicker("p", selection: $s, systemLabel: "q")"#,
+            #"g(a, "r"); Text(a ? "s" + x : "t"); Text(c("u") ? "v" : "w"); d(["x": "y", z: "z"])"#,
+            #"Color(hex: dark ? "1" : "2"); f(x ?? "3"); Text(a ? "4" : b)"#,
+        ].joined(separator: "\n")
+        let seen = SwiftLiterals.scan(shapes)
+        XCTAssertEqual(seen.map { $0.skeleton }, ["h", "i", "j", "k", "l", "m\u{1}", "o", "p", "q", "r", "s", "t", "u", "v", "w",
+                                              "x", "y", "z", "1", "2", "3", "4"])
+        XCTAssertEqual(seen.map { $0.call }, ["ChromePill:title", "ChromePill:help", "ChromePill:title", "ChromePill:title",
+                                          "ChromePill:help", "ChromePill:help", "header", "familyPicker",
+                                          "familyPicker:systemLabel", nil, nil, nil, "c", nil, nil,
+                                          nil, nil, nil, "Color:hex", "Color:hex", nil, nil])
         XCTAssertEqual(Self.keySkeleton("%.1f MB"), "\u{1} MB")
         XCTAssertEqual(Self.keySkeleton("%1$@ of %2$lld, 100%%"), "\u{1} of \u{1}, 100%")
         XCTAssertEqual(Self.keySkeleton("always use 100% and Compact."), "always use 100% and Compact.")
@@ -792,9 +903,28 @@ final class L10nTests: XCTestCase {
         private var index = 0
         /// Per open `#if`: its condition and whether the current branch is DEBUG-only.
         private var branches: [(condition: String, debug: Bool)] = []
-        private var found: [(skeleton: String, debugOnly: Bool)] = []
+        private var found: [Found] = []
 
-        static func scan(_ text: String) -> [(skeleton: String, debugOnly: Bool)] {
+        /// Per open bracket, innermost last: the name of the call it opens
+        /// (`Text` for `Text(`), nil for a `(` without a name, `[` and `{`.
+        private var brackets: [String?] = []
+        /// The second branch of a literal ternary whose first branch was
+        /// just read: where it starts and the call both branches belong to.
+        private var ternaryElse: (start: Int, call: String)?
+
+        /// One literal: its skeleton (every interpolation U+0001), whether
+        /// only DEBUG code holds it, and the call it is the WHOLE argument
+        /// of, the argument being the first unlabelled one (`tr` in
+        /// `L10n.tr("…")`, `Text` in `Text("…")`) or a labelled one, named
+        /// `call:label` (`ChromePill:title` in `ChromePill(theme: t, title:
+        /// "…")`). A branch of a literal ternary that is the whole argument
+        /// belongs to that call too (`help` for both texts of
+        /// `.help(a ? "A" : "B")`). Nil beside an operator, in a later
+        /// unlabelled argument, and in a ternary whose condition holds a
+        /// literal (not read).
+        typealias Found = (skeleton: String, debugOnly: Bool, call: String?)
+
+        static func scan(_ text: String) -> [Found] {
             var scanner = SwiftLiterals(scalars: Array(text.unicodeScalars))
             scanner.run()
             return scanner.found
@@ -817,9 +947,16 @@ final class L10nTests: XCTestCase {
                 }
                 if scalar == "/", at(index + 1) == "*" { index = endOfBlockComment(from: index); continue }
                 if scalar == "\"" || scalar == "#", let read = literal(at: index) {
-                    found.append((read.skeleton, branches.contains { $0.debug }))
+                    let call = call(around: index, end: read.end)
+                    found.append((read.skeleton, branches.contains { $0.debug }, call))
                     index = read.end
                     continue
+                }
+                switch scalar {
+                case "(": brackets.append(identifier(endingAt: index - 1))
+                case "[", "{": brackets.append(nil)
+                case ")", "]", "}": _ = brackets.popLast()
+                default: break
                 }
                 index += 1
             }
@@ -844,6 +981,93 @@ final class L10nTests: XCTestCase {
             }
             index = cursor
             return true
+        }
+
+        /// The call the literal from `start` to `end` is the whole argument
+        /// of, or a branch of the literal ternary that is (see `Found`).
+        private mutating func call(around start: Int, end: Int) -> String? {
+            if let pending = ternaryElse, pending.start == start {
+                ternaryElse = nil
+                return pending.call
+            }
+            let before = skipBack(from: start - 1)
+            let after = skipForward(from: end)
+            guard before >= 0 else { return nil }
+            if at(after) == ")" || at(after) == "," {
+                return argumentCall(headEndingAt: before)
+            }
+            // `cond ? "A" : "B"` as the whole argument: `?` with a space
+            // before it (no optional chaining), then `: "B"` and the end.
+            guard scalars[before] == "?", before > 0, isSpace(scalars[before - 1]), at(after) == ":" else { return nil }
+            let elseStart = skipForward(from: after + 1)
+            guard let elseBranch = literal(at: elseStart) else { return nil }
+            let elseAfter = skipForward(from: elseBranch.end)
+            guard at(elseAfter) == ")" || at(elseAfter) == "," else { return nil }
+            var cursor = before - 1
+            var depth = 0
+            scan: while cursor >= 0 {
+                switch scalars[cursor] {
+                case "\"": return nil   // a literal in the condition: not read
+                case ")", "]", "}": depth += 1
+                case "(", "[", "{":
+                    if depth == 0 { break scan }
+                    depth -= 1
+                case ",", ":": if depth == 0 { break scan }
+                default: break
+                }
+                cursor -= 1
+            }
+            guard cursor >= 0, let call = argumentCall(headEndingAt: cursor) else { return nil }
+            ternaryElse = (elseStart, call)
+            return call
+        }
+
+        /// The call of an argument whose value starts after `position` (the
+        /// last scalar before the value, spaces skipped): the call's name
+        /// after its `(`, `name:label` after `label:`, nil after a `,` (a
+        /// later unlabelled argument) or anything else.
+        private func argumentCall(headEndingAt position: Int) -> String? {
+            var cursor = skipBack(from: position)
+            guard cursor >= 0 else { return nil }
+            if scalars[cursor] == "(" { return identifier(endingAt: cursor - 1) }
+            guard scalars[cursor] == ":" else { return nil }
+            cursor = skipBack(from: cursor - 1)
+            guard let label = identifier(endingAt: cursor) else { return nil }
+            let open = skipBack(from: cursor - label.unicodeScalars.count)
+            guard open >= 0 else { return nil }
+            let name: String?
+            switch scalars[open] {
+            case "(": name = identifier(endingAt: open - 1)
+            case ",": name = brackets.last ?? nil
+            default: return nil
+            }
+            return name.map { "\($0):\(label)" }
+        }
+
+        /// The identifier whose last scalar is at `position` (none when that
+        /// is no identifier scalar: a call's name touches its `(`).
+        private func identifier(endingAt position: Int) -> String? {
+            var cursor = position
+            var name = ""
+            while cursor >= 0, CharacterSet.alphanumerics.contains(scalars[cursor]) || scalars[cursor] == "_" {
+                name.unicodeScalars.insert(scalars[cursor], at: name.unicodeScalars.startIndex)
+                cursor -= 1
+            }
+            return name.isEmpty ? nil : name
+        }
+
+        private func isSpace(_ scalar: Unicode.Scalar?) -> Bool { scalar == " " || scalar == "\t" || scalar == "\n" }
+
+        private func skipBack(from position: Int) -> Int {
+            var cursor = position
+            while cursor >= 0, isSpace(scalars[cursor]) { cursor -= 1 }
+            return cursor
+        }
+
+        private func skipForward(from position: Int) -> Int {
+            var cursor = position
+            while isSpace(at(cursor)) { cursor += 1 }
+            return cursor
         }
 
         private func endOfBlockComment(from start: Int) -> Int {
@@ -997,7 +1221,8 @@ final class L10nTests: XCTestCase {
 
     /// `json` translated into `language` as a translator would: every
     /// interface key, plurals with the language's own categories (each form
-    /// from the English "other"), format arguments kept.
+    /// from the English "other"), substitutions likewise (S1: "Copied %lld
+    /// characters · %lld words" varies on both numbers), format arguments kept.
     private static func translated(_ json: [String: Any], into language: String) -> [String: Any] {
         var json = json
         var strings = Self.strings(json)
@@ -1005,11 +1230,26 @@ final class L10nTests: XCTestCase {
         for (key, entry) in strings where (entry["shouldTranslate"] as? Bool) != false {
             var localizations = entry["localizations"] as? [String: Any] ?? [:]
             let english = localizations["en"] as? [String: Any] ?? [:]
-            if let plural = (english["variations"] as? [String: Any])?["plural"] as? [String: Any] {
+            if let substitutions = english["substitutions"] as? [String: [String: Any]],
+               let format = (english["stringUnit"] as? [String: Any])?["value"] as? String {
+                var translatedSubstitutions: [String: Any] = [:]
+                for (name, substitution) in substitutions {
+                    let forms = (substitution["variations"] as? [String: Any])?["plural"] as? [String: Any] ?? [:]
+                    let other = ((forms["other"] as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String ?? "%arg"
+                    var changed = substitution
+                    changed["variations"] = ["plural": Dictionary(uniqueKeysWithValues: categories.map { ($0, unit("\(language) " + other)) })]
+                    translatedSubstitutions[name] = changed
+                }
+                var localization = unit("\(language) " + format)
+                localization["substitutions"] = translatedSubstitutions
+                localizations[language] = localization
+            } else if let plural = (english["variations"] as? [String: Any])?["plural"] as? [String: Any] {
                 let other = ((plural["other"] as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String ?? key
                 localizations[language] = Self.plural(Dictionary(uniqueKeysWithValues: categories.map { ($0, "\(language) " + other) }))
             } else {
-                localizations[language] = unit("\(language) " + key)
+                // A site-named key's text is its English, not the key ("theme.fileProblem").
+                let text = (english["stringUnit"] as? [String: Any])?["value"] as? String ?? key
+                localizations[language] = unit("\(language) " + text)
             }
             var changed = entry
             changed["localizations"] = localizations

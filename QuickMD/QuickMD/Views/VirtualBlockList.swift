@@ -2691,10 +2691,11 @@ final class SelectionController: NSObject {
         }
         // Explicit target: validation then asks the table (Copy is enabled iff
         // the selection is non-empty), whatever else is first responder.
-        let copy = NSMenuItem(title: "Copy", action: #selector(BlockTableView.copy(_:)), keyEquivalent: "")
+        let copy = NSMenuItem(title: L10n.tr("Copy"), action: #selector(BlockTableView.copy(_:)), keyEquivalent: "")
         copy.target = tableView
         menu.addItem(copy)
-        let all = NSMenuItem(title: "Select All", action: #selector(BlockTableView.selectAll(_:)), keyEquivalent: "")
+        let all = NSMenuItem(title: L10n.tr("Select All"), action: #selector(BlockTableView.selectAll(_:)),
+                             keyEquivalent: "")
         all.target = tableView
         menu.addItem(all)
         return menu
@@ -2722,8 +2723,7 @@ final class SelectionController: NSObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 64,
               !text.unicodeScalars.contains(where: { $0 == "\u{FFFC}" }) else { return nil }
-        let item = NSMenuItem(title: "Look Up \u{201C}\(text)\u{201D}",
-                              action: #selector(lookUp(_:)), keyEquivalent: "")
+        let item = NSMenuItem(title: DocumentMenuText.lookUp(text), action: #selector(lookUp(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = LookUpRequest(textView: textView, range: word)
         return item
@@ -2852,10 +2852,13 @@ final class SelectionController: NSObject {
         // Double-click = word, triple-click = paragraph, in that row — in a
         // table the cell (one paragraph per cell, TS-D7). The character is
         // checked against the hook's answer (`start`), so a click in a cell's
-        // padding is about that cell, not TextKit's nearest glyph.
+        // padding is about that cell, not TextKit's nearest glyph. A table
+        // of a quote's body (v1.18) is a table there.
         guard let textView = start.textView, let local = start.pointInTextView,
-              let index = textView.multiClickCharacterIndex(at: local, insertion: start.point.offset,
-                                                            inTableCell: textView is TableTextView) else { return nil }
+              let index = textView.multiClickCharacterIndex(
+                at: local, insertion: start.point.offset,
+                inTableCell: textView is TableTextView || textView.quotedTableCharacterIndex(at: local) != nil)
+        else { return nil }
         let range = textView.selectionRange(forProposedRange: NSRange(location: index, length: 0),
                                             granularity: granularity)
         return (SelectionPoint(row: row, offset: range.location), SelectionPoint(row: row, offset: NSMaxRange(range)))

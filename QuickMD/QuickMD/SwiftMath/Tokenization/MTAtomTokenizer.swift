@@ -40,6 +40,10 @@ class MTAtomTokenizer {
         var elements: [MTBreakableElement] = []
         var index = 0
         var currentStyle = self.style
+        // QuickMD (v1.18): the style in force where each flattened group that holds a switch
+        // opened (`MTMathStyle.groupBoundary`, `MTMathListBuilder.appendGroup`): a switch ends
+        // with its group, as in TeX, not with the list the parser copied the group into.
+        var stylesAtGroupOpen: [MTLineStyle] = []
         // Type of the previous atom, for the TeX space between it and the next one
         var previousType: MTMathAtomType? = nil
 
@@ -50,7 +54,11 @@ class MTAtomTokenizer {
             // Check for style change atoms
             if atom.type == .style, let styleAtom = atom as? MTMathStyle {
                 // Update style for subsequent atoms
-                currentStyle = styleAtom.style
+                switch styleAtom.groupBoundary {
+                case .opens: stylesAtGroupOpen.append(currentStyle)
+                case .closes: currentStyle = stylesAtGroupOpen.popLast() ?? self.style
+                case nil: currentStyle = styleAtom.style
+                }
                 index += 1
                 continue
             }

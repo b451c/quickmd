@@ -174,7 +174,11 @@
 		A1B2C3D401008302 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008301 /* InfoPlist.xcstrings */; };
 		A1B2C3D401008303 /* L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008302 /* L10n.swift */; };
 		A1B2C3D401008304 /* L10n.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008302 /* L10n.swift */; };
+		A1B2C3D401008801 /* InterfaceTexts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008801 /* InterfaceTexts.swift */; };
+		A1B2C3D401008802 /* InterfaceTexts.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008801 /* InterfaceTexts.swift */; };
+		A1B2C3D401008810 /* InterfaceTextsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008810 /* InterfaceTextsTests.swift */; };
 		A1B2C3D401008305 /* L10nTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008303 /* L10nTests.swift */; };
+		A1B2C3D401008701 /* InterfaceStringsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008701 /* InterfaceStringsTests.swift */; };
 		A1B2C3D401008102 /* InlineHTMLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008101 /* InlineHTMLTests.swift */; };
 		A1B2C3D401008501 /* HTMLLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008501 /* HTMLLayoutTests.swift */; };
 		A1B2C3D401000C00 /* ContainerPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000C00 /* ContainerPresentation.swift */; };
@@ -363,6 +367,7 @@
 		A1B2C3D40100057A /* MTElementWidthCalculator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000034 /* MTElementWidthCalculator.swift */; };
 		A1B2C3D40100057B /* MTLineFitter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000035 /* MTLineFitter.swift */; };
 		A1B2C3D401000541 /* MathEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000540 /* MathEngineTests.swift */; };
+		A1B2C3D401008401 /* MathStyleScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008400 /* MathStyleScopeTests.swift */; };
 		A1B2C3D401000DC0 /* LICENSE in Copy SwiftMath Licence */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DC0 /* LICENSE */; };
 /* End PBXBuildFile section */
 
@@ -595,7 +600,10 @@
 		A1B2C3D400008300 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		A1B2C3D400008301 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		A1B2C3D400008302 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10n.swift; sourceTree = "<group>"; };
+		A1B2C3D400008801 /* InterfaceTexts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceTexts.swift; sourceTree = "<group>"; };
+		A1B2C3D400008810 /* InterfaceTextsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceTextsTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400008303 /* L10nTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10nTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400008701 /* InterfaceStringsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceStringsTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400008101 /* InlineHTMLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineHTMLTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400008501 /* HTMLLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLLayoutTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000C00 /* ContainerPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContainerPresentation.swift; sourceTree = "<group>"; };
@@ -625,6 +633,7 @@
 		A1B2C3D400000066 /* ChromeHoverState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeHoverState.swift; sourceTree = "<group>"; };
 		A1B2C3D400000067 /* ChromeHoverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChromeHoverTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000540 /* MathEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MathEngineTests.swift; sourceTree = "<group>"; };
+		A1B2C3D400008400 /* MathStyleScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MathStyleScopeTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -672,6 +681,7 @@
 				A1B2C3D4000002A1 /* VerticalRhythmTests.swift */,
 				A1B2C3D400000440 /* MathInTextKindsTests.swift */,
 				A1B2C3D400000540 /* MathEngineTests.swift */,
+				A1B2C3D400008400 /* MathStyleScopeTests.swift */,
 				A1B2C3D400000483 /* InlineSyntaxTests.swift */,
 				A1B2C3D400000462 /* ImageRowTests.swift */,
 				A1B2C3D400000465 /* LocalLinkSafetyTests.swift */,
@@ -697,6 +707,8 @@
 				A1B2C3D400000DAE /* DocumentLifetimeTests.swift */,
 				A1B2C3D400000F92 /* CopiedCodeTests.swift */,
 				A1B2C3D400008303 /* L10nTests.swift */,
+				A1B2C3D400008701 /* InterfaceStringsTests.swift */,
+				A1B2C3D400008810 /* InterfaceTextsTests.swift */,
 				A1B2C3D400000400 /* TableRulesTests.swift */,
 				A1B2C3D4000004E1 /* SideBySideTests.swift */,
 				A1B2C3D400000421 /* ListContentTests.swift */,
@@ -848,6 +860,7 @@
 				A1B2C3D400000DAC /* DocumentLifetime.swift */,
 				A1B2C3D400000F90 /* CopiedCode.swift */,
 				A1B2C3D400008302 /* L10n.swift */,
+				A1B2C3D400008801 /* InterfaceTexts.swift */,
 				A1B2C3D40000000B /* TipJarProducts.storekit */,
 				A1B2C3D400008300 /* Localizable.xcstrings */,
 				A1B2C3D400008301 /* InfoPlist.xcstrings */,
@@ -1014,6 +1027,7 @@
 			knownRegions = (
 				en,
 				Base,
+				pl,
 			);
 			mainGroup = A1B2C3D403000001;
 			productRefGroup = A1B2C3D403000003 /* Products */;
@@ -1116,6 +1130,7 @@
 				A1B2C3D401000DAC /* DocumentLifetime.swift in Sources */,
 				A1B2C3D401000F90 /* CopiedCode.swift in Sources */,
 				A1B2C3D401008303 /* L10n.swift in Sources */,
+				A1B2C3D401008801 /* InterfaceTexts.swift in Sources */,
 				A1B2C3D401000038 /* RecentDocumentsSidebar.swift in Sources */,
 				A1B2C3D401000039 /* SectionExtractor.swift in Sources */,
 				A1B2C3D40100003A /* DocumentSearch.swift in Sources */,
@@ -1277,6 +1292,7 @@
 				A1B2C3D40100057A /* MTElementWidthCalculator.swift in Sources */,
 				A1B2C3D40100057B /* MTLineFitter.swift in Sources */,
 				A1B2C3D401000541 /* MathEngineTests.swift in Sources */,
+				A1B2C3D401008401 /* MathStyleScopeTests.swift in Sources */,
 				A1B2C3D401000484 /* InlineSyntaxTests.swift in Sources */,
 				A1B2C3D401000462 /* ImageRowTests.swift in Sources */,
 				A1B2C3D401000465 /* LocalLinkSafetyTests.swift in Sources */,
@@ -1305,6 +1321,8 @@
 				A1B2C3D401000DAE /* DocumentLifetimeTests.swift in Sources */,
 				A1B2C3D401000F92 /* CopiedCodeTests.swift in Sources */,
 				A1B2C3D401008305 /* L10nTests.swift in Sources */,
+				A1B2C3D401008701 /* InterfaceStringsTests.swift in Sources */,
+				A1B2C3D401008810 /* InterfaceTextsTests.swift in Sources */,
 				A1B2C3D401000400 /* TableRulesTests.swift in Sources */,
 				A1B2C3D4010004E2 /* SideBySideTests.swift in Sources */,
 				A1B2C3D401000422 /* ListContentTests.swift in Sources */,
@@ -1368,6 +1386,7 @@
 				A1B2C3D401000DAD /* DocumentLifetime.swift in Sources (Tests) */,
 				A1B2C3D401000F91 /* CopiedCode.swift in Sources (Tests) */,
 				A1B2C3D401008304 /* L10n.swift in Sources (Tests) */,
+				A1B2C3D401008802 /* InterfaceTexts.swift in Sources (Tests) */,
 				A1B2C3D4010004E1 /* SideBySide.swift in Sources (Tests) */,
 				A1B2C3D401000421 /* ListNesting.swift in Sources (Tests) */,
 				A1B2C3D401000302 /* ReferenceLinks.swift in Sources (Tests) */,

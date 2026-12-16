@@ -116,6 +116,20 @@ final class FolderBrowserStore: ObservableObject {
     private var eventRootPath: String?
     var fileCount: Int { groups.reduce(0) { $0 + $1.files.count } }
 
+    /// The quiet line the sidebar shows under a listing a limit cut short;
+    /// nil under a whole listing (the sidebar shows exactly this).
+    var truncatedNote: String? {
+        isTruncated ? Self.truncatedNote(fileCount: fileCount) : nil
+    }
+
+    /// ONE key that varies by plural on the count (Polish has three forms),
+    /// looked up here rather than by SwiftUI: the lookup groups the number as
+    /// `formatted()` did ("1,234"). English "one" reads "Showing the first 1
+    /// file" (K26).
+    nonisolated static func truncatedNote(fileCount: Int) -> String {
+        L10n.tr("Showing the first \(fileCount) files")
+    }
+
     private let environment: Environment
     private var watcher: AnyObject?
 

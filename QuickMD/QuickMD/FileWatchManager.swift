@@ -211,11 +211,15 @@ final class FileWatcher {
     enum Problem: Equatable {
         case missing, unreadable
 
+        /// One whole sentence per case, with the path or without one (no
+        /// "this location" glued in for a missing path: a language words
+        /// the two its own way).
         func bannerText(path: String?) -> String {
-            let location = path ?? "this location"
-            switch self {
-            case .missing: return "File no longer exists at \(location)"
-            case .unreadable: return "File can\u{2019}t be read at \(location)"
+            switch (self, path) {
+            case (.missing, let path?): return L10n.tr("File no longer exists at \(path)")
+            case (.missing, nil): return L10n.tr("File no longer exists at this location")
+            case (.unreadable, let path?): return L10n.tr("File can\u{2019}t be read at \(path)")
+            case (.unreadable, nil): return L10n.tr("File can\u{2019}t be read at this location")
             }
         }
     }

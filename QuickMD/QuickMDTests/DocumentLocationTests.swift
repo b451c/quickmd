@@ -121,7 +121,7 @@ final class DocumentLocationTests: XCTestCase {
             XCTAssertFalse(location.isTextBundle, label)
             XCTAssertNil(location.packageURL, "one watcher, as before: \(label)")
             same(location.baseFolder, row.base, "base")
-            XCTAssertEqual(location.savedFileName.quoted, "\u{201C}\(row.name)\u{201D}", label)
+            XCTAssertEqual(location.savedFileName, SavedFileName(file: row.name), "a plain file is named alone: \(label)")
             XCTAssertEqual(location.copyName, row.copyName, label)
             XCTAssertEqual(location.copyFolder.path, row.copyFolder, label)
             for (raw, expected) in zip(["img/a b.png", "a%20b.png", "../up.png", "/abs/x.png"], row.pictures) {

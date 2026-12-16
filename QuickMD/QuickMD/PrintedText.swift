@@ -1338,10 +1338,11 @@ extension PrintedLines {
 // than the others. Such a paragraph prints as TextKit breaks it at the
 // printed column, each line its own `Text` on TextKit's baseline, each row
 // TextKit's line height: the lines ARE the window's lines, and the block is
-// exactly as tall as their sum. The system face never comes here (its box is
-// `none`: SwiftUI's line is TextKit's), nor a paragraph with right-to-left
-// script (a line `Text` takes its direction from its own first strong
-// letter; such a paragraph keeps its path, `PrintedText.windowLines`).
+// exactly as tall as their sum. The system face comes here only with a
+// formula (its box is `none`: SwiftUI's line is TextKit's, but not a line
+// holding a picture, 1.18), never a paragraph with right-to-left script (a
+// line `Text` takes its direction from its own first strong letter; such a
+// paragraph keeps its path, `PrintedText.windowLines`).
 
 extension PrintedLines {
     /// A piece of a printed paragraph, in order (`PrintableMath.text`).
@@ -1369,29 +1370,38 @@ extension PrintedLines {
     /// borrowed glyph makes a line of another height in TextKit (the window)
     /// or in SwiftUI (one `Text`).
     /// Nil when one `Text` in the box prints the window's lines already —
-    /// and always for the system face (a box of `none`), off the main thread,
-    /// without a column, for right-to-left script, for a run with no font
-    /// of its own (`Text` sets it in the view's font, TextKit could not), and
-    /// for a soft hyphen (TextKit hyphenates at U+00AD and inside a word that
-    /// holds one; a line `Text` would draw neither hyphen, one `Text` draws both).
+    /// and always for a face whose box is `none` (the system face: SwiftUI's
+    /// line is TextKit's, or taller) unless the paragraph holds a formula,
+    /// off the main thread, without a column, for right-to-left script, for
+    /// a run with no font of its own (`Text` sets it in the view's font,
+    /// TextKit could not), and for a soft hyphen (TextKit hyphenates at
+    /// U+00AD and inside a word that holds one; a line `Text` would draw
+    /// neither hyphen, one `Text` draws both).
+    ///
+    /// A formula's picture is the one thing a face's box cannot answer:
+    /// SwiftUI gives a line holding a picture `h` tall lowered by `d` a
+    /// pitch of `h + d + 3` in EVERY face (an inline fraction at 14 pt: 32.33
+    /// on paper where the window's line is 21), so a formula paragraph prints
+    /// line by line in the system face too (1.18). Without one, a face whose
+    /// box is `none` asks nothing more: its one `Text` already prints the
+    /// window's lines, and the run scan and TextKit layout below would be
+    /// work for nothing in the default face (1.17's export cost, D60).
     nonisolated static func windowLines(of parts: [Part], in attributed: AttributedString,
                                         dominant: PrintedLineBox.Dominant?, face: PrintedLineBox.Lines?,
                                         column: CGFloat?) -> PrintedLines? {
-        guard let column, column > 0, let face, face.box != .none, Thread.isMainThread, let dominant,
+        // Read once, from the parts the caller built: a typeset formula is
+        // a `.picture` (one that does not typeset is its source, text).
+        let holdsAFormula = parts.contains { if case .picture = $0 { return true } else { return false } }
+        guard let column, column > 0, let face, face.box != .none || holdsAFormula, Thread.isMainThread,
+              let dominant,
               !attributed.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft),
               !attributed.unicodeScalars.contains("\u{AD}") else { return nil }
         // What is not the dominant face: another font, a formula, a borrowed glyph.
         var fonts = Set<Font>()
-        var holdsAFormula = false
-        for part in parts {
-            switch part {
-            case .text(let text):
-                for run in text.runs where !text[run.range].characters.isEmpty {
-                    guard let font = run[PrintedLineBox.FontKey.self] else { return nil }
-                    if font != dominant.swiftUI { fonts.insert(font) }
-                }
-            case .picture:
-                holdsAFormula = true
+        for case .text(let text) in parts {
+            for run in text.runs where !text[run.range].characters.isEmpty {
+                guard let font = run[PrintedLineBox.FontKey.self] else { return nil }
+                if font != dominant.swiftUI { fonts.insert(font) }
             }
         }
         guard !fonts.isEmpty || holdsAFormula
@@ -1429,7 +1439,16 @@ extension PrintedLines {
 struct TextKitParagraph {
     let lines: [PrintedLines.Line]
 
+    #if DEBUG
+    /// Unit tests only: paragraphs laid out for the line path. A paragraph
+    /// one `Text` prints (the system face's without a formula) makes none.
+    static let made = PrintedLayout.Count()
+    #endif
+
     init?(_ parts: [PrintedLines.Part], column: CGFloat) {
+        #if DEBUG
+        Self.made.record()
+        #endif
         let string = NSMutableAttributedString()
         var ranges: [NSRange] = []
         for part in parts {
@@ -1715,6 +1734,29 @@ struct PrintedQuotedCodeBlock: View {
 
     var body: some View {
         PrintableCodeBlockView(code: code, language: "", options: options, ink: ink, box: box)
+            .padding(.leading, indent)
+    }
+}
+
+/// A table of a quote's or an alert's body in print and PDF (v1.18,
+/// `MarkdownRenderer.PrintedQuoteLine.table`): printed as a table block
+/// prints (`PrintableTableView`, a grid: print's table look, its rules and
+/// its cells' links), in the body's column (`column`, the body's printed
+/// width) from `indent` (an owning list item's text) on. Its header is not
+/// repeated when the quote is cut over a page: a quote is cut where its ink
+/// leaves a gap (`PrintedLineCuts`), with no band of its own to repeat, as
+/// a quote's code box is.
+struct PrintedQuotedTable: View {
+    let headers: [String]
+    let rows: [[String]]
+    let alignments: [TextAlignment]
+    let indent: CGFloat
+    let column: CGFloat
+    let options: ExportOptions
+
+    var body: some View {
+        PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: .grid, options: options,
+                           column: max(0, column - indent))
             .padding(.leading, indent)
     }
 }
