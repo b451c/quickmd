@@ -103,6 +103,6 @@ struct AlertBlockView: View {
     /// the string (`BlockquoteView.renderedContent`: `TextBlockView` reads it
     /// only without `preconverted`; this body runs on every row update).
     private func renderedContent() -> AttributedString {
-        preconverted == nil ? renderer.renderQuotedBody(content) : AttributedString()
+        preconverted == nil ? renderer.renderQuotedBody(content, tables: .carrier) : AttributedString()
     }
 }

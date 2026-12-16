@@ -2238,14 +2238,15 @@ struct MarkdownView: View {
         case .blockquote(let content, _):
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
-            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
-                                                 math: .swiftMath)
+            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                 renderer: renderer, math: .swiftMath)
         case .alert(let kind, let content):
             // The alert's TITLE is chrome, not text: only the body is selectable.
             guard !content.isEmpty else { return nil }
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
-            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
+            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                 renderer: renderer,
                                                  ground: MathGround.alert(kind, theme: theme), math: .swiftMath)
         case .codeBlock(let code, _):
             // The plain string the view shows until the highlight lands; the
