@@ -1669,6 +1669,12 @@ struct MarkdownBlockParser: Sendable {
                 case .images(let images, let end, let layoutTags):
                     notePictured(i..<end)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                    // The anchors on the paragraph's lines (`<a name="logo"><img
+                    // …></a>`), the inline pass's, for its one block.
+                    if lines[i..<end].contains(where: HTMLAnchors.mayHoldAnchor) {
+                        let names = activeRenderer.inlineAnchorNames(lines[i..<end].joined(separator: "\n"))
+                        if !names.isEmpty { anchorsBefore[blocks.count, default: []] += names }
+                    }
                     // The paragraph's block takes the alignment at its
                     // first picture; the rest of its tags move it after.
                     let ownedByItem = !layoutTags.isEmpty && nesting.contentColumn(owning: line) > 0

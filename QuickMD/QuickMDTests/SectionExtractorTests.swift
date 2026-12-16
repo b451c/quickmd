@@ -837,7 +837,7 @@ final class HTMLAnchorTests: XCTestCase {
     /// `id` or `name` attribute may stand, and never misses one.
     func testTheByteTestLetsEveryAnchorThrough() {
         for text in ["<a id=\"x\"></a>", "<a  NAME = 'x'>t</a>", "<span\tid=x>y</span>", "<A ID=x></A>",
-                     "<a href=\"u\" id=\"x\">l</a>"] {
+                     "<a href=\"u\" id=\"x\">l</a>", "x <a\nid=\"x\"></a>", "<a\r\nname=x></a>"] {
             XCTAssertTrue(HTMLAnchors.mayHoldAnchor(text), text)
         }
         for text in ["plain text", "grid=5 <b>x</b>", "<a href=\"u\">l</a>", "valid=1 <i>", "id=\"x\" without a tag",
@@ -864,5 +864,75 @@ final class HTMLAnchorTests: XCTestCase {
             return { _ = HeadingAnchors.targets(of: blocks, renderer: renderer) }
         }
         XCTAssertLessThan(document.ratio, 24, "\(document)")
+    }
+
+    /// The first heading block of `blocks` (by role).
+    private func firstHeading(in blocks: [MarkdownBlock]) -> MarkdownBlock? {
+        blocks.first { if case .heading = $0.content { return true } else { return false } }
+    }
+
+    /// A quote's anchors are read line by line as its body is drawn: a
+    /// heading of the quote that stands BEFORE an anchor of its name keeps
+    /// the link (as on GitHub and in 1.17), an anchor before a quoted
+    /// heading takes it (GitHub's tree order). An anchor alone on a quote
+    /// line, in a quoted item and in a quoted table cell is found.
+    func testAQuotedHeadingBeforeAnAnchorOfItsNameKeepsTheLink() {
+        let quote = parse("> ## Notes\n> text <a id=\"notes\"></a>")
+        XCTAssertEqual(target("notes", in: quote), .heading(QuotedHeadings.id(block: quote[0].id, index: 0)))
+        let alert = parse("> [!NOTE]\n> ## Head\n> <a id=\"head\"></a>")
+        XCTAssertEqual(target("head", in: alert), .heading(QuotedHeadings.id(block: alert[0].id, index: 0)))
+        let before = parse("> <a id=\"before\"></a>\n> ## Before")
+        XCTAssertEqual(landing("before", in: before)?.place, .inText, "the anchor stands first")
+        for (markdown, name, holds) in [("> <a id=\"qa2\"></a>\n>\n> para", "qa2", "para"),
+                                        ("> - one\n> - item <a id=\"qi2\"></a>two", "qi2", "item"),
+                                        ("> | a | b |\n> |---|---|\n> | <a id=\"qc\"></a>cell | x |", "qc", "cell")] {
+            let landed = landing(name, in: parse(markdown))
+            XCTAssertEqual(landed?.place, .inText, markdown)
+            XCTAssertTrue(landed?.shows.contains(holds) ?? false, markdown)
+        }
+    }
+
+    /// Code shown in a quote is code: an anchor written in a quoted fence
+    /// or a quoted indented block is no target, and never takes the link of
+    /// a heading below it. The same anchor as quoted text is one.
+    func testAnAnchorShownAsCodeInAQuoteIsNoTarget() {
+        XCTAssertEqual(target("tq", in: parse("> ~~~\n> <a id=\"tq\"></a>\n> ~~~\n\nx")), .none)
+        XCTAssertEqual(target("qi", in: parse(">     <a id=\"qi\"></a>\n\nx")), .none)
+        let install = parse("> ~~~\n> <a id=\"install\"></a>\n> ~~~\n\n## Install")
+        XCTAssertEqual(target("install", in: install), firstHeading(in: install).map { .heading($0.id) })
+        XCTAssertEqual(landing("tq", in: parse("> <a id=\"tq\"></a> text\n\nx"))?.place, .inText, "quoted text")
+    }
+
+    /// A tag may run over two lines (CommonMark raw HTML): `<a⏎id="x">` in a
+    /// quote is a target as it is in a paragraph.
+    func testAnAnchorTagSplitOverTwoLinesIsATarget() {
+        let quote = landing("mq", in: parse("> x <a\n> id=\"mq\"></a> y"))
+        XCTAssertEqual(quote?.place, .inText)
+        XCTAssertEqual(quote?.shows, "x <a\nid=\"mq\"></a> y")
+        XCTAssertEqual(landing("ml", in: parse("x <a\nid=\"ml\"></a> y"))?.place, .inText)
+    }
+
+    /// Anchors on a paragraph made only of pictures land on the picture: a
+    /// named link around it, an `<a id href>` around it, an anchor before it
+    /// on its line, the centred README logo on lines of their own.
+    func testAnAnchorOnAPictureParagraphLandsOnThePicture() {
+        for (markdown, name) in [
+            ("<a name=\"logo\"><img src=\"a.png\"></a>\n\nx", "logo"),
+            ("<a id=\"l3\" href=\"https://x.y\"><img src=\"a.png\"></a>\n\nx", "l3"),
+            ("<a name=\"l4\"></a><img src=\"a.png\">\n\nx", "l4"),
+            ("<p align=\"center\">\n  <a name=\"l5\"><img src=\"a.png\"></a>\n</p>\n\nx", "l5"),
+            ("<p align=\"center\">\n  <a href=\"https://x.y\" id=\"l6\">\n    <img src=\"a.png\">\n  </a>\n</p>\n\nx", "l6"),
+        ] {
+            let blocks = parse(markdown)
+            guard case .anchor(let anchor) = target(name, in: blocks) else {
+                XCTFail("\(markdown): \(blocks.map(shown))")
+                continue
+            }
+            XCTAssertEqual(anchor.place, .top, markdown)
+            switch blocks[anchor.row].content {
+            case .image, .imageRow: break
+            default: XCTFail("\(markdown): \(shown(blocks[anchor.row]))")
+            }
+        }
     }
 }

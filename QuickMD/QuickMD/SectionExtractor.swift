@@ -336,13 +336,45 @@ enum HeadingAnchors {
                 }
                 targets.headings.append((block.id, renderer.headingAnchorText(title)))
             case .blockquote(let content, _), .alert(_, let content):
+                // A quote's or an alert's anchors and headings (1.17: GitHub
+                // counts the headings among the document's ids) in document
+                // order, the body read line by line as it is drawn
+                // (`quotedBodyLinesIndexed`, the reader `QuotedHeadings` uses,
+                // so its headings pair one to one with the `.heading` lines):
+                // a heading before a later anchor keeps its id; an anchor in
+                // a heading's title comes before that heading (GitHub's
+                // tree); code, formulas and rules show their source and hold
+                // no anchor.
+                let quoted = QuotedHeadings.of(block)
+                var next = 0
                 if withAnchors, HTMLAnchors.mayHoldAnchor(content) {
-                    anchor(renderer.inlineAnchorNames(content), row: row, place: .inText)
+                    for entry in MarkdownRenderer.quotedBodyLinesIndexed(content, definitions: .none).lines {
+                        switch entry.line {
+                        case .heading(_, let title, _):
+                            if HTMLAnchors.mayHoldAnchor(title) {
+                                anchor(renderer.inlineAnchorNames(title), row: row, place: .inText)
+                            }
+                            if next < quoted.count {
+                                targets.headings.append((quoted[next].id, renderer.headingAnchorText(quoted[next].title)))
+                                next += 1
+                            }
+                        case .text(let text):
+                            if HTMLAnchors.mayHoldAnchor(text) {
+                                anchor(renderer.inlineAnchorNames(text), row: row, place: .inText)
+                            }
+                        case .table(let headers, let rows, _):
+                            for cell in headers + rows.joined() where HTMLAnchors.mayHoldAnchor(cell) {
+                                anchor(renderer.inlineAnchorNames(cell), row: row, place: .inText)
+                            }
+                        default:
+                            break
+                        }
+                    }
                 }
-                // A quote's or an alert's headings, in place (1.17): GitHub
-                // counts them among the document's ids.
-                for heading in QuotedHeadings.of(block) {
-                    targets.headings.append((heading.id, renderer.headingAnchorText(heading.title)))
+                // The headings of a body read for none (no anchor in it).
+                while next < quoted.count {
+                    targets.headings.append((quoted[next].id, renderer.headingAnchorText(quoted[next].title)))
+                    next += 1
                 }
             case .text(let text) where withAnchors:
                 anchor(InlineAnchorAttribute.names(in: text), row: row, place: .inText)
@@ -479,9 +511,11 @@ enum HTMLAnchors {
     }
 
     /// Whether `text` may hold an anchor: some `id` or `name` attribute,
-    /// any case, before an `=` (`id="x"`, `NAME = 'x'`). A byte test that
-    /// lets the inline pass be asked only where it can answer; never wrong
-    /// the other way (every anchor has one).
+    /// any case, before an `=` (`id="x"`, `NAME = 'x'`), after white space
+    /// that may be a line break (`<a⏎id="x">`, a tag CommonMark lets run
+    /// over lines). A byte test that lets the inline pass be asked only
+    /// where it can answer; never wrong the other way (every anchor has
+    /// one).
     static func mayHoldAnchor(_ text: String) -> Bool {
         var tail: [UInt8] = []   // the letters before the latest `=`, white space skipped
         var sawTag = false
@@ -493,7 +527,7 @@ enum HTMLAnchors {
             case UInt8(ascii: "="):
                 if sawTag, endsWithAttribute(tail) { return true }
                 tail.removeAll(keepingCapacity: true)
-            case UInt8(ascii: " "), UInt8(ascii: "\t"):
+            case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"):
                 if !tail.isEmpty, tail.last != UInt8(ascii: " ") { tail.append(UInt8(ascii: " ")) }
             default:
                 if tail.count > 6 { tail.removeFirst(tail.count - 6) }
