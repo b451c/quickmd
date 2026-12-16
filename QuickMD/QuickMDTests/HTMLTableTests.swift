@@ -1171,3 +1171,68 @@ extension HTMLTableTests {
         XCTAssertLessThanOrEqual(openers.ratio, 24, openers.description)
     }
 }
+
+// MARK: - 8. What a refused table costs (#68 T9b, review N4, N5)
+
+/// An opener with no `</table>` ending a line before its blank line is no
+/// data table, and is never read as one (`TableCloserSearch`): a refused
+/// table costs what it cost before data tables were read. Work counters,
+/// never the clock.
+extension HTMLTableTests {
+
+    /// Lines the data-table reader read and lines the closer search looked
+    /// at while `markdown` is parsed.
+    private func tableWork(_ markdown: String) -> (reads: Int, looks: Int) {
+        let reads = MarkdownBlockParser.htmlTableScansForTesting.count
+        let looks = MarkdownBlockParser.tableCloserScansForTesting.count
+        _ = parse(markdown)
+        return (MarkdownBlockParser.htmlTableScansForTesting.count - reads,
+                MarkdownBlockParser.tableCloserScansForTesting.count - looks)
+    }
+
+    /// `<table>` on every line, unclosed tables every third line, unclosed
+    /// one-line tables, a closer after a blank line: no opener is read, and
+    /// the search looks at each line once. An accepted table is still read
+    /// (the control), and many of them cost a look or two each.
+    func testARefusedTableIsNeverReadAndEachLineIsLookedAtOnce() {
+        let n = 600
+        let shapes: [(String, String)] = [
+            ("an opener on every line", String(repeating: "<table>\n", count: n)),
+            ("unclosed every third line", String(repeating: "<table>\n<tr><th>a</th></tr>\n<tr><td>b</td></tr>\n", count: n / 3)),
+            ("unclosed one-line tables", String(repeating: "<table><tr><th>a</th></tr><tr><td>b</td></tr>\n", count: n)),
+            ("a closer after a blank line",
+             "<table>\n<tr><th>A</th></tr>\n" + String(repeating: "<tr><td>x</td></tr>\n", count: n) + "\n</table>\n"),
+        ]
+        for (name, markdown) in shapes {
+            let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false).count
+            let work = tableWork(markdown)
+            XCTAssertEqual(work.reads, 0, name)
+            XCTAssertLessThanOrEqual(work.looks, lines + 1, name)
+            XCTAssertEqual(tableCount(markdown), 0, name)
+        }
+        let accepted = String(repeating: "<table><tr><th>A</th></tr><tr><td>x</td></tr></table>\n\n", count: n / 2)
+        let work = tableWork(accepted)
+        XCTAssertEqual(tableCount(accepted), n / 2)
+        XCTAssertEqual(work.reads, n / 2, "each accepted table read, one line each")
+        XCTAssertLessThanOrEqual(work.looks, n, "one look per table")
+        let long = "<table>\n<tr><th>A</th></tr>\n" + String(repeating: "<tr><td>x</td></tr>\n", count: n) + "</table>\n"
+        XCTAssertEqual(tableCount(long), 1)
+        XCTAssertLessThanOrEqual(tableWork(long).looks, n + 3)
+    }
+
+    /// A `<thead align="center">` data table (review N5): its section's
+    /// `align` is every column's, as `<tr align>` is (shape 7 of the twin),
+    /// and a body cell's own `align` does not move its column.
+    func testATheadAlignIsEveryColumnsAlignment() {
+        let table = onlyTable("<table>\n<thead align=\"center\">\n<tr><th>A</th><th>B</th></tr>\n</thead>\n<tbody>\n"
+                              + "<tr><td>1</td><td align=\"right\">2</td></tr>\n</tbody>\n</table>")
+        XCTAssertEqual(table?.headers, ["A", "B"])
+        XCTAssertEqual(table?.alignments, [.center, .center])
+        XCTAssertEqual(onlyTable("<table>\n<thead align=\"right\"><tr><th>A</th></tr></thead>\n<tr><td>1</td></tr>\n</table>")?
+            .alignments, [.trailing])
+        // Control: without it, the first body row's cell sets its column.
+        XCTAssertEqual(onlyTable("<table>\n<thead><tr><th>A</th><th>B</th></tr></thead>\n"
+                                 + "<tr><td>1</td><td align=\"right\">2</td></tr>\n</table>")?.alignments,
+                       [.leading, .trailing])
+    }
+}

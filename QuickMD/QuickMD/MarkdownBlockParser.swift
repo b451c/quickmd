@@ -318,6 +318,10 @@ struct MarkdownBlockParser: Sendable {
         // by their opener's source line: the block loop takes THIS reading,
         // so each opener is read once for both passes.
         var htmlTables: [Int: HTMLDataTable] = [:]
+        // Where a `</table>` ends a line, as far as this pass has looked
+        // (`TableCloserSearch`): an opener with none before its blank line
+        // is no data table, and is never read as one.
+        var tableClosers = TableCloserSearch()
         // A container line's text ended in an unclosed `<!--`: the comment
         // block opens at that line, in the line's item (as the block loop's
         // `takeContainerLine` reads it).
@@ -915,6 +919,7 @@ struct MarkdownBlockParser: Sendable {
                     textAbove = nil
                 } else if nestingHearsLine, Self.leadsWithTableTag(line),
                           definitionNesting.contentColumn(owning: line) == 0, !definitionNesting.lineIsRawText,
+                          tableClosers.closerFollows(in: allLines, from: originalIndex),
                           let table = Self.htmlDataTable(allLines, at: originalIndex) {
                     // A data table written in HTML, as the block loop reads
                     // it (`htmlDataTable`, before the container line reads
@@ -1731,7 +1736,10 @@ struct MarkdownBlockParser: Sendable {
             // line, so the rows stay in source order and the heading still
             // opens its section there. The lines after its closer up to the
             // blank line stay the HTML block's text (the nesting's
-            // `htmlBlockOpen`): no indented code, no Setext underline. Read
+            // `htmlBlockOpen`): no indented code. A Setext underline does
+            // take the line above it (`<h2>T</h2>⏎text⏎---` is the heading
+            // "text"), as after every layout closer and a data table: the
+            // lane's rule, where GitHub keeps both as the block's text. Read
             // on the SOURCE lines, as the pre-pass reads it: a definition
             // the pre-pass took out below the opener ends it for both; the
             // lines it takes are none (`htmlHeading` refuses their shapes),
@@ -8986,7 +8994,70 @@ extension MarkdownBlockParser {
     /// Lines `htmlDataTable` read — its opener and each line below it it
     /// looked at — per thread (the cost pins count them, never the clock).
     static let htmlTableScansForTesting = ThreadCounter()
+    /// Lines `TableCloserSearch` looked at for a `</table>`, per thread.
+    static let tableCloserScansForTesting = ThreadCounter()
     #endif
+
+    /// `htmlDataTable`'s necessary condition, asked before it reads
+    /// anything (#68 T9b, review N4): a line from the opener's on, before
+    /// the first blank line, ends in `</table>` (the reader stops at a blank
+    /// line and needs its closer at a line's end). A refused table cost up
+    /// to 1.8 times what it cost before data tables were read — `<table>`
+    /// on every line, unclosed one-line tables — because every opener was
+    /// read and lexed. The search remembers how far it looked: "no closer
+    /// from line `from` to the blank line `to`" answers every opener in
+    /// between, "a closer at `to`" every opener up to it, so the openers of
+    /// a pass look at each line at most once together (as
+    /// `closerEndsALine` asks before an HTML heading is read).
+    struct TableCloserSearch {
+        private var from = 0
+        private var to = -1
+        private var found = false
+
+        mutating func closerFollows(in lines: [String], from index: Int) -> Bool {
+            if index >= from, index <= to {
+                if found { return true }
+                if index < to { return false }
+            }
+            from = index
+            var at = index
+            while at < lines.count {
+                #if DEBUG
+                MarkdownBlockParser.tableCloserScansForTesting.add()
+                #endif
+                let line = lines[at]
+                if at > index, MarkdownRenderer.isBlankLine(line) { break }
+                if Self.endsInCloser(line) {
+                    to = at
+                    found = true
+                    return true
+                }
+                at += 1
+            }
+            to = at
+            found = false
+            return false
+        }
+
+        /// Whether `line` ends with a closing `</table>` (any case, white
+        /// space before the `>` and after it allowed): the reader's closer
+        /// line, nothing after the tag. Read backwards from the line's end,
+        /// a few bytes per line (a Foundation search for `</table` in
+        /// every line cost accepted tables 40 %).
+        private static func endsInCloser(_ line: String) -> Bool {
+            var bytes = line.utf8.reversed().makeIterator()
+            var byte = bytes.next()
+            while byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") { byte = bytes.next() }
+            guard byte == UInt8(ascii: ">") else { return false }
+            byte = bytes.next()
+            while byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") { byte = bytes.next() }
+            for expected in "elbat/".utf8 {
+                guard let found = byte, found | (expected == UInt8(ascii: "/") ? 0 : 0x20) == expected else { return false }
+                byte = bytes.next()
+            }
+            return byte == UInt8(ascii: "<")
+        }
+    }
 
     /// Tags that make a table no data table wherever they stand: a picture,
     /// a block, a caption or column group the twin has no place for.
