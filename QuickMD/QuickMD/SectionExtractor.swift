@@ -301,51 +301,132 @@ enum HeadingAnchors {
     /// (`MarkdownRenderer.headingAnchorText`).
     static func headings(of blocks: [MarkdownBlock],
                          renderer: MarkdownRenderer) -> [(id: String, text: String)] {
+        targets(of: blocks, renderer: renderer, withAnchors: false).headings
+    }
+
+    /// Everything a link fragment can name, in ONE walk in document order:
+    /// the headings (as `headings(of:renderer:)`) and, with `withAnchors`,
+    /// the HTML anchors (`HTMLAnchors.Anchor`, v1.18) — each anchor knowing
+    /// how many headings stand before it, so "the first in the document"
+    /// is decided across both. Asked on demand (a link followed, an
+    /// export), never while drawing.
+    struct Targets {
         var headings: [(id: String, text: String)] = []
-        for block in blocks {
+        var anchors: [HTMLAnchors.Anchor] = []
+    }
+
+    static func targets(of blocks: [MarkdownBlock], renderer: MarkdownRenderer,
+                        withAnchors: Bool = true) -> Targets {
+        var targets = Targets()
+        func anchor(_ names: [String], row: Int, place: HTMLAnchors.Place) {
+            for name in names {
+                targets.anchors.append(HTMLAnchors.Anchor(name: name, blockId: blocks[row].id, row: row, place: place,
+                                                          headingsBefore: targets.headings.count))
+            }
+        }
+        for (row, block) in blocks.enumerated() {
+            // Anchors right before the block, which draw nothing themselves.
+            if withAnchors { anchor(block.anchorsAbove, row: row, place: .top) }
             switch block.content {
             case .heading(_, let title, _):
-                headings.append((block.id, renderer.headingAnchorText(title)))
-            case .blockquote, .alert:
+                // `## <a name="x"></a>Title`: GitHub's tree has the anchor
+                // inside the heading, before the heading's own id.
+                if withAnchors, HTMLAnchors.mayHoldAnchor(title) {
+                    anchor(renderer.inlineAnchorNames(title), row: row, place: .top)
+                }
+                targets.headings.append((block.id, renderer.headingAnchorText(title)))
+            case .blockquote(let content, _), .alert(_, let content):
+                if withAnchors, HTMLAnchors.mayHoldAnchor(content) {
+                    anchor(renderer.inlineAnchorNames(content), row: row, place: .inText)
+                }
                 // A quote's or an alert's headings, in place (1.17): GitHub
                 // counts them among the document's ids.
                 for heading in QuotedHeadings.of(block) {
-                    headings.append((heading.id, renderer.headingAnchorText(heading.title)))
+                    targets.headings.append((heading.id, renderer.headingAnchorText(heading.title)))
+                }
+            case .text(let text) where withAnchors:
+                anchor(InlineAnchorAttribute.names(in: text), row: row, place: .inText)
+            case .table(let headers, let rows, _, _) where withAnchors:
+                for cell in headers + rows.joined() where HTMLAnchors.mayHoldAnchor(cell) {
+                    anchor(renderer.inlineAnchorNames(cell), row: row, place: .inText)
                 }
             default:
                 break
             }
         }
-        return headings
+        return targets
     }
 
-    /// The heading a link fragment points at: GitHub's id exactly, else the
-    /// fragment's own slug — hand-written `#Install Guide` or `#Install-Guide`.
-    /// nil when no heading has that id.
+    /// The heading a link fragment points at (`target(forFragment:in:)`
+    /// with headings alone); nil when no heading has that id.
     static func headingId(forFragment fragment: String,
                           in headings: [(id: String, text: String)]) -> String? {
-        let ids = ids(for: headings.map(\.text))
-        guard let index = ids.firstIndex(of: fragment) ?? ids.firstIndex(of: slug(fragment)) else {
-            return nil
-        }
-        return headings[index].id
+        if case .heading(let id) = target(forFragment: fragment, in: headings) { return id }
+        return nil
     }
 
     enum Target: Equatable {
         case heading(String)
+        /// An HTML anchor (v1.18): `<a id>`, `<a name>`, an HTML heading's
+        /// `id` (`HTMLAnchors`).
+        case anchor(HTMLAnchors.Anchor)
         case top
         case none
     }
 
-    /// Where an in-document link goes, as in a browser: `#` is the top of the
-    /// document (even when a heading of only an emoji, `## 🚀`, has the empty
-    /// id), `#top` is the top unless a heading claims that id.
-    static func target(forFragment fragment: String,
-                       in headings: [(id: String, text: String)]) -> Target {
+    /// Where an in-document link goes, as in a browser: the FIRST target in
+    /// the document — a heading (GitHub's id: its slug, repeats numbered
+    /// among headings only, as github-slugger counts) or an HTML anchor
+    /// (its name as written; anchors never take part in the numbering) —
+    /// whose id is, in this order:
+    /// 1. the fragment itself;
+    /// 2. the fragment in any case (`#Install`, `#Readme-Top`);
+    /// 3. the fragment without GitHub's `user-content-` prefix, by 1 and 2
+    ///    (GitHub writes every id it keeps with that prefix, and its pages
+    ///    answer both spellings);
+    /// 4. the fragment's own slug — hand-written `#Install Guide` or
+    ///    `#Install-Guide` (GitHub's ids are slugs; for headings alone 2
+    ///    never answers other than 4 would).
+    /// Then `#` is the top of the document (even when a heading of only an
+    /// emoji, `## 🚀`, has the empty id), `#top` is the top unless a target
+    /// claims that id; anything else names nothing. The fragment arrives
+    /// percent-decoded (`inDocumentFragment`).
+    static func target(forFragment fragment: String, in headings: [(id: String, text: String)],
+                       anchors: [HTMLAnchors.Anchor] = []) -> Target {
         if fragment.isEmpty { return .top }
-        if let id = headingId(forFragment: fragment, in: headings) { return .heading(id) }
+        let ids = ids(for: headings.map(\.text))
+        // The first heading and the first anchor `matches` takes; the one
+        // that stands first in the document wins (an anchor before the
+        // heading it shares a block with: GitHub's tree order).
+        func first(_ matches: (String) -> Bool) -> Target? {
+            let heading = ids.firstIndex(where: matches)
+            let anchor = anchors.firstIndex { matches($0.name) }
+            switch (heading, anchor) {
+            case let (heading?, anchor?):
+                return anchors[anchor].headingsBefore <= heading ? .anchor(anchors[anchor]) : .heading(headings[heading].id)
+            case let (heading?, nil): return .heading(headings[heading].id)
+            case let (nil, anchor?): return .anchor(anchors[anchor])
+            case (nil, nil): return nil
+            }
+        }
+        func exactOrAnyCase(_ name: String) -> Target? {
+            if let found = first({ $0 == name }) { return found }
+            let lower = name.lowercased()
+            return first { $0.lowercased() == lower }
+        }
+        if let found = exactOrAnyCase(fragment) { return found }
+        if let range = fragment.range(of: Self.gitHubPrefix, options: [.anchored, .caseInsensitive]),
+           range.upperBound < fragment.endIndex, let found = exactOrAnyCase(String(fragment[range.upperBound...])) {
+            return found
+        }
+        let slugged = slug(fragment)
+        if let found = first({ $0 == slugged }) { return found }
         return fragment.lowercased() == "top" ? .top : .none
     }
+
+    /// The prefix GitHub writes before every id and name it keeps
+    /// (`id="user-content-install"`).
+    static let gitHubPrefix = "user-content-"
 
     /// The percent-decoded fragment of an in-document link (`#install`), nil
     /// for any other link. Read from the link as written, decoded: link URLs
@@ -361,6 +442,89 @@ enum HeadingAnchors {
         let written = url.relativeString.removingPercentEncoding ?? url.relativeString
         guard written.hasPrefix("#") else { return nil }
         return String(written.dropFirst())
+    }
+}
+
+// MARK: - HTML Anchors
+
+/// The HTML anchors of a document as links see them (v1.18, #68 T10): the
+/// README idiom `<a id="readme-top"></a>` … `<a href="#readme-top">back to
+/// top</a>`, the old GitHub heading `## <a name="x"></a>Title`, the `id` of
+/// any tag pair in text and of an HTML heading (`<h2 id="x">`). WHAT is an
+/// anchor is the inline pass's decision alone (`MarkdownRenderer
+/// .inlineAnchorNames`, constraint 23); WHERE it is stays by role, never in a
+/// place (constraint 33): right before a block (`MarkdownBlock.anchorsAbove`)
+/// or a line of a block's drawn text (`InlineAnchorAttribute`). Found by the
+/// one fragment rule, `HeadingAnchors.target(forFragment:in:anchors:)`,
+/// collected with the headings (`HeadingAnchors.targets`).
+enum HTMLAnchors {
+    struct Anchor: Equatable {
+        /// As written, character references decoded (a README's ids keep
+        /// their case on GitHub).
+        let name: String
+        let blockId: String
+        let row: Int
+        let place: Place
+        /// How many headings (`HeadingAnchors.targets`' list) stand before
+        /// it in the document.
+        let headingsBefore: Int
+    }
+
+    enum Place: Equatable {
+        /// The block's top, as a heading lands: an anchor right before it
+        /// (`anchorsAbove`) or in a page heading's title.
+        case top
+        /// Its line in the block's drawn text (`FootnoteAim.anchor`).
+        case inText
+    }
+
+    /// Whether `text` may hold an anchor: some `id` or `name` attribute,
+    /// any case, before an `=` (`id="x"`, `NAME = 'x'`). A byte test that
+    /// lets the inline pass be asked only where it can answer; never wrong
+    /// the other way (every anchor has one).
+    static func mayHoldAnchor(_ text: String) -> Bool {
+        var tail: [UInt8] = []   // the letters before the latest `=`, white space skipped
+        var sawTag = false
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "<"):
+                sawTag = true
+                tail.removeAll(keepingCapacity: true)
+            case UInt8(ascii: "="):
+                if sawTag, endsWithAttribute(tail) { return true }
+                tail.removeAll(keepingCapacity: true)
+            case UInt8(ascii: " "), UInt8(ascii: "\t"):
+                if !tail.isEmpty, tail.last != UInt8(ascii: " ") { tail.append(UInt8(ascii: " ")) }
+            default:
+                if tail.count > 6 { tail.removeFirst(tail.count - 6) }
+                tail.append(byte | 0x20)
+            }
+        }
+        return false
+    }
+
+    static func mayHoldAnchor(_ lines: [String]) -> Bool {
+        lines.contains { mayHoldAnchor($0) }
+    }
+
+    /// `tail` (lower-cased letters, perhaps a space at its end) ends with
+    /// ` id` or ` name`: an attribute name after white space.
+    private static func endsWithAttribute(_ tail: [UInt8]) -> Bool {
+        var letters = tail[...]
+        if letters.last == UInt8(ascii: " ") { letters = letters.dropLast() }
+        for name in [Array(" id".utf8), Array(" name".utf8)] where letters.count >= name.count {
+            if letters.suffix(name.count).elementsEqual(name) { return true }
+        }
+        return false
+    }
+
+    /// The share of `text` (a text block's string) before the anchor
+    /// `name`: where it is in its row before the row's view can say
+    /// (`FootnoteAim.contentTop`). Nil when it is not there.
+    static func share(of name: String, in text: AttributedString) -> CGFloat? {
+        guard let converted = try? NSAttributedString(text, including: \.documentText), converted.length > 0,
+              let location = InlineAnchorAttribute.location(of: name, in: converted) else { return nil }
+        return CGFloat(location) / CGFloat(converted.length)
     }
 }
 

@@ -958,6 +958,16 @@ struct MarkdownBlockParser: Sendable {
         // (`renderPendingRows`): an ordered list's items hang under the
         // LIST's widest marker, and a list goes on past a block nested in it.
         var pendingRows: [PendingTextRow] = []
+        // HTML anchors no row holds (v1.18, `HTMLAnchors`), by the position
+        // of the block they stand right before: an anchor line the HTML
+        // image branch takes whole (`<a id="readme-top"></a>`), an HTML
+        // heading's `id`. Given to the blocks with the left-out rows'
+        // (`removingRowsThatDrawNothing`), once positions are final.
+        var anchorsBefore: [Int: [String]] = [:]
+        // The anchor lines among them, by source line (ascending), with
+        // whether a paragraph was open above (CommonMark: the line goes on
+        // it): `MarkdownBlockParser.anchorPositions`.
+        var anchorLines: [(line: Int, names: [String], inParagraph: Bool)] = []
         // `imageParagraph` is not tried again before this line (see there).
         var imageParagraphSkip = 0
         // Source lines the loop turned into pictures whose text cites a
@@ -1618,6 +1628,7 @@ struct MarkdownBlockParser: Sendable {
                 let name = "h\(heading.level)"
                 applyLayout(HTMLBlockSyntax.LayoutTag(name: name, isClosing: false, alignment: heading.alignment),
                             ownedByItem: false)
+                let firstBlock = blocks.count
                 for picture in heading.pictures {
                     blocks.append(.image(index: blockIndex, url: picture.url, alt: picture.alt, width: picture.width,
                                          link: picture.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
@@ -1633,6 +1644,10 @@ struct MarkdownBlockParser: Sendable {
                     blockIndex += 1
                 }
                 applyLayout(HTMLBlockSyntax.LayoutTag(name: name, isClosing: true, alignment: nil), ownedByItem: false)
+                // Its `id`: where the heading element starts, its first
+                // block (a leading picture's when it has one; the next
+                // block's when it draws none).
+                if let id = heading.id { anchorsBefore[firstBlock, default: []].append(id) }
                 i = last + 1
                 continue
             }
@@ -1721,7 +1736,20 @@ struct MarkdownBlockParser: Sendable {
             // no-op. The definition-list forward scans skip wrapper lines the
             // same way (`wrapperOnlyLine`).
             if let html = htmlImageLine(lines, at: i) {
+                // Its anchors (`<a id="x"></a>` alone, `<a name="x"><img …></a>`):
+                // the inline pass names them (only for lines that may hold
+                // one), for the block that comes next — the paragraph this
+                // line goes on, or the line's first picture.
+                let anchorNames = lines[i..<html.end].contains(where: HTMLAnchors.mayHoldAnchor)
+                    ? activeRenderer.inlineAnchorNames(lines[i..<html.end].joined(separator: "\n")) : []
                 if html.images.isEmpty {
+                    if !anchorNames.isEmpty {
+                        // Paragraphs wait in the buffer (each its own row),
+                        // so the block it stands before is known only when
+                        // the rows are: found by source line at the end.
+                        let inParagraph = textBuffer.last.map { !Self.isBlank($0.line) } ?? false
+                        anchorLines.append((lineMap[i], anchorNames, inParagraph))
+                    }
                     // A wrapper-only layout line (`<p align="center">`,
                     // `</div>`): a paragraph boundary that moves the alignment.
                     // Led by another tag (`<br><p>`, `<a …><div>`) it starts
@@ -1750,6 +1778,7 @@ struct MarkdownBlockParser: Sendable {
                     notePictured(i..<html.end)
                     Self.breakBeforeCut(&textBuffer)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                    if !anchorNames.isEmpty { anchorsBefore[blocks.count, default: []] += anchorNames }
                     // Inline HTML in a paragraph for CommonMark: as an image line.
                     turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
                     // Its layout tags move the alignment between its pictures
@@ -2514,7 +2543,9 @@ struct MarkdownBlockParser: Sendable {
         }
         if !alignmentRuns.isEmpty { Self.stamping(alignmentRuns, into: &blocks) }
         // Last of all position-keyed work: rows that draw nothing go.
-        Self.removingRowsThatDrawNothing(drawingNothing, from: &blocks)
+        if !anchorLines.isEmpty { Self.anchorPositions(anchorLines, in: blocks, into: &anchorsBefore) }
+        Self.removingRowsThatDrawNothing(drawingNothing.positions, anchors: drawingNothing.anchors,
+                                         before: anchorsBefore, from: &blocks)
 
         // Append footnotes block at end of document if any definitions exist
         if !footnoteDefinitions.isEmpty {
@@ -2784,6 +2815,9 @@ struct MarkdownBlockParser: Sendable {
         let title: String
         /// The line after its closing tag.
         let end: Int
+        /// Its own `id` (`<h2 id="x">`, v1.18): a target of `#x` links at
+        /// the first block it makes (`MarkdownBlock.anchorsAbove`).
+        var id: String? = nil
     }
 
     /// How many lines below its opener a heading's closer may stand: the
@@ -2874,7 +2908,7 @@ struct MarkdownBlockParser: Sendable {
         let title = withoutEdgeLineBreaks(rest)
         guard !pictures.isEmpty || !title.isEmpty else { return nil }
         return HTMLHeading(level: opener.level, alignment: opener.alignment, pictures: pictures,
-                           title: title, end: at + 1)
+                           title: title, end: at + 1, id: opener.id)
     }
 
     /// `heading` as it draws: without its title when that draws nothing
@@ -2890,7 +2924,7 @@ struct MarkdownBlockParser: Sendable {
         guard setextTitleDrawsNothing(lines[...], renderer: renderer, verdicts: &verdicts) else { return heading }
         guard !heading.pictures.isEmpty else { return nil }
         return HTMLHeading(level: heading.level, alignment: heading.alignment, pictures: heading.pictures,
-                           title: "", end: heading.end)
+                           title: "", end: heading.end, id: heading.id)
     }
 
     /// `piece` up to the closer `</hN>` (any case) that ends it, white
@@ -8223,7 +8257,9 @@ struct MarkdownBlockParser: Sendable {
     /// known only now, once the item's hang (its list's widest marker) is.
     /// Returns the positions of the rows that draw nothing
     /// (`MarkdownRenderer.drawsNothing`), ascending, for
-    /// `removingRowsThatDrawNothing`.
+    /// `removingRowsThatDrawNothing`, and the HTML anchors such a row holds
+    /// by its position (`<a id="top"></a>` alone: they go to the block
+    /// after it, `MarkdownBlock.anchorsAbove`).
     ///
     /// `alignments`: where the page's alignment changes (`stamping`): a row
     /// inside a centred or right-aligned layout container draws its plain
@@ -8231,8 +8267,8 @@ struct MarkdownBlockParser: Sendable {
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
                                    alignments: [(from: Int, alignment: MarkdownBlock.Alignment)] = [],
-                                   owners: ListOwners) -> [Int] {
-        guard !pending.isEmpty || !owners.headingItems.isEmpty else { return [] }
+                                   owners: ListOwners) -> (positions: [Int], anchors: [Int: [String]]) {
+        guard !pending.isEmpty || !owners.headingItems.isEmpty else { return ([], [:]) }
         var lines: [String] = []
         var starts: [Int] = []
         starts.reserveCapacity(pending.count)
@@ -8301,6 +8337,7 @@ struct MarkdownBlockParser: Sendable {
             layout.column(ofItem: owner)
         }
         var drawingNothing: [Int] = []
+        var anchorsDrawingNothing: [Int: [String]] = [:]
         // The alignment run each row is in, walked with the rows (both ascend).
         var run = -1
         for (row, start) in zip(pending, starts) {
@@ -8321,6 +8358,12 @@ struct MarkdownBlockParser: Sendable {
             // comment's stand-in does.
             if Self.mayDrawNothing(row.lines), MarkdownRenderer.drawsNothing(rendered) {
                 drawingNothing.append(row.position)
+                // Its anchors have no character to stand on: the inline
+                // pass names them (only for a row that may hold one).
+                if HTMLAnchors.mayHoldAnchor(row.lines) {
+                    let names = row.lines.flatMap(renderer.inlineAnchorNames)
+                    if !names.isEmpty { anchorsDrawingNothing[row.position] = names }
+                }
             }
             blocks[row.position] = .text(index: row.index, rendered,
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
@@ -8339,7 +8382,7 @@ struct MarkdownBlockParser: Sendable {
             guard let column = column(ofItem: owner) else { continue }
             blocks[position] = blocks[position].withListIndent(column.textIndent)
         }
-        return drawingNothing
+        return (drawingNothing, anchorsDrawingNothing)
     }
 
     /// `blocks` stamped with the alignment of the layout containers they
@@ -8509,6 +8552,32 @@ struct MarkdownBlockParser: Sendable {
         return false
     }
 
+    /// The block each HTML anchor line stands before (v1.18,
+    /// `HTMLAnchors`; `lines` ascending by source line), added to
+    /// `before` ahead of what is there: the first block that starts below
+    /// it, or — when a paragraph was open above it, which the line goes on
+    /// (CommonMark: `a⏎<a id="x"></a>⏎b` is one paragraph) — the last block
+    /// that starts at or above it, that paragraph. `blocks.count` when none
+    /// starts below (the anchor ends the document: the last block's). One
+    /// walk over the blocks, in their order.
+    static func anchorPositions(_ lines: [(line: Int, names: [String], inParagraph: Bool)],
+                                in blocks: [MarkdownBlock], into before: inout [Int: [String]]) {
+        var found: [Int: [String]] = [:]
+        var next = 0
+        for (position, block) in blocks.enumerated() {
+            while next < lines.count, lines[next].line < block.sourceLine {
+                let at = lines[next].inParagraph ? max(position - 1, 0) : position
+                found[at, default: []] += lines[next].names
+                next += 1
+            }
+            if next == lines.count { break }
+        }
+        for anchor in lines[next...] {
+            found[anchor.inParagraph ? max(blocks.count - 1, 0) : blocks.count, default: []] += anchor.names
+        }
+        for (position, names) in found { before[position] = names + (before[position] ?? []) }
+    }
+
     /// `blocks` without the text rows at `positions` (ascending), which
     /// draw nothing (`MarkdownRenderer.drawsNothing`, #68 F1): no row, no
     /// gap of their own — as a paragraph that is only an HTML comment,
@@ -8519,22 +8588,45 @@ struct MarkdownBlockParser: Sendable {
     /// a removed one (`joinsPrevious`, a long paragraph's cut) continues
     /// what that one continued: it takes the removed row's place in the
     /// rhythm, never joins a block of another paragraph.
-    static func removingRowsThatDrawNothing(_ positions: [Int], from blocks: inout [MarkdownBlock]) {
-        guard !positions.isEmpty else { return }
+    ///
+    /// The HTML anchors no row holds go with it (v1.18, `HTMLAnchors`):
+    /// `before`'s, keyed by the position of the block they stand right
+    /// before, then a removed row's own (`anchors`), become the
+    /// `anchorsAbove` of the next kept block — of the last one when none
+    /// follows (an anchor that ends the document).
+    static func removingRowsThatDrawNothing(_ positions: [Int], anchors: [Int: [String]] = [:],
+                                            before: [Int: [String]] = [:],
+                                            from blocks: inout [MarkdownBlock]) {
+        guard !positions.isEmpty || !before.isEmpty else { return }
         let removed = Set(positions)
         var kept: [MarkdownBlock] = []
         kept.reserveCapacity(blocks.count - removed.count)
         // What the last removed row(s) right above continued, nil after a
         // kept block.
         var joins: Bool?
+        // The HTML anchors of the removed rows since the last kept block:
+        // the next kept block's (`anchorsAbove`), the last one's when none
+        // follows (an anchor that ends the document).
+        var carried: [String] = []
         for (position, block) in blocks.enumerated() {
             let continues = block.joinsPrevious && (joins ?? true)
+            if let names = before[position] { carried += names }
             if removed.contains(position) {
                 joins = continues
+                if let names = anchors[position] { carried += names }
                 continue
             }
-            kept.append(joins != nil && block.joinsPrevious ? block.joiningPrevious(continues) : block)
+            var block = joins != nil && block.joinsPrevious ? block.joiningPrevious(continues) : block
+            if !carried.isEmpty {
+                block = block.withAnchorsAbove(carried + block.anchorsAbove)
+                carried = []
+            }
+            kept.append(block)
             joins = nil
+        }
+        for (position, names) in before where position >= blocks.count { carried += names }
+        if !carried.isEmpty, let last = kept.indices.last {
+            kept[last] = kept[last].withAnchorsAbove(kept[last].anchorsAbove + carried)
         }
         blocks = kept
     }

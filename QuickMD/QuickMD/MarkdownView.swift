@@ -2647,9 +2647,9 @@ struct MarkdownView: View {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Scrolls to the heading an in-document link names, as a ToC click does
-    /// (`HeadingAnchors.target`: `#` and an unclaimed `#top` are the top); an
-    /// id no heading has beeps. `isJump`: a link the reader clicked here (Go ▸
+    /// Scrolls to the heading or the HTML anchor an in-document link names,
+    /// as a ToC click does (`HeadingAnchors.target`: `#` and an unclaimed
+    /// `#top` are the top); an id nothing has beeps. `isJump`: a link the reader clicked here (Go ▸
     /// Back returns from it), not a cross-document open.
     ///
     /// A footnote link first (v1.17; `#fn:N` / `#fnref:N`, ids no
@@ -2665,15 +2665,40 @@ struct MarkdownView: View {
             requestScroll(to: targetId, anchor: .footnote(footnote.aim), animated: animated)
             return
         }
-        let headings = HeadingAnchors.headings(of: cachedBlocks, renderer: renderer)
-        switch HeadingAnchors.target(forFragment: fragment, in: headings) {
+        let targets = HeadingAnchors.targets(of: cachedBlocks, renderer: renderer)
+        switch HeadingAnchors.target(forFragment: fragment, in: targets.headings, anchors: targets.anchors) {
         case .heading(let id):
             selectHeading(id, animated: animated, isJump: isJump)
+        case .anchor(let anchor):
+            goToAnchor(anchor, animated: animated, isJump: isJump)
         case .top where !cachedBlocks.isEmpty:
             if isJump { recordJump(to: cachedBlocks[0].id) }
             requestScroll(to: cachedBlocks[0].id, anchor: .top, animated: animated)
         case .top, .none:
             NSSound.beep()
+        }
+    }
+
+    /// An HTML anchor an in-document link names (v1.18, `HTMLAnchors`), gone
+    /// to as a heading is: the top of the block it stands before (or of the
+    /// page heading it is in), or its line in a block's drawn text
+    /// (`FootnoteAim.anchor`). A jump like any link (Go ▸ Back returns from
+    /// it, `recordJump`), revealing a folded section or a closed
+    /// `<details>` on the way (`requestScroll`). While editing, the editor
+    /// goes to the block's source line, as for a heading (`selectHeading`).
+    private func goToAnchor(_ anchor: HTMLAnchors.Anchor, animated: Bool, isJump: Bool) {
+        guard anchor.row < cachedBlocks.count, cachedBlocks[anchor.row].id == anchor.blockId else { return }
+        if editSession.isActive {
+            editSession.editor.scroll(toLine: cachedBlocks[anchor.row].sourceLine)
+            guard isSideBySide else { return }
+        }
+        switch anchor.place {
+        case .top:
+            if isJump { recordJump(to: anchor.blockId) }
+            requestScroll(to: anchor.blockId, anchor: .top, animated: animated)
+        case .inText:
+            if isJump { recordJump(to: anchor.blockId, aim: .anchor(anchor.name)) }
+            requestScroll(to: anchor.blockId, anchor: .footnote(.anchor(anchor.name)), animated: animated)
         }
     }
 

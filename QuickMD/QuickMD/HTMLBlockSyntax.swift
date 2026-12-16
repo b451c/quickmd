@@ -194,15 +194,19 @@ enum HTMLBlockSyntax {
     /// The opening tag of an HTML heading at the start of `text` (`<h1>` …
     /// `<h6>`, any case, attributes as every tag here is read): its level,
     /// the alignment its own `align` asks for (`alignment(ofValue:)`, so
-    /// `left` is `.natural`; nil without one) and the index after its `>`.
+    /// `left` is `.natural`; nil without one), its `id` and the index after
+    /// its `>`.
     /// Nil for anything else (`<h7>`, `<header>`, `<hr>`, a closer, a tag
     /// not ended on the line). Read by `MarkdownBlockParser.htmlHeading`
     /// only, on a line its byte test let through (#68 T4).
     static func headingOpener(_ text: Substring)
-        -> (level: Int, alignment: MarkdownBlock.Alignment?, end: Substring.Index)? {
+        -> (level: Int, alignment: MarkdownBlock.Alignment?, id: String?, end: Substring.Index)? {
         guard text.first == "<", let (tag, end) = tag(in: text, at: text.startIndex), !tag.isClosing,
               let level = headingLevel(of: tag.name) else { return nil }
-        return (level, tag.attributes["align"].map { alignment(ofValue: $0.utf8) }, end)
+        // Its `id` as written, references decoded (v1.18: a target of
+        // `#id` links, as an `<a id>` is; `MarkdownBlock.anchorsAbove`).
+        let id = tag.attributes["id"].map(HTMLEntities.decode).flatMap { InlineAnchorAttribute.isName($0) ? $0 : nil }
+        return (level, tag.attributes["align"].map { alignment(ofValue: $0.utf8) }, id, end)
     }
 
     /// Whether `text` starts with a container or layout tag, opening or
