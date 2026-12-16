@@ -121,8 +121,10 @@ enum HTMLBlockSyntax {
     /// several things: `<details><summary>More</summary>` opens a container
     /// and gives its summary.
     enum ContainerEvent: Equatable {
-        /// An opening container tag.
-        case open(HTMLContainerKind)
+        /// An opening container tag, with its `id` (`anchorName(ofValue:)`,
+        /// v1.18): a target of `#id` links, standing before the container's
+        /// summary row (`MarkdownBlockParser.anchorPositions`).
+        case open(HTMLContainerKind, id: String?)
         /// The container's caption (`<summary>…</summary>`), as Markdown
         /// inline text (`summaryText`).
         case summary(String)
@@ -148,6 +150,11 @@ enum HTMLBlockSyntax {
         /// `.center` for `<center>`; nil without one (the tag takes the
         /// alignment around it) and for a closing tag.
         let alignment: MarkdownBlock.Alignment?
+        /// An opening tag's `id` (`anchorName(ofValue:)`, v1.18), read with
+        /// its `align`: a target of `#id` links, standing before the first
+        /// block inside the tag (`MarkdownBlockParser.anchorPositions`; what
+        /// follows when it holds none). Nil for a closing tag.
+        var id: String? = nil
     }
 
     /// The tags that line a page's content up: their own lines are
@@ -171,7 +178,21 @@ enum HTMLBlockSyntax {
         } else {
             alignment = tag.attributes["align"].map { Self.alignment(ofValue: $0.utf8) }
         }
-        return LayoutTag(name: tag.name, isClosing: tag.isClosing, alignment: alignment)
+        return LayoutTag(name: tag.name, isClosing: tag.isClosing, alignment: alignment,
+                         id: tag.isClosing ? nil : tag.attributes["id"].flatMap(anchorName(ofValue:)))
+    }
+
+    /// An `id` value as a link target reads it (v1.18, `HTMLAnchors`):
+    /// character references decoded (GitHub: `id="caf&eacute;"` is
+    /// `user-content-café`); nil when it can be no anchor's name
+    /// (`InlineAnchorAttribute.isName`: empty, or holding the mark's
+    /// separators). The ONE reading for the tags the block readers take:
+    /// an HTML heading's (`headingOpener`), a layout tag's (`layoutTag`), a
+    /// container's opener (`ContainerEvent.open`), `HTMLImageSyntax`'s
+    /// layout wrappers and pictures.
+    static func anchorName(ofValue value: String) -> String? {
+        let decoded = HTMLEntities.decode(value)
+        return InlineAnchorAttribute.isName(decoded) ? decoded : nil
     }
 
     /// The alignment an `align` value asks for: `center` and `right`, in
@@ -205,7 +226,7 @@ enum HTMLBlockSyntax {
               let level = headingLevel(of: tag.name) else { return nil }
         // Its `id` as written, references decoded (v1.18: a target of
         // `#id` links, as an `<a id>` is; `MarkdownBlock.anchorsAbove`).
-        let id = tag.attributes["id"].map(HTMLEntities.decode).flatMap { InlineAnchorAttribute.isName($0) ? $0 : nil }
+        let id = tag.attributes["id"].flatMap(anchorName(ofValue:))
         return (level, tag.attributes["align"].map { alignment(ofValue: $0.utf8) }, id, end)
     }
 
@@ -621,7 +642,8 @@ enum HTMLBlockSyntax {
                 } else if let kind = containerTags[tag.name] {
                     addText(pending)
                     pending = ""
-                    events.append(tag.isClosing ? .close : .open(kind(tag)))
+                    events.append(tag.isClosing ? .close
+                                  : .open(kind(tag), id: tag.attributes["id"].flatMap(anchorName(ofValue:))))
                 } else if let layout = layoutTag(tag) {
                     // A layout tag beside a container tag (`<div
                     // align="center"><details>`): it moves the alignment too.

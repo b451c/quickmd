@@ -935,4 +935,122 @@ final class HTMLAnchorTests: XCTestCase {
             }
         }
     }
+
+    private static let layoutIds = """
+    Intro.
+
+    <div id="box">
+
+    Inside the box.
+
+    </div>
+
+    <div align="center" id="ctr">
+
+    Centred text.
+
+    </div>
+
+    <p id="pp" align="center">
+
+    Para text.
+
+    </p>
+
+    <details id="det">
+    <summary>Summary one</summary>
+
+    Body one.
+
+    </details>
+
+    <details id="det2"><summary>Summary two</summary>
+
+    Body two.
+
+    </details>
+
+    <img id="pic" src="a.png" width="80">
+
+    <p align="center" id="logo"><img src="b.png"></p>
+
+    <p align="center" id="logo2">
+      <img src="c.png">
+    </p>
+
+    End.
+    """
+
+    /// The picture a block shows (`.image`), nil for any other block.
+    private func pictureURL(_ block: MarkdownBlock) -> String? {
+        if case .image(let url, _, _, _) = block.content { return url }
+        return nil
+    }
+
+    /// An `id` on a layout or container tag is a link target on the first
+    /// block inside it (GitHub keeps each, `user-content-…`): `<div id>`,
+    /// `<div align id>`, `<p id align>` on lines of their own, a
+    /// `<details id>`'s summary row (on the tag's line or the next), an
+    /// `<img id>`'s picture, a centred logo's `<p align id>`. Nothing drawn
+    /// changes: the blocks are those of the document without the ids.
+    func testAnIdOnALayoutOrContainerTagLandsOnTheFirstBlockInside() throws {
+        let blocks = parse(Self.layoutIds)
+        for (name, shows) in [("box", "Inside the box."), ("ctr", "Centred text."), ("pp", "Para text.")] {
+            let landed = landing(name, in: blocks)
+            XCTAssertEqual(landed?.shows, shows, name)
+            XCTAssertEqual(landed?.place, .top, name)
+        }
+        for (name, caption) in [("det", "Summary one"), ("det2", "Summary two")] {
+            guard case .anchor(let anchor) = target(name, in: blocks) else {
+                XCTFail(name)
+                continue
+            }
+            XCTAssertNotNil(blocks[anchor.row].opensContainer, "\(name): the summary row")
+            XCTAssertTrue(shown(blocks[anchor.row]).contains(caption), "\(name): \(shown(blocks[anchor.row]))")
+            XCTAssertEqual(anchor.place, .top, name)
+        }
+        for (name, url) in [("pic", "a.png"), ("logo", "b.png"), ("logo2", "c.png")] {
+            guard case .anchor(let anchor) = target(name, in: blocks) else {
+                XCTFail(name)
+                continue
+            }
+            XCTAssertEqual(pictureURL(blocks[anchor.row]), url, name)
+            XCTAssertEqual(anchor.place, .top, name)
+        }
+        let plain = Self.layoutIds.replacingOccurrences(of: #" id="[a-z0-9]+""#, with: "", options: .regularExpression)
+        XCTAssertFalse(plain.contains("id="))
+        XCTAssertEqual(blocks.map(shown), parse(plain).map(shown))
+        XCTAssertEqual(blocks.map(\.sourceLine), parse(plain).map(\.sourceLine))
+    }
+
+    /// A layout tag's `id` on a line with its text (`<div id="x">text`)
+    /// lands on that text, the block that starts on the tag's own line — in
+    /// a list item too (the `<div>` ends the item's paragraph above it).
+    func testAnIdOnALayoutLineWithTextLandsOnItsText() {
+        let blocks = parse("Intro.\n\n<div id=\"inline-box\">Text on the tag's line.\n\nAfter.")
+        let landed = landing("inline-box", in: blocks)
+        XCTAssertTrue(landed?.shows.contains("Text on the tag's line.") ?? false, "\(String(describing: landed))")
+        XCTAssertEqual(landed?.place, .top)
+        // Right under a paragraph the `<div>` ends it (an HTML block):
+        // the id is the box's, never the paragraph's above.
+        let under = parse("Text above.\n<div id=\"box2\">\n\nInside.\n\n</div>")
+        XCTAssertEqual(landing("box2", in: under)?.shows, "Inside.", "\(under.map(shown))")
+        let item = parse("- item one\n  <div id=\"in-item\">goes on</div>\n- item two")
+        XCTAssertEqual(item.map(shown).count, 3, "\(item.map(shown))")
+        XCTAssertEqual(landing("in-item", in: item)?.shows.trimmingCharacters(in: .whitespaces), "goes on",
+                       "\(item.map(shown))")
+    }
+
+    /// An empty container's `id` lands on what follows it — the document's
+    /// last block when nothing does — once, however many readers see it
+    /// (`<div id="e"></div>` is a pair the inline pass reads too); an empty
+    /// `id` is no target.
+    func testAnEmptyContainerIdLandsOnWhatFollows() {
+        let blocks = parse("First.\n\n<div id=\"empty\">\n</div>\n\nNext.\n\n<div id=\"pair\"></div>\n\nLast.\n\n<div id=\"end\">\n</div>")
+        XCTAssertEqual(landing("empty", in: blocks)?.shows, "Next.")
+        XCTAssertEqual(landing("pair", in: blocks)?.shows, "Last.")
+        XCTAssertEqual(landing("end", in: blocks)?.shows, "Last.")
+        XCTAssertEqual(blocks.map(\.anchorsAbove), [[], ["empty"], ["pair", "end"]])
+        XCTAssertEqual(parse("<p id=\"\" align=\"center\">\n\nText.").map(\.anchorsAbove), [[]])
+    }
 }
