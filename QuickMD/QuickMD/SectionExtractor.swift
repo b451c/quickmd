@@ -178,14 +178,27 @@ enum QuotedHeadings {
         return line
     }
 
-    /// Whether `content` may hold a heading: a `#` somewhere, or a line of
-    /// nothing but `=` or `-` and white space (an underline's shape). One
-    /// pass over its bytes.
+    /// Whether `content` may hold a heading: a `#` somewhere, a line of
+    /// nothing but `=` or `-` and white space (an underline's shape), or
+    /// `<h` and a digit 1-6, either case (an HTML heading, v1.18 K40:
+    /// `MarkdownRenderer.quotedHTMLShape`). One pass over its bytes.
     static func mayHoldHeading(_ content: String) -> Bool {
         var onlyMarks = true
         var hasMark = false
+        // How far a `<h1`…`<h6` has been read: 1 after `<`, 2 after `h`.
+        var tag = 0
         for byte in content.utf8 {
+            switch tag {
+            case 1: tag = byte | 0x20 == UInt8(ascii: "h") ? 2 : 0
+            case 2:
+                if (UInt8(ascii: "1")...UInt8(ascii: "6")).contains(byte) { return true }
+                tag = 0
+            default: break
+            }
             switch byte {
+            case UInt8(ascii: "<"):
+                tag = 1
+                onlyMarks = false
             case UInt8(ascii: "#"):
                 return true
             case UInt8(ascii: "\n"):

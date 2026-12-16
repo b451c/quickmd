@@ -523,12 +523,15 @@ extension HTMLLayoutTests {
     /// footnote is not read as layout (NOT covered, #68 section 4): those
     /// draw exactly as at the base (pinned from the base's output), every
     /// block natural. Inside an item the pair still opens and closes in
-    /// step, so it never moves the alignment around the list.
+    /// step, so it never moves the alignment around the list. Since 1.18
+    /// (K40) a quote's or an alert's layout and `<hr>` lines keep the
+    /// page's boundaries — a paragraph break, the rule — still without the
+    /// alignment (`testParagraphBlocksInAQuoteAreSeparateParagraphs`).
     func testALayoutTagInAQuoteAlertItemCellOrFootnoteDrawsAsAtTheBase() {
         let cases: [(String, [String])] = [
             ("> <p align=\"center\">\n> a\n> </p>", ["quote1 \"a\""]),
             ("> [!NOTE]\n> <div align=\"center\">\n> a\n> </div>", ["alert.note \"a\""]),
-            ("> a\n> <hr>\n> b", ["quote1 \"a <hr> b\""]),
+            ("> a\n> <hr>\n> b", ["quote1 \"a\n\(Self.ruleCharacters)\nb\""]),
             ("- <p align=\"center\">a</p>", ["text \"• a\""]),
             ("- a\n\n  <div align=\"center\">\n  b\n  </div>", ["text \"• a\"", "text \"    b\""]),
             ("- a\n  <p align=\"center\">b</p>", ["text \"• a\"", "text \"    b\""]),
@@ -542,9 +545,11 @@ extension HTMLLayoutTests {
         XCTAssertEqual(note.map(\.alignment), [.natural, .natural])
         XCTAssertEqual(note.map(Self.drawnAlignment).joined().filter { $0 != "-" }, "")
         XCTAssertEqual(drawn("x[^1]\n\n[^1]: <p align=\"center\">a</p>"), drawn("x[^1]\n\n[^1]: a"))
-        // A quote inside a centred div is stamped; its body draws as before.
+        // A quote inside a centred div is stamped; its body draws as its
+        // twin without the tags (1.18: the `<p>` line a paragraph of its own).
         XCTAssertEqual(stamped("<div align=\"center\">\n\n> q\n> <p align=\"right\">r</p>\n\n</div>"),
-                       ["quote1 \"q r\" @C"])
+                       ["quote1 \"q\n \nr\" @C"])
+        XCTAssertEqual(stamped("<div align=\"center\">\n\n> q\n>\n> r\n\n</div>"), ["quote1 \"q\n \nr\" @C"])
     }
 
     // MARK: `<hr>` lines
@@ -564,7 +569,8 @@ extension HTMLLayoutTests {
     /// spaces in) draws what `---` draws, also right under a paragraph line
     /// (GitHub: an `<hr>` line interrupts a paragraph) and as a list
     /// item's rule. An `<hr>` with text on its line or in running text
-    /// stays text (K12); in a quote it stays as at the base.
+    /// stays text (K12); in a quote or an alert it is the rule `***` is
+    /// there (1.18, K40), on a quoted item's line the item's text as before.
     func testALoneHRLineIsTheRuleRow() {
         let rule = drawn("a\n\n---\n\nb")
         // The rendered text with every attribute (an AttributedString's
@@ -580,7 +586,8 @@ extension HTMLLayoutTests {
         for text in ["<hr>text", "<hr> x", "a <hr> b", "</hr>", "<hr><hr>"] {
             XCTAssertEqual(drawn(text), ["text \"\(text)\""], text)
         }
-        XCTAssertEqual(drawn("> a\n> <hr>\n> b"), ["quote1 \"a <hr> b\""])
+        XCTAssertEqual(drawn("> a\n> <hr>\n> b"), ["quote1 \"a\n\(Self.ruleCharacters)\nb\""])
+        XCTAssertEqual(drawn("> a\n> <hr>\n> b"), drawn("> a\n> ***\n> b"))
     }
 
     /// The lines under a layout line with text (`<p align="center">Hello`,
@@ -608,9 +615,225 @@ extension HTMLLayoutTests {
         }
         let rule = "text \"\(Self.ruleCharacters)\""
         XCTAssertEqual(drawn("<hr>\ntext\n==="), [rule, "text \"text ===\""])
-        XCTAssertEqual(drawn("> <hr>\n> text\n> ==="), ["quote1 \"<hr> text ===\""])
+        XCTAssertEqual(drawn("> <hr>\n> text\n> ==="), ["quote1 \"\(Self.ruleCharacters)\ntext ===\""])
         XCTAssertEqual(drawn("<center>Hello\nworld\n---"), ["text \"<center>Hello world\"", rule])
         XCTAssertEqual(drawn("<p align=\"center\">Hello\nworld\n==="), ["text \"<p align=\"center\">Hello world ===\""])
+    }
+
+    // MARK: HTML blocks in quotes and alerts (1.18, K40)
+
+    /// The body of `markdown`'s first quote or alert.
+    private func quotedBody(_ markdown: String) -> String? {
+        for block in parse(markdown) {
+            switch block.content {
+            case .blockquote(let body, _), .alert(_, let body): return body
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    /// The rows' heights of `markdown` in `spacing` at `width`.
+    private func heights(_ markdown: String, spacing: BodySpacing, width: CGFloat) -> [CGFloat] {
+        let theme = theme.withSpacing(spacing)
+        return BlockHeightMeasurer.measure(blocks: MarkdownBlockParser(theme: theme).parse(markdown), theme: theme,
+                                           fontScale: 1, contentWidth: width, math: Self.mathStub).table.heights
+    }
+
+    /// `html` reads as its Markdown twin in every reader of a quote: the
+    /// drawn string with every attribute, print's lines, the rows' heights
+    /// in both spacings at two widths, Contents, link ids and fold sections.
+    private func assertReadsAsItsTwin(_ html: String, _ twin: String,
+                                      file: StaticString = #filePath, line: UInt = #line) throws {
+        let label = "\(html.debugDescription) vs \(twin.debugDescription)"
+        let body = try XCTUnwrap(quotedBody(html), label, file: file, line: line)
+        let twinBody = try XCTUnwrap(quotedBody(twin), label, file: file, line: line)
+        let renderer = renderer
+        /// The drawn string; a table's source (one object per drawing)
+        /// left out: print's lines and the heights compare the table.
+        func drawnString(_ body: String) -> AttributedString {
+            var text = renderer.renderQuotedBody(body)
+            let ranges = text.runs.filter { $0[QuotedTableSourceAttribute.self] != nil }.map(\.range)
+            for range in ranges { text[range][QuotedTableSourceAttribute.self] = nil }
+            return text
+        }
+        XCTAssertEqual(drawnString(body), drawnString(twinBody), label, file: file, line: line)
+        XCTAssertEqual(renderer.printedQuotedBody(body), renderer.printedQuotedBody(twinBody), label, file: file, line: line)
+        for spacing in [BodySpacing.comfortable, .compact] {
+            for width in [CGFloat(320), 700] {
+                XCTAssertEqual(heights(html, spacing: spacing, width: width), heights(twin, spacing: spacing, width: width),
+                               "\(label) \(spacing) @\(Int(width))", file: file, line: line)
+            }
+        }
+        let blocks = parse(html), twinBlocks = parse(twin)
+        XCTAssertEqual(ToCEntry.entries(of: blocks).map { "\($0.level) \($0.title)" },
+                       ToCEntry.entries(of: twinBlocks).map { "\($0.level) \($0.title)" }, label, file: file, line: line)
+        XCTAssertEqual(HeadingAnchors.ids(for: HeadingAnchors.headings(of: blocks, renderer: renderer).map(\.text)),
+                       HeadingAnchors.ids(for: HeadingAnchors.headings(of: twinBlocks, renderer: renderer).map(\.text)),
+                       label, file: file, line: line)
+        XCTAssertEqual(SectionBounds.sections(of: blocks).map { [$0.row, $0.end] },
+                       SectionBounds.sections(of: twinBlocks).map { [$0.row, $0.end] }, label, file: file, line: line)
+    }
+
+    /// Paragraph blocks in a quote or an alert — `<p>` lines, `<div>` and
+    /// `<center>` blocks, a `<p>` line after text — are separate paragraphs,
+    /// each drawn as its Markdown twin with a blank quoted line between
+    /// (rev-all N1). Until 1.18 the tags were hidden but their break was
+    /// lost: "one two", one sentence. An `align` in a quote is not applied
+    /// (as before, NOT covered by #68): the twin is natural.
+    func testParagraphBlocksInAQuoteAreSeparateParagraphs() throws {
+        let pairs: [(String, String)] = [
+            ("> <p>one</p>\n> <p>two</p>", "> one\n>\n> two"),
+            ("> [!NOTE]\n> <p>one</p>\n> <p>two</p>", "> [!NOTE]\n> one\n>\n> two"),
+            ("> <div>\n> one\n> </div>\n> <div>\n> two\n> </div>", "> one\n>\n> two"),
+            ("> <center>one</center>\n> <center>two</center>", "> one\n>\n> two"),
+            ("> one\n> <p>two</p>", "> one\n>\n> two"),
+            ("> <p>one</p>\n> two", "> one\n>\n> two"),
+            ("> <p>one</p>\n>\n> <p>two</p>", "> one\n>\n> two"),
+            ("> > <p>one</p>\n> > <p>two</p>", "> > one\n> >\n> > two"),
+            ("> <p align=\"center\">one</p>\n> <p align=\"right\">two</p>", "> one\n>\n> two"),
+            ("> <div align=\"center\">\n> one\n> </div>\n> two", "> one\n>\n> two"),
+            ("> <p>one *a*</p>\n> <p>two `b`</p>", "> one *a*\n>\n> two `b`"),
+        ]
+        for (html, twin) in pairs {
+            try assertReadsAsItsTwin(html, twin)
+        }
+        XCTAssertEqual(drawn("> <p>one</p>\n> <p>two</p>"), ["quote1 \"one\n \ntwo\""])
+        XCTAssertEqual(drawn("> [!TIP]\n> <div>\n> one\n> </div>\n> <div>\n> two\n> </div>"), ["alert.tip \"one\n \ntwo\""])
+    }
+
+    /// `<h1>`…`<h6>` on one line in a quote or an alert (the page's reader,
+    /// `MarkdownBlockParser.htmlHeading`) is the heading its Markdown twin
+    /// `> ## Title` is: the same look and height, a Contents entry, a link
+    /// id, its place in fold sections and section copy (rev-all N2). Until
+    /// 1.18 it drew "Title text" on one line, no heading.
+    func testAnHTMLHeadingInAQuoteIsItsMarkdownTwin() throws {
+        for level in 1...6 {
+            let marks = String(repeating: "#", count: level)
+            try assertReadsAsItsTwin("> <h\(level)>Title</h\(level)>\n> text", "> \(marks) Title\n> text")
+            try assertReadsAsItsTwin("> text\n> <h\(level)>Title</h\(level)>\n> more", "> text\n> \(marks) Title\n> more")
+        }
+        let pairs: [(String, String)] = [
+            ("> [!TIP]\n> <h3>Tip</h3>\n> body", "> [!TIP]\n> ### Tip\n> body"),
+            ("> <h2 align=\"center\">Title</h2>", "> ## Title"),
+            ("> <H2 id=\"x\">Title</H2>", "> ## Title"),
+            ("> <h2>*Title* `code`</h2>\n> text", "> ## *Title* `code`\n> text"),
+            ("> <h2>Title</h2>\n> <h3>Sub</h3>", "> ## Title\n> ### Sub"),
+            ("> <p>one</p>\n> <h2>Title</h2>\n> <p>two</p>", "> one\n> ## Title\n> two"),
+            ("> > <h2>Title</h2>\n> > text", "> > ## Title\n> > text"),
+            ("# Top\n\n> <h2>Title</h2>\n> text\n\n## Next", "# Top\n\n> ## Title\n> text\n\n## Next"),
+        ]
+        for (html, twin) in pairs {
+            try assertReadsAsItsTwin(html, twin)
+        }
+        XCTAssertEqual(drawn("> <h2>Title</h2>\n> text"), ["quote1 \"Title\ntext\""])
+        // In Contents and as a link's target.
+        let markdown = "# Top\n\n> <h2>Title</h2>\n> text\n\n> [!TIP]\n> <h3>Tip</h3>\n> body"
+        let blocks = parse(markdown)
+        XCTAssertEqual(ToCEntry.entries(of: blocks).map { "\($0.level) \($0.title)" }, ["1 Top", "2 Title", "3 Tip"])
+        // A Contents click lands on the heading's own line.
+        let lines = markdown.components(separatedBy: "\n")
+        XCTAssertEqual(ToCEntry.entries(of: blocks).map { lines[$0.sourceLine] },
+                       ["# Top", "> <h2>Title</h2>", "> <h3>Tip</h3>"])
+        let headings = HeadingAnchors.headings(of: blocks, renderer: renderer)
+        XCTAssertEqual(HeadingAnchors.ids(for: headings.map(\.text)), ["top", "title", "tip"])
+        guard case .heading(let id) = HeadingAnchors.target(forFragment: "tip", in: headings) else {
+            return XCTFail("no target")
+        }
+        XCTAssertNotNil(QuotedHeadings.split(id))
+        // Section copy: the twin's (the page's section holds the quotes;
+        // a quoted heading starts none), the heading line as written.
+        let twinMarkdown = "# Top\n\n> ## Title\n> text\n\n> [!TIP]\n> ### Tip\n> body"
+        let twinBlocks = parse(twinMarkdown)
+        for index in 0...2 {
+            let section = SectionExtractor.extractSection(from: markdown, entry: ToCEntry.entries(of: blocks)[index],
+                                                          blocks: blocks)
+            let twinSection = SectionExtractor.extractSection(
+                from: twinMarkdown, entry: ToCEntry.entries(of: twinBlocks)[index], blocks: twinBlocks)
+            XCTAssertEqual(section?.replacingOccurrences(of: "<h2>Title</h2>", with: "## Title")
+                .replacingOccurrences(of: "<h3>Tip</h3>", with: "### Tip"), twinSection, "\(index)")
+            XCTAssertEqual(section == nil, index > 0, "\(index)")
+        }
+    }
+
+    /// A line that is only `<hr>` in a quote or an alert is the quoted rule
+    /// its twin is (`> ---`; after text `> ***`, as `---` under text is an
+    /// underline) (rev-all N3). Until 1.18 it stayed the text "<hr>".
+    func testAnHRLineInAQuoteIsItsRule() throws {
+        let pairs: [(String, String)] = [
+            ("> <hr>", "> ---"),
+            ("> [!NOTE]\n> <hr/>", "> [!NOTE]\n> ---"),
+            ("> a\n> <hr>\n> b", "> a\n> ***\n> b"),
+            ("> a\n>\n> <HR class=\"x\">\n>\n> b", "> a\n>\n> ---\n>\n> b"),
+            ("> <p>a</p>\n> <hr>\n> <p>b</p>", "> a\n> ***\n> b"),
+            ("> > a\n> > <hr>", "> > a\n> > ***"),
+        ]
+        for (html, twin) in pairs {
+            try assertReadsAsItsTwin(html, twin)
+        }
+        XCTAssertEqual(drawn("> <hr>"), ["quote1 \"\(Self.ruleCharacters)\""])
+    }
+
+    /// Wrapper lines around a quoted table (`<div align="center">` …
+    /// `</div>`) are hidden, the table drawn as its twin without them
+    /// (rev-all N3); a wrapper around text the same. Until 1.18 both tags
+    /// stayed as raw text above and below the table.
+    func testAWrapperAroundAQuotedTableIsHidden() throws {
+        let table = "> | a | b |\n> |---|---|\n> | 1 | 2 |"
+        let pairs: [(String, String)] = [
+            ("> <div align=\"center\">\n\(table)\n> </div>", table),
+            ("> [!NOTE]\n> <div>\n\(table)\n> </div>", "> [!NOTE]\n\(table)"),
+            ("> <div>\n> text\n> </div>", "> text"),
+            ("> <div>\n> <p>a</p>\n> </div>", "> a"),
+            ("> <div align=\"center\">\n> <h2>Title</h2>\n> </div>", "> ## Title"),
+            // A wrapper whose closer is no part of the text it leads: no
+            // line of it, nor of a Setext title under it.
+            ("> <div>\n> text\n> <h2>Title</h2>\n> </div>", "> text\n> ## Title"),
+            ("> <div>\n> text\n>\n> more\n> </div>", "> text\n>\n> more"),
+            ("> <div>\n> text\n> ===", "> text\n> ==="),
+            ("> [!NOTE]\n> <center>\n> text\n> ---", "> [!NOTE]\n> text\n> ---"),
+            // Text right above a table is its own paragraph (GFM), text
+            // below needs a blank line (else a row): the twin's lines.
+            ("> text\n> <div>\n\(table)\n> </div>\n> more", "> text\n\(table)\n>\n> more"),
+        ]
+        for (html, twin) in pairs {
+            try assertReadsAsItsTwin(html, twin)
+        }
+    }
+
+    /// What a quote's reader cannot read as the page does stays exactly
+    /// as before 1.18 (pinned from `7f3eaac`'s output), no word lost: a
+    /// tag line an item owns, a heading over two lines or with a picture,
+    /// `<details>`'s own lines, raw text (`<pre>`), a wrapper that opens
+    /// before text on its line, a line indented four columns (code), an
+    /// `<hr>` with text, and a footnote's body.
+    func testWhatAQuoteCannotReadAsThePageStaysAsBefore() {
+        let unchanged: [(String, [String])] = [
+            ("> - a\n>   <p>b</p>\n>   c", ["quote1 \"• a b c\""]),
+            ("> - a\n>   <hr>", ["quote1 \"• a <hr>\""]),
+            ("> <h2>\n> Title</h2>", ["quote1 \"Title\""]),
+            ("> <h2><img src=\"x.png\"> Title</h2>\n> text", ["quote1 \"<img src=\"x.png\"> Title text\""]),
+            ("> <pre>\n> <p>x</p>\n> </pre>", ["quote1 \"<pre> x </pre>\""]),
+            ("> <div>text\n> more</div>", ["quote1 \"text more\""]),
+            ("> <hr> x", ["quote1 \"<hr> x\""]),
+            ("> <p>one</p><p>two</p>", ["quote1 \"onetwo\""]),
+            ("> text <p>x</p>", ["quote1 \"text x\""]),
+            ("> <p align=\"center\">Hello\n> </p>", ["quote1 \"Hello\""]),
+            ("> <p>Hello\n> <h2>T</h2>\n> </p>", ["quote1 \"Hello T\""]),
+        ]
+        for (markdown, expected) in unchanged {
+            XCTAssertEqual(drawn(markdown), expected, markdown.debugDescription)
+        }
+        XCTAssertEqual(ToCEntry.entries(of: parse("> <h2>\n> Title</h2>")).count, 0)
+        // Four columns in: code, as before and as the twin.
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines("    <p>x</p>", definitions: .none),
+                       MarkdownRenderer.quotedBodyLines("    x", definitions: .none).map { _ in
+                           MarkdownRenderer.QuotedBodyLine.code(lines: ["<p>x</p>"], language: "") })
+        // `<details>`: its tags stay text, the `<p>` line in it a paragraph.
+        let details = drawn("> <details>\n> <summary>S</summary>\n> <p>x</p>\n> </details>")
+        XCTAssertEqual(details, ["quote1 \"<details> <summary>S</summary>\n \nx\n \n</details>\""])
+        // A footnote's body reads as before: one paragraph.
+        XCTAssertEqual(drawn("x[^1]\n\n[^1]: <p>a</p>\n    <p>b</p>").last, drawn("x[^1]\n\n[^1]: a b").last)
     }
 
     // MARK: `<a href>` wrapper lines

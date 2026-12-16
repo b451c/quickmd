@@ -560,6 +560,14 @@ struct MarkdownRenderer: Sendable {
     /// and ends the paragraph. Nil (a footnote's text, a paragraph outside a
     /// quote): no heading is read here.
     ///
+    /// `htmlLine`: told what the join made of each line of a quote's or an
+    /// alert's body that the page's HTML readers take (v1.18, K40;
+    /// `QuotedHTMLLine`): a layout line, a wrapper line, `<hr>`, a one-line
+    /// `<hN>` heading. Such a body (`quoteBody` with `fencesAreBlocks` or
+    /// `headingLine`, so the parser's joins of the body read it as the
+    /// renderer's does) reads them whether told or not; a footnote's text
+    /// does not read them.
+    ///
     /// A line end INSIDE a code span is no hard break (CommonMark 6.1: a
     /// line ending in a code span is a space, a backslash there a
     /// character): the backslash or the white space ending the line are
@@ -585,13 +593,14 @@ struct MarkdownRenderer: Sendable {
                                       fencesAreBlocks: Bool = false,
                                       standIns: [Bool]? = nil,
                                       headingLine: ((Int) -> Void)? = nil,
+                                      htmlLine: ((Int, QuotedHTMLLine) -> Void)? = nil,
                                       definitions: InlineDrawnWalk.Definitions,
                                       lineJoined: ((_ entry: Int, _ offset: Int, _ line: Int) -> Void)? = nil,
                                       tookHardBreak: ((Int) -> Void)?)
         -> [(line: String, first: Int)] {
         joinReadingCodeSpans(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
-                             standIns: standIns, headingLine: headingLine, definitions: definitions,
-                             lineJoined: lineJoined, tookHardBreak: tookHardBreak).joined
+                             standIns: standIns, headingLine: headingLine, htmlLine: htmlLine,
+                             definitions: definitions, lineJoined: lineJoined, tookHardBreak: tookHardBreak).joined
     }
 
     /// `joinSoftBreaksIndexed`, also giving the lines whose end lies inside
@@ -621,6 +630,7 @@ struct MarkdownRenderer: Sendable {
                                      fencesAreBlocks: Bool = false,
                                      standIns: [Bool]? = nil,
                                      headingLine: ((Int) -> Void)? = nil,
+                                     htmlLine: ((Int, QuotedHTMLLine) -> Void)? = nil,
                                      definitions: InlineDrawnWalk.Definitions,
                                      lineJoined: ((_ entry: Int, _ offset: Int, _ line: Int) -> Void)? = nil,
                                      tookHardBreak: ((Int) -> Void)?)
@@ -629,11 +639,14 @@ struct MarkdownRenderer: Sendable {
         var ends: [JoinedLineEnd] = []
         let listens = tookHardBreak != nil
         let recordHeading: ((Int) -> Void)? = headingLine.map { _ in { index in events.append(.heading(index)) } }
+        let recordHTML: ((Int, QuotedHTMLLine) -> Void)? = htmlLine.map { _ in
+            { index, kind in events.append(.html(index, kind)) }
+        }
         let recordJoint: ((Int, Int, Int) -> Void)? = lineJoined.map { _ in
             { entry, offset, line in events.append(.joined(entry: entry, offset: offset, line: line)) }
         }
         let first = joinPass(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
-                             standIns: standIns, headingLine: recordHeading, codeLineEnds: [],
+                             standIns: standIns, headingLine: recordHeading, htmlLine: recordHTML, codeLineEnds: [],
                              lineJoined: recordJoint,
                              lineEnd: { end in
                                  ends.append(end)
@@ -644,6 +657,7 @@ struct MarkdownRenderer: Sendable {
             for event in events {
                 switch event {
                 case .heading(let index): headingLine?(index)
+                case .html(let index, let kind): htmlLine?(index, kind)
                 case .tookBreak(let index): tookHardBreak?(index)
                 case .joined(let entry, let offset, let line): lineJoined?(entry, offset, line)
                 }
@@ -651,7 +665,7 @@ struct MarkdownRenderer: Sendable {
             return (first, [])
         }
         let second = joinPass(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
-                              standIns: standIns, headingLine: headingLine, codeLineEnds: inCode,
+                              standIns: standIns, headingLine: headingLine, htmlLine: htmlLine, codeLineEnds: inCode,
                               lineJoined: lineJoined,
                               lineEnd: { end in if end.isBreak { tookHardBreak?(end.line) } })
         return (second, inCode)
@@ -660,8 +674,103 @@ struct MarkdownRenderer: Sendable {
     /// A call of the join's first pass, kept until it is known to count.
     private enum JoinEvent {
         case heading(Int)
+        case html(Int, QuotedHTMLLine)
         case tookBreak(Int)
         case joined(entry: Int, offset: Int, line: Int)
+    }
+
+    /// What the join of a quote's or an alert's body made of a line the
+    /// page's HTML readers take (v1.18, K40: until then such lines were
+    /// joined into the paragraph around them, so `> <p>one</p>⏎> <p>two</p>`
+    /// read "one two" and `> <h2>Title</h2>⏎> text` "Title text"), told by
+    /// the line's index (`joinSoftBreaksIndexed(htmlLine:)`) to `bodyLine`,
+    /// which makes each the line its Markdown twin is. Read as the page reads
+    /// a line no item owns (`QuotedHTMLShape`); a line an item of the body
+    /// owns is read as before.
+    enum QuotedHTMLLine: Equatable {
+        /// Layout tags alone that join no paragraph (`<div align="center">`
+        /// over a table, a `</div>` after one): no line, as on the page.
+        case hidden
+        /// The first line of a paragraph that an HTML boundary parted from
+        /// the paragraph above (`<p>two</p>` under `<p>one</p>`, `two`
+        /// under it): a paragraph break before it, as between `one` and
+        /// `two` written with a blank line.
+        case breaksBefore
+        /// An opening wrapper line (`<div>`, `<p align="center">`) that the
+        /// paragraph under it joins, so the closer below pairs with it (K12:
+        /// a tag is markup only as half of a pair in its own text). It is no
+        /// line of a Setext heading's title (`<div>⏎text⏎===` is "text").
+        /// A boundary too: a paragraph break before it, as `breaksBefore`.
+        case wrapperLead
+        /// `<hr>` alone: the rule `---` is.
+        case rule
+        /// `<hN>title</hN>` on one line: the heading `## title` is.
+        case heading(level: Int, title: String)
+    }
+
+    /// The page's reading of a line of a quote's or an alert's body that no
+    /// item owns (`QuotedHTMLLine`), from the page's own readers — no second
+    /// table of names: `MarkdownBlockParser.htmlHeading` (one line, no
+    /// picture, a title that draws), `HTMLBlockSyntax.containerLine` (`<hr>`,
+    /// a layout line with text) and `HTMLImageSyntax.scan` (a line of layout
+    /// tags alone, which the page's image path takes).
+    enum QuotedHTMLShape: Equatable {
+        /// `<hN>title</hN>` on its line.
+        case heading(level: Int, title: String)
+        /// `<hr>` alone.
+        case rule
+        /// A layout line with text that starts with an opening layout tag
+        /// (`<p>one</p>`, `<p align="center">Hello`): a paragraph starts on
+        /// it. `endsAfter`: its layout tags after the text close all it
+        /// opened (`<p>one</p>`), so the paragraph ends with it, as the
+        /// page's close event ends it; else the next line goes on with it.
+        case layoutText(endsAfter: Bool)
+        /// Opening layout tags alone (`<div>`, `<p align="center">`).
+        case openingWrapper
+        /// Closing layout tags alone (`</div>`, `</p></div>`).
+        case closingWrapper
+    }
+
+    /// `QuotedHTMLShape` of `lines[index]`, nil for a line the page does
+    /// not read so (or reads in a way a quote does not draw: a container
+    /// line, pictures, a heading over several lines, a mixed wrapper line
+    /// such as `</div><div>`, a layout line that starts with a closing tag):
+    /// that line is read as before. Asked only of a line that starts with
+    /// `<` within three columns, outside every item and raw-text block.
+    /// `align` is read by the page's readers and not applied: a quote draws
+    /// no alignment (its Markdown twin has none either).
+    static func quotedHTMLShape(_ lines: [String], at index: Int) -> QuotedHTMLShape? {
+        let line = lines[index]
+        if MarkdownBlockParser.leadsWithHeadingTag(line) {
+            guard let heading = MarkdownBlockParser.htmlHeading(lines, at: index), heading.end == index + 1,
+                  heading.pictures.isEmpty, !heading.title.isEmpty else { return nil }
+            // A title that may draw nothing (`<h2><b></b></h2>`) is asked
+            // as the page asks it (`drawnHTMLHeading`); one with a letter
+            // outside its tags draws without the render.
+            if MarkdownBlockParser.mayDrawNothing([heading.title]),
+               !MarkdownBlockParser.setextTitleSurelyDraws(heading.title) {
+                var verdicts = MarkdownBlockParser.SetextTitleVerdicts()
+                guard MarkdownBlockParser.drawnHTMLHeading(heading, renderer: MarkdownRenderer(theme: .cached(for: .light)),
+                                                           verdicts: &verdicts) != nil else { return nil }
+            }
+            return .heading(level: heading.level, title: heading.title)
+        }
+        if let html = HTMLBlockSyntax.containerLine(in: lines, at: index) {
+            guard html.end == index + 1, !html.opensComment else { return nil }
+            if html.events == [.rule] { return .rule }
+            guard html.isLayoutLine, case .layout(let first)? = html.events.first, !first.isClosing,
+                  let text = html.events.firstIndex(where: { if case .text = $0 { return true } else { return false } })
+            else { return nil }
+            var open = 0
+            for case .layout(let tag) in html.events { open += tag.isClosing ? -1 : 1 }
+            return .layoutText(endsAfter: open == 0 && text < html.events.count - 1)
+        }
+        guard case .tags(let tags)? = HTMLImageSyntax.scan(line[...]), tags.images.isEmpty, !tags.lineBreakOnly,
+              !tags.endsWithBreak, !tags.layout.isEmpty, tags.leadsWithLayout, !tags.opensLink,
+              !tags.closesLinkAbove else { return nil }
+        if tags.layout.allSatisfy({ !$0.tag.isClosing }) { return .openingWrapper }
+        if tags.layout.allSatisfy(\.tag.isClosing) { return .closingWrapper }
+        return nil
     }
 
     /// A line end a join pass joined over that may be inside a code span:
@@ -714,6 +823,7 @@ struct MarkdownRenderer: Sendable {
                                  fencesAreBlocks: Bool,
                                  standIns: [Bool]?,
                                  headingLine: ((Int) -> Void)?,
+                                 htmlLine: ((Int, QuotedHTMLLine) -> Void)?,
                                  codeLineEnds: Set<Int>,
                                  lineJoined: ((Int, Int, Int) -> Void)?,
                                  lineEnd: (JoinedLineEnd) -> Void)
@@ -778,6 +888,30 @@ struct MarkdownRenderer: Sendable {
         // that line end may be inside a code span (`lineEnd`), where the
         // white space is code.
         var droppedWhiteSpace: Int?
+        // A quote's or an alert's body (the renderer's join, `headingLine`,
+        // or the parser's, `fencesAreBlocks`; never a footnote's text): its
+        // HTML lines no item owns are read as the page reads them
+        // (`QuotedHTMLShape`, v1.18 K40) — each a paragraph boundary, a
+        // heading or a rule, never more text of the paragraph above.
+        let readsHTML = quoteBody && (fencesAreBlocks || headingLine != nil)
+        // Inside a raw-text HTML block (`<pre>` up to `</pre>`): no tag is
+        // read there, as on the page (`ListNesting.lineIsRawText`).
+        var rawTextTag: String?
+        // An HTML line came right above the next line, a boundary on the
+        // page: if that line starts a paragraph, it is told `breaksBefore`
+        // (the body reader stands a blank line only where its twin needs
+        // one: `breaksAfter`).
+        var htmlBroke = false
+        // An opening wrapper line that started the last joined line, nothing
+        // joined to it yet: the next line decides whether it leads a
+        // paragraph or is hidden.
+        var wrapperLead: Int?
+        // The joined line of the paragraph a wrapper or a layout line led:
+        // a closing wrapper under it joins it, so its tags pair there (K12)
+        // as they did when the lines were one paragraph. `ledByLayoutText`:
+        // a layout line with text led it (`<p align="center">Hello`).
+        var ledByHTML: Int?
+        var ledByLayoutText = false
         /// The next line (`next`) joins the last joined line after a soft
         /// break; `dropped`: that line's `droppedWhiteSpace`.
         func joinSoftly(_ text: String, of next: Int, dropped: Int?) {
@@ -847,6 +981,50 @@ struct MarkdownRenderer: Sendable {
             } else if let headingLine, kind == .structural, Self.startsWithHash(line),
                       MarkdownBlockParser.atxHeading(line) != nil {
                 headingLine(index)
+            }
+            // The page's reading of an HTML line (`readsHTML`): asked of a
+            // paragraph line that starts with `<` within three columns, that
+            // no item owns, outside every raw-text block and every block of
+            // the body. A line an item owns is read as before: the page goes
+            // on with the item's text across most of them (review F3), and
+            // parted there, a wrapper's tag lost its partner (`> - a⏎>
+            // <div>⏎>   text⏎>   </div>` drew "</div>").
+            var brokeAbove = htmlBroke
+            htmlBroke = false
+            var shape: QuotedHTMLShape?
+            if readsHTML {
+                if let tag = rawTextTag {
+                    if MarkdownBlockParser.closesRawText(line, tag: tag) { rawTextTag = nil }
+                } else if kind == .paragraph, !(quoteBody && fences.opens[index]), standIns?[index] != true,
+                          Self.leadsWithTag(line) {
+                    if let tag = MarkdownBlockParser.rawTextOpener(line) {
+                        rawTextTag = tag
+                    } else if nesting.contentColumn(owning: line) == 0 {
+                        shape = quotedHTMLShape(lines, at: index)
+                    }
+                }
+                if shape != nil, shape != .closingWrapper, openParagraph || inParagraph,
+                   ledByHTML == joined.count - 1, ledByLayoutText {
+                    // Inside the text a layout line opened and did not close
+                    // (`<p>Hello⏎<h2>T</h2>⏎</p>`): read as before, so its
+                    // tags keep their partners (K12) — parted, both showed.
+                    shape = nil
+                }
+                if let lead = wrapperLead {
+                    wrapperLead = nil
+                    if kind == .paragraph, shape == nil, !(quoteBody && fences.opens[index]), standIns?[index] != true {
+                        // Paragraph text joins it below: the wrapper leads it.
+                        htmlLine?(lead, .wrapperLead)
+                    } else {
+                        // Nothing joins it (a blank line, a block, an item,
+                        // another HTML line): no line, as on the page.
+                        htmlLine?(lead, .hidden)
+                        brokeAbove = true
+                        openParagraph = false
+                        inParagraph = false
+                        inPlainParagraph = false
+                    }
+                }
             }
             let markers = kind == .listItem ? itemMarkers(line) : []
             let leavesParagraph = kind == .listItem && nesting.itemLeavesParagraph(line)
@@ -926,7 +1104,69 @@ struct MarkdownRenderer: Sendable {
                 inPlainParagraph = false
                 continue
             }
-            if kind != .structural {
+            // A layout line with text: a paragraph starts on it (below),
+            // parted from the one above; true, it ends with the line.
+            var layoutParagraphEndsAfter: Bool?
+            if let shape {
+                // Each ends the paragraph above, as on the page (a container
+                // line, a heading or the image path's wrapper is a row
+                // boundary there), and the nesting reads it as the page's.
+                let paragraphWasOpen = openParagraph || inParagraph
+                openParagraph = false
+                inParagraph = false
+                inPlainParagraph = false
+                emptyItemColumn = nil
+                var text = line
+                while text.last == " " || text.last == "\t" { text.removeLast() }
+                switch shape {
+                case .layoutText(let endsAfter):
+                    _ = nesting.containerLine(line, sourceLine: index, endsInText: true, isLayoutLine: true)
+                    layoutParagraphEndsAfter = endsAfter
+                case .heading(let level, let title):
+                    nesting.block(startingAt: line)
+                    htmlLine?(index, .heading(level: level, title: title))
+                    joined.append((line, index))
+                    continue
+                case .rule:
+                    // `endsInText`: the HTML block `<hr>` opens goes on to the
+                    // blank line, so no underline below it makes a heading
+                    // (`<hr>⏎text⏎===` is the rule and "text ===").
+                    _ = nesting.containerLine(line, sourceLine: index, endsInText: true, isLayoutLine: false)
+                    htmlLine?(index, .rule)
+                    joined.append((line, index))
+                    continue
+                case .openingWrapper:
+                    // It starts the next paragraph, which a closing wrapper
+                    // below may end with its partner; hidden if nothing joins
+                    // it (`wrapperLead`). Its line end is no hard break: the
+                    // page draws none after a wrapper.
+                    nesting.block(startingAt: line)
+                    joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
+                    wrapperLead = index
+                    ledByHTML = joined.count - 1
+                    ledByLayoutText = false
+                    openParagraph = true
+                    inParagraph = true
+                    inPlainParagraph = true
+                    continue
+                case .closingWrapper:
+                    // The end of a paragraph a wrapper or a layout line led:
+                    // more of it, so the pair closes in its text, then the
+                    // paragraph ends. Any other: no line.
+                    nesting.block(startingAt: line)
+                    if paragraphWasOpen, ledByHTML == joined.count - 1 {
+                        joinSoftly(text, of: index, dropped: droppedBefore)
+                    } else {
+                        htmlLine?(index, .hidden)
+                        joined.append((line, index))
+                    }
+                    htmlBroke = true
+                    continue
+                }
+            }
+            if layoutParagraphEndsAfter != nil {
+                // The nesting has read it (`ListNesting.containerLine`).
+            } else if kind != .structural {
                 _ = nesting.text(line, sourceLine: index, isRule: false, markers: markers)
             } else if isBlankLine(line) {
                 nesting.blank()
@@ -1053,15 +1293,52 @@ struct MarkdownRenderer: Sendable {
                 // A paragraph's leading white space is not its text.
                 joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
                 inPlainParagraph = true
+                // Parted from the paragraph above by an HTML boundary.
+                if layoutParagraphEndsAfter != nil || brokeAbove { htmlLine?(index, .breaksBefore) }
             }
             inParagraph = !endsHTMLBlock
             openParagraph = !hardBreak && !endsHTMLBlock
             backslashBreak = endsInBackslashBreak && !endsHTMLBlock
             if endsHTMLBlock { inPlainParagraph = false }
             droppedWhiteSpace = openParagraph && text.utf8.count < line.utf8.count ? index : nil
+            if let endsAfter = layoutParagraphEndsAfter {
+                if endsAfter {
+                    // Its tags close all it opened (`<p>one</p>`): the page's
+                    // close event ends the paragraph, the next line starts one.
+                    openParagraph = false
+                    inParagraph = false
+                    inPlainParagraph = false
+                    backslashBreak = false
+                    droppedWhiteSpace = nil
+                    htmlBroke = true
+                } else {
+                    // A closing wrapper below may end it with its partner.
+                    ledByHTML = joined.count - 1
+                    ledByLayoutText = true
+                }
+            }
         }
+        // An opening wrapper at the body's end leads nothing.
+        if let lead = wrapperLead { htmlLine?(lead, .hidden) }
 
         return joined
+    }
+
+    /// Whether `line` starts with `<` within three columns (spaces and tabs
+    /// before it): the byte test every line of a quote's body pays before
+    /// the page's HTML readers are asked (`quotedHTMLShape`).
+    private static func leadsWithTag(_ line: String) -> Bool {
+        var columns = 0
+        for byte in line.utf8 {
+            switch byte {
+            case UInt8(ascii: " "): columns += 1
+            case UInt8(ascii: "\t"): columns += 4 - columns % 4
+            case UInt8(ascii: "<"): return true
+            default: return false
+            }
+            if columns > 3 { return false }
+        }
+        return false
     }
 
     /// Whether an EMPTY item line (`ListMarker.isEmpty`), indented `indent`
@@ -2997,10 +3274,12 @@ struct MarkdownRenderer: Sendable {
             blocks = withTables
         }
         var headingLines = Set<Int>()
+        var htmlLines: [Int: QuotedHTMLLine] = [:]
         let joined = joinSoftBreaksIndexed(raw, quoteBody: true, bodyFences: blocks.map(fenceEdges),
                                            fencesAreBlocks: blockFences != nil,
                                            standIns: formulas.isEmpty ? nil : standIns,
                                            headingLine: headings ? { headingLines.insert($0) } : nil,
+                                           htmlLine: headings ? { htmlLines[$0] = $1 } : nil,
                                            definitions: definitions, tookHardBreak: nil)
         var result: [(line: QuotedBodyLine, first: Int)] = []
         result.reserveCapacity(joined.count + formulas.count)
@@ -3032,7 +3311,7 @@ struct MarkdownRenderer: Sendable {
                 continue
             }
             bodyLine(entry, under: previous, raw: raw, headingLines: headings ? headingLines : nil,
-                     definitions: definitions, columns: &columns, into: &result)
+                     htmlLines: htmlLines, definitions: definitions, columns: &columns, into: &result)
             previous = entry
         }
         placeFormulas(before: raw.count)
@@ -3056,11 +3335,44 @@ struct MarkdownRenderer: Sendable {
     /// own). Every other dashed line there is a rule. Nil (a footnote's
     /// text): no heading; a dashed line is a rule unless it underlines a
     /// line of text (`isQuotedRule`), which stays its text.
+    ///
+    /// `htmlLines` (a quote's or an alert's body, v1.18 K40): what the join
+    /// made of its HTML lines (`QuotedHTMLLine`), each the line its Markdown
+    /// twin is — `<hr>` the rule `---` is, `<h2>T</h2>` the heading `## T`
+    /// is, a hidden wrapper no line, and a paragraph an HTML boundary parted
+    /// from a paragraph or a table right above it a blank line's paragraph
+    /// break after that one (`breaksAfter`; none after a heading, a rule,
+    /// code or a formula, as the twin needs no blank line there).
     private static func bodyLine(_ entry: (line: String, first: Int), under previous: (line: String, first: Int)?,
-                                 raw: [String], headingLines: Set<Int>?, definitions: InlineDrawnWalk.Definitions,
+                                 raw: [String], headingLines: Set<Int>?, htmlLines: [Int: QuotedHTMLLine] = [:],
+                                 definitions: InlineDrawnWalk.Definitions,
                                  columns: inout ParagraphColumns,
                                  into result: inout [(line: QuotedBodyLine, first: Int)]) {
         let line = entry.line
+        if !htmlLines.isEmpty, let html = htmlLines[entry.first] {
+            switch html {
+            case .hidden:
+                return
+            case .rule:
+                result.append((.rule(source: line), entry.first))
+                return
+            case .heading(let level, let title):
+                result.append((.heading(level: level, title: title, source: line), entry.first))
+                return
+            case .breaksBefore:
+                if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
+            case .wrapperLead:
+                if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
+                // The paragraph's drawn text: without the wrapper unless its
+                // tags pair in it (`withoutLoneLead`).
+                let text = withoutLoneLead(line, lead: raw[entry.first])
+                if text.utf8.count != line.utf8.count {
+                    bodyLine((text, entry.first), under: previous, raw: raw, headingLines: headingLines,
+                             definitions: definitions, columns: &columns, into: &result)
+                    return
+                }
+            }
+        }
         if isBlankLine(line) {
             result.append((.blank, entry.first))
             return
@@ -3073,8 +3385,12 @@ struct MarkdownRenderer: Sendable {
         if headingLines.contains(entry.first) {
             if let underline = MarkdownBlockParser.SetextUnderline(line) {
                 if let paragraph = result.last, case .text(let source) = paragraph.line {
+                    // A wrapper that leads the paragraph is no line of its
+                    // title: `<div>⏎text⏎===` is "text", as on the page.
+                    var titleFirst = paragraph.first
+                    if case .wrapperLead? = htmlLines[titleFirst], titleFirst + 1 < entry.first { titleFirst += 1 }
                     result[result.count - 1] = (setextHeading(level: underline.level, source: source,
-                                                              lines: raw[paragraph.first..<entry.first],
+                                                              lines: raw[titleFirst..<entry.first],
                                                               definitions: definitions),
                                                 paragraph.first)
                     return
@@ -3085,6 +3401,48 @@ struct MarkdownRenderer: Sendable {
             }
         }
         result.append((isThematicBreak(line) ? .rule(source: line) : .text(line), entry.first))
+    }
+
+    /// Whether a paragraph an HTML boundary starts under `line` stands a
+    /// blank line below it, as in its Markdown twin: under text (else one
+    /// paragraph) and under a table (else a row of it); never under a
+    /// heading, a rule, code or a formula, which a twin's next line follows
+    /// directly.
+    private static func breaksAfter(_ line: QuotedBodyLine?) -> Bool {
+        switch line {
+        case .text?, .table?: return true
+        default: return false
+        }
+    }
+
+    /// `line`, a paragraph of a body that the wrapper line `lead` leads
+    /// (`QuotedHTMLLine.wrapperLead`), as it is drawn: without the wrapper's
+    /// text when none of the layout tags it opens is closed in the rest.
+    /// Alone, they would show their characters where the page draws no
+    /// wrapper (`<div>⏎===` is "===", `<div>⏎text⏎<h2>T</h2>⏎</div>` the
+    /// text "text"). With a closer there (`</div>` on a line of its text, or
+    /// the closing wrapper the join gave it) the pair hides both (K12) and
+    /// the line is kept as written, as before 1.18 (also when only some of
+    /// its tags are closed: dropped, the others' closers would show).
+    private static func withoutLoneLead(_ line: String, lead: String) -> String {
+        var trimmed = lead
+        while trimmed.last == " " || trimmed.last == "\t" { trimmed.removeLast() }
+        let prefix = paragraphLine(trimmed, first: true, quoteBody: true)
+        guard line.hasPrefix(prefix), case .tags(let tags)? = HTMLImageSyntax.scan(lead[...]) else { return line }
+        let rest = line.dropFirst(prefix.count).drop { $0 == " " }
+        let lowered = rest.lowercased()
+        /// Whether `</name` followed by `>` or white space is in the rest.
+        func closes(_ name: String) -> Bool {
+            var from = lowered.startIndex
+            while let found = lowered.range(of: "</" + name, range: from..<lowered.endIndex) {
+                if found.upperBound == lowered.endIndex || [">", " ", "\t"].contains(lowered[found.upperBound]) {
+                    return true
+                }
+                from = found.upperBound
+            }
+            return false
+        }
+        return tags.layout.contains { closes($0.tag.name) } ? line : String(rest)
     }
 
     /// The ATX heading a body line the join read as one stands for: the
@@ -3203,15 +3561,17 @@ struct MarkdownRenderer: Sendable {
     private static func textLines(_ raw: [String], headings: Bool, definitions: InlineDrawnWalk.Definitions,
                                   columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
         var headingLines = Set<Int>()
+        var htmlLines: [Int: QuotedHTMLLine] = [:]
         let joined = joinSoftBreaksIndexed(raw, quoteBody: true,
                                            headingLine: headings ? { headingLines.insert($0) } : nil,
+                                           htmlLine: headings ? { htmlLines[$0] = $1 } : nil,
                                            definitions: definitions, tookHardBreak: nil)
         var result: [(line: QuotedBodyLine, first: Int)] = []
         result.reserveCapacity(joined.count)
         for index in joined.indices {
             bodyLine(joined[index], under: index > 0 ? joined[index - 1] : nil, raw: raw,
-                     headingLines: headings ? headingLines : nil, definitions: definitions, columns: &columns,
-                     into: &result)
+                     headingLines: headings ? headingLines : nil, htmlLines: htmlLines, definitions: definitions,
+                     columns: &columns, into: &result)
         }
         return result
     }
