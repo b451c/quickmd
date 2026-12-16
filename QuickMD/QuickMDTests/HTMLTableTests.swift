@@ -170,6 +170,8 @@ final class HTMLTableTests: XCTestCase {
         XCTAssertEqual(roles("> [!NOTE]\n> <table><tr><td>al</td><td>ert</td></tr></table>"), ["alert \"al ert\""])
         XCTAssertTrue(texts("- <table><tr><td>item</td><td>cell</td></tr></table>").first?.hasSuffix("item cell") == true)
         XCTAssertEqual(texts("Inline `<td>x</td>` code."), ["Inline <td>x</td> code."])
+        XCTAssertEqual(ToCEntry.entries(of: parse("Title</td>\n---")).map { $0.shownTitle(renderer: MarkdownRenderer(theme: theme)) },
+                       ["Title"])
         XCTAssertEqual(roles("```\n<table><tr><td>x</td></tr></table>\n```").first?.hasPrefix("codeBlock") ?? false, true)
         // The control.
         XCTAssertEqual(texts("<span>a</span><span>b</span>"), ["ab"])
@@ -335,9 +337,10 @@ final class HTMLTableTests: XCTestCase {
     /// Markdown pictures in cells, written between blank lines (GitHub
     /// reads Markdown in a cell only so), are one row too — beside an
     /// `<img>` cell as well — lined up by the first cell; a text cell
-    /// between them ends the run, a row boundary ends the row. The control:
-    /// the same two pictures as two paragraphs without cells are two
-    /// pictures.
+    /// between them ends the run, a row boundary ends the row, and a
+    /// picture just above a table's first cell is not that cell's. The
+    /// control: the same two pictures as two paragraphs without cells are
+    /// two pictures.
     func testMarkdownPicturesInCellsAreOneRowToo() {
         XCTAssertEqual(roles("<table>\n<tr>\n<td align=\"center\">\n\n![a](a.png)\n\n</td>\n<td>\n\n![b](b.png)\n\n"
                              + "</td>\n</tr>\n</table>"), ["row a.png b.png @C"])
@@ -347,6 +350,9 @@ final class HTMLTableTests: XCTestCase {
                        ["img a.png", "text \"text\"", "img b.png"])
         XCTAssertEqual(roles("<table>\n<tr>\n<td>\n\n![a](a.png)\n\n</td>\n</tr>\n<tr>\n<td>\n\n![b](b.png)\n\n</td>\n"
                              + "</tr>\n</table>"), ["img a.png", "img b.png"])
+        XCTAssertEqual(roles("![a](a.png)\n<td>\n<img src=\"b.png\">\n</td>"), ["img a.png", "img b.png"])
+        XCTAssertEqual(roles("[![a](a.png)](https://l.example)\n<td>\n<a href=\"v\">\n<img src=\"b.png\">\n</a>\n</td>"),
+                       ["img a.png", "img b.png"])
         // The control.
         XCTAssertEqual(roles("![a](a.png)\n\n![b](b.png)"), ["img a.png", "img b.png"])
     }

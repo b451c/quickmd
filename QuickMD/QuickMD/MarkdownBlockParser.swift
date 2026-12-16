@@ -4938,6 +4938,7 @@ struct MarkdownBlockParser: Sendable {
                     cell = next
                     tookCell = true
                 } else if !rowEnded, let bridge = cellBridge(lines, from: index, cellOpened: cellOpened,
+                                                             inCell: layout.contains { HTMLBlockSyntax.isCellTag($0.tag.name) },
                                                              references: references) {
                     // Blank lines and cell tags up to the next cell's picture
                     // (a Markdown one between blank lines, as READMEs write
@@ -5038,14 +5039,18 @@ struct MarkdownBlockParser: Sendable {
     /// `htmlImageContinuationLimit` lines — then a line of pictures, HTML
     /// or Markdown (`<td>⏎⏎![b](b.png)⏎⏎</td>`: GitHub reads Markdown in a
     /// cell between blank lines). Nil unless a cell opener stands among
-    /// them or was crossed after the last picture (`cellOpened`), and when
-    /// a row boundary (`</tr>`, `<tr>`, `</table>`) or any other tag comes
+    /// them or was crossed after the last picture (`cellOpened`); nil too
+    /// unless the pictures so far stand in a cell — the run took a cell
+    /// tag (`inCell`) or a cell's end tag comes before the opener — so a
+    /// picture ABOVE a table never joins its first cell's; and nil when a
+    /// row boundary (`</tr>`, `<tr>`, `</table>`) or any other tag comes
     /// first: such a picture is another row's, or no row's. `next`: the
     /// picture line. Asked only where an image paragraph ends: bounded.
-    private func cellBridge(_ lines: [String], from index: Int, cellOpened: Bool, references: [String: String])
-        -> (layout: [HTMLImageSyntax.Layout], next: Int)? {
+    private func cellBridge(_ lines: [String], from index: Int, cellOpened: Bool, inCell: Bool,
+                            references: [String: String]) -> (layout: [HTMLImageSyntax.Layout], next: Int)? {
         var layout: [HTMLImageSyntax.Layout] = []
         var opened = cellOpened
+        var inCell = inCell
         var i = index
         while i < lines.count, i - index <= Self.htmlImageContinuationLimit {
             if Self.isBlank(lines[i]) { i += 1; continue }
@@ -5054,11 +5059,12 @@ struct MarkdownBlockParser: Sendable {
                   html.layout.allSatisfy({ HTMLBlockSyntax.isCellTag($0.tag.name) }) else { return nil }
             for event in html.layout {
                 layout.append(event)
+                if event.tag.isClosing, !opened { inCell = true }
                 if !event.tag.isClosing { opened = true }
             }
             i = html.end
         }
-        guard opened, i < lines.count, !Self.isBlank(lines[i]) else { return nil }
+        guard opened, inCell, i < lines.count, !Self.isBlank(lines[i]) else { return nil }
         if let html = htmlImageLine(lines, at: i), !html.images.isEmpty {
             let newRow = html.layout.contains {
                 HTMLBlockSyntax.isRowBoundaryTag($0.tag.name) && $0.beforeImage < html.images.count
