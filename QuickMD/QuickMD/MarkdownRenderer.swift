@@ -2630,7 +2630,7 @@ struct MarkdownRenderer: Sendable {
             .enumerated() {
             if index > 0 { result.append(AttributedString("\n")) }
             #if DEBUG
-            Self.standInCellRenders.record()
+            Self.standInCellRenders.add()
             #endif
             var shown = renderInline(cell)
             if BlockTextConverter.needsMath(shown) {
@@ -2671,7 +2671,7 @@ struct MarkdownRenderer: Sendable {
     /// Unit tests only: the cells rendered into a table's stand-in line
     /// (`quotedTable` with `.cells`) — none while a body is measured or
     /// converted for its view, whose stand-in is a carrier.
-    static let standInCellRenders = PrintedLayout.Count()
+    static let standInCellRenders = MarkdownBlockParser.ThreadCounter()
     #endif
 
     /// One shown line of a quote or alert body.

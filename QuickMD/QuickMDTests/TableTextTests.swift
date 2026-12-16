@@ -1649,7 +1649,7 @@ final class QuotedTableTests: XCTestCase {
         let rows = (0..<20).map { "> | r\($0) | **x** | y |" }.joined(separator: "\n")
         let markdown = "> text\n> | a | b | c |\n> |---|---|---|\n" + rows
             + "\n\n> [!TIP]\n> | p | q |\n> |---|---|\n> | 1 | 2 |\n\n> with $x$ a formula\n> | m | n |\n> |---|---|\n> | 3 | 4 |"
-        MarkdownRenderer.standInCellRenders.reset()
+        let before = MarkdownRenderer.standInCellRenders.count
         let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
         let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
         XCTAssertEqual(raw.mathPendingRows.count, 1, "the body with a formula waits for the engine")
@@ -1659,9 +1659,9 @@ final class QuotedTableTests: XCTestCase {
         _ = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 420,
                                         math: MathRendering.none)
         XCTAssertEqual(finished.converted.count, 3)
-        XCTAssertEqual(MarkdownRenderer.standInCellRenders.count, 0, "no cell rendered into a stand-in")
+        XCTAssertEqual(MarkdownRenderer.standInCellRenders.count - before, 0, "no cell rendered into a stand-in")
         let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
         for content in bodies(markdown, theme: theme) { _ = renderer.renderQuotedBody(content) }
-        XCTAssertEqual(MarkdownRenderer.standInCellRenders.count, 3 * 21 + 2 * 2 + 2 * 2, "Find still reads the cells")
+        XCTAssertEqual(MarkdownRenderer.standInCellRenders.count - before, 3 * 21 + 2 * 2 + 2 * 2, "Find still reads the cells")
     }
 }
