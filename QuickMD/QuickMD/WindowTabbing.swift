@@ -50,7 +50,7 @@ struct WindowConfigurator: NSViewRepresentable {
     /// add the window: it is merged at once, as before.
     /// `windows`, `appKitTabs` and `later` are the tests' seams.
     static func joinAndSize(_ window: NSWindow,
-                            among windows: @escaping () -> [NSWindow] = { WindowTabbing.documentWindows },
+                            among windows: @escaping () -> [NSWindow] = { WindowTabbing.documentWindowsFrontToBack },
                             appKitTabs: Bool? = nil,
                             in defaults: UserDefaults = .standard,
                             later: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
@@ -233,6 +233,33 @@ enum WindowTabbing {
 
     static var documentWindows: [NSWindow] { registeredDocumentWindows.allObjects }
 
+    /// The document windows front to back: the hosts the fallback merge
+    /// tries, so a new document joins the FRONT window's tabs, as AppKit's
+    /// own tabbing does. In registry (pointer) order it joined whichever
+    /// window came first — with separate windows switched off while two were
+    /// open, documents went into the back window as often as the front one
+    /// (measured, issue #74); every tab of a group reports `isVisible`, so
+    /// visibility alone picks no group.
+    static var documentWindowsFrontToBack: [NSWindow] {
+        frontToBack(documentWindows, ordered: NSApp.orderedWindows)
+    }
+
+    /// `windows` in the order of `ordered` (front to back, as
+    /// `NSApp.orderedWindows` lists them); the ones it does not list (a tab
+    /// that is not shown, a window still being ordered in) after them, in
+    /// their own order.
+    static func frontToBack(_ windows: [NSWindow], ordered: [NSWindow]) -> [NSWindow] {
+        var rank: [ObjectIdentifier: Int] = [:]
+        for (index, window) in ordered.enumerated() where rank[ObjectIdentifier(window)] == nil {
+            rank[ObjectIdentifier(window)] = index
+        }
+        return windows.enumerated().sorted { a, b in
+            let rankA = rank[ObjectIdentifier(a.element)] ?? Int.max
+            let rankB = rank[ObjectIdentifier(b.element)] ?? Int.max
+            return rankA != rankB ? rankA < rankB : a.offset < b.offset
+        }.map(\.element)
+    }
+
     static func registerDocumentWindow(_ window: NSWindow) {
         registeredDocumentWindows.add(window)
     }
@@ -281,7 +308,8 @@ enum WindowTabbing {
     }
 
     /// The fallback's host: the first visible document window of the list
-    /// other than the new one.
+    /// other than the new one (the list comes front to back,
+    /// `documentWindowsFrontToBack`).
     private static func host(for newWindow: NSWindow, among documentWindows: [NSWindow]) -> NSWindow? {
         documentWindows.first { other in other !== newWindow && other.isVisible }
     }

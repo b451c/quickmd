@@ -350,6 +350,31 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty)
     }
 
+    /// Two windows open (separate windows switched off since): a new document
+    /// joins the FRONT window's tabs whatever order the registry lists the
+    /// windows in, as AppKit's own tabbing does. A window the window server
+    /// does not list (a tab not shown) comes after the ones it lists.
+    func testANewDocumentJoinsTheFrontWindowsTabs() {
+        for registry in [[0, 1], [1, 0]] {
+            let front = FakeWindow(width: 600)
+            let back = FakeWindow(width: 600)
+            front.fakeVisible = true
+            back.fakeVisible = true
+            let new = FakeWindow(width: 600)
+            let registered = registry.map { [front, back][$0] } + [new]
+            let hosts = WindowTabbing.frontToBack(registered, ordered: [new, front, back])
+            XCTAssertTrue(WindowTabbing.joinExistingTabs(new, among: hosts, in: defaults))
+            XCTAssertTrue(front.addedTabs.count == 1 && front.addedTabs.first === new,
+                          "the front window takes it (registry order \(registry))")
+            XCTAssertTrue(back.addedTabs.isEmpty, "never the back window (registry order \(registry))")
+        }
+        let shown = FakeWindow()
+        let hidden = FakeWindow()
+        let other = FakeWindow()
+        XCTAssertTrue(WindowTabbing.frontToBack([hidden, other, shown], ordered: [shown])
+            .elementsEqual([shown, hidden, other], by: ===), "unlisted ones last, in their own order")
+    }
+
     /// AppKit tabs by itself under "always" with automatic tabbing allowed,
     /// or for a window that prefers tabs; never under "manual" / "In Full
     /// Screen", with the global flag off, or for a window that refuses.
