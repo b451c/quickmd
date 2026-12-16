@@ -311,6 +311,10 @@ struct MarkdownBlockParser: Sendable {
         // it ends the heading row for `placement` as an ATX heading's line
         // does (`DefinitionPlacement.headingRow`).
         var htmlHeadingLastLine = -1
+        // The data tables written in HTML this pass read (`htmlDataTable`),
+        // by their opener's source line: the block loop takes THIS reading,
+        // so each opener is read once for both passes.
+        var htmlTables: [Int: HTMLDataTable] = [:]
         // A container line's text ended in an unclosed `<!--`: the comment
         // block opens at that line, in the line's item (as the block loop's
         // `takeContainerLine` reads it).
@@ -894,6 +898,21 @@ struct MarkdownBlockParser: Sendable {
                     nestingQuietUntil = heading.end
                     htmlHeadingLastLine = heading.end - 1
                     if originalIndex == htmlHeadingLastLine { placement.headingRow() }
+                    textAbove = nil
+                } else if nestingHearsLine, Self.leadsWithTableTag(line),
+                          definitionNesting.contentColumn(owning: line) == 0, !definitionNesting.lineIsRawText,
+                          let table = Self.htmlDataTable(allLines, at: originalIndex) {
+                    // A data table written in HTML, as the block loop reads
+                    // it (`htmlDataTable`, before the container line reads
+                    // its tags): a block for the nesting, its other lines its
+                    // own (heard by neither nesting); it counts what it
+                    // draws, its cells in reading order — never its tags.
+                    for cell in table.headers { footnoteNumbering.note(cell) }
+                    for row in table.rows { for cell in row { footnoteNumbering.note(cell) } }
+                    definitionNesting.block(startingAt: line)
+                    containerLinesNotedUntil = table.end
+                    nestingQuietUntil = table.end
+                    htmlTables[originalIndex] = table
                     textAbove = nil
                 } else if !nestingHearsLine
                             || !readContainerLine(at: originalIndex, line: line,
@@ -1566,6 +1585,45 @@ struct MarkdownBlockParser: Sendable {
                 } else {
                     i = comment.end
                 }
+                continue
+            }
+
+            // A data table written in HTML (`htmlDataTable`, #68 T9b): a
+            // text-only `<table>` with a header row is the `.table` its
+            // Markdown twin gives — read before the container line would
+            // read its tags as layout. The pre-pass read it at this point,
+            // once (`htmlTables`); not one an item owns, nor in a raw-text
+            // block (both draw as before). Its `<table>` opens and closes a
+            // layout entry around it with no alignment of its own: an open
+            // `<p>` ends there, as in HTML, and the containers around it
+            // stamp it as they stamp the twin (a table is drawn natural,
+            // `drawnAlignment`). Read on the SOURCE lines, as the pre-pass
+            // reads it: a line taken out between its opener and its closer
+            // refuses it here (`last`), and the lines are layout again.
+            if Self.leadsWithTableTag(line), nesting.contentColumn(owning: line) == 0, !nesting.lineIsRawText,
+               let table = htmlTables[sourceLine],
+               case let last = i + (table.end - 1 - sourceLine), last < lineMap.count,
+               lineMap[last] == table.end - 1 {
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                turnOwner = (nesting.block(startingAt: line), blocks.count)
+                applyLayout(HTMLBlockSyntax.LayoutTag(name: "table", isClosing: false, alignment: nil), ownedByItem: false)
+                var headers = table.headers
+                var rows = table.rows
+                // Cells are rendered later without the definitions, as a
+                // Markdown table's are (`ReferenceLinks`).
+                if !referenceDefinitions.isEmpty || !footnoteDefinitions.isEmpty {
+                    headers = headers.map {
+                        ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: listedFootnoteIds)
+                    }
+                    rows = rows.map {
+                        $0.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: listedFootnoteIds) }
+                    }
+                }
+                blocks.append(.table(index: blockIndex, headers: headers, rows: rows, alignments: table.alignments,
+                                     style: .grid, sourceLine: sourceLine))
+                blockIndex += 1
+                applyLayout(HTMLBlockSyntax.LayoutTag(name: "table", isClosing: true, alignment: nil), ownedByItem: false)
+                i = last + 1
                 continue
             }
 
@@ -8690,5 +8748,288 @@ struct MarkdownBlockParser: Sendable {
         case .text:
             return block.opensContainer != nil || isDefinitionList
         }
+    }
+}
+
+// MARK: - Data tables written in HTML (#68 T9b)
+
+extension MarkdownBlockParser {
+
+    /// A text-only HTML table with a header row (`htmlDataTable`): the
+    /// cells of the `.table` its Markdown twin gives, and where it ends.
+    struct HTMLDataTable: Equatable {
+        let headers: [String]
+        let rows: [[String]]
+        let alignments: [TextAlignment]
+        /// The source line after its `</table>` line.
+        let end: Int
+    }
+
+    #if DEBUG
+    /// Lines `htmlDataTable` read — its opener and each line below it it
+    /// looked at — per thread (the cost pins count them, never the clock).
+    static let htmlTableScansForTesting = ThreadCounter()
+    #endif
+
+    /// Tags that make a table no data table wherever they stand: a picture,
+    /// a block, a caption or column group the twin has no place for.
+    private static let tableRefusedTags: Set<String> = [
+        "img", "picture", "source", "video", "audio", "iframe", "svg", "object", "embed",
+        "p", "div", "center", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
+        "ul", "ol", "li", "dl", "dt", "dd", "blockquote", "pre", "details", "summary",
+        "section", "article", "header", "footer", "nav", "aside", "figure", "figcaption", "main",
+        "address", "form", "fieldset", "script", "style", "textarea", "caption", "colgroup", "col",
+        "tfoot", "math",
+    ]
+
+    /// Whether `line` starts with `<table` and a `>` or white space, any
+    /// case, after at most three spaces: the byte test every line the
+    /// data-table branches reach pays, nothing more.
+    static func leadsWithTableTag(_ line: String) -> Bool {
+        var bytes = line.utf8.makeIterator()
+        var byte = bytes.next()
+        var spaces = 0
+        while byte == UInt8(ascii: " "), spaces < 3 {
+            spaces += 1
+            byte = bytes.next()
+        }
+        guard byte == UInt8(ascii: "<") else { return false }
+        for expected in "table".utf8 {
+            guard let next = bytes.next(), next | 0x20 == expected else { return false }
+        }
+        guard let after = bytes.next() else { return false }
+        return after == UInt8(ascii: ">") || after == UInt8(ascii: " ") || after == UInt8(ascii: "\t")
+    }
+
+    /// The data table the source line `index` of `lines` opens
+    /// (`leadsWithTableTag` first), nil for none — the ONE reader of the
+    /// shape, for the definitions pre-pass and the block loop alike (the
+    /// pre-pass reads it once, the block loop takes that reading). A data
+    /// table when ALL hold, else nil and the lines are the layout they were
+    /// (#68 T9):
+    /// - the table closes with `</table>`, nothing after it on its line and
+    ///   nothing but white space before `<table>` on the opener's;
+    /// - outside its cells only table tags and white space; in a cell text
+    ///   and inline tags — no picture (HTML or Markdown), no block tag, no
+    ///   `<caption>`, `<colgroup>`, `<tfoot>`, no nested table, no comment;
+    /// - no line below the opener is blank, a fence, holds `$$`, starts a
+    ///   quote, an ATX heading, a list item, a link or footnote definition,
+    ///   a `: ` definition, a rule or underline, or a Markdown table's
+    ///   separator row (lines the page would read otherwise);
+    /// - no `colspan` / `rowspan`;
+    /// - a header row: the one row of `<thead>` (its first row), or a first
+    ///   row whose cells are all `<th>` (a table without one is not a data
+    ///   table here: the owner's question, #68 T9b);
+    /// - every body row holds at least one cell and at most the header's
+    ///   count (fewer are padded with empty cells, as the Markdown reader
+    ///   pads); no body row at all is a table, as a Markdown header and
+    ///   separator alone are.
+    /// A cell's text is its source between its table tags — inline tags,
+    /// entities and `<br>` as written — its lines joined by a space, as a
+    /// Markdown cell holds it; a `|` in it stays in it. A column's
+    /// alignment: its header cell's `align` (or its row's, its section's),
+    /// else the first body row's cell's, else natural. Omitted `</td>`,
+    /// `</th>`, `</tr>` end where the next cell, row, section or the table
+    /// does (`LayoutStack.closeImplied`). The table's own `align` places
+    /// the table, which the twin has no word for: not read. Bounded: the
+    /// reading stops at the first blank line, the next `<table>` or the
+    /// first refused line, so the openers of a document read each line at
+    /// most once together.
+    static func htmlDataTable(_ lines: [String], at index: Int) -> HTMLDataTable? {
+        #if DEBUG
+        htmlTableScansForTesting.add()
+        #endif
+        guard index < lines.count, leadsWithTableTag(lines[index]) else { return nil }
+        struct Cell {
+            var pieces: [Substring] = []
+            let align: TextAlignment?
+            let isHeader: Bool
+        }
+        struct Row {
+            var cells: [Cell] = []
+            let align: TextAlignment?
+            let inHead: Bool
+        }
+        func align(_ tag: HTMLTag) -> TextAlignment? {
+            guard let value = tag.attributes["align"] else { return nil }
+            switch HTMLBlockSyntax.alignment(ofValue: value.utf8) {
+            case .natural: return .leading
+            case .center: return .center
+            case .right: return .trailing
+            }
+        }
+        var rows: [Row] = []
+        var row: Row?
+        var cell: Cell?
+        var inHead = false
+        var sectionAlign: TextAlignment?
+        var heads = 0
+        var opened = false
+        var closedAt: Int?
+
+        func closeCell() {
+            guard let open = cell else { return }
+            if row == nil { row = Row(align: nil, inHead: inHead) }
+            row?.cells.append(open)
+            cell = nil
+        }
+        func closeRow() {
+            closeCell()
+            if let open = row { rows.append(open) }
+            row = nil
+        }
+        /// Text between two table tags: a cell's, or white space outside one.
+        func take(_ text: Substring) -> Bool {
+            if cell != nil {
+                if text.contains("<"), Self.holdsBrokenTableTag(text) { return false }
+                cell?.pieces.append(text)
+                return true
+            }
+            return text.allSatisfy { $0 == " " || $0 == "\t" }
+        }
+
+        var at = index
+        while at < lines.count, closedAt == nil {
+            let line = lines[at]
+            if at > index {
+                #if DEBUG
+                htmlTableScansForTesting.add()
+                #endif
+                if Self.refusedInDataTable(line) { return nil }
+            }
+            if line.contains("$$") || line.contains("<!--") { return nil }
+            let text = line[...]
+            let placed = HTMLBlockSyntax.placedTags(in: text)
+            if placed.opensComment { return nil }
+            var start = text.startIndex
+            for (tag, range) in placed.tags {
+                if closedAt != nil { return nil }
+                guard HTMLBlockSyntax.tableTags.contains(tag.name) else {
+                    // An inline tag: part of the open cell's text.
+                    if Self.tableRefusedTags.contains(tag.name) || cell == nil { return nil }
+                    continue
+                }
+                guard take(text[start..<range.lowerBound]) else { return nil }
+                start = range.upperBound
+                if tag.name == "table" {
+                    if tag.isClosing {
+                        guard opened else { return nil }
+                        closeRow()
+                        closedAt = at
+                    } else {
+                        guard !opened else { return nil }
+                        opened = true
+                    }
+                    continue
+                }
+                guard opened else { return nil }
+                if tag.hasAttribute("colspan") || tag.hasAttribute("rowspan") { return nil }
+                switch tag.name {
+                case "thead", "tbody":
+                    closeRow()
+                    if tag.isClosing {
+                        inHead = false
+                        sectionAlign = nil
+                    } else {
+                        if tag.name == "thead" {
+                            guard rows.isEmpty, heads == 0 else { return nil }
+                            heads += 1
+                        }
+                        inHead = tag.name == "thead"
+                        sectionAlign = align(tag)
+                    }
+                case "tr":
+                    closeRow()
+                    if !tag.isClosing { row = Row(align: align(tag) ?? sectionAlign, inHead: inHead) }
+                case "td", "th":
+                    closeCell()
+                    if !tag.isClosing {
+                        if row == nil { row = Row(align: sectionAlign, inHead: inHead) }
+                        cell = Cell(align: align(tag), isHeader: tag.name == "th")
+                    }
+                default:
+                    return nil   // `tfoot`: refused (`tableRefusedTags`).
+                }
+            }
+            guard take(text[start...]) else { return nil }
+            if closedAt == nil { at += 1 }
+        }
+        guard let closer = closedAt, let header = rows.first, !header.cells.isEmpty else { return nil }
+        if heads > 0 {
+            guard header.inHead, !rows.dropFirst().contains(where: { $0.inHead }) else { return nil }
+        } else {
+            guard header.cells.allSatisfy({ $0.isHeader }) else { return nil }
+        }
+        let columns = header.cells.count
+        let body = rows.dropFirst()
+        guard !body.contains(where: { $0.cells.isEmpty || $0.cells.count > columns }) else { return nil }
+        func text(of cell: Cell) -> String? {
+            let joined = cell.pieces.lazy.map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            return joined.contains("![") ? nil : joined
+        }
+        var headers: [String] = []
+        for cell in header.cells {
+            guard let shown = text(of: cell) else { return nil }
+            headers.append(shown)
+        }
+        var bodyRows: [[String]] = []
+        bodyRows.reserveCapacity(body.count)
+        for bodyRow in body {
+            var cells: [String] = []
+            cells.reserveCapacity(columns)
+            for cell in bodyRow.cells {
+                guard let shown = text(of: cell) else { return nil }
+                cells.append(shown)
+            }
+            cells.append(contentsOf: repeatElement("", count: columns - cells.count))
+            bodyRows.append(cells)
+        }
+        let first = body.first
+        let alignments: [TextAlignment] = (0..<columns).map { column in
+            let head = header.cells[column]
+            if let set = head.align ?? header.align { return set }
+            if let first, column < first.cells.count, let set = first.cells[column].align ?? first.align { return set }
+            return .leading
+        }
+        return HTMLDataTable(headers: headers, rows: bodyRows, alignments: alignments, end: closer + 1)
+    }
+
+    /// A line below a data table's opener that the page reads as something
+    /// other than a cell's text or a table tag (`htmlDataTable`): blank, a
+    /// fence, a quote, an ATX heading, a list item, a link, footnote or
+    /// `: ` definition, a rule or underline, a Markdown table's separator.
+    private static func refusedInDataTable(_ line: String) -> Bool {
+        if MarkdownRenderer.isBlankLine(line) { return true }
+        let trimmed = line.drop { $0 == " " || $0 == "\t" }
+        guard let first = trimmed.first else { return true }
+        switch first {
+        case "`", "~":
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { return true }
+        case ">", "#":
+            return true
+        case "[":
+            if trimmed.contains("]:") { return true }
+        case "*":
+            if trimmed.hasPrefix("*[") { return true }
+        case ":":
+            if trimmed.dropFirst().first.map({ $0 == " " || $0 == "\t" }) ?? true { return true }
+        case "\\":
+            if trimmed.hasPrefix("\\[") || trimmed.hasPrefix("\\begin") { return true }
+        default:
+            break
+        }
+        let marks = trimmed.filter { $0 != " " && $0 != "\t" }
+        if let mark = marks.first, "-*_=".contains(mark), marks.allSatisfy({ $0 == mark }) { return true }
+        if MarkdownRenderer.isListItem(line) { return true }
+        return trimmed.contains("|") && Self.isTableSeparator(String(trimmed))
+    }
+
+    /// Whether a cell's text holds a table tag the lexer did not read as
+    /// one (`<td` with its `>` on the next line): such a table is refused,
+    /// never drawn with a raw tag in a cell.
+    private static func holdsBrokenTableTag(_ text: Substring) -> Bool {
+        let lower = text.lowercased()
+        return HTMLBlockSyntax.tableTags.contains { lower.contains("<" + $0) || lower.contains("</" + $0) }
     }
 }

@@ -820,6 +820,23 @@ enum HTMLBlockSyntax {
         return lex(text, tagRanges: &ranges)
     }
 
+    /// The tags of `line` (`tags(in:)`) with where each stands, for the
+    /// data-table reader (`MarkdownBlockParser.htmlDataTable`): a cell's
+    /// text is the source between two table tags, its inline tags kept as
+    /// written, as a Markdown cell holds them.
+    static func placedTags(in line: Substring)
+        -> (tags: [(tag: HTMLTag, range: Range<Substring.Index>)], opensComment: Bool) {
+        var places: [Range<Substring.Index>]? = []
+        let lexed = lex(line, tagRanges: &places)
+        let ranges = places ?? []
+        var placed: [(tag: HTMLTag, range: Range<Substring.Index>)] = []
+        for piece in lexed.pieces {
+            guard case .tag(let tag) = piece, placed.count < ranges.count else { continue }
+            placed.append((tag: tag, range: ranges[placed.count]))
+        }
+        return (placed, lexed.opensComment)
+    }
+
     /// `tags(in:)`, and — when `tagRanges` is not nil — where each tag
     /// stands in `text` (one range per `.tag` piece, in order), for a layout
     /// line's cells (`cellSegments`), the one reader that needs the places.

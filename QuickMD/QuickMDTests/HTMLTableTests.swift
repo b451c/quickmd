@@ -188,7 +188,10 @@ final class HTMLTableTests: XCTestCase {
                        ["text \"one\" @R", "text \"two\"", "text \"three\" @C", "text \"four\"", "text \"after\""])
         XCTAssertEqual(roles("<table>\n<tr align=\"right\">\n<td>one\n<td>two\n</table>"),
                        ["text \"one\" @R", "text \"two\" @R"])
-        XCTAssertEqual(roles("<table>\n<thead align=\"center\">\n<tr><th>H</th></tr>\n<tbody>\n<tr><td>b</td></tr>\n</table>"),
+        // A section's alignment reaches its row's cells (a `colspan` keeps
+        // the table layout: `htmlDataTable` refuses it).
+        XCTAssertEqual(roles("<table>\n<thead align=\"center\">\n<tr><th>H</th></tr>\n<tbody>\n"
+                             + "<tr><td colspan=\"1\">b</td></tr>\n</table>"),
                        ["text \"H\" @C", "text \"b\""])
         // The control.
         XCTAssertEqual(roles("<div align=\"right\">\none\n<div>\ntwo\n</div>\n</div>"),
@@ -361,14 +364,15 @@ final class HTMLTableTests: XCTestCase {
 
     /// A text cell is a paragraph lined up by its cell's `align` (or its
     /// row's, table's, div's); a row's captions are drawn one under another
-    /// in reading order (the accepted limit). A data table's cells — `<th>`
-    /// too — are paragraphs in reading order. The control: a cell without
+    /// in reading order (the accepted limit). A table without a header row
+    /// is layout too: its cells are paragraphs in reading order (a header
+    /// row makes a data table, section 5). The control: a cell without
     /// `align` in a table without one is drawn at the leading edge.
     func testTextCellsAreAlignedParagraphsInReadingOrder() {
         XCTAssertEqual(roles("<table>\n<tr>\n<td align=\"center\"><em>Light</em></td>\n"
                              + "<td align=\"right\"><em>Dark</em></td>\n</tr>\n</table>"),
                        ["text \"Light\" @C", "text \"Dark\" @R"])
-        XCTAssertEqual(roles("<table align=\"center\"><tr><th>Name</th><th>Value</th></tr>"
+        XCTAssertEqual(roles("<table align=\"center\"><tr><td>Name</td><td>Value</td></tr>"
                              + "<tr><td>Alpha</td><td>1</td></tr></table>"),
                        ["text \"Name\" @C", "text \"Value\" @C", "text \"Alpha\" @C", "text \"1\" @C"])
         // The control.
@@ -467,5 +471,228 @@ final class HTMLTableTests: XCTestCase {
             return { _ = self.parse(markdown) }
         }
         XCTAssertLessThanOrEqual(cells.ratio, 24, cells.description)
+    }
+}
+
+// MARK: - 5. Data tables (#68 T9b, the lead's K38)
+
+/// A text-only HTML table with a header row is the `.table` its Markdown
+/// twin gives (`MarkdownBlockParser.htmlDataTable`); every other table
+/// stays the layout of sections 1-4.
+extension HTMLTableTests {
+
+    private static let mathStub = MathRendering(
+        inlineImage: { _, _, _ in NSImage(size: NSSize(width: 24, height: 12)) },
+        displayHeight: { _, _, _ in 40 }
+    )
+
+    /// The one block of `markdown` when it is a grid table, nil otherwise.
+    private func onlyTable(_ markdown: String) -> (headers: [String], rows: [[String]], alignments: [TextAlignment])? {
+        let blocks = parse(markdown)
+        guard blocks.count == 1, case .table(let headers, let rows, let alignments, .grid) = blocks[0].content else {
+            return nil
+        }
+        return (headers, rows, alignments)
+    }
+
+    private func tableCount(_ markdown: String) -> Int {
+        parse(markdown).filter { if case .table = $0.content { return true } else { return false } }.count
+    }
+
+    /// The twin: over a grid of shapes — sections or a `<th>` row, omitted
+    /// end tags, upper case, README indentation, cells over several lines,
+    /// inline Markdown and HTML, entities, `<br>`, a `|`, every source of a
+    /// column's alignment, a short row, no body row, empty cells — the HTML
+    /// form's headers, rows and alignments are the Markdown twin's, Find
+    /// counts the same matches and the measured row is as tall, at three
+    /// widths in both spacings. Selection, copy and print read the same
+    /// block (not run here).
+    func testADataTableIsItsMarkdownTwin() {
+        let shapes: [(html: String, markdown: String)] = [
+            ("<table>\n<thead>\n<tr><th>Name</th><th>Value</th></tr>\n</thead>\n<tbody>\n"
+             + "<tr><td>Alpha</td><td>1</td></tr>\n<tr><td>Beta</td><td>2</td></tr>\n</tbody>\n</table>",
+             "| Name | Value |\n|---|---|\n| Alpha | 1 |\n| Beta | 2 |"),
+            ("<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>",
+             "| A | B |\n|---|---|\n| 1 | 2 |"),
+            ("<TABLE>\n  <TR><TH>A<TH>B\n  <TR><TD>1<TD>2\n  <TR><TD>3<TD>4\n</TABLE>",
+             "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |"),
+            ("<table>\n  <tr>\n    <th>Key</th>\n    <th>Action</th>\n  </tr>\n  <tr>\n    <td>\n        ⌘F\n    </td>\n"
+             + "    <td>\n        Find in\n        the document\n    </td>\n  </tr>\n</table>",
+             "| Key | Action |\n|---|---|\n| ⌘F | Find in the document |"),
+            ("<table><tr><th>**Bold** head</th><th><code>x</code></th></tr>"
+             + "<tr><td><a href=\"https://e.com\">link</a> &amp; *em*</td><td>a<br>b | c</td></tr></table>",
+             "| **Bold** head | <code>x</code> |\n|---|---|\n| <a href=\"https://e.com\">link</a> &amp; *em* | a<br>b \\| c |"),
+            ("<table><tr><th align=\"center\">A</th><th align=\"RIGHT\">B</th><th>C</th><th align=\"left\">D</th></tr>"
+             + "<tr><td>1</td><td>2</td><td align=\"right\">3</td><td align=\"center\">4</td></tr></table>",
+             "| A | B | C | D |\n|:---:|---:|---:|:---|\n| 1 | 2 | 3 | 4 |"),
+            ("<table><tr align=\"center\"><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>",
+             "| A | B |\n|:---:|:---:|\n| 1 | 2 |"),
+            ("<table><thead><tr><td>A</td><td>B</td><td>C</td></tr></thead><tr><td>1</td></tr></table>",
+             "| A | B | C |\n|---|---|---|\n| 1 |"),
+            ("<table><tr><th>A</th><th>B</th></tr></table>", "| A | B |\n|---|---|"),
+            ("<table><tr><th>A</th><th></th></tr><tr><td></td><td>2</td></tr></table>",
+             "| A | |\n|---|---|\n| | 2 |"),
+        ]
+        var measured = 0
+        for (html, markdown) in shapes {
+            guard let form = onlyTable(html), let twin = onlyTable(markdown) else {
+                XCTFail("not one table each: \(html)")
+                continue
+            }
+            XCTAssertEqual(form.headers, twin.headers, html)
+            XCTAssertEqual(form.rows, twin.rows, html)
+            XCTAssertEqual(form.alignments, twin.alignments, html)
+            for term in ["A", "1", "link", "Find"] {
+                XCTAssertEqual(DocumentSearch.computeMatches(in: parse(html), term: term).matchBlockIds.count,
+                               DocumentSearch.computeMatches(in: parse(markdown), term: term).matchBlockIds.count,
+                               "\(term) in \(html)")
+            }
+            for spacing in [BodySpacing.comfortable, .compact] {
+                let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+                let parser = MarkdownBlockParser(theme: theme)
+                for width in [CGFloat(260), 520, 1000] {
+                    let heights = [html, markdown].map {
+                        BlockHeightMeasurer.measure(blocks: parser.parse($0), theme: theme, fontScale: 1,
+                                                    contentWidth: width, math: Self.mathStub).table.heights
+                    }
+                    XCTAssertEqual(heights[0], heights[1], "\(spacing) @\(Int(width)): \(html)")
+                    measured += 1
+                }
+            }
+        }
+        XCTAssertEqual(measured, shapes.count * 6)
+    }
+
+    /// Every refused shape stays layout: no table block, every cell's
+    /// words still drawn (where the page draws them as text). Each beside
+    /// its control, the smallest change that makes it a data table.
+    func testEveryRefusedShapeStaysLayout() {
+        let head = "<tr><th>Hx</th><th>Hy</th></tr>"
+        let lined = "<table>\n\(head)\n<tr><td>\n"
+        let closed = "\n</td><td>vy</td></tr>\n</table>"
+        let plain = "<table>\(head)<tr><td>vx</td><td>vy</td></tr></table>"
+        let all = ["Hx", "Hy", "vx", "vy"], notX = ["Hx", "Hy", "vy"]
+        let cases: [(refused: String, control: String, words: [String], why: String)] = [
+            ("<table>\(head)<tr><td><img src=\"a.png\"> vx</td><td>vy</td></tr></table>", plain, all, "an HTML picture"),
+            ("<table>\(head)<tr><td>![a](a.png) vx</td><td>vy</td></tr></table>", plain, all, "a Markdown picture"),
+            ("<table>\(head)<tr><td><p>vx</p></td><td>vy</td></tr></table>", plain, all, "a block tag"),
+            ("<table>\(head)<tr><td><ul><li>vx</li></ul></td><td>vy</td></tr></table>", plain, all, "a list tag"),
+            (lined + "vx\n\nmore" + closed, lined + "vx\nmore" + closed, all, "a blank line in a cell"),
+            ("<table>\(head)<tr><td colspan=\"2\">vx vy</td></tr></table>",
+             "<table>\(head)<tr><td>vx vy</td></tr></table>", all, "colspan"),
+            ("<table>\(head)<tr><td rowspan=\"2\">vx</td><td>vy</td></tr></table>", plain, all, "rowspan"),
+            ("<table>\(head)<tr><td><table><tr><td>vx</td></tr></table></td><td>vy</td></tr></table>", plain, all,
+             "a nested table"),
+            (lined + "```\nvx\n```" + closed, lined + "vx" + closed, notX, "a fence"),
+            (lined + "$$x$$ vx" + closed, lined + "x vx" + closed, notX, "$$"),
+            (lined + "> vx" + closed, lined + "vx" + closed, all, "a quote line"),
+            (lined + "- vx" + closed, lined + "vx" + closed, notX, "a list item line"),
+            (lined + "# vx" + closed, lined + "vx" + closed, notX, "an ATX heading line"),
+            (lined + "[r]: https://e.com/vx" + closed, lined + "[r] vx" + closed, notX, "a link definition line"),
+            ("<table><tr><td>Hx</td><td>Hy</td></tr><tr><td>vx</td><td>vy</td></tr></table>", plain, all,
+             "no header row (the owner's question)"),
+            ("<table>\(head)<tr><td>vx</td><td>vy</td><td>vz</td></tr></table>",
+             "<table>\(head)<tr><td>vx</td><td>vy vz</td></tr></table>", all, "more cells than the header"),
+            (plain + " after", plain + "\nafter", all + ["after"], "text after </table> on its line"),
+            ("Intro " + plain, "Intro\n" + plain, all + ["Intro"], "text before <table> on its line"),
+            ("<table>\(head)<tr><td>vx</td><td>vy</td></tr>", plain, all, "no </table>"),
+            ("<table>\(head)<tr><td>vx</td><td>vy</td></tr><tfoot><tr><td>f</td></tr></tfoot></table>", plain, all,
+             "tfoot"),
+            ("<table><caption>c</caption>\(head)<tr><td>vx</td><td>vy</td></tr></table>", plain, all, "a caption"),
+            ("<table>\(head)<tr><td>vx <!-- c --></td><td>vy</td></tr></table>", plain, all, "a comment"),
+            ("<table><thead>\(head)\(head)</thead><tr><td>vx</td><td>vy</td></tr></table>", plain, all,
+             "two header rows"),
+            ("    " + plain, plain, [], "indented four spaces"),
+        ]
+        for (refused, control, words, why) in cases {
+            XCTAssertEqual(tableCount(refused), 0, why)
+            let drawn = (roles(refused) + texts(refused)).joined(separator: " ")
+            for word in words { XCTAssertTrue(drawn.contains(word), "\(why): \(word) lost in \(roles(refused))") }
+            XCTAssertEqual(tableCount(control), 1, "control of \(why)")
+        }
+    }
+
+    /// Where a data table is a table block: on the page, in `<details>`,
+    /// under `<div align>` / `<p align>` — as its Markdown twin in the same
+    /// place (the container's stamp is kept, a table is drawn natural). Owned
+    /// by a list item, in a quote, an alert or a footnote, it is drawn as
+    /// before: as the same table without a header row (which this change
+    /// never reads) — nothing lost, no hang.
+    func testADataTableInContainers() {
+        let html = "<table><tr><th>Hx</th><th>Hy</th></tr><tr><td>cx</td><td>cy</td></tr></table>"
+        let headerless = "<table><tr><td>Hx</td><td>Hy</td></tr><tr><td>cx</td><td>cy</td></tr></table>"
+        let markdown = "| Hx | Hy |\n|---|---|\n| cx | cy |"
+        for (open, close) in [("", ""), ("<details>\n<summary>S</summary>\n\n", "\n\n</details>"),
+                              ("<div align=\"center\">\n\n", "\n\n</div>"), ("<div align=\"right\">\n", "\n</div>"),
+                              ("<p align=\"center\">\n\n", "\n\n</p>"), ("Intro\n", "\nAfter")] {
+            let form = parse(open + html + close), twin = parse(open + markdown + close)
+            XCTAssertEqual(roles(open + html + close), roles(open + markdown + close), open)
+            XCTAssertEqual(form.map(\.alignment), twin.map(\.alignment), open)
+            XCTAssertEqual(tableCount(open + html + close), 1, open)
+        }
+        for wrap in [{ "- item\n  " + $0 }, { "1. item\n\n   " + $0 }, { "> " + $0 }, { "> [!NOTE]\n> " + $0 },
+                     { "Text[^1]\n\n[^1]: " + $0 }] as [(String) -> String] {
+            XCTAssertEqual(tableCount(wrap(html)), 0, wrap(html))
+            XCTAssertEqual(roles(wrap(html)), roles(wrap(headerless)), wrap(html))
+        }
+    }
+
+    /// The pre-pass reads a data table as the block loop does: footnotes
+    /// are numbered by what its cells draw, in reading order — never by
+    /// its tags' attributes — and a definition below it still defines a
+    /// reference in a cell. The controls: the same reference in a cell's
+    /// text is cited; without the definition the reference stays text.
+    func testThePrePassReadsADataTableAsTheLoopDoes() {
+        func order(_ markdown: String) -> [String] {
+            guard case .text(let list)? = parse(markdown).last?.content else { return [] }
+            return String(list.characters).components(separatedBy: "\n").dropFirst().map { String($0.prefix(4)) }
+        }
+        let defs = "\n\n[^a]: A\n[^b]: B\n[^c]: C\n[^d]: D\n[^x]: X"
+        XCTAssertEqual(order("Intro[^b]\n\n<table><tr><th title=\"[^x]\">H[^a]</th></tr><tr><td>c[^c]</td></tr></table>"
+                             + "\n\nEnd[^d]" + defs),
+                       ["1. B", "2. A", "3. C", "4. D"])
+        // The control: in a cell's text the reference is cited.
+        XCTAssertEqual(order("Intro[^b]\n\n<table><tr><th>H[^a] [^x]</th></tr><tr><td>c[^c]</td></tr></table>"
+                             + "\n\nEnd[^d]" + defs),
+                       ["1. B", "2. A", "3. X", "4. C", "5. D"])
+        XCTAssertEqual(roles("<table><tr><th>[go][r]</th></tr><tr><td>x</td></tr></table>\n\n[r]: https://e.com"),
+                       ["table [go]|[x]"])
+        XCTAssertEqual(roles("<table><tr><th>[go][r]</th></tr><tr><td>x</td></tr></table>"),
+                       ["table [[go][r]]|[x]"])
+    }
+
+    /// One reading per opener, linear in the document: a line not led by
+    /// `<table` is never read; a closed data table reads each of its lines
+    /// once for both passes; an unclosed `<table>` every third line reads
+    /// up to the next opener. Counted work, then `CostScaling` for a
+    /// 5 000-row table and for the unclosed openers.
+    func testADataTableIsReadOnceInLinearTime() {
+        func scans(_ markdown: String) -> Int {
+            let before = MarkdownBlockParser.htmlTableScansForTesting.count
+            _ = parse(markdown)
+            return MarkdownBlockParser.htmlTableScansForTesting.count - before
+        }
+        func dataTable(_ rows: Int) -> String {
+            "<table>\n<tr><th>Name</th><th>Value</th></tr>\n"
+                + Array(repeating: "<tr><td>Alpha *a*</td><td>1</td></tr>", count: rows).joined(separator: "\n")
+                + "\n</table>"
+        }
+        let others = ["<tr><td>x</td></tr>", "<tabler>", "<td>x", "</table>", "text <table>", "    <table>",
+                      "- <table>", "> <table>", "<div align=\"center\">", "| a | b |"]
+        XCTAssertEqual(scans(Array(repeating: others.joined(separator: "\n"), count: 50).joined(separator: "\n\n")), 0)
+        XCTAssertEqual(tableCount(dataTable(500)), 1)
+        XCTAssertEqual(scans(dataTable(500)), 500 + 3)
+        let unclosed = Array(repeating: "<table>\n<tr><th>a\n<tr><td>b", count: 300).joined(separator: "\n")
+        XCTAssertLessThanOrEqual(scans(unclosed), 4 * 300)
+        let rows = CostScaling.compare(small: 625, limit: 24) { n in
+            let markdown = dataTable(n)
+            return { _ = self.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(rows.ratio, 24, rows.description)
+        let openers = CostScaling.compare(small: 625, limit: 24) { n in
+            let markdown = Array(repeating: "<table>\n<tr><th>a\n<tr><td>b", count: n / 3).joined(separator: "\n")
+            return { _ = self.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(openers.ratio, 24, openers.description)
     }
 }
