@@ -254,12 +254,12 @@ enum InlineSyntaxScanner {
     }
 
     static func linkTail(after rest: Substring, label: Substring, references: [String: String],
-                         pairs: PairTable?) -> LinkTail? {
+                         pairs: PairTable?, everyLabelDefined: Bool = false) -> LinkTail? {
         if rest.utf8.first == UInt8(ascii: "("),
            let inline = parenthesizedDestination(rest, pairs: pairs) {
             return .inline(url: inline.url, end: inline.end)
         }
-        guard !references.isEmpty else { return nil }
+        guard !references.isEmpty || everyLabelDefined else { return nil }
         // Only a real label can name a definition (CommonMark): the text's
         // own for collapsed / shortcut, the second one for a full reference.
         let textIsLabel = isLinkLabel(label)
@@ -271,16 +271,31 @@ enum InlineSyntaxScanner {
                 let end = rest.index(after: close)
                 if ref.isEmpty {
                     guard textIsLabel else { return nil }
-                    return references[ReferenceLabel.normalized(label)].map { .reference(url: $0, end: end) }
+                    return destination(of: label, in: references, everyLabelDefined: everyLabelDefined)
+                        .map { .reference(url: $0, end: end) }
                 }
                 if isLinkLabel(ref), !ReferenceLabel.normalized(ref).isEmpty {
                     // A real label decides: defined → the link, else no link.
-                    return references[ReferenceLabel.normalized(ref)].map { .reference(url: $0, end: end) }
+                    return destination(of: ref, in: references, everyLabelDefined: everyLabelDefined)
+                        .map { .reference(url: $0, end: end) }
                 }
             }
         }
         guard textIsLabel else { return nil }
-        return references[ReferenceLabel.normalized(label)].map { .reference(url: $0, end: rest.startIndex) }
+        return destination(of: label, in: references, everyLabelDefined: everyLabelDefined)
+            .map { .reference(url: $0, end: rest.startIndex) }
+    }
+
+    /// The destination the reference label `label` names: its definition's
+    /// in `references`, or — `everyLabelDefined` — an empty one for every
+    /// label a definition could have (`isLinkLabel`, not empty when
+    /// normalized): the SHAPE of a reference, read without the definitions
+    /// (`isPictureShapedLine`).
+    private static func destination(of label: Substring, in references: [String: String],
+                                    everyLabelDefined: Bool) -> String? {
+        let normalized = ReferenceLabel.normalized(label)
+        guard everyLabelDefined else { return references[normalized] }
+        return !normalized.isEmpty && isLinkLabel(label) ? "" : nil
     }
 
     /// Whether `label` can be a link label (cmark): at most 999 BYTES of
@@ -311,10 +326,11 @@ enum InlineSyntaxScanner {
     /// definition). Reference ids are looked up lowercased, as links do.
     /// An undefined `[ref]` / `[]` is NOT an image (CommonMark).
     static func image(atStartOf text: Substring, references: [String: String],
-                      pairs: PairTable) -> ImageSyntax? {
+                      pairs: PairTable, everyLabelDefined: Bool = false) -> ImageSyntax? {
         guard text.utf8.starts(with: "![".utf8) else { return nil }
         let lookup = pairs.lookup(for: text)
-        guard let found = withBytes(text, { scanImage($0, from: 0, references: references, lookup) }) else { return nil }
+        guard let found = withBytes(text, { scanImage($0, from: 0, references: references,
+                                                      everyLabelDefined: everyLabelDefined, lookup) }) else { return nil }
         return ImageSyntax(alt: found.alt, url: found.url,
                            end: text.utf8.index(text.startIndex, offsetBy: found.end))
     }
@@ -352,7 +368,8 @@ enum InlineSyntaxScanner {
                 // HTML `<img>` lines are a separate form (`HTMLImageSyntax`,
                 // checked by the parser right after this one); the two are
                 // not mixed on one line.
-                guard let image = scanImage(bytes, from: i, references: references, lookup) else { return nil }
+                guard let image = scanImage(bytes, from: i, references: references, everyLabelDefined: false,
+                                            lookup) else { return nil }
                 images.append(image)
                 i = skipWhitespace(bytes, from: image.end)
             }
@@ -412,6 +429,22 @@ enum InlineSyntaxScanner {
     /// One pair table per line: linear in the line's length (a `data:` line
     /// can be megabytes); a tag scan stops at the next `<`.
     static func imageOnlyLine(_ line: Substring, references: [String: String]) -> ImageLine? {
+        imageOnlyLine(line, references: references, everyLabelDefined: false)
+    }
+
+    /// Whether `line` has the shape of a line of pictures: one
+    /// `imageOnlyLine` reads with every reference label taken as defined
+    /// (`![m][r]`, `![m]`, `[![m](a.png)][v]`, whatever the document
+    /// defines). Decided without the definitions, so the definitions
+    /// pre-pass — which has only those above the line — and the block loop
+    /// answer alike (`MarkdownBlockParser.linkContent`, review M1); the
+    /// image path then reads the line with the document's definitions.
+    static func isPictureShapedLine(_ line: Substring) -> Bool {
+        imageOnlyLine(line, references: [:], everyLabelDefined: true) != nil
+    }
+
+    private static func imageOnlyLine(_ line: Substring, references: [String: String],
+                                      everyLabelDefined: Bool) -> ImageLine? {
         let scalars = line.unicodeScalars
         guard let first = scalars.firstIndex(where: { !$0.properties.isWhitespace }),
               let last = scalars.lastIndex(where: { !$0.properties.isWhitespace }) else { return nil }
@@ -428,10 +461,12 @@ enum InlineSyntaxScanner {
             let rest = text[index...]
             let found: (alt: String, url: String, link: String?, end: String.Index)?
             if rest.utf8.starts(with: "![".utf8) {
-                found = image(atStartOf: rest, references: references, pairs: pairs)
+                found = image(atStartOf: rest, references: references, pairs: pairs,
+                              everyLabelDefined: everyLabelDefined)
                     .map { ($0.alt, $0.url, nil, $0.end) }
             } else if rest.utf8.starts(with: "[![".utf8) {
-                found = linkedImage(atStartOf: rest, in: text, references: references, pairs: pairs)
+                found = linkedImage(atStartOf: rest, in: text, references: references, pairs: pairs,
+                                    everyLabelDefined: everyLabelDefined)
             } else {
                 found = nil
             }
@@ -465,18 +500,21 @@ enum InlineSyntaxScanner {
     /// renderer's rules: the link text is exactly one image, spaces
     /// around it allowed; a reference link must resolve.
     private static func linkedImage(atStartOf rest: Substring, in text: String, references: [String: String],
-                                    pairs: PairTable) -> (alt: String, url: String, link: String?, end: String.Index)? {
+                                    pairs: PairTable, everyLabelDefined: Bool)
+        -> (alt: String, url: String, link: String?, end: String.Index)? {
         guard let close = closingBracket(in: rest, pairs: pairs) else { return nil }
         let linkText = text[text.index(after: rest.startIndex)..<close]
         let innerStart = linkText.firstIndex { !$0.isWhitespace } ?? linkText.endIndex
-        guard let image = self.image(atStartOf: linkText[innerStart...], references: references, pairs: pairs),
+        guard let image = self.image(atStartOf: linkText[innerStart...], references: references, pairs: pairs,
+                                     everyLabelDefined: everyLabelDefined),
               linkText[image.end...].allSatisfy(\.isWhitespace) else { return nil }
 
         // The link around it by the renderer's own rule (`linkTail`): inline
         // (strict, then lenient), a defined full label (an undefined one is
         // no link — no shortcut fallback), collapsed, shortcut; labels capped.
         let after = text[text.index(after: close)...]
-        switch linkTail(after: after, label: linkText, references: references, pairs: pairs) {
+        switch linkTail(after: after, label: linkText, references: references, pairs: pairs,
+                        everyLabelDefined: everyLabelDefined) {
         case .inline(let url, let end)?, .reference(let url, let end)?:
             return (image.alt, image.url, url, end)
         case nil:
@@ -980,7 +1018,7 @@ enum InlineSyntaxScanner {
 
     /// An image starting at `start` (`![`), see `image(atStartOf:references:)`.
     private static func scanImage(_ bytes: Bytes, from start: Int, references: [String: String],
-                                  _ lookup: Lookup) -> (alt: String, url: String, end: Int)? {
+                                  everyLabelDefined: Bool, _ lookup: Lookup) -> (alt: String, url: String, end: Int)? {
         guard start + 1 < bytes.count,
               bytes[start] == UInt8(ascii: "!"), bytes[start + 1] == UInt8(ascii: "["),
               let close = matchBracket(bytes, open: start + 1, lookup) else { return nil }
@@ -993,19 +1031,20 @@ enum InlineSyntaxScanner {
             return (string(bytes, altRange), inline.url, inline.end)
         }
 
-        guard !references.isEmpty else { return nil }
+        guard !references.isEmpty || everyLabelDefined else { return nil }
 
         // Full / collapsed reference: ![alt][ref], ![alt][]
         if next < bytes.count, bytes[next] == UInt8(ascii: "["),
            let labelClose = matchLabel(bytes, open: next) {
             let labelRange = labelClose == next + 1 ? altRange : (next + 1)..<labelClose
-            guard let url = references[ReferenceLabel.normalized(string(bytes, labelRange))] else { return nil }
+            guard let url = destination(of: string(bytes, labelRange)[...], in: references,
+                                        everyLabelDefined: everyLabelDefined) else { return nil }
             return (string(bytes, altRange), url, labelClose + 1)
         }
 
         // Shortcut reference: ![alt]
         let alt = string(bytes, altRange)
-        guard let url = references[ReferenceLabel.normalized(alt)] else { return nil }
+        guard let url = destination(of: alt[...], in: references, everyLabelDefined: everyLabelDefined) else { return nil }
         return (alt, url, next)
     }
 }

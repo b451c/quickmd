@@ -202,13 +202,15 @@ final class ImageRowTests: XCTestCase {
 
     /// `<a href="https://example.com/"><img src="a.png" alt="x"></a>` →
     /// `<p><a href="https://example.com/"><img></a></p>`: the picture is the
-    /// link. An `<a>` on a line of its own is not carried to the next line.
+    /// link. An `<a href>` on a line of its own carries its link to the
+    /// picture lines up to its `</a>` (1.18, as GitHub renders it:
+    /// `HTMLLayoutTests.testAnALineCarriesItsLinkToThePictureLinesUpToItsCloser`).
     func testHTMLLinkAroundAnImageOnOneLine() {
         XCTAssertEqual(shape("<a href=\"https://example.com/\"><img src=\"a.png\" alt=\"x\"></a>"),
                        ["img:x→https://example.com/"])
         XCTAssertEqual(shape("<p align=\"center\"><a href='https://e.com/?a=1&amp;b=2'><img src=\"a.png\" alt=\"x\"></a> <img src=\"b.png\" alt=\"y\"></p>"),
                        ["row:x→https://e.com/?a=1&b=2_y"], "only the picture inside the <a> is linked")
-        XCTAssertEqual(shape("<a href=\"https://e.com\">\n<img src=\"a.png\" alt=\"x\">\n</a>"), ["img:x"])
+        XCTAssertEqual(shape("<a href=\"https://e.com\">\n<img src=\"a.png\" alt=\"x\">\n</a>"), ["img:x→https://e.com"])
         XCTAssertEqual(shape("<a name=\"top\"><img src=\"a.png\" alt=\"x\"></a>"), ["img:x"], "no href, no link")
     }
 
@@ -505,5 +507,119 @@ final class ImageRowTests: XCTestCase {
         XCTAssertEqual(PrintImageLayout.displayWidth(imageWidth: 2000, requested: nil), 500)
         XCTAssertEqual(PrintImageLayout.displayWidth(imageWidth: 90, requested: nil), 90)
         XCTAssertEqual(PrintImageLayout.displayWidth(imageWidth: 90, requested: .fraction(0.5)), 250)
+    }
+}
+
+// MARK: - Aligned rows (#68 T5 / T6)
+
+extension ImageRowTests {
+
+    /// Where each picture of a hosted row lands (its frame in the row).
+    private final class Placed {
+        var frames: [Int: CGRect] = [:]
+        func record(_ index: Int, _ frame: CGRect) { frames[index] = frame }
+    }
+
+    /// `ImageFlowLayout` `width` wide with pictures of `sizes`, lined up as
+    /// `alignment`: its height and each picture's frame.
+    @MainActor
+    private func laidOutRow(_ sizes: [CGSize], separators: [RowImage.Separator], scale: CGFloat, width: CGFloat,
+                            wrap: CGFloat?, alignment: MarkdownBlock.Alignment) -> (height: CGFloat, frames: [CGRect]) {
+        let placed = Placed()
+        let host = NSHostingView(rootView:
+            ImageFlowLayout(separators: separators, fontScale: scale, wrapWidth: wrap, alignment: alignment) {
+                ForEach(sizes.indices, id: \.self) { index in
+                    Color.red.frame(width: sizes[index].width, height: sizes[index].height)
+                        .overlay(GeometryReader { proxy in
+                            let _ = placed.record(index, proxy.frame(in: .named("row")))
+                            Color.clear
+                        })
+                }
+            }
+            .coordinateSpace(name: "row")
+            .padding(.vertical, BlockLayout.Document.imageOuterVerticalPadding)
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true))
+        let height = host.fittingSize.height
+        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        host.layoutSubtreeIfNeeded()
+        return (height, sizes.indices.compactMap { placed.frames[$0] })
+    }
+
+    /// A row in a centred or right-aligned container places each of its
+    /// lines — a wrapped second line too — centred or at the column's right
+    /// edge, and breaks, sizes and stacks them exactly as a natural row: the
+    /// same lines, the same picture sizes, the same height, the measurer's,
+    /// at five widths and three zooms. Natural: every line at the leading
+    /// edge, as always. A line wider than the row (a live resize) starts at
+    /// the leading edge.
+    @MainActor
+    func testAnAlignedRowPlacesEachLineAtItsSideAndKeepsItsHeight() throws {
+        typealias Row = BlockLayout.ImageRow
+        let theme = MarkdownTheme.cached(for: .light)
+        let images = (0..<5).map { index in
+            RowImage(url: "b\(index).svg", alt: "b\(index)", link: nil, separator: index == 0 ? .none : .space)
+        }
+        var known: [NSString: CGSize] = [:]
+        for (index, image) in images.enumerated() {
+            known[image.url as NSString] = CGSize(width: 70 + CGFloat(index * 13), height: index == 1 ? 28 : 20)
+        }
+        var wrapped = 0
+        for scale in [CGFloat(1), 1.5, 2] {
+            for width in [CGFloat(97), 180, 320, 520, 800] {
+                let sizes = images.map { image in
+                    Row.itemSize(imageSize: known[image.url as NSString], alt: image.alt, fontScale: scale,
+                                 contentWidth: width)
+                }
+                let lines = Row.lines(sizes: sizes, separators: images.map(\.separator), width: width, fontScale: scale)
+                if lines.count > 1 { wrapped += 1 }
+                let measured = BlockHeightMeasurer.measure(
+                    blocks: [MarkdownBlock.imageRow(index: 0, images: images, sourceLine: 0)], theme: theme,
+                    fontScale: scale, contentWidth: width, imageSizes: known, math: nil)
+                let natural = laidOutRow(sizes, separators: images.map(\.separator), scale: scale, width: width,
+                                         wrap: width, alignment: .natural)
+                XCTAssertEqual(natural.frames.count, images.count)
+                for alignment in [MarkdownBlock.Alignment.natural, .center, .right] {
+                    let label = "\(alignment) ×\(scale) @\(Int(width))"
+                    let row = laidOutRow(sizes, separators: images.map(\.separator), scale: scale, width: width,
+                                         wrap: width, alignment: alignment)
+                    XCTAssertEqual(row.height, natural.height, label)
+                    XCTAssertEqual(row.height, measured.table.heights[0], accuracy: 0.5, label)
+                    for line in lines {
+                        let frames = line.range.map { row.frames[$0] }
+                        let naturalFrames = line.range.map { natural.frames[$0] }
+                        // The same pictures, sizes and line: only moved along it.
+                        let shift = frames[0].minX - naturalFrames[0].minX
+                        for (frame, naturalFrame) in zip(frames, naturalFrames) {
+                            XCTAssertEqual(frame.size, naturalFrame.size, label)
+                            XCTAssertEqual(frame.minY, naturalFrame.minY, accuracy: 0.01, label)
+                            XCTAssertEqual(frame.minX - naturalFrame.minX, shift, accuracy: 0.01, label)
+                        }
+                        let first = frames[0].minX, last = frames[frames.count - 1].maxX
+                        switch alignment {
+                        case .natural:
+                            XCTAssertEqual(first, 0, accuracy: 0.01, label)
+                        case .center:
+                            if last - first <= width {
+                                XCTAssertEqual((first + last) / 2, width / 2, accuracy: 0.5, label)
+                            } else {
+                                XCTAssertEqual(first, 0, accuracy: 0.01, "\(label): wider than the row")
+                            }
+                        case .right:
+                            if last - first <= width {
+                                XCTAssertEqual(last, width, accuracy: 0.5, label)
+                            } else {
+                                XCTAssertEqual(first, 0, accuracy: 0.01, "\(label): wider than the row")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(wrapped, 6, "most widths wrap the row")
+        XCTAssertEqual(Row.lineOffset(lineWidth: 300, in: 200, alignment: .center), 0, "wider than the row")
+        XCTAssertEqual(Row.lineOffset(lineWidth: 100, in: 300, alignment: .center), 100)
+        XCTAssertEqual(Row.lineOffset(lineWidth: 100, in: 300, alignment: .right), 200)
+        XCTAssertEqual(Row.lineOffset(lineWidth: 100, in: 300, alignment: .natural), 0)
     }
 }

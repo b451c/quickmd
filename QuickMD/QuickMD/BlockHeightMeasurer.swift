@@ -672,10 +672,100 @@ enum BlockLayout {
             max(0, min(titleUsedWidth + copyButtonSpacing, rowWidth - copyButtonWidth))
         }
 
+        // MARK: An aligned heading (v1.18, #68 T5)
+
+        /// The title's insets in its row for a heading lined up as
+        /// `alignment` (`MarkdownBlock.drawnAlignment`): natural = the
+        /// reserved strip after the title, as always; centred = half of it on
+        /// each side, so the title's lines centre on the COLUMN's middle (as
+        /// a centred paragraph's do, and GitHub's centred heading) — the
+        /// button after its last line takes its room from both halves
+        /// (`copyButtonLeading(title:rowWidth:alignment:)`); right = the
+        /// whole strip before it, so its lines end at the column's edge.
+        /// The title's width — what it wraps at — is the same in all three,
+        /// so the measurer's height (`headingRow`, at `titleWrapWidth`) is
+        /// the drawn height at every alignment.
+        static func titleInsets(alignment: MarkdownBlock.Alignment) -> (leading: CGFloat, trailing: CGFloat) {
+            switch alignment {
+            case .natural: return (0, copyButtonReservedWidth)
+            case .center: return (copyButtonReservedWidth / 2, copyButtonReservedWidth / 2)
+            case .right: return (copyButtonReservedWidth, 0)
+            }
+        }
+
+        /// Leading edge of the copy button (and of a folded section's hint)
+        /// in a heading row `rowWidth` wide lined up as `alignment`, `title`
+        /// its lines laid out at `titleWrapWidth` (`titleLines`).
+        /// Natural: right after the title's widest line (`copyButtonLeading`).
+        /// Centred (O17, the owner's call on board B2): right after the
+        /// title's LAST drawn character, as on every other heading — its last
+        /// line is centred in the title's width, so it ends half the room it
+        /// leaves past the middle; never after the widest line, where the
+        /// button would cover the next line's words. A last line that fills
+        /// the title's width puts the button at most half the reserved strip
+        /// past the column, into the gutter (`trailingControlReach`). Right:
+        /// in the gutter right after the COLUMN, `copyButtonSpacing` past its
+        /// edge — the title ends at that edge and fills the strip the button
+        /// lives in. The fold chevron stays in the gutter before the column.
+        static func copyButtonLeading(title: TitleLines, rowWidth: CGFloat,
+                                      alignment: MarkdownBlock.Alignment) -> CGFloat {
+            switch alignment {
+            case .natural:
+                return copyButtonLeading(titleUsedWidth: title.widest, rowWidth: rowWidth)
+            case .center:
+                let wrap = titleWrapWidth(rowWidth: rowWidth)
+                return titleInsets(alignment: .center).leading + (wrap + min(title.last, wrap)) / 2
+                    + copyButtonSpacing
+            case .right:
+                return rowWidth + copyButtonSpacing
+            }
+        }
+
+        /// How far a heading's controls can reach past the column's trailing
+        /// edge (`copyButtonLeading(title:rowWidth:alignment:)`), inside the
+        /// row's horizontal padding (`Document.contentHorizontalPadding`):
+        /// nothing for a natural heading; half the reserved strip for a
+        /// centred one (after a last line as wide as the title); the button's
+        /// slot in the gutter for a right-aligned one. The hover covers it.
+        static func trailingControlReach(alignment: MarkdownBlock.Alignment) -> CGFloat {
+            switch alignment {
+            case .natural: return 0
+            case .center: return copyButtonReservedWidth / 2
+            case .right: return copyButtonReservedWidth
+            }
+        }
+
+        /// A title's laid-out lines, as the copy button's place reads them:
+        /// the widest line's width (rounded up, `titleUsedWidth`), the last
+        /// line's, and how far the last line's baseline lies below the first
+        /// one's (0 on one line).
+        struct TitleLines: Equatable {
+            let widest: CGFloat
+            let last: CGFloat
+            let lastBaselineDrop: CGFloat
+        }
+
+        /// How far below its usual place (on the title's first baseline,
+        /// `TitleGeometry.buttonTopInset`; a folded hint on the first line's
+        /// capitals) the copy button and the hint sit: on a centred title's
+        /// LAST line, which they follow (`copyButtonLeading(title:rowWidth:alignment:)`);
+        /// on the first line otherwise.
+        static func copyButtonDrop(title: TitleLines, alignment: MarkdownBlock.Alignment) -> CGFloat {
+            alignment == .center ? title.lastBaselineDrop : 0
+        }
+
         /// Width of the widest line TextKit 1 lays `title` out in at
         /// `wrapWidth` — the same settings the title's `SelfSizingTextView`
         /// uses (`lineFragmentPadding = 0`, unbounded height).
         static func titleUsedWidth(_ title: NSAttributedString, wrapWidth: CGFloat) -> CGFloat {
+            titleLines(title, wrapWidth: wrapWidth).widest
+        }
+
+        /// The widest and the last line TextKit 1 lays `title` out in at
+        /// `wrapWidth` (`titleUsedWidth`'s settings) and the last baseline's
+        /// drop, in one layout. Alignment moves no break and no baseline, so
+        /// the natural string answers for every alignment.
+        static func titleLines(_ title: NSAttributedString, wrapWidth: CGFloat) -> TitleLines {
             let storage = NSTextStorage(attributedString: title)
             let layoutManager = NSLayoutManager()
             let container = NSTextContainer(size: NSSize(width: max(0, wrapWidth),
@@ -687,12 +777,21 @@ enum BlockLayout {
             storage.addLayoutManager(layoutManager)
             layoutManager.ensureLayout(for: container)
             var widest: CGFloat = 0
+            var last: CGFloat = 0
+            var firstBaseline: CGFloat?
+            var lastBaseline: CGFloat = 0
             layoutManager.enumerateLineFragments(
                 forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)
-            ) { _, usedRect, _, _, _ in
+            ) { rect, usedRect, _, glyphs, _ in
                 widest = max(widest, usedRect.maxX)
+                last = usedRect.maxX
+                // A glyph's location is on its line's baseline, from the
+                // fragment's top.
+                lastBaseline = rect.minY + layoutManager.location(forGlyphAt: glyphs.location).y
+                if firstBaseline == nil { firstBaseline = lastBaseline }
             }
-            return ceil(widest)
+            return TitleLines(widest: ceil(widest), last: last,
+                              lastBaselineDrop: lastBaseline - (firstBaseline ?? lastBaseline))
         }
 
         /// The cache key for a heading title's layout: exactly the inputs that
@@ -709,19 +808,25 @@ enum BlockLayout {
         /// hover toggle re-evaluates the body and must cost a lookup, and a
         /// live-resize step must cost one TextKit layout — the converted title
         /// is width-independent, so it is cached once per `key`
-        /// (`titleLayoutKey`) and only the used width is cached per wrap width.
+        /// (`titleLayoutKey`) and only the line widths are cached per wrap
+        /// width (`titleLines(cachedAs:…)`).
         /// `makeTitle` runs when the string is not cached. The cached string
         /// may carry another theme's colours; it is only ever measured. NSCache
         /// is thread-safe and evicts under memory pressure.
         static func titleUsedWidth(cachedAs key: String, wrapWidth: CGFloat,
                                    makeTitle: () -> NSAttributedString) -> CGFloat {
+            titleLines(cachedAs: key, wrapWidth: wrapWidth, makeTitle: makeTitle).widest
+        }
+
+        /// `titleLines` behind `titleUsedWidth(cachedAs:…)`'s two caches:
+        /// one layout per wrap width answers the widths and the drop.
+        static func titleLines(cachedAs key: String, wrapWidth: CGFloat,
+                                    makeTitle: () -> NSAttributedString) -> TitleLines {
             let widthKey = "\(wrapWidth)|\(key)" as NSString
-            if let hit = usedWidthCache.object(forKey: widthKey) {
-                return CGFloat(hit.doubleValue)
-            }
-            let width = titleUsedWidth(cachedTitle(key, makeTitle: makeTitle), wrapWidth: wrapWidth)
-            usedWidthCache.setObject(NSNumber(value: Double(width)), forKey: widthKey)
-            return width
+            if let hit = titleLinesCache.object(forKey: widthKey) { return hit.lines }
+            let lines = titleLines(cachedTitle(key, makeTitle: makeTitle), wrapWidth: wrapWidth)
+            titleLinesCache.setObject(CachedTitleLines(lines), forKey: widthKey)
+            return lines
         }
 
         /// The converted title cached under `key` (`titleLayoutKey`), made by
@@ -741,8 +846,15 @@ enum BlockLayout {
             return cache
         }()
 
-        private static let usedWidthCache: NSCache<NSString, NSNumber> = {
-            let cache = NSCache<NSString, NSNumber>()
+        /// NSCache keeps objects: a title's `TitleLines`, boxed.
+        private final class CachedTitleLines {
+            let lines: TitleLines
+            init(_ lines: TitleLines) { self.lines = lines }
+        }
+
+        /// A title's lines per wrap width (`titleLines(cachedAs:…)`).
+        private static let titleLinesCache: NSCache<NSString, CachedTitleLines> = {
+            let cache = NSCache<NSString, CachedTitleLines>()
             // A few hundred visible headings × a handful of widths per resize.
             cache.countLimit = 2048
             return cache
@@ -1234,6 +1346,53 @@ enum BlockLayout {
         let byLayoutManager = NSLayoutManager().defaultLineHeight(for: font)
         let byMetrics = ceil(font.ascender) + ceil(-font.descender)
         return max(byLayoutManager, byMetrics)
+    }
+}
+
+// MARK: - Aligned drawing (v1.18, #68 T5 / T6)
+
+extension MarkdownBlock {
+    /// How this block's VIEW lines it up in its column, the window's and
+    /// the page's alike: its layout containers' stamp (`alignment`) for a
+    /// picture, a row of pictures and a heading — as GitHub draws a README
+    /// header — and `.natural` for everything else. A text row needs no
+    /// answer here: the renderer has set its plain paragraphs' style
+    /// already (`MarkdownRenderer.aligned`, read as it is by the window's
+    /// text view and by print's `PrintedText`). Never aligned: a block a
+    /// list item owns (`listIndent`, an item's heading row) — lists are
+    /// never drawn aligned, as the renderer keeps an item's lines at their
+    /// side — and lists, code, tables, quotes, alerts, formulas, diagrams,
+    /// `<details>` captions, definitions, footnotes and rules (by design,
+    /// #68 T3). THE one reader of the stamp for views and print: the views
+    /// align what they draw, never what the measurer counts, so a row is
+    /// as tall at every alignment (pinned per kind).
+    var drawnAlignment: Alignment {
+        guard alignment != .natural, listIndent == 0, itemHeading == nil else { return .natural }
+        switch content {
+        case .image, .imageRow, .heading: return alignment
+        default: return .natural
+        }
+    }
+}
+
+extension MarkdownBlock.Alignment {
+    /// The SwiftUI frame alignment of a view lined up so in its column.
+    var horizontal: HorizontalAlignment {
+        switch self {
+        case .natural: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    /// The SwiftUI text alignment of its lines (a picture's caption, a
+    /// printed paragraph or heading).
+    var textAlignment: TextAlignment {
+        switch self {
+        case .natural: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
     }
 }
 
@@ -6020,15 +6179,25 @@ struct ImageCaption: View {
     let color: Color
     let fontScale: CGFloat
     let contentWidth: CGFloat
+    /// The picture's (`ImageBlockView`, #68 T5): a caption of several lines
+    /// lines each of them up so; natural draws exactly what it always drew.
+    var alignment: MarkdownBlock.Alignment = .natural
 
     var body: some View {
-        Text(alt)
+        let caption = Text(alt)
             .font(.system(size: BlockLayout.ImageBlock.captionFontSize * fontScale))
             .foregroundColor(color)
             .italic()
-            .frame(minHeight: BlockLayout.ImageBlock.captionHeight(alt: alt, fontScale: fontScale,
-                                                                   contentWidth: contentWidth),
-                   alignment: .topLeading)
+        Group {
+            if alignment == .natural {
+                caption
+            } else {
+                caption.multilineTextAlignment(alignment.textAlignment)
+            }
+        }
+        .frame(minHeight: BlockLayout.ImageBlock.captionHeight(alt: alt, fontScale: fontScale,
+                                                               contentWidth: contentWidth),
+               alignment: .topLeading)
     }
 }
 

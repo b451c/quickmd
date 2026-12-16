@@ -32,9 +32,13 @@ struct ImageBlockView: View {
     var onEnlarge: (GraphicPreview) -> Void = { _ in }
     /// `MarkdownView.handleLinkActivation` — the text links' handler.
     var onLink: (URL) -> Void = { _ in }
+    /// How the picture and its caption are lined up in the column
+    /// (`MarkdownBlock.drawnAlignment`, #68 T5).
+    let alignment: MarkdownBlock.Alignment
 
     init(url: String, alt: String, width: ImageWidth? = nil, link: URL? = nil, theme: MarkdownTheme,
          documentURL: URL?, fontScale: CGFloat, contentWidth: CGFloat, heightCache: BlockHeightCache? = nil,
+         alignment: MarkdownBlock.Alignment = .natural,
          onEnlarge: @escaping (GraphicPreview) -> Void = { _ in }, onLink: @escaping (URL) -> Void = { _ in }) {
         self.url = url
         self.alt = alt
@@ -45,21 +49,44 @@ struct ImageBlockView: View {
         self.fontScale = fontScale
         self.contentWidth = contentWidth
         self.heightCache = heightCache
+        self.alignment = alignment
         self.onEnlarge = onEnlarge
         self.onLink = onLink
     }
 
     // A two-view TUPLE on purpose (picture, caption): the row's stack puts
     // `ImageBlock.captionSpacing` between them and pads each — the geometry
-    // `ImageBlock.rowHeight` measures.
+    // `ImageBlock.rowHeight` measures. Lined up (`alignment`), EACH is put
+    // in the column's width at that side — the same two views, the same
+    // heights, so the row measures as it always did; what belongs to the
+    // picture (its placeholder, its link and enlarge areas, the hover
+    // button in its corner) moves with it, being inside it.
     var body: some View {
         PictureView(url: url, alt: alt, width: width, link: link, theme: theme, documentURL: documentURL,
                     fontScale: fontScale, contentWidth: contentWidth, heightCache: heightCache,
-                    style: .block, onEnlarge: onEnlarge, onLink: onLink)
+                    style: .block, alignment: alignment, onEnlarge: onEnlarge, onLink: onLink)
+            .alignedInColumn(alignment)
 
         if !alt.isEmpty {
             ImageCaption(alt: alt, color: theme.secondaryTextColor, fontScale: fontScale,
-                         contentWidth: contentWidth)
+                         contentWidth: contentWidth, alignment: alignment)
+                .alignedInColumn(alignment)
+        }
+    }
+}
+
+extension View {
+    /// This view at `alignment`'s side of the column it is offered
+    /// (#68 T5): natural = the view itself, exactly as before (no frame
+    /// added); centred or right = in a frame as wide as the offer, the view
+    /// offered that same width (so it wraps and sizes as before) and placed
+    /// at that side. A frame takes no clicks: only the view does.
+    @ViewBuilder
+    func alignedInColumn(_ alignment: MarkdownBlock.Alignment) -> some View {
+        if alignment == .natural {
+            self
+        } else {
+            frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment.horizontal, vertical: .center))
         }
     }
 }
@@ -80,11 +107,16 @@ struct ImageRowView: View {
     let fontScale: CGFloat
     let contentWidth: CGFloat
     let heightCache: BlockHeightCache?
+    /// How each line of pictures is lined up in the column
+    /// (`MarkdownBlock.drawnAlignment`, #68 T5): the row breaks where it
+    /// always did, its lines are placed at that side (`ImageFlowLayout`).
+    var alignment: MarkdownBlock.Alignment = .natural
     var onEnlarge: (GraphicPreview) -> Void = { _ in }
     var onLink: (URL) -> Void = { _ in }
 
     var body: some View {
-        ImageFlowLayout(separators: images.map(\.separator), fontScale: fontScale, wrapWidth: contentWidth) {
+        ImageFlowLayout(separators: images.map(\.separator), fontScale: fontScale, wrapWidth: contentWidth,
+                        alignment: alignment) {
             ForEach(images.indices, id: \.self) { index in
                 let image = images[index]
                 PictureView(url: image.url, alt: image.alt, width: image.width, link: image.link, theme: theme,
@@ -123,6 +155,9 @@ struct PictureView: View {
     let contentWidth: CGFloat
     let heightCache: BlockHeightCache?
     let style: Style
+    /// The block's alignment (`ImageBlockView`): the folder-access card,
+    /// as wide as the picture's cap, keeps its content at that side.
+    let alignment: MarkdownBlock.Alignment
     let onEnlarge: (GraphicPreview) -> Void
     let onLink: (URL) -> Void
 
@@ -188,6 +223,7 @@ struct PictureView: View {
 
     init(url: String, alt: String, width: ImageWidth?, link: URL?, theme: MarkdownTheme, documentURL: URL?,
          fontScale: CGFloat, contentWidth: CGFloat, heightCache: BlockHeightCache?, style: Style,
+         alignment: MarkdownBlock.Alignment = .natural,
          onEnlarge: @escaping (GraphicPreview) -> Void, onLink: @escaping (URL) -> Void) {
         self.url = url
         self.alt = alt
@@ -199,6 +235,7 @@ struct PictureView: View {
         self.contentWidth = contentWidth
         self.heightCache = heightCache
         self.style = style
+        self.alignment = alignment
         self.onEnlarge = onEnlarge
         self.onLink = onLink
         let source = ImageSource.resolve(url, documentURL: documentURL)
@@ -572,7 +609,8 @@ struct PictureView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
-        .frame(maxWidth: Metrics.displayWidth(fontScale: fontScale, contentWidth: contentWidth))
+        .frame(maxWidth: Metrics.displayWidth(fontScale: fontScale, contentWidth: contentWidth),
+               alignment: alignment == .right ? .trailing : .center)
         .padding(.vertical, 12)
     }
 

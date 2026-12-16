@@ -244,19 +244,30 @@ struct MarkdownRenderer: Sendable {
     /// drawn as it is, not laid out twice. `levels[i]` (when given) is item
     /// line `i`'s list level — its depth in the nesting — which the walk
     /// counted it at (`orderedMarkers(levels:)`).
+    ///
+    /// `alignment`: the row's layout containers' (`MarkdownBlock.alignment`,
+    /// #68 T3). Only a plain paragraph's line is drawn so (`aligned`): an
+    /// item's line, an item's paragraph or rule, and a rule keep their
+    /// side (lists are never drawn centred).
     func render(joined lines: [String], markers: [OrderedMarker?], itemColumns: [ListItemColumn?] = [],
                 parents: [ListItemColumn?] = [], layouts: [ItemLineLayout?] = [],
-                levels: [Int?] = []) -> AttributedString {
+                levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural) -> AttributedString {
         var result = AttributedString()
         for (index, line) in lines.enumerated() {
             if index < itemColumns.count, let column = itemColumns[index] {
                 result.append(Self.isThematicBreak(line) ? renderItemRule(column: column)
                                                          : renderItemParagraph(line, column: column))
             } else {
-                result.append(renderLine(line, marker: index < markers.count ? markers[index] : nil,
-                                         parent: index < parents.count ? parents[index] : nil,
-                                         layout: index < layouts.count ? layouts[index] : nil,
-                                         level: index < levels.count ? levels[index] : nil))
+                let marker = index < markers.count ? markers[index] : nil
+                let rendered = renderLine(line, marker: marker,
+                                          parent: index < parents.count ? parents[index] : nil,
+                                          layout: index < layouts.count ? layouts[index] : nil,
+                                          level: index < levels.count ? levels[index] : nil)
+                if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
+                    result.append(Self.aligned(rendered, alignment))
+                } else {
+                    result.append(rendered)
+                }
             }
             result.append(AttributedString("\n"))
         }
@@ -1745,12 +1756,51 @@ struct MarkdownRenderer: Sendable {
             }
         }
         if tables > 0 { Self.droppingTablesWithoutCells(&rows, paragraphBreak: quotedParagraphBreak) }
+        // A paragraph that draws nothing (#68 F1: `> <b></b>`) is no line,
+        // nor is the paragraph break before it (after it, when it opens
+        // the body): the body draws as with a comment there, whose lines
+        // the parser leaves out of it.
+        if rows.contains(where: { row in
+            if case .text = row.line { return Self.drawsNothing(row.text) }
+            return false
+        }) {
+            rows = Self.droppingParagraphsThatDrawNothing(rows)
+        }
         // A display formula's air first: a heading's reads it.
         if formulas > 0 { spacingQuotedFormulas(&rows) }
         // Seam: the Spacing setting reads a row's kind here (a heading's
         // line keeps the air below, not a Comfortable line).
         if headings > 0 { spacingQuotedHeadings(&rows) }
         return rows
+    }
+
+    /// `rows` without each text line that draws nothing (`drawsNothing`)
+    /// and the paragraph break before it — the one after it when nothing
+    /// is kept before it — so a body of `a`, an empty paragraph and `b`
+    /// draws `a`, one break, `b`, and one that is only such paragraphs
+    /// draws no line at all.
+    private static func droppingParagraphsThatDrawNothing(
+        _ rows: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]
+    ) -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
+        var kept: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] = []
+        kept.reserveCapacity(rows.count)
+        var dropsNextBreak = false
+        for row in rows {
+            if case .text = row.line, drawsNothing(row.text) {
+                if kept.last?.line == .blank {
+                    kept.removeLast()
+                } else {
+                    dropsNextBreak = true
+                }
+                continue
+            }
+            if dropsNextBreak {
+                dropsNextBreak = false
+                if row.line == .blank { continue }
+            }
+            kept.append(row)
+        }
+        return kept
     }
 
     /// `rows` without the tables that show no cell (blank headers and no
@@ -5229,6 +5279,72 @@ struct MarkdownRenderer: Sendable {
         leadPlainLine(&lines, .linesOfSpace)
         return lines
     }
+
+    /// `line` (one paragraph) lined up as `alignment`: the alignment set
+    /// on each of its paragraph styles, everything else they say kept
+    /// (Comfortable's line height, a hard break's lines, a right-to-left
+    /// paragraph's direction), a style made for a run without one. Read
+    /// through `NSAttributedString` (reading the AppKit key off an
+    /// `AttributedString` run warns: `NSParagraphStyle` is not `Sendable`)
+    /// and written back run by run, so the document's own attributes
+    /// (links, footnote marks, formulas) stay as they are. TextKit wraps a
+    /// line the same at any alignment: the measured height does not change.
+    static func aligned(_ line: AttributedString, _ alignment: MarkdownBlock.Alignment) -> AttributedString {
+        let textAlignment: NSTextAlignment
+        switch alignment {
+        case .natural: return line
+        case .center: textAlignment = .center
+        case .right: textAlignment = .right
+        }
+        guard let appKit = try? NSAttributedString(line, including: \.appKit), appKit.length > 0 else { return line }
+        var result = line
+        appKit.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: appKit.length)) { value, range, _ in
+            guard let target = Range(range, in: result) else { return }
+            let style = ((value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle)
+                ?? NSMutableParagraphStyle()
+            style.alignment = textAlignment
+            if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+                result[target].mergeAttributes(container, mergePolicy: .keepNew)
+            }
+        }
+        return result
+    }
+
+    /// Whether a rendered paragraph draws nothing a reader could see: no
+    /// character but the white space HTML collapses (space, tab, line
+    /// feed), and no run that stands for something drawn — a picture's
+    /// placeholder, a formula, a code chip even of a space
+    /// (`TextDirection.isNeutral`), a task box, a line of space
+    /// (`emptyLines`). THE one test of an empty rendering (#68 F1): a
+    /// paragraph made only of tag pairs with nothing inside
+    /// (`<span></span>`, `<b> </b> <i></i>`) is no row, as a paragraph that
+    /// is only an HTML comment never was one — the block list leaves it
+    /// out (`MarkdownBlockParser.renderPendingRows`), so does a quote's or
+    /// an alert's body (`quotedBodyRows`). A no-break or an em space
+    /// (`&nbsp;`, `&emsp;`) and a hard break (`<br>`, `lineBreak`) are
+    /// drawn: GitHub gives such a paragraph a line, and a README's
+    /// `&nbsp;` line is the space its writer asked for. Decided on what the
+    /// inline pass DREW, never by a second reading of the source: the pair
+    /// rule (K12) lives in the inline pass alone. A row of text stops at
+    /// its first other character (`drawsNothingCharactersForTesting` counts
+    /// the characters looked at): no pass over ordinary text.
+    static func drawsNothing(_ text: AttributedString) -> Bool {
+        for character in text.characters {
+            #if DEBUG
+            drawsNothingCharactersForTesting.add()
+            #endif
+            if character != " " && character != "\t" && character != "\n" { return false }
+        }
+        return !text.runs.contains { run in
+            TextDirection.isNeutral(run) || run[TaskBoxAttribute.self] != nil || run[EmptyLineAttribute.self] != nil
+        }
+    }
+
+    #if DEBUG
+    /// Characters `drawsNothing` has looked at, per thread (parses run off
+    /// the main thread, several at once): one per row of ordinary text.
+    static let drawsNothingCharactersForTesting = MarkdownBlockParser.ThreadCounter()
+    #endif
 
     /// Marks every break in `content` (an item's or a definition's text)
     /// with `lead`: the indent characters that text's first line starts
