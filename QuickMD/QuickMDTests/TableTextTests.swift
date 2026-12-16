@@ -1534,4 +1534,134 @@ final class QuotedTableTests: XCTestCase {
             XCTAssertLessThanOrEqual(TableTextBuilder.quotedTableRectReads.count, 2, "width \(width)")
         }
     }
+
+    // MARK: - Cost (q18)
+
+    /// Bodies holding tables in every place a table can stand: around
+    /// text, first and last, two touching, under an item, in an alert, a
+    /// formula in a cell and beside the table, a cell of `$` that is no
+    /// formula, one empty cell, a note cited in a cell, code in a cell.
+    private static let tableBodies = [
+        "> before\n> | a | b |\n> |:-|-:|\n> | 1 | [l](https://e.com) |\n> after",
+        "> | h | **b** |\n> |---|---|\n> | `c` | x |",
+        "> | a |\n> |---|\n> | 1 |\n> | b |\n> |---|\n> | 2 |\n> after",
+        "> - item\n>\n>   | a | b |\n>   |---|---|\n>   | 1 | 2 |\n> - next",
+        "> [!NOTE]\n> text\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n> more",
+        "> | $x^2$ | b |\n> |---|---|\n> | 1 | 2 |",
+        "> text $y$ here\n> | a | b |\n> |---|---|\n> | 1 | costs $5 and $6 |\n>\n> $$\n> z\n> $$",
+        "> | |\n> |---|\n> | |",
+        "> | a[^1] | b |\n> |---|---|\n> | 1 | 2 |\n\n[^1]: the note",
+        "> ## Heading\n> | a | b | c |\n> |---|:-:|--:|\n> | 1 | 2 |\n> | x | y | z | w |\n> ---",
+    ]
+
+    /// An attributed string written out run by run — characters, ranges,
+    /// every attribute — with the objects a conversion makes anew each time
+    /// (the table, its cells, the quoted table's box) written by what they
+    /// hold, so two conversions of one body compare equal exactly when
+    /// they draw and measure alike.
+    private func signature(_ ns: NSAttributedString) -> [String] {
+        func described(_ value: Any) -> String {
+            switch value {
+            case let box as QuotedTableBox:
+                return "box(\(box.layout.columnCount) \(box.layout.showsHeader) \(box.layout.cellRanges) "
+                    + "\(box.ruleColor) \(box.background))"
+            case let style as NSParagraphStyle:
+                let layers: [NSTextBlock.Layer] = [.padding, .border, .margin]
+                let edges: [NSRectEdge] = [.minX, .maxX, .minY, .maxY]
+                let blocks = style.textBlocks.map { block -> String in
+                    let widths = layers.flatMap { layer in edges.map { block.width(for: layer, edge: $0) } }
+                    guard let cell = block as? NSTextTableBlock else { return "block \(widths)" }
+                    let table = cell.table
+                    let tableWidths = layers.flatMap { layer in edges.map { table.width(for: layer, edge: $0) } }
+                    let inset = (table as? FullWidthTextTable)?.leadingInset ?? -1
+                    return "cell(\(cell.startingRow) \(cell.startingColumn) \(widths) "
+                        + "\(String(describing: cell.backgroundColor)) \(cell.verticalAlignment.rawValue) "
+                        + "\(table.numberOfColumns) \(tableWidths) \(inset))"
+                }
+                return "style(\(style.alignment.rawValue) \(style.paragraphSpacing) \(style.paragraphSpacingBefore) "
+                    + "\(style.minimumLineHeight) \(style.maximumLineHeight) \(style.lineSpacing) "
+                    + "\(style.headIndent) \(style.firstLineHeadIndent) \(style.tailIndent) \(blocks))"
+            case let font as NSFont:
+                return "font(\(font.fontName) \(font.pointSize))"
+            default:
+                return String(describing: value)
+                    .replacingOccurrences(of: #"0x[0-9a-f]+"#, with: "0x", options: .regularExpression)
+            }
+        }
+        var runs = [ns.string]
+        ns.enumerateAttributes(in: NSRange(location: 0, length: ns.length)) { attributes, range, _ in
+            runs.append("\(range.location)+\(range.length) "
+                + attributes.map { "\($0.key.rawValue)=\(described($0.value))" }.sorted().joined(separator: " "))
+        }
+        return runs
+    }
+
+    /// A body that goes straight into the converter (the measurer, the
+    /// quote and alert views, the selection's strings) carries each table
+    /// on one character (`QuotedTableStandIn.carrier`), and converts to the
+    /// very string the cells' stand-in gives — run for run, attribute for
+    /// attribute, height for height — in both spacings, with and without a
+    /// math engine; whether it needs the engine is the same answer.
+    func testACarrierStandInConvertsToTheCellsStandInsString() throws {
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let theme = theme(spacing)
+            let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+            for markdown in Self.tableBodies {
+                let contents = bodies(markdown, theme: theme)
+                XCTAssertFalse(contents.isEmpty, markdown)
+                for content in contents {
+                    let cells = renderer.renderQuotedBody(content)
+                    let carrier = renderer.renderQuotedBody(content, tables: .carrier)
+                    XCTAssertEqual(BlockTextConverter.needsMath(carrier), BlockTextConverter.needsMath(cells), markdown)
+                    for math in [MathRendering.none, DocumentSearch.searchMathPlaceholder] {
+                        let fromCells = BlockTextConverter.quotedBody(cells, renderer: renderer, math: math)
+                        let fromCarrier = BlockTextConverter.quotedBody(carrier, renderer: renderer, math: math)
+                        var drawsTable = false
+                        fromCarrier.enumerateAttribute(.quotedTable,
+                                                       in: NSRange(location: 0, length: fromCarrier.length)) { value, _, stop in
+                            if value != nil { drawsTable = true; stop.pointee = true }
+                        }
+                        XCTAssertTrue(drawsTable, "a table is drawn: \(markdown)")
+                        XCTAssertEqual(signature(fromCarrier), signature(fromCells), "\(spacing) \(markdown)")
+                        for width in Self.widths {
+                            XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: fromCarrier, width: width),
+                                           BlockHeightMeasurer.exactHeight(text: fromCells, width: width),
+                                           "\(spacing) \(markdown) at \(width)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opening a document renders a quoted table's cells ONCE, in the
+    /// table's build (`splicingQuotedTables`), as the page renders its
+    /// table's: no cell is rendered into a stand-in the splice throws away
+    /// (`MarkdownRenderer.standInCellRenders`) — the measure, the rows it
+    /// finishes with a math engine, a re-measure at a new width. Until
+    /// then every cell was rendered and converted twice, and a 10-column,
+    /// 2 000-row table in a quote opened in 1.9× its page twin's
+    /// instructions. The control: a reader of the rendered body itself
+    /// (Find, the footnote links) still gets the cells, one render each.
+    @MainActor
+    func testOpeningRendersAQuotedTablesCellsOnce() {
+        let theme = theme()
+        let rows = (0..<20).map { "> | r\($0) | **x** | y |" }.joined(separator: "\n")
+        let markdown = "> text\n> | a | b | c |\n> |---|---|---|\n" + rows
+            + "\n\n> [!TIP]\n> | p | q |\n> |---|---|\n> | 1 | 2 |\n\n> with $x$ a formula\n> | m | n |\n> |---|---|\n> | 3 | 4 |"
+        MarkdownRenderer.standInCellRenders.reset()
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
+        XCTAssertEqual(raw.mathPendingRows.count, 1, "the body with a formula waits for the engine")
+        let finished = BlockHeightMeasurer.measureMathRows(raw.mathPendingRows, in: raw, blocks: blocks, theme: theme,
+                                                           fontScale: 1, contentWidth: 600,
+                                                           math: DocumentSearch.searchMathPlaceholder)
+        _ = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 420,
+                                        math: MathRendering.none)
+        XCTAssertEqual(finished.converted.count, 3)
+        XCTAssertEqual(MarkdownRenderer.standInCellRenders.count, 0, "no cell rendered into a stand-in")
+        let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+        for content in bodies(markdown, theme: theme) { _ = renderer.renderQuotedBody(content) }
+        XCTAssertEqual(MarkdownRenderer.standInCellRenders.count, 3 * 21 + 2 * 2 + 2 * 2, "Find still reads the cells")
+    }
 }

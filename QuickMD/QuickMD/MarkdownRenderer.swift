@@ -1623,9 +1623,15 @@ struct MarkdownRenderer: Sendable {
     /// one: a list line is drawn as a list line outside a quote (1.17), a
     /// fenced block as its code lines on a box (`quotedCode`, 1.17), a
     /// thematic break as the dash rule (`QuotedBodyLine.rule`, 1.17).
-    func renderQuotedBody(_ content: String) -> AttributedString {
+    ///
+    /// `tables`: what a table's stand-in line holds (`QuotedTableStandIn`):
+    /// its cells for a reader of the rendered body (Find, footnote links),
+    /// one carrier character for a body that goes straight into the
+    /// converter (`BlockTextConverter.quotedBody`), whose splice replaces the
+    /// stand-in whole — the converted string is the same either way.
+    func renderQuotedBody(_ content: String, tables: QuotedTableStandIn = .cells) -> AttributedString {
         var result = AttributedString()
-        let lines = renderedQuotedBodyLines(content)
+        let lines = quotedBodyRows(content, tables: tables)
         for (index, line) in lines.enumerated() {
             result.append(line.text)
             if index < lines.count - 1 {
@@ -1667,7 +1673,7 @@ struct MarkdownRenderer: Sendable {
     /// fitted to and centred in that column; print indents it by the item's
     /// characters (`printedQuotedBody`). Until then it was centred on the
     /// quote's whole body.
-    private func quotedBodyRows(_ content: String)
+    private func quotedBodyRows(_ content: String, tables standIn: QuotedTableStandIn = .cells)
         -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
         let body = Self.quotedBodyLinesIndexed(content, definitions: inlineDefinitions)
         let hasItem = body.lines.contains { entry in
@@ -1717,7 +1723,7 @@ struct MarkdownRenderer: Sendable {
                 let column = lists?.column(ofRow: row)
                 let air = scaled(BlockLayout.QuotedCode.air)
                 return (entry.line, quotedTable(headers, cells, alignments, under: column,
-                                                airAbove: air, airBelow: air), column)
+                                                airAbove: air, airBelow: air, standIn: standIn), column)
             case .rule:
                 // A rule an item of the body owns runs from the item's text,
                 // as outside a quote (`renderItemRule`); else the body's.
@@ -2596,14 +2602,36 @@ struct MarkdownRenderer: Sendable {
     /// reads), and its footnote references stay where the body's are read
     /// (`FootnoteLinks`). Its formulas carry no formula mark: the converter
     /// never reads the stand-in's lines as text with formulas.
+    ///
+    /// `standIn: .carrier` (a body that goes straight into the converter):
+    /// one space carries the source instead of the cells — the splice
+    /// throws the stand-in's characters away and builds the cells itself,
+    /// so rendering them here too was the same work twice, and the larger
+    /// part of what a quote's table cost over its page twin (a 10-column,
+    /// 2 000-row table opened in 1.9× the page's instructions). Whether
+    /// the table needs the math engine is then the page table's own gate
+    /// (`TableTextBuilder.needsMath`: only a cell with a `$` or a `&#`
+    /// reference can hold a formula, `formulaAtom`), which renders just
+    /// those cells.
     func quotedTable(_ headers: [String], _ rows: [[String]], _ alignments: [TextAlignment],
                      under column: ListItemColumn? = nil, airAbove: CGFloat = 0,
-                     airBelow: CGFloat = 0) -> AttributedString {
+                     airBelow: CGFloat = 0, standIn: QuotedTableStandIn = .cells) -> AttributedString {
+        if standIn == .carrier {
+            var carrier = AttributedString(" ")
+            carrier[QuotedTableSourceAttribute.self] = QuotedTableSource(
+                headers: headers, rows: rows, alignments: alignments, leading: column?.textIndent ?? 0,
+                airAbove: airAbove, airBelow: airBelow,
+                needsMath: TableTextBuilder.needsMath(headers: headers, rows: rows, style: .grid, renderer: self))
+            return carrier
+        }
         var result = AttributedString()
         var needsMath = false
         for (index, cell) in TableTextBuilder.shownCells(headers: headers, rows: rows, alignments: alignments)
             .enumerated() {
             if index > 0 { result.append(AttributedString("\n")) }
+            #if DEBUG
+            Self.standInCellRenders.record()
+            #endif
             var shown = renderInline(cell)
             if BlockTextConverter.needsMath(shown) {
                 needsMath = true
@@ -2622,6 +2650,29 @@ struct MarkdownRenderer: Sendable {
             airAbove: airAbove, airBelow: airBelow, needsMath: needsMath)
         return result
     }
+
+    /// What a table's stand-in line in a rendered body holds (`quotedTable`,
+    /// `renderQuotedBody(_:tables:)`).
+    enum QuotedTableStandIn {
+        /// The cells' inline Markdown, one cell per line: for whoever reads
+        /// the rendered body itself — Find before the converter
+        /// (`DocumentSearch`), the footnote links (`FootnoteLinks`), print's
+        /// lines, the tests.
+        case cells
+        /// One carrier character: for a body that goes straight into the
+        /// converter (`BlockTextConverter.quotedBody` — the measurer, the
+        /// quote and alert views, the selection's strings), whose splice
+        /// replaces the stand-in whole (`splicingQuotedTables`): the same
+        /// converted string, its cells rendered once.
+        case carrier
+    }
+
+    #if DEBUG
+    /// Unit tests only: the cells rendered into a table's stand-in line
+    /// (`quotedTable` with `.cells`) — none while a body is measured or
+    /// converted for its view, whose stand-in is a carrier.
+    static let standInCellRenders = PrintedLayout.Count()
+    #endif
 
     /// One shown line of a quote or alert body.
     enum QuotedBodyLine: Equatable {

@@ -6905,8 +6905,8 @@ enum BlockHeightMeasurer {
             case .blockquote(let content, let level):
                 // A body with formulas (v1.15) — as `measure` with a live engine.
                 let ns = reusing[block.id]
-                    ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
-                                                     math: math)
+                    ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                     renderer: renderer, math: math)
                 converted[block.id] = ns
                 let ink = textInk(text: ns, width: BlockLayout.Quote.bodyWidth(contentWidth: column, level: level,
                                                                                listInset: listInset))
@@ -6915,7 +6915,8 @@ enum BlockHeightMeasurer {
 
             case .alert(let kind, let content):
                 let ns = reusing[block.id]
-                    ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
+                    ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                     renderer: renderer,
                                                      ground: MathGround.alert(kind, theme: theme), math: math)
                 converted[block.id] = ns
                 heights[index] = BlockLayout.Alert.titleRowHeight(theme: theme, fontScale: fontScale)
@@ -6999,7 +7000,7 @@ enum BlockHeightMeasurer {
         if let reused = reusing[block.id] {
             return math == nil && reused.containsAttachments ? nil : reused
         }
-        let attributed = renderer.renderQuotedBody(content)
+        let attributed = renderer.renderQuotedBody(content, tables: .carrier)
         guard let math else {
             return BlockTextConverter.needsMath(attributed) ? nil
                 : BlockTextConverter.quotedBody(attributed, renderer: renderer, math: .none)
