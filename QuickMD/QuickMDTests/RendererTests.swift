@@ -1038,11 +1038,14 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(DefaultZoom.normalized(-.infinity), 1.0)
     }
 
+    /// Settings ▸ Fonts ▸ Default zoom names each choice as the zoom pill
+    /// does (`ZoomText.percent`; the renderer's own `DefaultZoom.title` went
+    /// in 1.18, nothing called it).
     func testDefaultZoomTitles() {
-        XCTAssertEqual(DefaultZoom.title(for: 1.0), "100%")
-        XCTAssertEqual(DefaultZoom.title(for: 1.25), "125%")
-        XCTAssertEqual(DefaultZoom.title(for: 1.1), "110%")
-        XCTAssertEqual(DefaultZoom.title(for: 0.9), "90%")
+        XCTAssertEqual(ZoomText.percent(1.0), "100%")
+        XCTAssertEqual(ZoomText.percent(1.25), "125%")
+        XCTAssertEqual(ZoomText.percent(1.1), "110%")
+        XCTAssertEqual(ZoomText.percent(0.9), "90%")
     }
 
     func testDefaultZoomStoredReadsItsOwnSuite() throws {

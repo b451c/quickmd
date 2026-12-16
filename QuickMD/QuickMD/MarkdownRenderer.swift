@@ -129,11 +129,6 @@ enum DefaultZoom {
         return best
     }
 
-    /// "125%" — the Picker label and the zoom pill's help text.
-    static func title(for scale: Double) -> String {
-        "\(Int((scale * 100).rounded()))%"
-    }
-
     /// The stored default from `defaults`, normalized (missing key → 1.0).
     /// Separate from `current` so tests can use their own suite.
     static func stored(in defaults: UserDefaults) -> Double {

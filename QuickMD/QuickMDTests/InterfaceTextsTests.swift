@@ -18,7 +18,8 @@ final class InterfaceTextsTests: XCTestCase {
 
     /// The zoom pill, Settings ▸ Fonts ▸ Default zoom and the zoom toast:
     /// the number as the base wrote it (zoom stays under 1000 %, so never
-    /// grouped), the same text the renderer's `DefaultZoom.title` gives.
+    /// grouped); every Default zoom choice as the Picker read it before
+    /// (the renderer's `DefaultZoom.title`, gone in 1.18, written out).
     func testZoomTextsReadAsBefore() {
         let expected: [(Double, String)] = [(0.5, "50%"), (0.9, "90%"), (1.0, "100%"), (1.1, "110%"),
                                             (1.25, "125%"), (1.234, "123%"), (1.75, "175%"), (3.0, "300%")]
@@ -26,9 +27,8 @@ final class InterfaceTextsTests: XCTestCase {
             XCTAssertEqual(ZoomText.percent(scale), text)
             XCTAssertEqual(ZoomText.toast(scale), "Zoom \(text)")
         }
-        for scale in DefaultZoom.choices {
-            XCTAssertEqual(ZoomText.percent(scale), DefaultZoom.title(for: scale), "as the Picker read before")
-        }
+        XCTAssertEqual(DefaultZoom.choices.map(ZoomText.percent), ["90%", "100%", "110%", "125%", "150%", "175%", "200%"],
+                       "as the Picker read before")
     }
 
     /// Reading Mode's toast: Esc ends it unless Source Edit owns Esc.
