@@ -163,6 +163,11 @@ enum HTMLImageSyntax {
         /// before the text and closed after it, so the inline pass pairs it
         /// (K12) and no half of it is drawn raw.
         case text(String)
+
+        var isPictures: Bool {
+            if case .pictures = self { return true }
+            return false
+        }
     }
 
     /// A layout text — a cell's (`<td align="center"><img …><br>Swift
@@ -189,7 +194,6 @@ enum HTMLImageSyntax {
         }
         var open: [Open] = []
         var pieces: [TextPiece] = []
-        var hasPictures = false
         // The text piece being read: where it starts, what is open there,
         // whether it has a visible character yet.
         var textStart = text.startIndex
@@ -217,7 +221,6 @@ enum HTMLImageSyntax {
             else { return false }
             emitText(upTo: current.start, closing: current.open)
             pieces.append(.pictures(tags.images))
-            hasPictures = true
             textStart = end
             openAtText = open
             return true
@@ -251,7 +254,10 @@ enum HTMLImageSyntax {
             guard endRun(at: cursor) else { return nil }
             textIsVisible = true
         }
-        guard endRun(at: text.endIndex), hasPictures else { return nil }
+        // Read from the pieces, not a flag `endRun` sets: the Debug
+        // build's flow check does not see a local function's writes and
+        // warned that the line after this guard never runs.
+        guard endRun(at: text.endIndex), pieces.contains(where: \.isPictures) else { return nil }
         emitText(upTo: text.endIndex, closing: nil)
         return pieces
     }
