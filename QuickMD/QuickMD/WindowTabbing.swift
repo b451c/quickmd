@@ -63,12 +63,23 @@ struct WindowConfigurator: NSViewRepresentable {
             sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
             return
         }
+        waiting.add(window)
         later { [weak window] in
             guard let window else { return }
-            let merged = WindowTabbing.joinExistingTabs(window, among: windows(), in: defaults)
+            waiting.remove(window)
+            // A window still waiting for its own turn is no host: windows
+            // AppKit leaves alone at once (a restore at launch brings them
+            // back untabbed) would otherwise join each other, the newest in
+            // front, and make a group of their own beside the reader's.
+            let hosts = windows().filter { !waiting.contains($0) }
+            let merged = WindowTabbing.joinExistingTabs(window, among: hosts, in: defaults)
             sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
         }
     }
+
+    /// The windows `joinAndSize` left for the next turn, until their turn
+    /// comes. Weak: a window closed meanwhile leaves nothing behind.
+    private static let waiting = NSHashTable<NSWindow>.weakObjects()
 
     /// A document window's first size, then `sized` — in the same turn as
     /// that size, before the window is seen at it (a window opened or

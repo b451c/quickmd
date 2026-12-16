@@ -240,6 +240,11 @@ final class WindowTabbingTests: XCTestCase {
             blocks = []
             due.forEach { $0() }
         }
+        /// The first block only, as the main queue runs them: one per turn.
+        func runFirst() {
+            guard !blocks.isEmpty else { return }
+            blocks.removeFirst()()
+        }
     }
 
     /// A group of two visible tabs (every tab of a group reports `isVisible`)
@@ -306,6 +311,40 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertEqual(new.frame.width, 600, "a tab keeps the group's frame")
         first.fakeTabs = nil
         last.fakeTabs = nil
+    }
+
+    /// Two documents AppKit left on their own at once (a restore at launch
+    /// brings separate windows back untabbed): each joins the reader's
+    /// window, never the other new one, which made a second group beside it.
+    func testTwoDocumentsWaitingAtOnceJoinTheReadersWindowNotEachOther() {
+        let reader = FakeWindow(width: 600)
+        let second = FakeWindow(width: 600)
+        let third = FakeWindow(width: 600)
+        for window in [reader, second, third] {
+            window.fakeVisible = true
+        }
+        let nextTurn = NextTurn()
+        // Front to back, the newest first (`NSApp.orderedWindows`).
+        let frontToBack = { [third, second, reader] }
+        for new in [second, third] {
+            WindowConfigurator.joinAndSize(new, among: frontToBack, appKitTabs: true, in: defaults,
+                                           later: nextTurn.schedule, sized: nil)
+        }
+        XCTAssertEqual(nextTurn.pending, 2)
+        nextTurn.runFirst()
+        XCTAssertTrue(reader.addedTabs.count == 1 && reader.addedTabs.first === second,
+                      "the reader's window takes the first")
+        XCTAssertTrue(third.addedTabs.isEmpty, "never the other new window, still waiting")
+        for tab in [reader, second] {
+            tab.fakeTabs = [reader, second]
+        }
+        nextTurn.runFirst()
+        XCTAssertTrue(second.addedTabs.count == 1 && second.addedTabs.first === third,
+                      "the second after the reader's group's last tab")
+        drainMainQueue()
+        for tab in [reader, second] {
+            tab.fakeTabs = nil  // the tab lists hold the windows strongly
+        }
     }
 
     /// Where AppKit does not tab (a process launched with separate windows,
