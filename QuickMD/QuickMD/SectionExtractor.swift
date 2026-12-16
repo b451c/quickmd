@@ -477,6 +477,29 @@ enum HeadingAnchors {
     }
 }
 
+/// What in-document links can name in one parse (`HeadingAnchors
+/// .targets`), found at the first link followed after the parse and kept
+/// until the next one: asked on every click, the walk read every heading's
+/// and every quote's text again through the inline pass (about 40 ms on a
+/// 10 000-block document, 0.15-0.2 s with 10 000 anchors). Keyed by the
+/// parse's version (`MarkdownView.contentVersion`); a reference type held
+/// in the window's `@State`, as `BlockHeightCache` is, so keeping it
+/// re-renders nothing; emptied when the document closes (constraint 34:
+/// `releaseClosedDocument`). Holds plain values only (ids, rows, names).
+final class LinkTargetCache {
+    private var kept: (version: Int, targets: HeadingAnchors.Targets)?
+
+    /// The targets of parse `version`: the kept ones, or `find()`'s, kept.
+    func targets(version: Int, find: () -> HeadingAnchors.Targets) -> HeadingAnchors.Targets {
+        if let kept, kept.version == version { return kept.targets }
+        let targets = find()
+        kept = (version, targets)
+        return targets
+    }
+
+    func removeAll() { kept = nil }
+}
+
 // MARK: - HTML Anchors
 
 /// The HTML anchors of a document as links see them (v1.18, #68 T10): the

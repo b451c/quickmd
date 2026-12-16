@@ -1053,4 +1053,43 @@ final class HTMLAnchorTests: XCTestCase {
         XCTAssertEqual(blocks.map(\.anchorsAbove), [[], ["empty"], ["pair", "end"]])
         XCTAssertEqual(parse("<p id=\"\" align=\"center\">\n\nText.").map(\.anchorsAbove), [[]])
     }
+
+    /// `QuickMD/QuickMD`, the app's sources.
+    private static let sources = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("QuickMD", isDirectory: true)
+
+    /// A link's targets are found once per parse, at the first link
+    /// followed (asked on every click, a document of thousands of anchors
+    /// read all its headings and quotes again each time), kept for that
+    /// parse only, and let go with the document (constraint 34). The window
+    /// asks the cache with its parse's version and empties it on close.
+    func testLinkTargetsAreFoundOncePerParseAndLetGoOnClose() throws {
+        let cache = LinkTargetCache()
+        let blocks = parse("<a id=\"top-anchor\"></a>\n\n# Title\n\nText.")
+        var found = 0
+        func ask(_ version: Int) -> HeadingAnchors.Targets {
+            cache.targets(version: version) {
+                found += 1
+                return HeadingAnchors.targets(of: blocks, renderer: renderer)
+            }
+        }
+        XCTAssertEqual(ask(1).anchors.map(\.name), ["top-anchor"])
+        XCTAssertEqual(ask(1).headings.map { $0.text }, ["Title"])
+        XCTAssertEqual(found, 1, "the same parse: kept")
+        XCTAssertEqual(ask(2).anchors.map(\.name), ["top-anchor"])
+        XCTAssertEqual(found, 2, "another parse: found again")
+        cache.removeAll()
+        _ = ask(2)
+        XCTAssertEqual(found, 3, "emptied: nothing kept")
+
+        let view = try String(contentsOf: Self.sources.appendingPathComponent("MarkdownView.swift"), encoding: .utf8)
+        XCTAssertTrue(view.contains("linkTargets.targets(version: contentVersion) {"), "the window asks the cache")
+        XCTAssertEqual(view.components(separatedBy: "HeadingAnchors.targets(of:").count - 1, 1,
+                       "and finds the targets nowhere else")
+        let close = try XCTUnwrap(view.range(of: "private func releaseClosedDocument() {"))
+        let end = try XCTUnwrap(view.range(of: "\n    }\n", range: close.upperBound..<view.endIndex))
+        let body = view[close.upperBound..<end.lowerBound]
+        XCTAssertTrue(body.contains("linkTargets.removeAll()"), "the close lets the targets go")
+    }
 }

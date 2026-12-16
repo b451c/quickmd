@@ -109,6 +109,10 @@ struct MarkdownView: View {
     /// Last measured height per block id — lets lazily re-created NSTextView
     /// blocks start at their real height instead of a placeholder (no scroll jumps)
     @State private var heightCache = BlockHeightCache()
+    /// What in-document links can name in `cachedBlocks`: found at the
+    /// first link followed after a parse, kept for that parse
+    /// (`contentVersion`), emptied with the document.
+    @State private var linkTargets = LinkTargetCache()
     /// Debounce so that rapid typing in the search bar coalesces into a single recompute
     @State private var searchDebounce: DispatchWorkItem?
     /// Monotonic token so stale background search results are dropped (the user
@@ -1379,6 +1383,7 @@ struct MarkdownView: View {
         guard !isClosed else { return }
         stopDocumentServices()
         heightCache.removeAll()
+        linkTargets.removeAll()
         cachedBlocks = []
         containers = DocumentContainers()
         textBlockMeta = [:]
@@ -2665,7 +2670,9 @@ struct MarkdownView: View {
             requestScroll(to: targetId, anchor: .footnote(footnote.aim), animated: animated)
             return
         }
-        let targets = HeadingAnchors.targets(of: cachedBlocks, renderer: renderer)
+        let targets = linkTargets.targets(version: contentVersion) {
+            HeadingAnchors.targets(of: cachedBlocks, renderer: renderer)
+        }
         switch HeadingAnchors.target(forFragment: fragment, in: targets.headings, anchors: targets.anchors) {
         case .heading(let id):
             selectHeading(id, animated: animated, isJump: isJump)
