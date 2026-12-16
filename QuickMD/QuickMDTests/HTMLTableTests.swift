@@ -447,10 +447,10 @@ final class HTMLTableTests: XCTestCase {
                        ["table [a]|[b]|[1]|[2]"])
         XCTAssertEqual(roles("<table>\n<tr><td>x\n\n# Heading\n\n- one\n- two"),
                        ["text \"x\"", "h1 Heading", "text \"• one\n• two\""])
-        // Crossed: the cell's text keeps its lone `<div>` half as the lane
-        // keeps one in a layout line's text (K12): drawn, never lost.
+        // Crossed: the cell's lone `<div>` is the layout it applied, as a
+        // layout line's opener nothing closes (#68 T9): "x", never lost.
         XCTAssertEqual(texts("<table><tr><td><div align=\"center\">x</td></div></tr></table>\nafter"),
-                       ["<div align=\"center\">x", "after"])
+                       ["x", "after"])
         XCTAssertEqual(texts("<td>\n<tr>\n</table>\n<table>\ntext"), ["text"])
         // rev-h45 M2's shape with a cell: the text after the pair is drawn.
         XCTAssertEqual(texts("<!-- c --> <td>x</td> tail"), ["x", "tail"])
@@ -1002,5 +1002,172 @@ extension HTMLTableTests {
             for word in words { XCTAssertTrue(drawn.contains(word), "\(why): \(word) lost in \(roles(refused))") }
             XCTAssertNotNil(headerless(control), "control of \(why)")
         }
+    }
+}
+
+// MARK: - 7. Pictures and text in one cell or layout line (#68 T9, D2)
+
+/// A cell (or a `<p align="center">` line) that holds a picture AND text
+/// draws its pictures — a run of them one row — and its text as paragraphs
+/// above or below them in source order (`HTMLImageSyntax.pictureSplit`):
+/// never the `<img …>` source, never half of a tag the pictures cut. An
+/// opener nothing closes is the layout its line applied, never text.
+extension HTMLTableTests {
+
+    /// The all-contributors table (two people), as its bot writes it.
+    private static let contributors = """
+        <table>
+          <tbody>
+            <tr>
+              <td align="center" valign="top" width="14.28%"><a href="https://a.example/ana"><img src="https://avatars.example/u/1?v=4" width="100px;" alt="Ana"/><br /><sub><b>Ana</b></sub></a><br /><a href="#code-ana" title="Code">💻</a></td>
+              <td align="center" valign="top" width="14.28%"><a href="https://a.example/bo"><img src="https://avatars.example/u/2?v=4" width="100px;" alt="Bo"/><br /><sub><b>Bo</b></sub></a><br /><a href="#doc-bo" title="Documentation">📖</a></td>
+            </tr>
+          </tbody>
+        </table>
+        """
+
+    /// Each text block's links as "words→destination", in order.
+    private func links(_ markdown: String) -> [String] {
+        parse(markdown).flatMap { block -> [String] in
+            guard case .text(let text) = block.content else { return [] }
+            return text.runs.compactMap { run in
+                run.link.map { "\(String(text[run.range].characters))→\($0.absoluteString)" }
+            }
+        }
+    }
+
+    /// The links of the pictures `markdown` draws.
+    private func pictureLinks(_ markdown: String) -> [String] {
+        parse(markdown).compactMap { block in
+            guard case .image(let url, _, _, let link) = block.content else { return nil }
+            return "\(url)→\(link?.absoluteString ?? "-")"
+        }
+    }
+
+    /// The all-contributors table: each person's linked picture, then the
+    /// name (bold, linked as the picture is) and the contribution's emoji
+    /// below it, centred as the cell is — no raw `<img`, `<sub>` or `</a>`.
+    func testTheAllContributorsTableDrawsEachPictureAndItsName() {
+        XCTAssertEqual(roles(Self.contributors), [
+            "img https://avatars.example/u/1?v=4 @C", "text \"Ana\u{2028}💻\" @C",
+            "img https://avatars.example/u/2?v=4 @C", "text \"Bo\u{2028}📖\" @C",
+        ])
+        XCTAssertEqual(pictureLinks(Self.contributors), ["https://avatars.example/u/1?v=4→https://a.example/ana",
+                                                         "https://avatars.example/u/2?v=4→https://a.example/bo"])
+        XCTAssertEqual(links(Self.contributors), ["Ana→https://a.example/ana", "💻→#code-ana",
+                                                  "Bo→https://a.example/bo", "📖→#doc-bo"])
+        let name = parse(Self.contributors).compactMap { block -> AttributedString? in
+            if case .text(let text) = block.content { return text } else { return nil }
+        }.first
+        XCTAssertEqual(name.map { InlineSyntaxTests.structure(of: $0) }?.hasPrefix("B<https://a.example/ana>{Ana}"),
+                       true, "the name stays bold and linked")
+    }
+
+    /// Picture and caption in one cell or one `<p align>` line, text
+    /// before, after and between, two pictures as one row: pictures drawn,
+    /// the text in source order, aligned as the cell or line is.
+    func testAPictureAndTextInOneCellAreAPictureAndAParagraph() {
+        let rows: [(String, [String])] = [
+            ("<table>\n<tr>\n<td align=\"center\"><img src=\"swift.svg\" width=\"48\"><br>Swift</td>\n"
+             + "<td align=\"center\"><img src=\"rust.svg\" width=\"48\"><br>Rust</td>\n</tr>\n</table>",
+             ["img swift.svg @C", "text \"Swift\" @C", "img rust.svg @C", "text \"Rust\" @C"]),
+            ("<td><img src=\"a.png\"> caption text</td>", ["img a.png", "text \"caption text\""]),
+            ("<td>text <img src=\"a.png\"> after</td>", ["text \"text\"", "img a.png", "text \"after\""]),
+            ("<td><img src=\"a.png\"><br><img src=\"b.png\"><br>Both</td>", ["row a.png/b.png", "text \"Both\""]),
+            ("<td><img src=\"a.png\">&nbsp;<img src=\"b.png\"> Both</td>", ["row a.png b.png", "text \"Both\""]),
+            ("<td><b><img src=\"a.png\"> Name</b></td>", ["img a.png", "text \"Name\""]),
+            ("<p align=\"center\"><img src=\"logo.png\" width=\"120\"><br>QuickMD</p>",
+             ["img logo.png @C", "text \"QuickMD\" @C"]),
+            ("<div align=\"center\"><img src=\"logo.png\"> trailing words</div>",
+             ["img logo.png @C", "text \"trailing words\" @C"]),
+            // The line's opener closed on the line below: the pair is kept.
+            ("<p align=\"center\"><img src=\"logo.png\"><br>QuickMD\nmore</p>",
+             ["img logo.png @C", "text \"QuickMD more\" @C"]),
+            // Controls: a picture alone is the picture path's; no `src`
+            // reads no picture, and the text stays as written.
+            ("<table><tr><td><img src=\"a.png\"></td></tr></table>", ["img a.png"]),
+            ("<td><img> text</td>", ["text \"<img> text\""]),
+        ]
+        for (markdown, expected) in rows {
+            XCTAssertEqual(roles(markdown), expected, markdown)
+        }
+        XCTAssertEqual(pictureLinks("<p align=\"center\"><a href=\"https://e.com/u\">Ana <img src=\"a.png\"></a> tail"),
+                       ["a.png→https://e.com/u"])
+        XCTAssertEqual(links("<p align=\"center\"><a href=\"https://e.com/u\">Ana <img src=\"a.png\"></a> tail"),
+                       ["Ana→https://e.com/u"])
+        XCTAssertEqual(texts("<p align=\"center\"><a href=\"https://e.com/u\">Ana <img src=\"a.png\"></a> tail"),
+                       ["Ana", "tail"])
+    }
+
+    /// `<p align="center">intro` with nothing closing it, and its text
+    /// above a picture line, read "intro": the opener is the layout its
+    /// line applied (centred), never text. One closed below keeps the
+    /// pair (the inline pass draws it as nothing); a `<div>` in prose stays
+    /// text (K12).
+    func testALayoutOpenerNothingClosesIsNeverText() {
+        let rows: [(String, [String])] = [
+            ("<p align=\"center\">intro", ["text \"intro\" @C"]),
+            ("<p align=\"center\">Intro text\n<img src=\"a.png\"></p>", ["text \"Intro text\" @C", "img a.png @C"]),
+            ("<div align=\"center\">intro\n\nmore\n</div>", ["text \"intro\" @C", "text \"more\" @C"]),
+            ("<center><b>intro</b>", ["text \"intro\" @C"]),
+            ("<p align=\"center\">intro\n</p>", ["text \"intro\" @C"]),
+            ("<p align=\"center\">intro\nmore</p>", ["text \"intro more\" @C"]),
+            ("<p align=\"center\">intro\n<b>bold</b> more</p>", ["text \"intro bold more\" @C"]),
+            ("<p align=\"center\">intro</pre> x", ["text \"intro</pre> x\" @C"]),
+            ("use <div> here", ["text \"use <div> here\""]),
+        ]
+        for (markdown, expected) in rows {
+            XCTAssertEqual(roles(markdown), expected, markdown)
+        }
+    }
+
+    /// `<caption>` is a centred paragraph above what follows; `<colgroup>`
+    /// and `<col>` draw nothing — one line or many. A table with them is
+    /// no data table yet (T9b refuses them): its cells stay the layout.
+    /// Control: a data table whose cell holds `<code>` is still a grid.
+    func testACaptionIsACentredParagraphAndColumnGroupsDrawNothing() {
+        XCTAssertEqual(roles("<table>\n<caption>Cap</caption>\n<colgroup><col width=\"50%\"></colgroup>\n"
+                             + "<tr><td><img src=\"a.png\"></td></tr>\n</table>"),
+                       ["text \"Cap\" @C", "img a.png"])
+        XCTAssertEqual(roles("<table><caption>Cap</caption><col span=\"2\"><tr><td><img src=\"a.png\"></td></tr></table>"),
+                       ["text \"Cap\" @C", "img a.png"])
+        XCTAssertEqual(roles("<table>\n<caption>Cap</caption>\n<tr><th>A</th></tr>\n<tr><td>x</td></tr>\n</table>"),
+                       ["text \"Cap\" @C", "text \"A\"", "text \"x\""])
+        XCTAssertEqual(roles("<table>\n<tr><th>A</th><th>B</th></tr>\n<tr><td><code>x</code></td><td>y</td></tr>\n</table>"),
+                       ["table [A]|[B]|[x]|[y]"])
+        // A `<col>` has no closing tag and opens nothing: twenty of them
+        // (a wide export) leave the cells' alignment its own.
+        XCTAssertEqual(roles("<table>\n" + String(repeating: "<col width=\"5%\">\n", count: 20)
+                             + "<tr><td align=\"center\">x</td></tr>\n</table>"),
+                       ["text \"x\" @C"])
+    }
+
+    /// A reference in a picture's attribute is never drawn, so it never
+    /// numbers a footnote: the note the cell's text cites is 1.
+    func testAPicturesAttributesNumberNoFootnote() {
+        let markdown = "<table>\n<tr><td><img src=\"a.png\" alt=\"x[^b]\"><br>See[^a]</td></tr>\n</table>\n\n"
+            + "Then[^b].\n\n[^a]: A\n[^b]: B"
+        XCTAssertEqual(Array(texts(markdown).prefix(2)), ["See¹", "Then²."])
+    }
+
+    /// Linear: a cell of pictures and words, a centred opener over a long
+    /// paragraph and a page of lone openers each cost linear time.
+    func testPicturesInTextAndLoneOpenersAreLinear() {
+        let cell = CostScaling.compare(small: 625, limit: 24) { n in
+            let markdown = "<td>" + String(repeating: "<a href=\"u\"><img src=\"a.png\"></a><br><sub>w</sub> ", count: n)
+                + "</td>"
+            return { _ = self.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(cell.ratio, 24, cell.description)
+        let paragraph = CostScaling.compare(small: 625, limit: 24) { n in
+            let markdown = "<p align=\"center\">intro\n" + String(repeating: "more text\n", count: n) + "end"
+            return { _ = self.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(paragraph.ratio, 24, paragraph.description)
+        let openers = CostScaling.compare(small: 625, limit: 24) { n in
+            let markdown = String(repeating: "<div align=\"center\">x\nmore\n", count: n)
+            return { _ = self.parse(markdown) }
+        }
+        XCTAssertLessThanOrEqual(openers.ratio, 24, openers.description)
     }
 }

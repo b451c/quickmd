@@ -333,16 +333,27 @@ struct MarkdownBlockParser: Sendable {
                 return false
             }
             footnoteNumbering.note("")
+            // Asked first, as the block loop asks it (the numbering never
+            // reads the nesting): a layout line no item owns draws its
+            // pictures, never their attributes (`takeContainerLine`, D2).
+            let isLayoutLine = html.isLayoutLine
+            let owner = definitionNesting.containerLine(line, sourceLine: index, endsInText: html.endsInText,
+                                                        isLayoutLine: isLayoutLine)
             for event in html.events {
                 switch event {
                 case .summary(let caption): footnoteNumbering.note(caption)
-                case .text(let text): footnoteNumbering.note(MarkdownRenderer.asParagraphLine(text))
+                case .text(let text):
+                    if owner == nil, isLayoutLine, let pieces = HTMLImageSyntax.pictureSplit(text[...]) {
+                        for case .text(let part) in pieces {
+                            footnoteNumbering.note(MarkdownRenderer.asParagraphLine(part))
+                        }
+                    } else {
+                        footnoteNumbering.note(MarkdownRenderer.asParagraphLine(text))
+                    }
                 default: break
                 }
             }
             containerLinesNotedUntil = html.end
-            definitionNesting.containerLine(line, sourceLine: index, endsInText: html.endsInText,
-                                             isLayoutLine: html.isLayoutLine)
             if html.opensComment {
                 commentOpensAt = (html.end, definitionNesting.contentColumn(owning: line))
             }
@@ -1143,6 +1154,27 @@ struct MarkdownBlockParser: Sendable {
         // comment block (`ContainerLine.opensComment`), read here, in the
         // same turn — and a container line its last line goes on with too.
         // Returns the line after all of them.
+        // Whether a line from `start` on, while it goes on with the
+        // paragraph above (no blank line, no line led by a container or
+        // layout tag, no line of pictures: each ends it), closes a `name`
+        // tag (`withoutLoneLayoutOpeners`): `<p align="center">intro⏎more
+        // </p>`. Asked for a layout line's lone opener only; it stops at
+        // the next such line, so the lines are read once together.
+        func layoutCloserBelow(_ name: String, from start: Int) -> Bool {
+            var next = start
+            while next < lines.count {
+                let line = lines[next]
+                if MarkdownRenderer.isBlankLine(line) { return false }
+                let trimmed = line.drop { $0 == " " || $0 == "\t" }
+                if trimmed.first == "<",
+                   HTMLBlockSyntax.leadsWithContainerOrLayoutName(trimmed) || HTMLImageSyntax.scan(trimmed) != nil {
+                    return false
+                }
+                if Self.holdsClosingTag(name, in: line) { return true }
+                next += 1
+            }
+            return false
+        }
         func takeContainerLine(_ first: HTMLBlockSyntax.ContainerLine, at index: Int) -> Int {
             var html = first
             var at = index
@@ -1157,8 +1189,11 @@ struct MarkdownBlockParser: Sendable {
                 // (`- a⏎⏎  <details> text⏎      more`: "more" is no code) —
                 // as the pre-pass tells its own (`ListNesting.containerLine`).
                 // Asked before the flush, which never reads the nesting.
+                // Asked once: it walks the line's events (a line of 5000
+                // cells has 10000).
+                let isLayoutLine = html.isLayoutLine
                 let owner = nesting.containerLine(line, sourceLine: sourceLine, endsInText: html.endsInText,
-                                                  isLayoutLine: html.isLayoutLine)
+                                                  isLayoutLine: isLayoutLine)
                 // A container line is a row boundary — but not a layout
                 // line an item owns: it moves no alignment (`applyLayout`),
                 // so the item's text goes on across it as before the tags
@@ -1166,7 +1201,7 @@ struct MarkdownBlockParser: Sendable {
                 // </p>⏎  more` is "text Hello more", review F3). Where it
                 // starts an HTML block under the item's text, that text has
                 // ended above it already (`htmlBlockEndedParagraph`).
-                if owner == nil || !html.isLayoutLine {
+                if owner == nil || !isLayoutLine {
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
                 }
                 hiddenStarts.append((position: blocks.count, owner: owner))
@@ -1199,7 +1234,38 @@ struct MarkdownBlockParser: Sendable {
                         }
                     case .text(let text):
                         summarizeIfAwaiting()
-                        appendText(text)
+                        // Not on a line an item owns: its text goes on as
+                        // the item's, as before the tags were read.
+                        guard owner == nil, isLayoutLine else {
+                            appendText(text)
+                            continue
+                        }
+                        // #68 T9, D2: an opener nothing closes is the layout
+                        // the line applied, never text; pictures in the text
+                        // are drawn, its text stays paragraphs around them
+                        // in source order (`HTMLImageSyntax.pictureSplit`).
+                        let shown = Self.withoutLoneLayoutOpeners(text) { layoutCloserBelow($0, from: html.end) }
+                        guard let pieces = HTMLImageSyntax.pictureSplit(shown[...]) else {
+                            appendText(shown)
+                            continue
+                        }
+                        for piece in pieces {
+                            switch piece {
+                            case .text(let part):
+                                appendText(part)
+                            case .pictures(let tags):
+                                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                                if tags.count == 1, let tag = tags.first {
+                                    blocks.append(.image(index: blockIndex, url: tag.url, alt: tag.alt, width: tag.width,
+                                                         link: tag.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
+                                                         sourceLine: sourceLine))
+                                } else {
+                                    blocks.append(.imageRow(index: blockIndex, images: Self.rowImages(tags),
+                                                            sourceLine: sourceLine))
+                                }
+                                blockIndex += 1
+                            }
+                        }
                     case .close:
                         closeContainer(closingLine: sourceLine)
                     case .layout(let tag):
@@ -3044,6 +3110,79 @@ struct MarkdownBlockParser: Sendable {
                 text = text[..<open]
             }
             if text.utf8.count == before { return String(text) }
+        }
+    }
+
+    /// A layout line's text (`takeContainerLine`) without the layout
+    /// openers it starts with (`<p align="center">`, `<div …>`,
+    /// `<center>`) that nothing closes — not on the line, nor on a line
+    /// below that goes on with its paragraph (`closedBelow`). The block
+    /// loop read them as the layout they are (their alignment applies);
+    /// left in the text they were half of no pair (K12) and drawn raw:
+    /// `<p align="center">intro` read "<p align="center">intro" (#68 T9).
+    /// An opener closed below (`<p align="center">intro⏎more</p>`) stays:
+    /// the inline pass draws the pair as nothing, as before.
+    static func withoutLoneLayoutOpeners(_ text: String, closedBelow: (String) -> Bool) -> String {
+        guard text.utf8.first == UInt8(ascii: "<") else { return text }
+        func isLayout(_ name: String) -> Bool { name == "p" || name == "div" || name == "center" }
+        let placed = HTMLBlockSyntax.placedTags(in: text[...])
+        guard !placed.opensComment else { return text }
+        var leading: [(name: String, range: Range<Substring.Index>)] = []
+        var cursor = text.startIndex
+        var rest = placed.tags[...]
+        while let first = rest.first, !first.tag.isClosing, isLayout(first.tag.name),
+              text[cursor..<first.range.lowerBound].allSatisfy(\.isWhitespace) {
+            leading.append((first.tag.name, first.range))
+            cursor = first.range.upperBound
+            rest = rest.dropFirst()
+        }
+        guard !leading.isEmpty else { return text }
+        // A closer closes the innermost open tag of its name: one opened
+        // later on the line first.
+        var unclosed = Array(leading.indices)
+        var later: [String: Int] = [:]
+        for (tag, _) in rest where isLayout(tag.name) {
+            if !tag.isClosing {
+                later[tag.name, default: 0] += 1
+            } else if let count = later[tag.name], count > 0 {
+                later[tag.name] = count - 1
+            } else if let index = unclosed.lastIndex(where: { leading[$0].name == tag.name }) {
+                unclosed.remove(at: index)
+            }
+        }
+        let lone = unclosed.filter { !closedBelow(leading[$0].name) }
+        guard !lone.isEmpty else { return text }
+        var shown = text
+        for index in lone.reversed() { shown.removeSubrange(leading[index].range) }
+        return shown.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Whether `line` holds `</name` ending the name (`>` or white space
+    /// after it), any case: `</p>` is no `</pre>`.
+    static func holdsClosingTag(_ name: String, in line: String) -> Bool {
+        let opener = "</" + name
+        var rest = line.lowercased()[...]
+        while let found = rest.range(of: opener) {
+            let next = rest[found.upperBound...].first
+            if next == ">" || next == " " || next == "\t" { return true }
+            rest = rest[found.upperBound...]
+        }
+        return false
+    }
+
+    /// The pictures of a run (`HTMLImageSyntax.TextPiece.pictures`) as
+    /// the row `.imageRow` draws: a gap or a line break where the source
+    /// has one, as `imageParagraph` reads a line of pictures.
+    static func rowImages(_ tags: [HTMLImageSyntax.Tag]) -> [RowImage] {
+        tags.enumerated().map { offset, tag in
+            let separator: RowImage.Separator
+            if offset == 0 {
+                separator = .none
+            } else {
+                separator = tag.breakBefore ? .lineBreak : (tag.spaceBefore ? .space : .none)
+            }
+            return RowImage(url: tag.url, alt: tag.alt, link: tag.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
+                            separator: separator, width: tag.width)
         }
     }
 
@@ -9035,7 +9174,9 @@ extension MarkdownBlockParser {
                         cell = Cell(align: align(tag), isHeader: tag.name == "th")
                     }
                 default:
-                    return nil   // `tfoot`: refused (`tableRefusedTags`).
+                    // `tfoot`, `caption`, `colgroup`, `col`: refused
+                    // (`tableRefusedTags`), the lines stay the layout.
+                    return nil
                 }
             }
             guard take(text[start...]) else { return nil }

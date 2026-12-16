@@ -165,8 +165,12 @@ enum HTMLBlockSyntax {
     /// paragraph, in reading order, and a row of picture cells is one
     /// picture row (`MarkdownBlockParser.imageParagraph`). No grid, no
     /// borders, no spans: columns are not kept. A table tag never shows
-    /// as text (`HTMLInlineTag.Meaning.table`).
-    static let tableTags: Set<String> = ["table", "thead", "tbody", "tfoot", "tr", "td", "th"]
+    /// as text (`HTMLInlineTag.Meaning.table`). `<caption>` is a cell of
+    /// its own, centred (`layoutTag`): its text a centred paragraph, as a
+    /// browser draws it; `<colgroup>` and `<col>` only size columns, which
+    /// the layout has none of: they draw nothing (D2).
+    static let tableTags: Set<String> = ["table", "thead", "tbody", "tfoot", "tr", "td", "th",
+                                         "caption", "colgroup", "col"]
 
     /// The tags a cell starts or ends with, and the tags that bound a row
     /// (`tr`, `table` and the sections): what a picture row may go on
@@ -176,7 +180,10 @@ enum HTMLBlockSyntax {
     /// `tableTags.contains(name)`, answered by the first byte for every
     /// other name (`<a>`, `<br>`, `<img>`: asked per tag of every scan).
     static func isTableTag(_ name: String) -> Bool {
-        name.utf8.first == UInt8(ascii: "t") && tableTags.contains(name)
+        switch name.utf8.first {
+        case UInt8(ascii: "t"), UInt8(ascii: "c"): return tableTags.contains(name)
+        default: return false
+        }
     }
     static func isRowBoundaryTag(_ name: String) -> Bool {
         name == "tr" || name == "table" || name == "tbody" || name == "thead" || name == "tfoot"
@@ -191,7 +198,7 @@ enum HTMLBlockSyntax {
         let alignment: MarkdownBlock.Alignment?
         if tag.isClosing {
             alignment = nil
-        } else if tag.name == "center" {
+        } else if tag.name == "center" || tag.name == "caption" {
             alignment = .center
         } else {
             alignment = tag.attributes["align"].map { Self.alignment(ofValue: $0.utf8) }
@@ -1484,8 +1491,11 @@ struct LayoutStack {
     }
 
     private static let paragraph = "p"
+    private static let column = "col"
 
     mutating func apply(_ tag: HTMLBlockSyntax.LayoutTag) {
+        // `<col>` has no closing tag (a void element): it opens nothing.
+        if tag.name == Self.column { return }
         guard tag.isClosing else {
             closeParagraph()
             closeImplied(by: tag.name)

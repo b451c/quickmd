@@ -105,12 +105,15 @@ final class InlineHTMLTests: XCTestCase {
 
     /// The layout tags' pairs met inside text draw nothing and keep their
     /// content; `<hr>` has no closing tag, so it is half of no pair: text.
-    /// `<sub>`, `<sup>` and unknown names are no tags of the vocabulary
-    /// (text), and neither are autolinks or generics.
+    /// `<sub>` and `<sup>` pairs draw their content as plain text (#68 T9:
+    /// the all-contributors table's names; never raised or lowered, never
+    /// the raw tags), a lone half stays text (K12). Unknown names are no
+    /// tags of the vocabulary (text), and neither are autolinks or generics.
     func testWhatIsNotDrawnAndWhatStaysText() {
         check([
             ("x <div>y</div> <center>z</center> <p>w</p> <h2>h</h2> a<hr>b", "x y z w h a<hr>b"),
-            ("H<sub>2</sub>O and x<sup>2</sup>", "H<sub>2</sub>O and x<sup>2</sup>"),
+            ("H<sub>2</sub>O and x<sup>2</sup>", "H2O and x2"),
+            ("<sub><b>Ana</b></sub> and x<sup>2 and y</sub>", "B{Ana} and x<sup>2 and y</sub>"),
             ("Vec<T> and <foo>bar</foo> and <details>", "Vec<T> and <foo>bar</foo> and <details>"),
             ("<https://e.example/> and <a@b.example>", "<https://e.example/>{https://e.example/} and <mailto:a@b.example>{a@b.example}"),
         ])

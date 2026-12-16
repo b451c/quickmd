@@ -9,7 +9,7 @@ import Foundation
 
 /// An inline HTML tag the inline pass reads (`MarkdownRenderer
 /// .renderInlineFormatting`): `<b>`, `<strong>`, `<i>`, `<em>`, `<code>`,
-/// `<kbd>`, `<a href>`, `<span>`, `<br>`, and the layout tags met inside
+/// `<kbd>`, `<a href>`, `<span>`, `<sub>`, `<sup>`, `<br>`, and the layout tags met inside
 /// text, as READMEs write them in running text.
 ///
 /// A tag is markup only as half of a PAIR inside its own text (a
@@ -42,7 +42,11 @@ struct HTMLInlineTag {
         case kbd
         /// `<a>`: a link when it has an `href`, else nothing (an anchor).
         case link
-        /// `<span>`: nothing, its content as it is.
+        /// `<span>`: nothing, its content as it is. `<sub>` and `<sup>`
+        /// too (#68 T9, D2): their content drawn as plain text — the
+        /// all-contributors table's `<sub><b>Name</b></sub>`, `H<sub>2</sub>O`
+        /// — never raised or lowered (a look the owner has not been shown),
+        /// and never the raw tags.
         case span
         /// `<br>`, `</br>`: one line break (`MarkdownRenderer.lineBreak`).
         case lineBreak
@@ -55,7 +59,8 @@ struct HTMLInlineTag {
         /// stays text.
         case layout
         /// `<table>`, `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<td>`,
-        /// `<th>` met in text (#68 T9): drawn as NOTHING wherever they
+        /// `<th>`, `<caption>`, `<colgroup>`, `<col>` met in text (#68
+        /// T9): drawn as NOTHING wherever they
         /// stand, paired or not — a browser never shows a table's tags, and
         /// HTML lets `</td>` and `</tr>` be left out, so "a lone half is
         /// text" would put raw cell tags on the page. Between two visible
@@ -69,9 +74,9 @@ struct HTMLInlineTag {
 
     /// THE vocabulary: every tag name the inline pass reads, lower case.
     enum Name: String, CaseIterable {
-        case b, strong, i, em, code, kbd, a, span, br
+        case b, strong, i, em, code, kbd, a, span, sub, sup, br
         case p, div, center, h1, h2, h3, h4, h5, h6, hr
-        case table, thead, tbody, tfoot, tr, td, th
+        case table, thead, tbody, tfoot, tr, td, th, caption, colgroup, col
 
         var meaning: Meaning {
             switch self {
@@ -80,10 +85,10 @@ struct HTMLInlineTag {
             case .code: return .code
             case .kbd: return .kbd
             case .a: return .link
-            case .span: return .span
+            case .span, .sub, .sup: return .span
             case .br: return .lineBreak
             case .p, .div, .center, .h1, .h2, .h3, .h4, .h5, .h6, .hr: return .layout
-            case .table, .thead, .tbody, .tfoot, .tr, .td, .th: return .table
+            case .table, .thead, .tbody, .tfoot, .tr, .td, .th, .caption, .colgroup, .col: return .table
             }
         }
 
@@ -113,12 +118,14 @@ struct HTMLInlineTag {
             case .h4: return 14
             case .h5: return 15
             case .h6: return 16
-            case .br, .hr, .table, .thead, .tbody, .tfoot, .tr, .td, .th: return nil
+            case .sub: return 17
+            case .sup: return 18
+            case .br, .hr, .table, .thead, .tbody, .tfoot, .tr, .td, .th, .caption, .colgroup, .col: return nil
             }
         }
 
         /// How many stacks `stack` numbers.
-        static let stackCount = 17
+        static let stackCount = 19
     }
 
     let name: Name
