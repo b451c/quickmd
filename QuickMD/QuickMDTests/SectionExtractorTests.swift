@@ -642,6 +642,15 @@ final class HTMLAnchorTests: XCTestCase {
             XCTAssertTrue(landed.shows.contains(holds), "\(name): \(landed.shows)")
             XCTAssertEqual(landed.place, .inText, name)
         }
+        // A quote's and an alert's drawn body carry the mark: their views land on its line.
+        for name in ["in-quote", "in-alert"] {
+            guard case .anchor(let anchor) = target(name, in: blocks) else { return XCTFail(name) }
+            switch blocks[anchor.row].content {
+            case .blockquote(let content, _), .alert(_, let content):
+                XCTAssertEqual(InlineAnchorAttribute.names(in: renderer.renderQuotedBody(content)), [name])
+            default: XCTFail(name)
+            }
+        }
         XCTAssertNil(landing("nowhere", in: blocks))
         XCTAssertEqual(target("nowhere", in: blocks), .none)
 
