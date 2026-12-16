@@ -644,62 +644,62 @@ final class HTMLAnchorTests: XCTestCase {
         }
         XCTAssertNil(landing("nowhere", in: blocks))
         XCTAssertEqual(target("nowhere", in: blocks), .none)
+
+        // GitHub's answers on a parsed document: an anchor never renumbers
+        // the headings; the first in the document wins.
+        let intro = parse("<a id=\"intro\"></a>\n\n# Intro\n\n## Intro\n\n<a id=\"Readme-Top\"></a>\n\nEnd.")
+        XCTAssertEqual(landing("intro", in: intro)?.shows, "Intro")
+        XCTAssertEqual(target("intro-1", in: intro), .heading(intro[1].id))
+        XCTAssertEqual(landing("user-content-readme-top", in: intro)?.shows, "End.")
     }
 
     /// Point 2: ONE rule for names, headings and anchors alike — the first
     /// target in the document whose id is the fragment, then in any case,
-    /// then without GitHub's `user-content-`, then the fragment's slug.
+    /// then without GitHub's `user-content-`, then the fragment's slug
+    /// (heading ids only: an anchor's name is never slugged). Asked of the
+    /// rule alone (targets built by hand, `headingsBefore` = the headings
+    /// above each anchor), so it pins the rule and nothing else.
     func testTheFragmentRuleIsOneForHeadingsAndAnchors() throws {
-        let blocks = parse("""
-        <a id="intro"></a>
-
-        # Intro
-
-        ## Intro
-
-        <a id="Mixed-Case"></a>
-
-        Mixed para.
-
-        <a name="spaced name"></a>
-
-        Spaced para.
-
-        <a id="dup"></a>first
-
-        <a id="dup"></a>second
-
-        ## Setup
-
-        <a id="setup"></a>
-
-        Setup para.
-        """)
-        // An anchor first in the document wins over the heading it stands
-        // before; the headings keep their own numbering.
-        XCTAssertEqual(landing("intro", in: blocks)?.shows, "Intro")
-        guard case .anchor = target("intro", in: blocks) else { return XCTFail("the anchor is first") }
-        XCTAssertEqual(target("intro-1", in: blocks), .heading(blocks[1].id))
-        XCTAssertEqual(target("user-content-intro-1", in: blocks), .heading(blocks[1].id))
-        // A heading first in the document wins over a later anchor.
-        guard case .heading(let setup) = target("setup", in: blocks) else { return XCTFail("the heading is first") }
-        XCTAssertEqual(blocks.first { $0.id == setup }.map(shown), "Setup")
-        // Case, GitHub's prefix, a percent-decoded space, the first duplicate.
-        for fragment in ["Mixed-Case", "mixed-case", "MIXED-CASE", "user-content-Mixed-Case", "User-Content-mixed-case"] {
-            XCTAssertEqual(landing(fragment, in: blocks)?.shows, "Mixed para.", fragment)
+        let headings: [(id: String, text: String)] = [("h-intro", "Intro"), ("h-intro-again", "Intro"), ("h-setup", "Setup")]
+        func anchor(_ name: String, _ block: String, before: Int) -> HTMLAnchors.Anchor {
+            HTMLAnchors.Anchor(name: name, blockId: block, row: 0, place: .top, headingsBefore: before)
         }
-        XCTAssertEqual(landing("spaced name", in: blocks)?.shows, "Spaced para.")
-        XCTAssertEqual(landing("Spaced Name", in: blocks)?.shows, "Spaced para.", "any case")
-        XCTAssertEqual(target("spaced-name", in: blocks), .none, "an anchor's name is never slugged")
-        XCTAssertEqual(landing("dup", in: blocks)?.shows, "first")
+        let anchors = [anchor("intro", "a-intro", before: 0), anchor("Mixed-Case", "a-mixed", before: 2),
+                       anchor("spaced name", "a-spaced", before: 2), anchor("dup", "a-dup-first", before: 2),
+                       anchor("dup", "a-dup-second", before: 2), anchor("setup", "a-setup", before: 3),
+                       anchor("top", "a-top", before: 3)]
+        func block(_ fragment: String) -> String? {
+            switch HeadingAnchors.target(forFragment: fragment, in: headings, anchors: anchors) {
+            case .heading(let id): return id
+            case .anchor(let anchor): return anchor.blockId
+            case .top: return "TOP"
+            case .none: return nil
+            }
+        }
+        // An anchor before the heading it shares an id with wins; the
+        // headings keep their own numbering (`intro-1` is the second).
+        XCTAssertEqual(block("intro"), "a-intro")
+        XCTAssertEqual(block("intro-1"), "h-intro-again")
+        XCTAssertEqual(block("user-content-intro-1"), "h-intro-again")
+        // A heading before an anchor of the same id wins.
+        XCTAssertEqual(block("setup"), "h-setup")
+        // Case, GitHub's prefix, a space, the first duplicate.
+        for fragment in ["Mixed-Case", "mixed-case", "MIXED-CASE", "user-content-Mixed-Case", "User-Content-mixed-case"] {
+            XCTAssertEqual(block(fragment), "a-mixed", fragment)
+        }
+        XCTAssertEqual(block("spaced name"), "a-spaced")
+        XCTAssertEqual(block("Spaced Name"), "a-spaced", "any case")
+        XCTAssertNil(block("spaced-name"), "an anchor's name is never slugged")
+        XCTAssertEqual(block("Install Guide"), nil)
+        XCTAssertEqual(block("Setup"), "h-setup")
+        XCTAssertEqual(block("dup"), "a-dup-first")
+        XCTAssertNil(block("user-content-"))
+        // `#top` is the top unless a target claims it — an anchor too; `#` always.
+        XCTAssertEqual(block("top"), "a-top")
+        XCTAssertEqual(HeadingAnchors.target(forFragment: "top", in: headings), .top)
+        XCTAssertEqual(block(""), "TOP")
         XCTAssertEqual(HeadingAnchors.inDocumentFragment(of: try XCTUnwrap(URL(string: "#spaced%20name"))),
                        "spaced name")
-        XCTAssertEqual(target("user-content-", in: blocks), .none)
-
-        // `#top` is the top unless a target claims it — an anchor too.
-        XCTAssertEqual(target("top", in: parse("# Title\n\ntext")), .top)
-        let claimed = parse("# Title\n\nText.\n\n<a id=\"top\"></a>\n\nBelow.")
-        XCTAssertEqual(landing("top", in: claimed)?.shows, "Below.")
     }
 
     /// Point 4: an anchor draws nothing and changes nothing drawn — same
@@ -730,6 +730,10 @@ final class HTMLAnchorTests: XCTestCase {
             let location = try XCTUnwrap(InlineAnchorAttribute.location(of: item.name, in: converted), item.anchored)
             XCTAssertEqual((converted.string as NSString).substring(from: location), item.from, item.anchored)
         }
+        // Where the row's view lands before it is on display: the share of
+        // the text before the anchor.
+        let share = try XCTUnwrap(HTMLAnchors.share(of: "mid", in: renderer.renderInline(cases[0].anchored)))
+        XCTAssertEqual(share, CGFloat(17) / CGFloat(34), accuracy: 0.001)
         // Every name of a text, in order; tag names and values in any case.
         XCTAssertEqual(renderer.inlineAnchorNames("<A ID=one></A> x <a name='two' id=\"three\">t</a> <b id=four>b</b>"),
                        ["one", "three", "two", "four"])
@@ -748,6 +752,9 @@ final class HTMLAnchorTests: XCTestCase {
             ("<a id=\"x\"></a>\n\nPara one.\n\nPara two.", "Para one.\n\nPara two.", 0, "x"),
             ("Para one.\n\n<a name=\"y\"></a>\n## Title\n\nPara two.", "Para one.\n\n## Title\n\nPara two.", 1, "y"),
             ("Para one.\n\n<a id=\"end\"></a>", "Para one.", 0, "end"),
+            // A row that draws nothing (an empty pair, not a wrapper line): left out, its anchor the next block's.
+            ("<span id=\"sp\"></span>\n\nPara one.\n\nPara two.", "Para one.\n\nPara two.", 0, "sp"),
+            ("Para one.\n\n<b id=\"bb\"></b>\n\nPara two.", "Para one.\n\nPara two.", 1, "bb"),
             // Inside a paragraph (CommonMark: the line goes on it): that paragraph's.
             ("Para one\n<a id=\"in\"></a>\ngoes on.\n\nPara two.", "Para one\ngoes on.\n\nPara two.", 0, "in"),
             ("Para one.\n\n<a id=\"p2\"></a>\n\nPara two.\n\nPara three.", "Para one.\n\nPara two.\n\nPara three.", 1, "p2"),
@@ -782,31 +789,31 @@ final class HTMLAnchorTests: XCTestCase {
         XCTAssertTrue(blind.needsAim)
         XCTAssertNil(FootnoteLandingMark.range(for: aim, in: NSAttributedString(string: "x")))
 
-        let blocks = parse(Self.everywhere)
-        guard case .anchor(let mid) = target("mid", in: blocks), case .text(let text) = blocks[mid.row].content else {
-            return XCTFail("mid")
-        }
-        let share = try XCTUnwrap(HTMLAnchors.share(of: "mid", in: text))
-        XCTAssertGreaterThan(share, 0.3)
-        XCTAssertLessThan(share, 1)
+        let blocks = parse("# Project\n\nIntro.\n\nA paragraph with an anchor inside.")
         let reading = NavigationPlace(block: blocks[0], row: 0, offset: 4)
-        let to = NavigationPlace(block: blocks[mid.row], row: mid.row)
+        let to = NavigationPlace(block: blocks[2], row: 2)
         var history = NavigationHistory()
         XCTAssertTrue(history.record(from: reading, to: to, aim: .anchor("mid")))
         let back = try XCTUnwrap(history.go(.back, in: blocks))
         XCTAssertEqual(back, .init(row: 0, offset: 4))
         let forward = try XCTUnwrap(history.go(.forward, in: blocks))
-        XCTAssertEqual(forward.row, mid.row)
+        XCTAssertEqual(forward.row, 2)
         XCTAssertEqual(forward.aim, .anchor("mid"))
     }
 
     /// Point 3: Export as PDF jumps to the block that holds the anchor (or
     /// that it stands right before), as a heading link does.
     func testAPDFLinkToAnAnchorJumpsToItsBlock() throws {
-        let blocks = parse(Self.everywhere)
+        // Anchors as the parser leaves them (by hand: this pins the PDF's
+        // side only): one right before a block, one in a text row's run.
+        var blocks = parse("# Project\n\nUsage text.\n\nA paragraph with an anchor inside.")
+        blocks[1] = blocks[1].withAnchorsAbove(["usage"])
+        guard case .text(var text) = blocks[2].content else { return XCTFail("fixture: a text row") }
+        text[InlineAnchorAttribute.self] = InlineAnchorAttribute.value([(offset: 17, names: ["mid"])])
+        blocks[2] = blocks[2].replacingContent(.text(text), substitutesFormula: false)
         let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer)
         for (fragment, shows) in [("usage", "Usage text."), ("mid", "A paragraph with an anchor inside."),
-                                  ("readme-top", "Project")] {
+                                  ("project", "Project")] {
             let url = try XCTUnwrap(URL(string: "#\(fragment)"))
             guard case .block(let id) = PrintedLinks.target(of: url, anchors: anchors) else {
                 XCTFail(fragment)
