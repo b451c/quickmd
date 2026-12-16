@@ -890,6 +890,63 @@ final class PictureCaptionTests: XCTestCase {
         XCTAssertEqual(roles(table(good)), ["row a.png[A @C] b.png[B @C]"])
     }
 
+    // MARK: Cost
+
+    /// Captioned pictures, either way of writing them, cost time linear in
+    /// their count — parsed, 625 then 5 000 pictures (`CostScaling`;
+    /// 10 000 in the release probe), and measured, 312 then 2 496 (the
+    /// same blocks either way) — and the lines read ahead for the captions
+    /// are at most twice the document's lines; a table of text reads none.
+    func testCaptionedPicturesParseAndMeasureInLinearTime() {
+        func captionRows(_ pictures: Int) -> String {
+            let row = "<tr>\n<td><img src=\"a.png\" width=\"300\"></td>\n<td><img src=\"b.png\" width=\"300\"></td>\n"
+                + "</tr>\n<tr>\n<td align=\"center\"><em>Light</em></td>\n<td align=\"center\">Dark</td>\n</tr>"
+            return "<div align=\"center\">\n<table>\n" + Array(repeating: row, count: pictures / 2).joined(separator: "\n")
+                + "\n</table>\n</div>"
+        }
+        func oneCell(_ pictures: Int) -> String {
+            let row = "<tr>\n<td align=\"center\"><img src=\"a.png\" width=\"300\"><br><em>Light</em></td>\n"
+                + "<td align=\"center\"><img src=\"b.png\" width=\"300\"><br>Dark</td>\n</tr>"
+            return "<table>\n" + Array(repeating: row, count: pictures / 2).joined(separator: "\n") + "\n</table>"
+        }
+        // A table of text reads no line ahead (`mayHoldPicturesOverCaptions`).
+        let grid = "<table>\n" + Array(repeating: "<tr>\n<td>Name</td>\n<td>Value <em>x</em></td>\n</tr>", count: 200)
+            .joined(separator: "\n") + "\n</table>"
+        let gridBefore = MarkdownBlockParser.captionLineReads.count
+        _ = parse(grid)
+        XCTAssertEqual(MarkdownBlockParser.captionLineReads.count - gridBefore, 0, "a table of text")
+        for (name, make) in [("caption rows", captionRows), ("one cell", oneCell)] as [(String, (Int) -> String)] {
+            let sample = parse(make(20))
+            XCTAssertEqual(sample.count, 10, name)
+            XCTAssertTrue(sample.allSatisfy { block in
+                guard case .imageRow(let images) = block.content else { return false }
+                return images.map { $0.caption.map { String($0.text.characters) } } == ["Light", "Dark"]
+            }, name)
+            let markdown = make(400)
+            let before = MarkdownBlockParser.captionLineReads.count
+            _ = parse(markdown)
+            XCTAssertLessThanOrEqual(MarkdownBlockParser.captionLineReads.count - before,
+                                     2 * markdown.split(separator: "\n").count, name)
+            let parsing = CostScaling.compare(small: 625, limit: 24) { n in
+                let markdown = make(n)
+                return { _ = self.parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(parsing.ratio, 24, "\(name): \(parsing.description)")
+            guard name == "caption rows" else { continue }
+            let measuring = CostScaling.compare(small: 312, limit: 24) { n in
+                let blocks = self.parse(make(n))
+                var known: [NSString: CGSize] = [:]
+                known["a.png"] = CGSize(width: 800, height: 500)
+                known["b.png"] = CGSize(width: 800, height: 500)
+                return {
+                    _ = BlockHeightMeasurer.measure(blocks: blocks, theme: self.theme, fontScale: 1, contentWidth: 700,
+                                                    imageSizes: known, math: nil)
+                }
+            }
+            XCTAssertLessThanOrEqual(measuring.ratio, 24, "\(name) measured: \(measuring.description)")
+        }
+    }
+
     // MARK: Layout
 
     /// A README table of `count` pictures of `size` with `captions` (nil:

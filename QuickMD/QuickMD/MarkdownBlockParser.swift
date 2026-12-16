@@ -5232,9 +5232,13 @@ struct MarkdownBlockParser: Sendable {
     /// tag on a cell's line. A Markdown picture in such a cell is no
     /// picture (GitHub reads no Markdown on an HTML block's line).
     static func picturesOverCaptions(at start: Int, in lines: [String]) -> [PictureOverCaption]? {
+        guard mayHoldPicturesOverCaptions(at: start, in: lines) else { return nil }
         var cells: [PictureOverCaption] = []
         var index = start
         while index < lines.count, index < start + captionRowLineLimit {
+            #if DEBUG
+            Self.captionLineReads.add()
+            #endif
             // A cell of the picture alone is a line of pictures, no
             // layout line (`<td><img …></td>`).
             if case .tags(let tags)? = HTMLImageSyntax.scan(lines[index].drop(while: { $0 == " " || $0 == "\t" })),
@@ -5262,6 +5266,41 @@ struct MarkdownBlockParser: Sendable {
               tags.images.isEmpty, let first = tags.layout.first?.tag,
               ["tr", "table", "thead", "tbody", "tfoot"].contains(first.name) else { return nil }
         return cells
+    }
+
+    /// Whether the lines from `start` may be a row of pictures over their
+    /// captions (`picturesOverCaptions`), asked of their bytes before a tag
+    /// is read: two lines or more in a row with an `<img` each, and a `<br`
+    /// after the `<img` on one of them. Every row the full reading takes
+    /// passes; the rows of a table that is not one — a row of pictures
+    /// alone, a row of text — stop here (read in full at every row, a
+    /// table of text took 8 % more instructions to parse).
+    static func mayHoldPicturesOverCaptions(at start: Int, in lines: [String]) -> Bool {
+        /// The end of the first `<img` (any case) in `bytes` from `from`.
+        func end(of tag: [UInt8], in bytes: String.UTF8View, from: String.Index) -> String.Index? {
+            var index = from
+            while let open = bytes[index...].firstIndex(of: UInt8(ascii: "<")) {
+                var at = bytes.index(after: open)
+                var matched = 0
+                while matched < tag.count, at < bytes.endIndex, bytes[at] | 0x20 == tag[matched] {
+                    matched += 1
+                    at = bytes.index(after: at)
+                }
+                if matched == tag.count { return at }
+                index = bytes.index(after: open)
+            }
+            return nil
+        }
+        let img = Array("img".utf8), br = Array("br".utf8)
+        var index = start
+        var broken = false
+        while index < lines.count, index < start + captionRowLineLimit {
+            let bytes = lines[index].utf8
+            guard let picture = end(of: img, in: bytes, from: bytes.startIndex) else { break }
+            if !broken, end(of: br, in: bytes, from: picture) != nil { broken = true }
+            index += 1
+        }
+        return broken && index - start > 1
     }
 
     /// A cell's text read as a picture over its caption
@@ -5359,6 +5398,9 @@ struct MarkdownBlockParser: Sendable {
         }
         var index = end
         while index < lines.count, index < end + captionRowLineLimit {
+            #if DEBUG
+            Self.captionLineReads.add()
+            #endif
             defer { index += 1 }
             let line = lines[index]
             if MarkdownRenderer.isBlankLine(line) { continue }
@@ -5456,6 +5498,10 @@ struct MarkdownBlockParser: Sendable {
     /// process too — a source-tint parse left queued by another test), and
     /// the test reads the count of its own parse only.
     static let imageParagraphLineScans = ScanCounter()
+    /// Lines read ahead for a picture row's captions (`captionRow`,
+    /// `picturesOverCaptions`; 1.18, O28), per thread as
+    /// `imageParagraphLineScans`: a bounded number per row.
+    static let captionLineReads = ScanCounter(key: "QuickMD.ScanCounter.captionLines")
     /// Lines the definitions pre-pass asked for a footnote or link
     /// definition (outside every fenced, `$$`, comment and indented code
     /// block), per thread as `imageParagraphLineScans`: a fence's lines are
