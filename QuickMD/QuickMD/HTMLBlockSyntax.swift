@@ -1481,6 +1481,11 @@ struct LayoutStack {
     /// its own (`MarkdownBlockParser.captionRow`).
     var innermostIsCell: Bool { open.last.map { HTMLBlockSyntax.isCellTag($0.name) } ?? false }
 
+    /// A table row (`<tr>`) is the innermost thing open, no cell yet: a row
+    /// of pictures over their captions may start here
+    /// (`MarkdownBlockParser.picturesOverCaptions`).
+    var innermostIsRow: Bool { open.last?.name == "tr" }
+
     /// A `<p>` is open (always the innermost: every block start closes it):
     /// the block loop closes it at the next blank line.
     var paragraphIsOpen: Bool {

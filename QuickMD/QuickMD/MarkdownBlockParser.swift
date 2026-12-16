@@ -1633,6 +1633,54 @@ struct MarkdownBlockParser: Sendable {
                 continue
             }
 
+            // A table row written a cell per line, every cell a picture
+            // over its caption (`<td><img …><br><em>caption</em></td>`,
+            // 1.18 O28; `picturesOverCaptions`): the pictures are one row,
+            // drawn where its first cell opens, and each cell's line is
+            // then read as the layout line it is with its picture taken
+            // out — its caption the cell's paragraph, as a caption row's
+            // cell is — which the parse's last step folds under its picture
+            // (`foldingCaptions`). Only where a row is open and no item
+            // owns the line.
+            if layout.innermostIsRow, !nesting.lineIsRawText, nesting.contentColumn(owning: line) == 0,
+               let cells = Self.picturesOverCaptions(at: i, in: lines), let last = cells.last {
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                notePictured(i..<last.line + 1)
+                // The row takes the alignment in its first cell, as a row
+                // of picture cells does (`imageParagraph`).
+                applyLayout(cells[0].open, ownedByItem: false)
+                captionFolds.append(CaptionFold(row: blocks.count,
+                                                cells: cells.map { $0.caption == nil ? nil : lineMap[$0.line] },
+                                                aligned: cells.map { $0.open.alignment != nil },
+                                                endLine: lineMap[last.line]))
+                let images = cells.indices.map { index in
+                    RowImage(url: cells[index].picture.url, alt: cells[index].picture.alt,
+                             link: cells[index].picture.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
+                             separator: index == 0 ? .none : .space, width: cells[index].picture.width)
+                }
+                blocks.append(.imageRow(index: blockIndex, images: images, sourceLine: sourceLine))
+                blockIndex += 1
+                for (index, cell) in cells.enumerated() {
+                    guard let caption = cell.caption else {
+                        // The picture alone: a line of pictures, as the
+                        // image path reads one (paragraph text for the
+                        // list nesting, its tags moving the alignment).
+                        _ = nesting.text(lines[cell.line], sourceLine: lineMap[cell.line])
+                        if index > 0 { applyLayout(cell.open, ownedByItem: false) }
+                        applyLayout(cell.close, ownedByItem: false)
+                        continue
+                    }
+                    let events: [HTMLBlockSyntax.ContainerEvent] = (index == 0 ? [] : [.layout(cell.open)])
+                        + [.text(caption), .layout(cell.close)]
+                    _ = takeContainerLine(HTMLBlockSyntax.ContainerLine(events: events, end: cell.line + 1,
+                                                                        opensComment: false,
+                                                                        endsInText: cell.endsInText),
+                                          at: cell.line)
+                }
+                i = last.line + 1
+                continue
+            }
+
             // A container line (`takeContainerLine`). Inside a raw-text
             // block no layout tag is read (`ListNesting.lineIsRawText`).
             if let html = HTMLBlockSyntax.containerLine(in: lines, at: i, readsLayout: !nesting.lineIsRawText) {
@@ -5154,6 +5202,87 @@ struct MarkdownBlockParser: Sendable {
         }
         return Self.endsWithBackslashBreak(lines[index - 1])
             ? .notImages(checkedUntil: index) : .images(images, end: index, layout: layout)
+    }
+
+    /// A cell of a row of pictures over their captions
+    /// (`picturesOverCaptions`): its line (index in `lines`), its opening
+    /// and closing tags, its picture and the caption's text after the
+    /// `<br>` (nil: the cell is the picture alone).
+    struct PictureOverCaption {
+        let line: Int
+        let open: HTMLBlockSyntax.LayoutTag
+        let picture: HTMLImageSyntax.Tag
+        let caption: String?
+        let close: HTMLBlockSyntax.LayoutTag
+        let endsInText: Bool
+    }
+
+    /// The cells of a table row written one per line from `start`, each a
+    /// picture over its caption (1.18, O28) — the README's
+    /// `<td align="center"><img src="light.png" width="400"><br><em>Light
+    /// Mode</em></td>`: on each line one cell, opened and closed there,
+    /// holding one HTML picture (linked or not), a `<br>` and the caption's
+    /// inline text, or the picture alone. Two cells or more, one caption at
+    /// least, on consecutive lines (at most `captionRowLineLimit`), and the
+    /// row ends right under them (`</tr>`, `<tr>`, `</table>`, a table
+    /// section's tag). Anything else is nil and the lines are read as they
+    /// always were: a caption holding a picture, text before the picture,
+    /// a link opened before the picture and closed in the caption (the
+    /// all-contributors cell), a blank line between two cells, another
+    /// tag on a cell's line. A Markdown picture in such a cell is no
+    /// picture (GitHub reads no Markdown on an HTML block's line).
+    static func picturesOverCaptions(at start: Int, in lines: [String]) -> [PictureOverCaption]? {
+        var cells: [PictureOverCaption] = []
+        var index = start
+        while index < lines.count, index < start + captionRowLineLimit {
+            // A cell of the picture alone is a line of pictures, no
+            // layout line (`<td><img …></td>`).
+            if case .tags(let tags)? = HTMLImageSyntax.scan(lines[index].drop(while: { $0 == " " || $0 == "\t" })),
+               tags.images.count == 1, let picture = tags.images.first, tags.layout.count == 2,
+               case let (open, close) = (tags.layout[0], tags.layout[1]),
+               open.beforeImage == 0, !open.tag.isClosing, HTMLBlockSyntax.isCellTag(open.tag.name),
+               close.beforeImage == 1, close.tag.isClosing, close.tag.name == open.tag.name {
+                cells.append(PictureOverCaption(line: index, open: open.tag, picture: picture, caption: nil,
+                                                close: close.tag, endsInText: false))
+                index += 1
+                continue
+            }
+            guard let html = HTMLBlockSyntax.containerLine(in: lines, at: index), !html.opensComment,
+                  html.end == index + 1, html.events.count == 3,
+                  case .layout(let open) = html.events[0], !open.isClosing, HTMLBlockSyntax.isCellTag(open.name),
+                  case .text(let text) = html.events[1],
+                  case .layout(let close) = html.events[2], close.isClosing, close.name == open.name,
+                  let (picture, caption) = pictureOverCaption(text), caption != nil else { break }
+            cells.append(PictureOverCaption(line: index, open: open, picture: picture, caption: caption,
+                                            close: close, endsInText: html.endsInText))
+            index += 1
+        }
+        guard cells.count > 1, cells.contains(where: { $0.caption != nil }), index < lines.count,
+              case .tags(let tags)? = HTMLImageSyntax.scan(lines[index].drop(while: { $0 == " " || $0 == "\t" })),
+              tags.images.isEmpty, let first = tags.layout.first?.tag,
+              ["tr", "table", "thead", "tbody", "tfoot"].contains(first.name) else { return nil }
+        return cells
+    }
+
+    /// A cell's text read as a picture over its caption
+    /// (`picturesOverCaptions`): one picture (`leadingPictures`), then —
+    /// past a `<br>` — the caption's inline text, with no picture in it;
+    /// or the picture alone (caption nil). Nil for anything else.
+    static func pictureOverCaption(_ text: String) -> (picture: HTMLImageSyntax.Tag, caption: String?)? {
+        guard text.first == "<" else { return nil }
+        let (pictures, rest) = leadingPictures(text[...])
+        guard pictures.count == 1, let picture = pictures.first else { return nil }
+        if rest.isEmpty { return (picture, nil) }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard body.hasSuffix(rest) else { return nil }
+        // The tags the picture was read from: a `<br>` after its `<img`,
+        // every link opened there closed there.
+        let tags = String(decoding: body.utf8.prefix(body.utf8.count - rest.utf8.count), as: UTF8.self).lowercased()
+        func count(_ tag: String) -> Int { tags.components(separatedBy: tag).count - 1 }
+        guard let image = tags.range(of: "<img"), tags[image.upperBound...].contains("<br"),
+              count("<a ") + count("<a>") + count("<a\t") + count("<a\n") == count("</a"),
+              !rest.contains("!["), rest.range(of: "<img", options: .caseInsensitive) == nil else { return nil }
+        return (picture, rest)
     }
 
     /// The most lines `captionRow` reads under a row of pictures: a row of

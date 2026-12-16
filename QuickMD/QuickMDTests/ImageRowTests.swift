@@ -825,6 +825,71 @@ final class PictureCaptionTests: XCTestCase {
         XCTAssertEqual(roles(rowOf + "<td>A</td>\n<td>B</td>\n</tr>\n</table>"), ["row a.png[A @C] b.png[B @C]"])
     }
 
+    // MARK: A picture over its caption in every cell
+
+    /// The README's other way to write it: every cell a picture, a `<br>`
+    /// and its caption, a cell per line — the row is one row of pictures,
+    /// each with its caption under it, lined up as its cell says; a linked
+    /// picture keeps its link, a cell of the picture alone has no caption,
+    /// two such rows of one table are two captioned rows.
+    func testAPictureOverItsCaptionInEveryCellFolds() {
+        func cell(_ url: String, _ caption: String, attributes: String = " align=\"center\"") -> String {
+            "<td\(attributes)><img src=\"\(url)\" width=\"400\" alt=\"\(url)\"><br>\(caption)</td>"
+        }
+        let readme = "<div align=\"center\">\n\n<table>\n  <tr>\n    " + cell("light.png", "<em>Light Mode</em>")
+            + "\n    " + cell("dark.png", "<em>Dark Mode</em>") + "\n  </tr>\n  <tr>\n    "
+            + cell("pick.png", "<em>Theme Picker</em>") + "\n    " + cell("toc.png", "<em>Contents</em>")
+            + "\n  </tr>\n</table>\n\n</div>\n\nAfter."
+        XCTAssertEqual(roles(readme), ["row light.png[Light Mode @C] dark.png[Dark Mode @C]",
+                                       "row pick.png[Theme Picker @C] toc.png[Contents @C]", "text \"After.\""])
+        let blocks = parse(readme)
+        XCTAssertEqual(blocks.first?.drawnAlignment, .center, "the row as its cell says")
+        XCTAssertEqual(blocks.map(\.sourceLine), [4, 8, 15], "each row on its first cell's line")
+        // Linked, alone, said left, `<br/>`, `<th>`, no `align`.
+        let linked = "<table>\n<tr>\n<td><a href=\"https://x.example\"><img src=\"a.png\"></a><br/>**A**</td>\n"
+            + "<td align=\"left\"><img src=\"b.png\"></td>\n<th align=\"left\"><img src=\"c.png\"><br>C</th>\n"
+            + "</tr>\n</table>"
+        XCTAssertEqual(roles(linked), ["row a.png[A @C] b.png[-] c.png[C @L]"])
+        guard case .imageRow(let images)? = parse(linked).first?.content else { return XCTFail("no row") }
+        XCTAssertEqual(images.map { $0.link?.absoluteString }, ["https://x.example", nil, nil])
+        XCTAssertEqual(images.map(\.separator), [.none, .space, .space])
+    }
+
+    /// What is no row of pictures over captions stays as it was drawn:
+    /// the all-contributors cell (its link opened before the picture and
+    /// closed in the caption), a caption holding a picture, text before
+    /// the picture, a picture beside its text with no `<br>`, a blank line
+    /// between two cells, a single cell, a row that goes on with other
+    /// lines, a Markdown picture (no picture on an HTML line), a row in a
+    /// list item. Each draws no caption; the control folds.
+    func testWhatIsNoRowOfPicturesOverCaptionsStaysAsDrawn() {
+        func table(_ cells: String, after: String = "</tr>\n</table>") -> String {
+            "<table>\n<tr>\n" + cells + "\n" + after
+        }
+        let good = "<td><img src=\"a.png\"><br>A</td>\n<td><img src=\"b.png\"><br>B</td>"
+        let refused = [
+            table("<td><a href=\"https://x\"><img src=\"a.png\"/><br /><sub><b>A</b></sub></a></td>\n"
+                  + "<td><a href=\"https://y\"><img src=\"b.png\"/><br /><sub><b>B</b></sub></a></td>"),
+            table("<td><img src=\"a.png\"><br>A <img src=\"c.png\"></td>\n<td><img src=\"b.png\"><br>B</td>"),
+            table("<td>A <img src=\"a.png\"><br>A</td>\n<td><img src=\"b.png\"><br>B</td>"),
+            table("<td><img src=\"a.png\"> A</td>\n<td><img src=\"b.png\"> B</td>"),
+            table("<td><img src=\"a.png\"><br>A</td>\n\n<td><img src=\"b.png\"><br>B</td>"),
+            table("<td><img src=\"a.png\"><br>A</td>"),
+            table(good, after: "<td>more</td>\n</tr>\n</table>"),
+            table("<td>![a](a.png)<br>A</td>\n<td>![b](b.png)<br>B</td>"),
+            "- item\n\n  <table>\n  <tr>\n  " + good.replacingOccurrences(of: "\n", with: "\n  ") + "\n  </tr>\n  </table>",
+        ]
+        for markdown in refused {
+            let blocks = parse(markdown)
+            XCTAssertFalse(blocks.contains { block in
+                if case .imageRow(let images) = block.content { return images.contains { $0.caption != nil } }
+                return false
+            }, markdown)
+        }
+        // The control.
+        XCTAssertEqual(roles(table(good)), ["row a.png[A @C] b.png[B @C]"])
+    }
+
     // MARK: Layout
 
     /// A README table of `count` pictures of `size` with `captions` (nil:
