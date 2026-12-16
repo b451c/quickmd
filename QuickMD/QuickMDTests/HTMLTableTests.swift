@@ -12,6 +12,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import PDFKit
 
 /// Pins compare ROLES — kinds, the characters drawn, the pictures of a row
 /// and how they are separated, where a block is lined up — never fonts or
@@ -137,12 +138,14 @@ final class HTMLTableTests: XCTestCase {
     /// (a layout line's text is the whole line, K12): only table tags cut
     /// a line into cells.
     func testEveryCellIsItsOwnParagraphInReadingOrder() {
+        // A `colspan` keeps each table layout: two rows of text cells are a
+        // headerless grid otherwise (section 6).
         let shapes = [
-            "<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>",
-            "<table>\n<tr><td>A</td><td>B</td></tr>\n<tr><td>C</td><td>D</td></tr>\n</table>",
-            "<table>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n<tr>\n<td>C</td>\n<td>D</td>\n</tr>\n</table>",
+            "<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td colspan=\"1\">D</td></tr></table>",
+            "<table>\n<tr><td>A</td><td>B</td></tr>\n<tr><td>C</td><td colspan=\"1\">D</td></tr>\n</table>",
+            "<table>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n<tr>\n<td>C</td>\n<td colspan=\"1\">D</td>\n</tr>\n</table>",
             "<table>\n  <tr>\n    <td>\n      A\n    </td>\n    <td>\n      B\n    </td>\n  </tr>\n"
-                + "  <tr>\n    <td>\n      C\n    </td>\n    <td>D</td>\n  </tr>\n</table>",
+                + "  <tr>\n    <td>\n      C\n    </td>\n    <td colspan=\"1\">D</td>\n  </tr>\n</table>",
         ]
         for markdown in shapes {
             XCTAssertEqual(roles(markdown), ["text \"A\"", "text \"B\"", "text \"C\"", "text \"D\""], markdown)
@@ -182,9 +185,10 @@ final class HTMLTableTests: XCTestCase {
     /// the open one, so a cell's alignment never reaches the next cell or
     /// row. A row's alignment reaches its cells. The control: a `<div>`
     /// opener closes nothing — the inner one is still inside the right one.
+    /// (A `colspan` keeps the first table layout, section 6.)
     func testAnOmittedEndTagNeverCarriesACellsAlignmentOn() {
         XCTAssertEqual(roles("<table>\n<tr>\n<td align=\"right\">one\n<td>two\n<tr>\n<td align=\"center\">three\n"
-                             + "<tr>\n<td>four\n</table>\nafter"),
+                             + "<tr>\n<td colspan=\"1\">four\n</table>\nafter"),
                        ["text \"one\" @R", "text \"two\"", "text \"three\" @C", "text \"four\"", "text \"after\""])
         XCTAssertEqual(roles("<table>\n<tr align=\"right\">\n<td>one\n<td>two\n</table>"),
                        ["text \"one\" @R", "text \"two\" @R"])
@@ -411,16 +415,18 @@ final class HTMLTableTests: XCTestCase {
 
     /// A text cell is a paragraph lined up by its cell's `align` (or its
     /// row's, table's, div's); a row's captions are drawn one under another
-    /// in reading order (the accepted limit). A table without a header row
-    /// is layout too: its cells are paragraphs in reading order (a header
-    /// row makes a data table, section 5). The control: a cell without
-    /// `align` in a table without one is drawn at the leading edge.
+    /// in reading order (the accepted limit). A table a grid would draw
+    /// wrong is layout too (a single column or row, section 6): its cells
+    /// are paragraphs in reading order (a header row makes a data table,
+    /// section 5; two rows and columns a headerless grid, section 6). The
+    /// control: a cell without `align` in a table without one is drawn at
+    /// the leading edge.
     func testTextCellsAreAlignedParagraphsInReadingOrder() {
         XCTAssertEqual(roles("<table>\n<tr>\n<td align=\"center\"><em>Light</em></td>\n"
                              + "<td align=\"right\"><em>Dark</em></td>\n</tr>\n</table>"),
                        ["text \"Light\" @C", "text \"Dark\" @R"])
-        XCTAssertEqual(roles("<table align=\"center\"><tr><td>Name</td><td>Value</td></tr>"
-                             + "<tr><td>Alpha</td><td>1</td></tr></table>"),
+        XCTAssertEqual(roles("<table align=\"center\"><tr><td>Name</td></tr><tr><td>Value</td></tr>"
+                             + "<tr><td>Alpha</td></tr><tr><td>1</td></tr></table>"),
                        ["text \"Name\" @C", "text \"Value\" @C", "text \"Alpha\" @C", "text \"1\" @C"])
         // The control.
         XCTAssertEqual(roles("<table><tr><th>Name</th><td>Alpha</td></tr></table>"),
@@ -636,8 +642,8 @@ extension HTMLTableTests {
             (lined + "- vx" + closed, lined + "vx" + closed, notX, "a list item line"),
             (lined + "# vx" + closed, lined + "vx" + closed, notX, "an ATX heading line"),
             (lined + "[r]: https://e.com/vx" + closed, lined + "[r] vx" + closed, notX, "a link definition line"),
-            ("<table><tr><td>Hx</td><td>Hy</td></tr><tr><td>vx</td><td>vy</td></tr></table>", plain, all,
-             "no header row (the owner's question)"),
+            ("<table><tr><td>Hx</td><td>Hy</td><td>vx</td><td>vy</td></tr></table>", plain, all,
+             "one row and no header row (section 6)"),
             ("<table>\(head)<tr><td>vx</td><td>vy</td><td>vz</td></tr></table>",
              "<table>\(head)<tr><td>vx</td><td>vy vz</td></tr></table>", all, "more cells than the header"),
             (plain + " after", plain + "\nafter", all + ["after"], "text after </table> on its line"),
@@ -741,5 +747,260 @@ extension HTMLTableTests {
             return { _ = self.parse(markdown) }
         }
         XCTAssertLessThanOrEqual(openers.ratio, 24, openers.description)
+    }
+}
+
+// MARK: - 6. Tables without a header row (#68, the owner's O29)
+
+/// A text-only HTML table without a header row is a grid without a header
+/// band in the front-matter table's look (`.headerlessGrid`: its first
+/// column as wide as its widest cell), its cells inline Markdown as a
+/// Markdown table's — never a greyed or literal "key". A table a grid
+/// would draw wrong (one row, one column, links alone, empty) stays layout.
+extension HTMLTableTests {
+
+    /// The README shortcut list of board 2 (h8-tables), with inline
+    /// formatting in its cells.
+    private static let shortcuts = """
+        <table>
+          <tr>
+            <td><kbd>⌘F</kbd></td>
+            <td>Find in the document</td>
+          </tr>
+          <tr>
+            <td><kbd>⌘G</kbd></td>
+            <td>Find the <b>next</b> match</td>
+          </tr>
+          <tr>
+            <td><kbd>⌥⌘E</kbd></td>
+            <td>Edit the source in <a href="https://e.com">place</a></td>
+          </tr>
+        </table>
+        """
+
+    /// The one block of `markdown` when it is a headerless grid.
+    private func headerless(_ markdown: String) -> (rows: [[String]], alignments: [TextAlignment])? {
+        let blocks = parse(markdown)
+        guard blocks.count == 1, case .table(let headers, let rows, let alignments, .headerlessGrid) = blocks[0].content,
+              headers.isEmpty else { return nil }
+        return (rows, alignments)
+    }
+
+    /// The `TableText` the window draws for the first table of `markdown`.
+    private func drawnTable(_ markdown: String, width: CGFloat = 520) -> TableText? {
+        let blocks = parse(markdown)
+        guard let table = blocks.first(where: { if case .table = $0.content { return true } else { return false } })
+        else { return nil }
+        return BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                           math: Self.mathStub).tables[table.id]
+    }
+
+    /// The table object a built table string lays its cells out in.
+    private func layoutTable(_ text: TableText) -> FullWidthTextTable? {
+        let style = text.string.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        return (style?.textBlocks.first as? NSTextTableBlock)?.table as? FullWidthTextTable
+    }
+
+    /// What is read: every row a body row, cells as written (inline tags,
+    /// a `<th>` row label, omitted end tags), short rows padded, a column's
+    /// alignment from the first row's cell or row. The control: the same
+    /// cells with a first row of `<th>` are the Markdown twin (`.grid`, a
+    /// header) - never a headerless grid.
+    func testATableWithoutAHeaderRowIsAGridWithoutAHeaderBand() {
+        XCTAssertEqual(headerless(Self.shortcuts)?.rows, [
+            ["<kbd>⌘F</kbd>", "Find in the document"],
+            ["<kbd>⌘G</kbd>", "Find the <b>next</b> match"],
+            ["<kbd>⌥⌘E</kbd>", "Edit the source in <a href=\"https://e.com\">place</a>"],
+        ])
+        XCTAssertEqual(headerless(Self.shortcuts)?.alignments, [.leading, .leading])
+        XCTAssertEqual(headerless("<table><tr><th>Name</th><td>QuickMD</td></tr><tr><th>Version</th><td>1.18</td></tr></table>")?
+                        .rows, [["Name", "QuickMD"], ["Version", "1.18"]])
+        let ragged = headerless("<TABLE>\n<TR><TD align=\"right\">1<TD>one<TD align=\"center\">x\n<TR><TD>2<TD>two\n</TABLE>")
+        XCTAssertEqual(ragged?.rows, [["1", "one", "x"], ["2", "two", ""]])
+        XCTAssertEqual(ragged?.alignments, [.trailing, .leading, .center])
+        XCTAssertEqual(headerless("<table><tr align=\"center\"><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>")?
+                        .alignments, [.center, .center])
+        // The control: a header row is the twin's grid.
+        let headed = Self.shortcuts.replacingOccurrences(of: "<td><kbd>⌘F</kbd></td>", with: "<th><kbd>⌘F</kbd></th>")
+            .replacingOccurrences(of: "<td>Find in the document</td>", with: "<th>Find in the document</th>")
+        XCTAssertNil(headerless(headed))
+        XCTAssertEqual(parse(headed).count, 1)
+        guard case .table(let headers, _, _, .grid)? = parse(headed).first?.content else { return XCTFail("no grid") }
+        XCTAssertEqual(headers, ["<kbd>⌘F</kbd>", "Find in the document"])
+    }
+
+    /// The look: no header band, the first column fitted to its widest
+    /// cell as the front-matter key column is, its cells drawn as a
+    /// Markdown table's (`<kbd>`, bold, a link) in the body text colour -
+    /// not the key column's literal, secondary-coloured text. The
+    /// controls: the twin with a header has equal columns; front matter's
+    /// key is in the secondary colour.
+    func testAHeaderlessGridHasTheFrontMatterLookWithFormattedCells() throws {
+        let text = try XCTUnwrap(drawnTable(Self.shortcuts))
+        XCTAssertFalse(text.layout.showsHeader)
+        XCTAssertEqual(text.layout.bandCount, 3)
+        let renderer = MarkdownRenderer(theme: theme)
+        let firstColumn = try ["<kbd>⌘F</kbd>", "<kbd>⌘G</kbd>", "<kbd>⌥⌘E</kbd>"].map {
+            try NSAttributedString(renderer.renderInline($0), including: \.appKit)
+        }
+        XCTAssertEqual(layoutTable(text)?.fixedFirstColumnWidth,
+                       TableTextBuilder.keyColumnWidth(textWidth: TableTextBuilder.naturalWidth(of: firstColumn)))
+        let cells = text.layout.cellRanges
+        let string = text.string
+        XCTAssertEqual(string.attributedSubstring(from: cells[0][0]).string, "⌘F")
+        // The key cell is drawn as the renderer draws `<kbd>` (not literal).
+        let kbd = try NSAttributedString(renderer.renderInline("<kbd>⌘F</kbd>"), including: \.appKit)
+        XCTAssertEqual(string.attribute(.font, at: cells[0][0].location, effectiveRange: nil) as? NSFont,
+                       kbd.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(string.attributedSubstring(from: cells[2][1]).string, "Edit the source in place")
+        XCTAssertNotNil(string.attribute(.link, at: NSMaxRange(cells[2][1]) - 1, effectiveRange: nil))
+        let plainColour = string.attribute(.foregroundColor, at: cells[0][1].location, effectiveRange: nil) as? NSColor
+        let secondary = NSColor(theme.secondaryTextColor)
+        XCTAssertNotEqual(plainColour, secondary)
+        let boldRun = (string.string as NSString).range(of: "next")
+        let bold = try XCTUnwrap(string.attribute(.font, at: boldRun.location, effectiveRange: nil) as? NSFont)
+        XCTAssertTrue(bold.fontDescriptor.symbolicTraits.contains(.bold))
+        // The controls.
+        let headed = Self.shortcuts.replacingOccurrences(of: "<td><kbd>⌘F</kbd></td>", with: "<th><kbd>⌘F</kbd></th>")
+            .replacingOccurrences(of: "<td>Find in the document</td>", with: "<th>Find in the document</th>")
+        let twin = try XCTUnwrap(drawnTable(headed))
+        XCTAssertTrue(twin.layout.showsHeader)
+        XCTAssertNil(layoutTable(twin)?.fixedFirstColumnWidth)
+        let front = try XCTUnwrap(drawnTable("---\nkey: value\nother: thing\n---\n\nText"))
+        XCTAssertEqual(front.string.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, secondary)
+    }
+
+    /// Every path that read a header until now reads none: Find counts the
+    /// cells' drawn words (never a tag), a copy of the whole table or of a
+    /// row is its cells' TSV with no header line invented, the RTF carries
+    /// the same characters, print draws no header band - the first column
+    /// fitted as the window fits it - and its height is its bands', and
+    /// the PDF holds the cells' text and no tag.
+    @MainActor
+    func testAHeaderlessGridIsFoundCopiedAndPrintedWithoutAHeader() async throws {
+        let blocks = parse(Self.shortcuts)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "Find").matchBlockIds.count, 2)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "⌘").matchBlockIds.count, 3)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "kbd").matchBlockIds.count, 0)
+        let text = try XCTUnwrap(drawnTable(Self.shortcuts))
+        let whole = try XCTUnwrap(SelectionRows.tablePiece(text, covered: NSRange(location: 0, length: text.string.length)))
+        let copied = DocumentCopyBuilder.build([whole])
+        XCTAssertEqual(copied.plain, "⌘F\tFind in the document\n⌘G\tFind the next match\n⌥⌘E\tEdit the source in place")
+        XCTAssertEqual(copied.rtf.string, copied.plain)
+        let cells = text.layout.cellRanges
+        let row = NSRange(location: cells[1][0].location, length: NSMaxRange(cells[1][1]) - cells[1][0].location)
+        XCTAssertEqual(SelectionRows.tablePiece(text, covered: row).map { DocumentCopyBuilder.build([$0]).plain },
+                       "⌘G\tFind the next match")
+
+        let block = try XCTUnwrap(blocks.first)
+        let printed = try XCTUnwrap(MarkdownPrintableBlockView.printedTable(block, options: .standard()))
+        let bands = printed.bandHeights()
+        XCTAssertNil(bands.header)
+        XCTAssertEqual(bands.rows.count, 3)
+        let view = MarkdownPrintableBlockView(block: block, mermaidImages: [:], options: .standard())
+            .frame(width: PDFExportManager.contentWidth)
+            .fixedSize(horizontal: false, vertical: true)
+        let drawn = try XCTUnwrap(PrintedLayout.size(of: view))
+        XCTAssertEqual(PrintRhythm.tableHeight(header: bands.header, rows: bands.rows, rule: PrintedTableBox.rule),
+                       drawn.height, accuracy: 0.001)
+        let widths = PrintedGrid<Text>.cellTextWidths(width: 532, columns: 2, firstColumn: 60)
+        XCTAssertEqual(widths[0], 60 - 16)
+        XCTAssertEqual(widths[0] + widths[1] + 2 * 2 * 8 + 1, 532, accuracy: 0.001)
+        XCTAssertEqual(PrintedGrid<Text>.cellTextWidths(width: 532, columns: 2, firstColumn: 400)[0], floor(532 * 0.4) - 16)
+        XCTAssertEqual(PrintedGrid<Text>.cellTextWidths(width: 532, columns: 2, firstColumn: nil),
+                       Array(repeating: PrintedGrid<Text>.cellTextWidth(width: 532, columns: 2), count: 2))
+
+        let document = await PDFExportManager.prepare(documentText: Self.shortcuts, options: .standard(fonts: .system))
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+        let page = try XCTUnwrap(pdf.page(at: 0)?.string)
+        for words in ["⌘F", "Find in the document", "next", "Edit the source in place"] {
+            XCTAssertTrue(page.contains(words), "\(words) in \(page)")
+        }
+        for tag in ["<td", "<kbd", "<b>", "<a "] { XCTAssertFalse(page.contains(tag), tag) }
+    }
+
+    /// The fitted first column gives the other columns the room: a long
+    /// description wraps to fewer lines than in equal columns (the
+    /// Markdown table with blank headers, no header band either), in the
+    /// window and in print. A headerless grid's cells are grid cells: a
+    /// formula is typeset (`needsMath`), a footnote reference returns its
+    /// note's back link to the table. The controls: equal columns are
+    /// taller; front matter typesets nothing.
+    @MainActor
+    func testAHeaderlessGridsCellsAreGridCellsInAFittedLayout() throws {
+        let long = Array(repeating: "words that wrap", count: 12).joined(separator: " ")
+        let html = "<table><tr><td>⌘F</td><td>\(long)</td></tr><tr><td>⌘G</td><td>\(long)</td></tr></table>"
+        let equal = "|   |   |\n|---|---|\n| ⌘F | \(long) |\n| ⌘G | \(long) |"
+        XCTAssertNotNil(headerless(html))
+        for width in [CGFloat(360), 700] {
+            let heights = [html, equal].map {
+                BlockHeightMeasurer.measure(blocks: parse($0), theme: theme, fontScale: 1, contentWidth: width,
+                                            math: Self.mathStub).table.heights[0]
+            }
+            XCTAssertLessThan(heights[0], heights[1], "window @\(Int(width))")
+        }
+        let printed = try [html, equal].map { markdown -> CGFloat in
+            let block = try XCTUnwrap(parse(markdown).first)
+            let table = try XCTUnwrap(MarkdownPrintableBlockView.printedTable(block, options: .standard()))
+            let bands = table.bandHeights()
+            XCTAssertNil(bands.header)
+            return PrintRhythm.tableHeight(header: bands.header, rows: bands.rows, rule: PrintedTableBox.rule)
+        }
+        XCTAssertLessThan(printed[0], printed[1], "print")
+
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertTrue(TableTextBuilder.needsMath(headers: [], rows: [["$x^2$", "a"]], style: .headerlessGrid,
+                                                 renderer: renderer))
+        XCTAssertFalse(TableTextBuilder.needsMath(headers: [], rows: [["$x^2$", "a"]], style: .properties,
+                                                  renderer: renderer))
+        let cited = parse("Intro\n\n<table><tr><td>a</td><td>b[^1]</td></tr><tr><td>c</td><td>d</td></tr></table>"
+                          + "\n\n[^1]: The note.")
+        XCTAssertEqual(cited.count, 3)
+        XCTAssertEqual(FootnoteLinks.firstReferenceRow(to: 1, in: cited, renderer: renderer), 1)
+    }
+
+    /// What a grid would draw wrong stays layout, every word kept: a single
+    /// row (things side by side), a single column (a frame around lines),
+    /// links alone in every cell (a layout of links or buttons, HTML or
+    /// Markdown, inside inline tags too), an empty row, no text at all, and
+    /// every refusal of a header table (a picture, colspan). Each beside
+    /// its control, the smallest change that makes it a headerless grid.
+    func testATableAGridWouldDrawWrongStaysLayout() {
+        let cases: [(refused: String, control: String, words: [String], why: String)] = [
+            ("<table><tr><td>Docs</td><td>API</td><td>Blog</td></tr></table>",
+             "<table><tr><td>Docs</td><td>API</td><td>Blog</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table>",
+             ["Docs", "API", "Blog"], "a single row"),
+            ("<table><tr><td>One</td></tr><tr><td>Two</td></tr></table>",
+             "<table><tr><td>One</td><td>1</td></tr><tr><td>Two</td></tr></table>", ["One", "Two"], "a single column"),
+            ("<table><tr><td><a href=\"d\">Docs</a></td><td><a href=\"a\">API</a></td></tr>"
+             + "<tr><td><a href=\"b\">Blog</a></td><td></td></tr></table>",
+             "<table><tr><td><a href=\"d\">Docs</a></td><td>the docs</td></tr>"
+             + "<tr><td><a href=\"b\">Blog</a></td><td></td></tr></table>",
+             ["Docs", "API", "Blog"], "HTML links alone"),
+            ("<table><tr><td>[Docs](d.md)</td><td>[API](a.md)</td></tr><tr><td>[Blog](b.md)</td><td>[FAQ](f.md)</td></tr></table>",
+             "<table><tr><td>[Docs](d.md)</td><td>[API](a.md) and more</td></tr><tr><td>[Blog](b.md)</td><td>[FAQ](f.md)</td></tr></table>",
+             ["Docs", "API", "Blog", "FAQ"], "Markdown links alone"),
+            ("<table><tr><td><b><a href=\"d\">Docs</a></b></td><td><kbd><a href=\"a\">API</a></kbd></td></tr>"
+             + "<tr><td><a href=\"b\"><kbd>Blog</kbd></a></td><td><a href=\"f\">FAQ</a></td></tr></table>",
+             "<table><tr><td><b><a href=\"d\">Docs</a></b></td><td><kbd>API</kbd></td></tr>"
+             + "<tr><td><a href=\"b\"><kbd>Blog</kbd></a></td><td><a href=\"f\">FAQ</a></td></tr></table>",
+             ["Docs", "API", "Blog", "FAQ"], "links alone inside inline tags (buttons)"),
+            ("<table><tr><td>a</td><td>b</td></tr><tr></tr><tr><td>c</td><td>d</td></tr></table>",
+             "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>", ["a", "b", "c", "d"],
+             "an empty row"),
+            ("<table><tr><td></td><td></td></tr><tr><td></td><td> </td></tr></table>",
+             "<table><tr><td></td><td></td></tr><tr><td></td><td>x</td></tr></table>", [], "no text at all"),
+            ("<table><tr><td><img src=\"a.png\"> Ana</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+             "<table><tr><td>Ana</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>", ["Ana", "b", "c", "d"],
+             "a picture in a cell"),
+            ("<table><tr><td colspan=\"2\">a</td></tr><tr><td>c</td><td>d</td></tr></table>",
+             "<table><tr><td>a</td></tr><tr><td>c</td><td>d</td></tr></table>", ["a", "c", "d"], "colspan"),
+        ]
+        for (refused, control, words, why) in cases {
+            XCTAssertEqual(tableCount(refused), 0, why)
+            let drawn = (roles(refused) + texts(refused)).joined(separator: " ")
+            for word in words { XCTAssertTrue(drawn.contains(word), "\(why): \(word) lost in \(roles(refused))") }
+            XCTAssertNotNil(headerless(control), "control of \(why)")
+        }
     }
 }

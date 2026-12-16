@@ -174,12 +174,26 @@ struct RowImage: Sendable, Equatable {
 /// How a `.table` block is drawn. Every Markdown table is `.grid`; YAML front
 /// matter that `FrontMatter` can read is a `.properties` table — two columns,
 /// key | value, no header band, keys literal and in the secondary text colour
-/// with a column only as wide as the widest key (capped at 40 %). One block
-/// kind for both, so selection, copy, search and the `.exact` measurement are
-/// the table pipeline's, not a parallel one.
+/// with a column only as wide as the widest key (capped at 40 %). A
+/// text-only HTML table without a header row is a `.headerlessGrid` (#68,
+/// the owner's O29): the front-matter table's look — no header band, the
+/// first column as wide as its widest cell (the same 40 % cap) — with grid
+/// cells (inline Markdown and formulas, no key colour), any column count.
+/// One block kind for all three, so selection, copy, search and the
+/// `.exact` measurement are the table pipeline's, not a parallel one.
 enum TableStyle: Sendable, Equatable {
     case grid
     case properties
+    case headerlessGrid
+
+    /// Whether the cells are inline Markdown with formulas, as a Markdown
+    /// table's (`.grid`, `.headerlessGrid`); a front-matter table's are its
+    /// literal keys and YAML values.
+    var hasGridCells: Bool { self != .properties }
+
+    /// Whether the first column is as wide as its widest cell (capped at
+    /// `BlockLayout.Table.keyColumnMaxFraction`), not an equal share.
+    var fitsFirstColumn: Bool { self != .grid }
 }
 
 // MARK: - Content Block Types

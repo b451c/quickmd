@@ -1593,7 +1593,8 @@ struct MarkdownBlockParser: Sendable {
 
             // A data table written in HTML (`htmlDataTable`, #68 T9b): a
             // text-only `<table>` with a header row is the `.table` its
-            // Markdown twin gives — read before the container line would
+            // Markdown twin gives, one without a header row a
+            // `.headerlessGrid` (O29) — read before the container line would
             // read its tags as layout. The pre-pass read it at this point,
             // once (`htmlTables`); not one an item owns, nor in a raw-text
             // block (both draw as before). Its `<table>` opens and closes a
@@ -1623,7 +1624,7 @@ struct MarkdownBlockParser: Sendable {
                     }
                 }
                 blocks.append(.table(index: blockIndex, headers: headers, rows: rows, alignments: table.alignments,
-                                     style: .grid, sourceLine: sourceLine))
+                                     style: table.style, sourceLine: sourceLine))
                 blockIndex += 1
                 applyLayout(HTMLBlockSyntax.LayoutTag(name: "table", isClosing: true, alignment: nil), ownedByItem: false)
                 i = last + 1
@@ -8829,12 +8830,15 @@ struct MarkdownBlockParser: Sendable {
 
 extension MarkdownBlockParser {
 
-    /// A text-only HTML table with a header row (`htmlDataTable`): the
-    /// cells of the `.table` its Markdown twin gives, and where it ends.
+    /// A text-only HTML table (`htmlDataTable`): the cells of the `.table`
+    /// it is drawn as, its style, and where it ends. With a header row it
+    /// is its Markdown twin (`.grid`); without one (`headers` empty) a
+    /// `.headerlessGrid` (#68, the owner's O29).
     struct HTMLDataTable: Equatable {
         let headers: [String]
         let rows: [[String]]
         let alignments: [TextAlignment]
+        let style: TableStyle
         /// The source line after its `</table>` line.
         let end: Int
     }
@@ -8891,20 +8895,29 @@ extension MarkdownBlockParser {
     ///   a `: ` definition, a rule or underline, or a Markdown table's
     ///   separator row (lines the page would read otherwise);
     /// - no `colspan` / `rowspan`;
-    /// - a header row: the one row of `<thead>` (its first row), or a first
-    ///   row whose cells are all `<th>` (a table without one is not a data
-    ///   table here: the owner's question, #68 T9b);
-    /// - every body row holds at least one cell and at most the header's
-    ///   count (fewer are padded with empty cells, as the Markdown reader
-    ///   pads); no body row at all is a table, as a Markdown header and
-    ///   separator alone are.
+    /// - with a header row — the one row of `<thead>` (its first row), or a
+    ///   first row whose cells are all `<th>` — every body row holds at
+    ///   least one cell and at most the header's count (fewer are padded
+    ///   with empty cells, as the Markdown reader pads); no body row at all
+    ///   is a table, as a Markdown header and separator alone are. It is
+    ///   the `.grid` its Markdown twin gives;
+    /// - without a header row (#68, the owner's O29) it is a
+    ///   `.headerlessGrid` — every row a body row, shorter ones padded to
+    ///   the longest — unless the grid would draw what is not a table of
+    ///   records (`headerlessLayout`): a single row (things side by side:
+    ///   a bar of links, two columns of text), a single column (a frame
+    ///   around lines), an empty row, no text at all, or nothing but one
+    ///   link in every cell (a layout of links or buttons). Those stay the
+    ///   layout they were.
     /// A cell's text is its source between its table tags — inline tags,
     /// entities and `<br>` as written — its lines joined by a space, as a
     /// Markdown cell holds it; a `|` in it stays in it. A column's
     /// alignment: its header cell's `align` (or its row's, its section's),
     /// else the first body row's cell's, else natural. Omitted `</td>`,
     /// `</th>`, `</tr>` end where the next cell, row, section or the table
-    /// does (`LayoutStack.closeImplied`). The table's own `align` places
+    /// does (`LayoutStack.closeImplied`). Without a header row a column's
+    /// alignment is the first row's cell's (or that row's), else natural.
+    /// The table's own `align` places
     /// the table, which the twin has no word for: not read. Bounded: the
     /// reading stops at the first blank line, the next `<table>` or the
     /// first refused line, so the openers of a document read each line at
@@ -9029,19 +9042,39 @@ extension MarkdownBlockParser {
             if closedAt == nil { at += 1 }
         }
         guard let closer = closedAt, let header = rows.first, !header.cells.isEmpty else { return nil }
-        if heads > 0 {
-            guard header.inHead, !rows.dropFirst().contains(where: { $0.inHead }) else { return nil }
-        } else {
-            guard header.cells.allSatisfy({ $0.isHeader }) else { return nil }
-        }
-        let columns = header.cells.count
-        let body = rows.dropFirst()
-        guard !body.contains(where: { $0.cells.isEmpty || $0.cells.count > columns }) else { return nil }
         func text(of cell: Cell) -> String? {
             let joined = cell.pieces.lazy.map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }.joined(separator: " ")
             return joined.contains("![") ? nil : joined
         }
+        if heads > 0 {
+            guard header.inHead, !rows.dropFirst().contains(where: { $0.inHead }) else { return nil }
+        } else if !header.cells.allSatisfy({ $0.isHeader }) {
+            // No header row (O29): every row is a body row.
+            var cellRows: [[String]] = []
+            cellRows.reserveCapacity(rows.count)
+            for row in rows {
+                var cells: [String] = []
+                cells.reserveCapacity(row.cells.count)
+                for cell in row.cells {
+                    guard let shown = text(of: cell) else { return nil }
+                    cells.append(shown)
+                }
+                cellRows.append(cells)
+            }
+            guard !Self.headerlessLayout(cellRows) else { return nil }
+            let columns = cellRows.map(\.count).max() ?? 0
+            let padded = cellRows.map { $0 + repeatElement("", count: columns - $0.count) }
+            let alignments: [TextAlignment] = (0..<columns).map { column in
+                guard column < header.cells.count else { return .leading }
+                return header.cells[column].align ?? header.align ?? .leading
+            }
+            return HTMLDataTable(headers: [], rows: padded, alignments: alignments, style: .headerlessGrid,
+                                 end: closer + 1)
+        }
+        let columns = header.cells.count
+        let body = rows.dropFirst()
+        guard !body.contains(where: { $0.cells.isEmpty || $0.cells.count > columns }) else { return nil }
         var headers: [String] = []
         for cell in header.cells {
             guard let shown = text(of: cell) else { return nil }
@@ -9066,7 +9099,51 @@ extension MarkdownBlockParser {
             if let first, column < first.cells.count, let set = first.cells[column].align ?? first.align { return set }
             return .leading
         }
-        return HTMLDataTable(headers: headers, rows: bodyRows, alignments: alignments, end: closer + 1)
+        return HTMLDataTable(headers: headers, rows: bodyRows, alignments: alignments, style: .grid, end: closer + 1)
+    }
+
+    /// Whether a text-only table without a header row (`htmlDataTable`,
+    /// its cells' text by row) is a LAYOUT a grid would draw wrong, read
+    /// from the reader's seat: a single row lays things side by side (a
+    /// bar of links, two columns of text), never records; a single column
+    /// frames lines (a callout, a menu) and has no columns to line up; an
+    /// empty row or a table with no text would draw empty boxes; a table
+    /// whose every filled cell is one link alone is a layout of links or
+    /// buttons (`isLinkAlone`). Such a table stays the layout it was.
+    static func headerlessLayout(_ rows: [[String]]) -> Bool {
+        guard rows.count >= 2, (rows.map(\.count).max() ?? 0) >= 2,
+              !rows.contains(where: \.isEmpty) else { return true }
+        let filled = rows.joined().filter { !$0.isEmpty }
+        return filled.isEmpty || filled.allSatisfy(isLinkAlone)
+    }
+
+    /// Whether a cell's text is one link and nothing else: an `<a …>…</a>`
+    /// (inside any inline tags) or a Markdown `[label](destination)`, with
+    /// only white space and tags outside it.
+    static func isLinkAlone(_ cell: String) -> Bool {
+        let text = cell[...]
+        var outside = ""
+        var depth = 0
+        var links = 0
+        var start = text.startIndex
+        for (tag, range) in HTMLBlockSyntax.placedTags(in: text).tags {
+            if depth == 0 { outside += text[start..<range.lowerBound] }
+            start = range.upperBound
+            guard tag.name == "a" else { continue }
+            if tag.isClosing {
+                depth = max(0, depth - 1)
+            } else {
+                depth += 1
+                links += 1
+            }
+        }
+        if depth == 0 { outside += text[start...] }
+        let rest = outside.trimmingCharacters(in: .whitespaces)
+        if rest.isEmpty { return links == 1 }
+        guard links == 0, rest.hasPrefix("["), rest.hasSuffix(")"),
+              let middle = rest.range(of: "]("), rest.range(of: "](", range: middle.upperBound..<rest.endIndex) == nil
+        else { return false }
+        return !rest[rest.index(after: rest.startIndex)..<middle.lowerBound].isEmpty
     }
 
     /// A line below a data table's opener that the page reads as something

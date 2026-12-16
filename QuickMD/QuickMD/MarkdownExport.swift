@@ -257,7 +257,9 @@ extension TableAlignmentProvider {
 /// `.properties` (front matter) prints as the screen draws it: no header band,
 /// keys literal in the secondary colour (`TableTextBuilder.keyCell`), the key
 /// column as wide as the widest key (capped at 40 % — `PropertiesRowLayout`,
-/// which reads the width it is offered, no GeometryReader).
+/// which reads the width it is offered, no GeometryReader). A
+/// `.headerlessGrid` (O29) prints as the window draws it too: a grid with no
+/// header band, its first column as wide as its widest cell (same cap).
 ///
 /// Colours: the cells' runs from the options' theme (the renderer), the
 /// outline, rules, header band and background from its palette.
@@ -283,6 +285,11 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// the export font, plus the cell's horizontal paddings); nil for `.grid`.
     private let keyColumnWidth: CGFloat?
 
+    /// `.headerlessGrid` (O29): the first column's natural width (its widest
+    /// printable cell in the export font, plus the paddings), as the window
+    /// fits it; nil: equal columns.
+    private let firstColumnWidth: CGFloat?
+
     /// The printed column the table is laid out in (see `init`).
     private let column: CGFloat
 
@@ -304,7 +311,7 @@ struct PrintableTableView: View, TableAlignmentProvider {
         self.alignments = alignments
         self.style = style
         self.column = column
-        self.slice = style == .grid ? slice : nil
+        self.slice = style.hasGridCells ? slice : nil
         self.palette = options.palette
         let renderer = MarkdownRenderer(theme: options.theme)
         self.renderer = renderer
@@ -313,6 +320,10 @@ struct PrintableTableView: View, TableAlignmentProvider {
         keyColumnWidth = style == .properties
             ? TableTextBuilder.printableKeyColumnWidth(keys: rows.map { $0.first ?? "" }, renderer: renderer,
                                                        horizontalPadding: Self.horizontalPadding)
+            : nil
+        firstColumnWidth = style == .headerlessGrid && columnCount > 1
+            ? TableTextBuilder.printableFirstColumnWidth(cells: rows.map { $0.first ?? "" }, renderer: renderer,
+                                                         horizontalPadding: Self.horizontalPadding)
             : nil
     }
 
@@ -372,10 +383,10 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// front-matter table is drawn whole and clipped, as any block.
     var slicesByRows: Bool { slice != nil }
 
-    /// A grid cell's text width in print (`PrintedGrid.cellTextWidth`): a
-    /// formula in a cell fits this.
-    private var printedCellWidth: CGFloat {
-        PrintedGrid<Text>.cellTextWidth(width: column, columns: columnCount)
+    /// Each grid column's text width in print (`PrintedGrid.cellTextWidths`):
+    /// a formula in a cell fits its column's.
+    private var printedCellWidths: [CGFloat] {
+        PrintedGrid<Text>.cellTextWidths(width: column, columns: columnCount, firstColumn: firstColumnWidth)
     }
 
     /// The grid (`PrintedGrid`: equal columns that add up to `column`, rules,
@@ -392,13 +403,14 @@ struct PrintableTableView: View, TableAlignmentProvider {
                     alignment: { alignmentFor($0) }, leadingRule: slice?.leadingRule ?? false,
                     trailingRule: slice?.trailingRule ?? false, roundsTop: slice?.roundsTop ?? true,
                     roundsBottom: slice?.roundsBottom ?? true,
-                    topAlignedRows: slice?.topAlignedRows ?? [], airBelowHeader: slice?.air ?? 0) { row, column in
+                    topAlignedRows: slice?.topAlignedRows ?? [], airBelowHeader: slice?.air ?? 0,
+                    firstColumn: firstColumnWidth) { row, column in
             cellText(row: row, column: column)
         }
     }
 
     /// A cell's printable text (`row` nil: the header), formulas fitted to
-    /// the cell (`printedCellWidth`).
+    /// the cell's column (`printedCellWidths`).
     private func cellText(row: Int?, column index: Int) -> some View {
         let source: String
         if let row {
@@ -415,7 +427,8 @@ struct PrintableTableView: View, TableAlignmentProvider {
         // (micromatch's options table, rows noextglob and posix).
         let cell = PrintedText.naturalLines(TableTextBuilder.printableCell(source, isHeader: row == nil,
                                                                            renderer: renderer))
-        return PrintableMath.text(from: cell, palette: palette, maxWidth: printedCellWidth,
+        let widths = printedCellWidths
+        return PrintableMath.text(from: cell, palette: palette, maxWidth: widths[min(index, widths.count - 1)],
                                   ground: row == nil ? palette.formulaTableHeader : nil, inWindowsBox: false)
             .foregroundColor(palette.text)
             .multilineTextAlignment(textAlignmentFor(index))

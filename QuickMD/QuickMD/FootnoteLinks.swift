@@ -193,7 +193,7 @@ enum FootnoteLinks {
             return content.contains("[^") ? [renderer.renderQuotedBody(content)] : []
         case .table(let headers, let rows, _, let style):
             // A front-matter value is never inlined with the notes.
-            guard style == .grid else { return [] }
+            guard style.hasGridCells else { return [] }
             return (headers + rows.joined()).filter { $0.contains("[^") }.map { renderer.renderInline($0) }
         case .codeBlock, .image, .imageRow, .mathBlock, .mermaidDiagram, .svgImage:
             return []
