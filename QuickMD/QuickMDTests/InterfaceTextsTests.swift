@@ -244,12 +244,13 @@ final class InterfaceTextsTests: XCTestCase {
 
     #if DEBUG
     /// Lookups on this thread for one pass over a document of about
-    /// `blocks` blocks: a quarter each paragraphs with a footnote reference,
+    /// `blocks` blocks: a quarter each paragraphs with a footnote reference
+    /// and two inline images (their "[Image: …]" / "[Image]" placeholders),
     /// pictures that fail, rows of pictures, and embedded pictures.
     private static func lookups(blocks: Int) -> (count: Int, blocks: Int) {
         var markdown = ""
         for index in 0..<(blocks / 4) {
-            markdown += "Text \(index) with a note[^n\(index % 50)].\n\n"
+            markdown += "Text \(index) with a note[^n\(index % 50)], ![pic \(index)](p.png) and ![](q.png).\n\n"
             markdown += "![](missing-\(index).png)\n\n"
             markdown += "![a\(index)](x.png) ![](y.png)\n\n"
             markdown += "![](data:image/png;base64,AAAA)\n\n"

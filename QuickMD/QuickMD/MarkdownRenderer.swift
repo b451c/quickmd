@@ -174,6 +174,11 @@ struct MarkdownRenderer: Sendable {
     /// <!-- old -->` is `install-`). Everywhere else a comment collapses
     /// them as a browser does (`renderInlineFormatting`).
     private var commentSpacesKept = false
+    /// The words of an inline image's placeholder (`tryParseImage`): nil,
+    /// always in the app, is the reader's language
+    /// (`ImagePlaceholderWords.shown`); another language's words only
+    /// through `withImagePlaceholderWords`, for the tests that read them.
+    private var imagePlaceholderWords: ImagePlaceholderWords?
     /// What the theme's spacing gives body lines (`BodySpacing`): nil when
     /// compact, the default — then no line gets anything.
     let leading: BodyLeading?
@@ -5058,7 +5063,42 @@ struct MarkdownRenderer: Sendable {
         return out
     }
 
-    /// Inline images stay text — an italic "[Image: alt]" placeholder (real
+    /// The words an inline image stands as in the text: "[Image]" without
+    /// alt text, "[Image: alt]" with it, in the reader's language (#69, the
+    /// owner's O11: a placeholder the app writes into the document is
+    /// interface text; the alt is the author's and goes in as written).
+    /// Looked up ONCE per process (`shown`), never per image: a document
+    /// with thousands of pictures costs no lookup more than one with none
+    /// (`InterfaceTextsTests.testLookupsDoNotGrowWithTheDocument`).
+    /// Nothing reads these words back: a picture's text is known by its
+    /// `ImagePlaceholderAttribute` (direction), its click by its `.link`,
+    /// and the footnote rule reads the source (`FootnoteReferenceScan`), so
+    /// a translation changes what the reader sees, copies, finds and prints,
+    /// and nothing else.
+    struct ImagePlaceholderWords: Sendable {
+        /// "[Image]".
+        let untitled: String
+        /// "[Image: <slot>]": the alt fills the slot as written (no isolate
+        /// around it, as before 1.18).
+        let titled: L10n.Template
+
+        /// The reader's language (English in tests: `L10n`'s seam).
+        static let shown = ImagePlaceholderWords(
+            untitled: L10n.tr("[Image]"),
+            titled: L10n.Template(L10n.tr("[Image: \(L10n.Template.slot(0))]")))
+    }
+
+    /// This renderer writing `words` in an inline image's place: a test
+    /// renders another language's placeholder with it (the lookups read the
+    /// reader's language once per process; nothing process-wide changes).
+    func withImagePlaceholderWords(_ words: ImagePlaceholderWords) -> MarkdownRenderer {
+        var copy = self
+        copy.imagePlaceholderWords = words
+        return copy
+    }
+
+    /// Inline images stay text — an italic "[Image: alt]" placeholder
+    /// (`ImagePlaceholderWords`; real
     /// pictures inside a paragraph would break the `.exact` text rows). Same
     /// grammar as standalone image blocks (`InlineSyntaxScanner`): inline
     /// destinations with titles / `<…>`, and reference images through the
@@ -5072,7 +5112,8 @@ struct MarkdownRenderer: Sendable {
               let image = InlineSyntaxScanner.image(atStartOf: remaining, references: referenceDefinitions,
                                                     pairs: pairs) else { return nil }
 
-        var attr = AttributedString(image.alt.isEmpty ? "[Image]" : "[Image: \(decodedText(image.alt))]")
+        let words = imagePlaceholderWords ?? ImagePlaceholderWords.shown
+        var attr = AttributedString(image.alt.isEmpty ? words.untitled : words.titled(decodedText(image.alt)))
         attr.setDualFont(size: scaled(14), italic: true, fonts: theme.fonts)
         attr.setDualForeground(theme.secondaryTextColor)
         // A picture: neutral to the direction of the text around it.

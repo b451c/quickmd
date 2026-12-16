@@ -190,6 +190,29 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rendered("![](https://x.org/p.png)"), "[Image]")
     }
 
+    /// The placeholder's English byte for byte as before 1.18, now that its
+    /// words are looked up once and filled per image (#69 part 3,
+    /// `ImagePlaceholderWords`): the alt as written after its character
+    /// references, a right-to-left alt with no isolate around it, an alt
+    /// never read as a format (`%@`, `%%`) or for slots (U+E000), a linked
+    /// picture alike. Held to English by `L10n`'s seam (the test bundle's
+    /// en.lproj), whatever language the Mac runs in.
+    func testAnInlineImagesPlaceholderReadsAsBefore() {
+        let hebrew = "\u{05EA}\u{05DE}\u{05D5}\u{05E0}\u{05D4}"
+        let cases: [(String, String)] = [
+            ("![](p.png)", "[Image]"),
+            ("![logo](p.png)", "[Image: logo]"),
+            ("![a &amp; b &#169;](p.png)", "[Image: a & b \u{00A9}]"),
+            ("![\(hebrew)](p.png) x", "[Image: \(hebrew)] x"),
+            ("![50% %@ %lld %%](p.png)", "[Image: 50% %@ %lld %%]"),
+            ("![\u{E000}x\u{E001}](p.png)", "[Image: \u{E000}x\u{E001}]"),
+            ("see [![b](i.svg)](https://x.org) here", "see [Image: b] here"),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(rendered(markdown).unicodeScalars.map(\.value), expected.unicodeScalars.map(\.value), markdown)
+        }
+    }
+
     func testInlineImageTitleAndPointyDestination() {
         let titled = renderer.renderInline(#"![a](https://x.org/p.png "t")"#)
         XCTAssertEqual(titled.runs.compactMap(\.link).map(\.absoluteString), ["https://x.org/p.png"])
