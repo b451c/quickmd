@@ -11,10 +11,10 @@ import AppKit
 /// "Open documents in separate windows" on, AppKit tabs nothing on its own
 /// (`WindowTabbing.applyWindowPreferenceAtLaunch`). SwiftUI already gives all
 /// DocumentGroup windows one shared `tabbingIdentifier`, so it must be left as
-/// is. This callback can't do the tabbing: on macOS 26 it fires only after the
-/// window is on screen (and, in full screen, already in a Space of its own).
-/// For the same reason it never sets the window's `tabbingMode` — AppKit has
-/// already decided by then (see the levers on `WindowTabbing`).
+/// is. This callback can't do the tabbing: it fires while AppKit orders the
+/// window in or after (on macOS 26 only after the window is on screen and, in
+/// full screen, already in a Space of its own). For the same reason it never
+/// sets the window's `tabbingMode` (see the levers on `WindowTabbing`).
 struct WindowConfigurator: NSViewRepresentable {
     let configure: (NSWindow) -> Void
     /// Called once the window has its first size (`sizeOnAttach`).
@@ -25,11 +25,49 @@ struct WindowConfigurator: NSViewRepresentable {
         view.onWindowAttached = { window in
             configure(window)
             WindowTabbing.registerDocumentWindow(window)
-            let merged = WindowTabbing.joinExistingTabs(window, among: WindowTabbing.documentWindows)
-            Self.sizeOnAttach(window, merged: merged, sized: sized)
+            Self.joinAndSize(window, sized: sized)
             WindowSizeMemory.track(window)
         }
         return view
+    }
+
+    /// The window's tab group first (`WindowTabbing.joinExistingTabs`), then
+    /// its first size (`sizeOnAttach`).
+    ///
+    /// The attach can come INSIDE AppKit's order-in (`makeKeyAndOrderFront`),
+    /// before AppKit's own tabbing step: SwiftUI moves the content in during
+    /// the order-in when the new window's size differs from its group's —
+    /// once the reader has resized the window, for every later document
+    /// (measured on macOS 27.2). A window merged by hand there was added a
+    /// second time by AppKit right after, at the end of the group, and
+    /// AppKit's tab bar kept the labels of the first add: tabs whose titles
+    /// and documents were swapped (issue #74). So while AppKit tabs new
+    /// windows itself (`WindowTabbing.appKitTabs`), a window that is not a
+    /// tab yet is judged on the next turn of the main queue, when the
+    /// order-in is over: a tab by then is AppKit's, and only a window AppKit
+    /// left alone is merged by hand. In a process where AppKit does not tab
+    /// (launched with separate windows, then switched off) nothing else will
+    /// add the window: it is merged at once, as before.
+    /// `windows`, `appKitTabs` and `later` are the tests' seams.
+    static func joinAndSize(_ window: NSWindow,
+                            among windows: @escaping () -> [NSWindow] = { WindowTabbing.documentWindows },
+                            appKitTabs: Bool? = nil,
+                            in defaults: UserDefaults = .standard,
+                            later: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+                            sized: ((NSWindow) -> Void)?) {
+        let candidates = windows()
+        let waitsForAppKit = WindowTabbing.joining(window, among: candidates, in: defaults) == .merge
+            && (appKitTabs ?? WindowTabbing.appKitTabs(window))
+        guard waitsForAppKit else {
+            let merged = WindowTabbing.joinExistingTabs(window, among: candidates, in: defaults)
+            sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
+            return
+        }
+        later { [weak window] in
+            guard let window else { return }
+            let merged = WindowTabbing.joinExistingTabs(window, among: windows(), in: defaults)
+            sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
+        }
     }
 
     /// A document window's first size, then `sized` — in the same turn as
@@ -84,10 +122,15 @@ struct WindowConfigurator: NSViewRepresentable {
 ///   windows, stops the second one being tabbed.
 /// - `addTabbedWindow` (our fallback merge) works whatever the global flag
 ///   and the windows' `tabbingMode`.
-/// INFERRED, not measured: `WindowConfigurator` fires after the window is
-/// ordered in (seen on macOS 26 in the #36 E2E), so a per-window mode set
-/// there comes too late; and the global flag also takes the tab items out of
-/// the Window menu (WWDC 2016) — the GUI E2E checks both.
+/// MEASURED on macOS 27.2 in the app (issue #74): `WindowConfigurator` fires
+/// either after the order-in (the window already tabbed) or INSIDE it, before
+/// AppKit's tabbing step — the latter for every new window once its group's
+/// size differs from the size SwiftUI creates it with; and every tab of a
+/// group reports `isVisible`, the selected one or not. AppKit's own add does
+/// not go through `addTabbedWindow`. INFERRED, not measured: a per-window
+/// mode set there comes too late (seen on macOS 26 in the #36 E2E); and the
+/// global flag also takes the tab items out of the Window menu (WWDC 2016) —
+/// the GUI E2E checks both.
 enum WindowTabbing {
     /// The defaults key behind `NSWindow.userTabbingPreference` (System
     /// Settings ▸ Desktop & Dock ▸ "Prefer tabs when opening documents").
@@ -204,45 +247,95 @@ enum WindowTabbing {
         windows.contains { $0 !== excluded && ($0.isVisible || $0.isMiniaturized) }
     }
 
-    /// Called once the new window is on screen. Returns true when it ended up
-    /// as a tab (so it must keep the group's frame).
+    /// Where a document window whose view has attached belongs.
+    enum Joining: Equatable {
+        /// Already in a tab group: AppKit tabbed it, or the group came back
+        /// with state restoration or the reader's Merge All Windows.
+        case tab
+        /// A window of its own: separate windows on, no other document
+        /// window shown, or full screen on either side.
+        case standalone
+        /// Not a tab while an ordinary window could take it as one.
+        case merge
+    }
+
+    /// The answer `joinExistingTabs` acts on, without acting.
     ///
-    /// Normally AppKit has already tabbed it. Merging by hand is a fallback for
-    /// ordinary windows only: in full screen the window already has its own
-    /// Space, and moving it into another window's tab group then leaves a
-    /// half-empty black full-screen Space without a menu bar.
-    ///
-    /// A window that is already in a tab group counts as merged in BOTH modes
+    /// A window that is already in a tab group counts as a tab in BOTH modes
     /// (checked first): it must never resize the group to the remembered size
     /// — e.g. a tab group brought back by state restoration, or one the
-    /// reader made with Merge All Windows. Separate windows only skip the
-    /// fallback merge.
+    /// reader made with Merge All Windows. Separate windows only rule out the
+    /// fallback merge. Merging by hand is for ordinary windows only: in full
+    /// screen the window already has its own Space, and moving it into
+    /// another window's tab group then leaves a half-empty black full-screen
+    /// Space without a menu bar.
+    static func joining(_ newWindow: NSWindow, among documentWindows: [NSWindow],
+                        in defaults: UserDefaults = .standard) -> Joining {
+        if (newWindow.tabbedWindows?.count ?? 0) > 1 { return .tab }
+        guard !separateWindowsEnabled(in: defaults),
+              let host = host(for: newWindow, among: documentWindows),
+              !host.styleMask.contains(.fullScreen), !newWindow.styleMask.contains(.fullScreen) else {
+            return .standalone
+        }
+        return .merge
+    }
+
+    /// The fallback's host: the first visible document window of the list
+    /// other than the new one.
+    private static func host(for newWindow: NSWindow, among documentWindows: [NSWindow]) -> NSWindow? {
+        documentWindows.first { other in other !== newWindow && other.isVisible }
+    }
+
+    /// Returns true when the new window ended up as a tab (so it must keep
+    /// the group's frame); merges it by hand when `joining` says `.merge`.
+    /// Normally AppKit has already tabbed it; `WindowConfigurator.joinAndSize`
+    /// never calls this while AppKit may still be tabbing the window.
     ///
     /// The new tab goes after the host group's LAST tab, where AppKit puts a
     /// tab it adds itself. `addTabbedWindow(_:ordered: .above)` puts it right
     /// after its receiver, and the host is just the first visible window of
-    /// the registry (pointer order): a tab added in the middle of a group and
-    /// then added again at the end leaves AppKit's tab bar stale — the labels
-    /// in the old order while selection and clicks follow the new one (two
-    /// tabs whose titles and documents swapped, list item 75). Added at the
-    /// end, a second add at the end moves nothing.
+    /// the list (every tab of a group reports `isVisible`): a tab added in
+    /// the middle of a group and then added again at the end leaves AppKit's
+    /// tab bar stale — the labels in the old order while selection and clicks
+    /// follow the new one (two tabs whose titles and documents swapped, list
+    /// item 75, issue #74). Added at the end, a second add at the end moves
+    /// nothing.
     @discardableResult
     static func joinExistingTabs(
         _ newWindow: NSWindow,
         among documentWindows: [NSWindow],
         in defaults: UserDefaults = .standard
     ) -> Bool {
-        if (newWindow.tabbedWindows?.count ?? 0) > 1 { return true }
-        guard !separateWindowsEnabled(in: defaults) else { return false }
-        guard let host = documentWindows.first(where: { other in
-            other !== newWindow && other.isVisible
-        }) else { return false }
-        if host.styleMask.contains(.fullScreen) || newWindow.styleMask.contains(.fullScreen) {
+        switch joining(newWindow, among: documentWindows, in: defaults) {
+        case .tab:
+            return true
+        case .standalone:
             return false
+        case .merge:
+            guard let host = host(for: newWindow, among: documentWindows) else { return false }
+            (host.tabbedWindows?.last ?? host).addTabbedWindow(newWindow, ordered: .above)
+            newWindow.makeKeyAndOrderFront(nil)
+            return true
         }
-        (host.tabbedWindows?.last ?? host).addTabbedWindow(newWindow, ordered: .above)
-        newWindow.makeKeyAndOrderFront(nil)
-        return true
+    }
+
+    /// Whether AppKit tabs `window` by itself as it orders it in: the
+    /// window's own mode first (`.preferred` / `.disallowed`; we never set
+    /// one), then the preference AppKit read at launch — "always" — with
+    /// automatic tabbing allowed (the global flag goes off only for a runtime
+    /// switch to separate windows in a tabs-launched process). "In Full
+    /// Screen" counts as no: the fallback never merges into full screen.
+    /// The defaults are AppKit's values; tests pass their own (an AppKit
+    /// read in a shared runner depends on which test touched it first).
+    static func appKitTabs(_ window: NSWindow,
+                           preference: NSWindow.UserTabbingPreference = NSWindow.userTabbingPreference,
+                           automaticTabbing: Bool = NSWindow.allowsAutomaticWindowTabbing) -> Bool {
+        guard automaticTabbing else { return false }
+        switch window.tabbingMode {
+        case .preferred: return true
+        case .disallowed: return false
+        default: return preference == .always
+        }
     }
 }
 
