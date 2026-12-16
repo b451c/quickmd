@@ -2153,10 +2153,10 @@ extension HTMLLayoutTests {
         XCTAssertEqual(scans(Array(repeating: others.joined(separator: "\n"), count: 50).joined(separator: "\n\n")), 0)
         // One line each for closed headings, read once for both passes.
         XCTAssertEqual(scans(Array(repeating: "<h2>x</h2>", count: 500).joined(separator: "\n")), 500)
-        // Never closed: each led line looks at most `htmlHeadingReach` below
-        // (here one: the next opener stops it; the last has none), once.
+        // Never closed: no line within reach ends with the closer, so each
+        // opener costs its own line's reading and no look below it.
         let reach = MarkdownBlockParser.htmlHeadingReach
-        XCTAssertEqual(scans(Array(repeating: "<h2>x", count: 500).joined(separator: "\n")), 500 * 2 - 1)
+        XCTAssertEqual(scans(Array(repeating: "<h2>x", count: 500).joined(separator: "\n")), 500)
         let unclosed = (0..<100).map { "<h2>open \($0)\n" + Array(repeating: "text", count: reach).joined(separator: "\n") }
         XCTAssertLessThanOrEqual(scans(unclosed.joined(separator: "\n")), 100 * (reach + 1))
         let cost = CostScaling.compare(small: 2_500, limit: 24) { n in

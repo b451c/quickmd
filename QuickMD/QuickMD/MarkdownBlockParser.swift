@@ -2844,6 +2844,10 @@ struct MarkdownBlockParser: Sendable {
         #endif
         let text = line.drop(while: { $0 == " " })
         guard let opener = HTMLBlockSyntax.headingOpener(text) else { return nil }
+        // The loop below returns a heading only at a line that ENDS with
+        // this level's closer: with none within reach, none, whatever the
+        // lines hold - an unclosed opener costs suffix tests, not scans.
+        guard closerEndsALine(lines, from: index, level: opener.level) else { return nil }
         let name = "h\(opener.level)"
         var pieces: [Substring] = []
         var piece = text[opener.end...]
@@ -2894,6 +2898,33 @@ struct MarkdownBlockParser: Sendable {
         guard !heading.pictures.isEmpty else { return nil }
         return HTMLHeading(level: heading.level, alignment: heading.alignment, pictures: heading.pictures,
                            title: "", end: heading.end)
+    }
+
+    /// Whether a line from `index` to `htmlHeadingReach` lines below it
+    /// ends with `</hN>` for `level` (trailing spaces and tabs aside, the
+    /// `h` either case) - `contentBeforeCloser`'s test of a line's end.
+    private static func closerEndsALine(_ lines: [String], from index: Int, level: Int) -> Bool {
+        let last = min(lines.count - 1, index + htmlHeadingReach)
+        guard index <= last else { return false }
+        let digit = UInt8(ascii: "0") + UInt8(level)
+        for at in index...last {
+            var matched = 0
+            for byte in lines[at].utf8.reversed() {
+                if matched == 0, byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") { continue }
+                let wanted: UInt8
+                switch matched {
+                case 0: wanted = UInt8(ascii: ">")
+                case 1: wanted = digit
+                case 2: wanted = UInt8(ascii: "h")
+                case 3: wanted = UInt8(ascii: "/")
+                default: wanted = UInt8(ascii: "<")
+                }
+                guard (matched == 2 ? byte | 0x20 : byte) == wanted else { break }
+                matched += 1
+                if matched == 5 { return true }
+            }
+        }
+        return false
     }
 
     /// `piece` up to the closer `</hN>` (any case) that ends it, white
