@@ -1107,6 +1107,23 @@ final class HTMLAnchorTests: XCTestCase {
         XCTAssertEqual(parse("<p id=\"\" align=\"center\">\n\nText.").map(\.anchorsAbove), [[]])
     }
 
+    /// An id on a quote's or an alert's layout line of its own (`> <div
+    /// id="box">` above the quote's text: no pair, no mark) is a target on
+    /// the quote, as the page's wrapper line is; a pair on one line is read
+    /// once, however many readers see it.
+    func testAnIdOnAQuotedLayoutLineIsATarget() {
+        for (markdown, name) in [("> <div id=\"inq\">\n>\n> quoted\n>\n> </div>", "inq"),
+                                 ("> [!NOTE]\n> <div id=\"inal\">\n>\n> body\n>\n> </div>", "inal"),
+                                 ("> <p id=\"qp\" align=\"center\">\n>\n> para\n>\n> </p>", "qp"),
+                                 ("> <div id=\"x1\"></div>\n>\n> after", "x1")] {
+            let blocks = parse(markdown)
+            XCTAssertEqual(landing(name, in: blocks)?.place, .inText, markdown)
+            XCTAssertEqual(HeadingAnchors.targets(of: blocks, renderer: renderer).anchors.filter { $0.name == name }.count, 1,
+                           markdown)
+        }
+        XCTAssertNil(landing("qcode", in: parse("> ```\n> <div id=\"qcode\">\n> ```")), "code holds no anchor")
+    }
+
     /// `QuickMD/QuickMD`, the app's sources.
     private static let sources = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent()

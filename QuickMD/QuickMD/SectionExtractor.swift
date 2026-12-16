@@ -360,7 +360,17 @@ enum HeadingAnchors {
                             }
                         case .text(let text):
                             if HTMLAnchors.mayHoldAnchor(text) {
-                                anchor(renderer.inlineAnchorNames(text), row: row, place: .inText)
+                                // A paragraph of layout tags alone (`> <div
+                                // id="box">` above the quote's text) pairs
+                                // with nothing: its ids read as the page reads
+                                // a wrapper line's (`pictureLineAnchors`).
+                                var layout: [HTMLImageSyntax.Layout] = []
+                                if case .tags(let tags)? = HTMLImageSyntax.scan(text[...]), tags.images.isEmpty {
+                                    layout = Array(tags.layout)
+                                }
+                                anchor(MarkdownBlockParser.pictureLineAnchors(layout: layout, lines: [text][...],
+                                                                              renderer: renderer),
+                                       row: row, place: .inText)
                             }
                         case .table(let headers, let rows, _):
                             for cell in headers + rows.joined() where HTMLAnchors.mayHoldAnchor(cell) {
