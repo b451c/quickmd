@@ -4393,6 +4393,22 @@ struct MarkdownRenderer: Sendable {
     /// the pairs are known (`InlineParse.collapseSpacesAroundHiddenTags`).
     /// A heading's id keeps every space (`commentSpacesKept`), as GitHub's
     /// does.
+    private func afterInvisible(_ rest: Substring, at start: String.Index, in text: String,
+                                _ parse: inout InlineParse) -> Substring {
+        guard !commentSpacesKept else { return rest }
+        var rest = rest
+        let utf8 = text.utf8
+        if start == text.startIndex || utf8[utf8.index(before: start)] == UInt8(ascii: " ")
+            || parse.endsWithSpaceOrIsEmpty {
+            rest = rest.drop(while: { $0 == " " })
+        }
+        if rest.allSatisfy({ $0 == " " || $0 == "\t" }) {
+            parse.dropTrailingSpaces()
+            rest = rest[rest.endIndex...]
+        }
+        return rest
+    }
+
     /// The text after a table tag (`HTMLInlineTag.Meaning.table`, #68 T9),
     /// and the space it stands for: the run of table tags and white space
     /// starting at `rest` is one cell boundary — nothing at the start or
@@ -4414,22 +4430,6 @@ struct MarkdownRenderer: Sendable {
             return rest
         }
         if !parse.endsWithSpaceOrIsEmpty { parse.append(.atom(bodyCharacters(" "), .body)) }
-        return rest
-    }
-
-    private func afterInvisible(_ rest: Substring, at start: String.Index, in text: String,
-                                _ parse: inout InlineParse) -> Substring {
-        guard !commentSpacesKept else { return rest }
-        var rest = rest
-        let utf8 = text.utf8
-        if start == text.startIndex || utf8[utf8.index(before: start)] == UInt8(ascii: " ")
-            || parse.endsWithSpaceOrIsEmpty {
-            rest = rest.drop(while: { $0 == " " })
-        }
-        if rest.allSatisfy({ $0 == " " || $0 == "\t" }) {
-            parse.dropTrailingSpaces()
-            rest = rest[rest.endIndex...]
-        }
         return rest
     }
 

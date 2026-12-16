@@ -360,6 +360,53 @@ final class HTMLTableTests: XCTestCase {
         XCTAssertEqual(roles("![a](a.png)\n\n![b](b.png)"), ["img a.png", "img b.png"])
     }
 
+    /// A picture written on the line right after a row's end (`…</td></tr>
+    /// </table>`) is drawn below the table, never beside its last picture —
+    /// a linked one too. The controls: `</table>` on a line of its own gives
+    /// the same two blocks; without a table the two picture lines are one
+    /// row, as any paragraph of pictures.
+    func testAPictureUnderATableIsNotPartOfItsLastRow() {
+        XCTAssertEqual(roles("<table>\n<tr>\n<td><img src=\"a.png\"></td>\n<td><img src=\"b.png\"></td></tr></table>\n"
+                             + "<img src=\"m.png\">"), ["row a.png b.png", "img m.png"])
+        XCTAssertEqual(roles("<table><tr><td><img src=\"a.png\"></td></tr></table>\n<img src=\"m.png\">"),
+                       ["img a.png", "img m.png"])
+        XCTAssertEqual(roles("<table><tr><td><img src=\"a.png\"></td></tr></table>\n"
+                             + "<a href=\"https://x.com\"><img src=\"m.png\"></a>"), ["img a.png", "img m.png"])
+        // The controls.
+        XCTAssertEqual(roles("<table>\n<tr>\n<td><img src=\"a.png\"></td>\n<td><img src=\"b.png\"></td></tr>\n</table>\n"
+                             + "<img src=\"m.png\">"), ["row a.png b.png", "img m.png"])
+        XCTAssertEqual(roles("<img src=\"a.png\">\n<img src=\"m.png\">"), ["row a.png m.png"])
+    }
+
+    /// A one-line row of pictures with a line of text right under it stays
+    /// one row, the text a paragraph below it. The control: with a blank
+    /// line between them, where the paragraph always ended, the same.
+    func testATextLineUnderAOneLineRowLeavesTheRowWhole() {
+        XCTAssertEqual(roles("<table><tr><td><img src=\"a.png\"></td><td><img src=\"b.png\"></td></tr></table>\nSome text"),
+                       ["row a.png b.png", "text \"Some text\""])
+        XCTAssertEqual(roles("<tr><td><img src=\"a.png\"></td><td><img src=\"b.png\"></td></tr>\nSome text"),
+                       ["row a.png b.png", "text \"Some text\""])
+        // The control.
+        XCTAssertEqual(roles("<table><tr><td><img src=\"a.png\"></td><td><img src=\"b.png\"></td></tr></table>\n\nSome text"),
+                       ["row a.png b.png", "text \"Some text\""])
+    }
+
+    /// A blank line between two picture cells of one row keeps them one
+    /// row, also when the next cell's `<td>` stands on the picture's own
+    /// line. The controls: a row boundary after the blank line starts
+    /// another row; a picture above a cell is in no cell, so the cell's
+    /// picture is not its row's.
+    func testABlankLineBetweenPictureCellsKeepsTheRow() {
+        XCTAssertEqual(roles("<table>\n<tr>\n<td><img src=\"a.png\"></td>\n\n<td><img src=\"b.png\"></td>\n</tr>\n</table>"),
+                       ["row a.png b.png"])
+        XCTAssertEqual(roles("<td><img src=\"a.png\"></td>\n<td><img src=\"b.png\"></td>\n\n<td><img src=\"c.png\"></td>"),
+                       ["row a.png b.png c.png"])
+        // The controls.
+        XCTAssertEqual(roles("<table>\n<tr>\n<td><img src=\"a.png\"></td>\n</tr>\n\n<tr><td><img src=\"b.png\"></td>\n</tr>\n</table>"),
+                       ["img a.png", "img b.png"])
+        XCTAssertEqual(roles("<img src=\"a.png\">\n\n<td><img src=\"b.png\"></td>"), ["img a.png", "img b.png"])
+    }
+
     // MARK: - 3. Captions and alignment
 
     /// A text cell is a paragraph lined up by its cell's `align` (or its

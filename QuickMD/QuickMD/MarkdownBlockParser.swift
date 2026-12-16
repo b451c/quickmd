@@ -4991,6 +4991,16 @@ struct MarkdownBlockParser: Sendable {
             var cell: HTMLImageLine?
             let wasBridged = bridged
             bridged = false
+            // A row boundary after the last picture (`…</td></tr></table>`)
+            // ends the row whatever the next line is: a picture there (an
+            // `<img>` line ends no paragraph) is drawn below the table, never
+            // beside its last picture, and a text line under a one-line row
+            // leaves the row whole. Where the paragraph ends anyway, this is
+            // what the `else` branch below returns.
+            if index > start, !wasBridged, rowEnded {
+                return Self.endsWithBackslashBreak(lines[index - 1])
+                    ? .notImages(checkedUntil: index) : .images(images, end: index, layout: layout)
+            }
             if index > start, !wasBridged, paragraphEnds(after: index - 1, in: lines, containerColumn: containerColumn) {
                 if startsWithHTML, !rowEnded, let next = htmlImageLine(lines, at: index), next.continuesRow {
                     cell = next
@@ -5097,7 +5107,8 @@ struct MarkdownBlockParser: Sendable {
     /// `htmlImageContinuationLimit` lines — then a line of pictures, HTML
     /// or Markdown (`<td>⏎⏎![b](b.png)⏎⏎</td>`: GitHub reads Markdown in a
     /// cell between blank lines). Nil unless a cell opener stands among
-    /// them or was crossed after the last picture (`cellOpened`); nil too
+    /// them, was crossed after the last picture (`cellOpened`) or leads
+    /// the HTML picture line (`<td><img …>` after a blank line); nil too
     /// unless the pictures so far stand in a cell — the run took a cell
     /// tag (`inCell`) or a cell's end tag comes before the opener — so a
     /// picture ABOVE a table never joins its first cell's; and nil when a
@@ -5122,14 +5133,19 @@ struct MarkdownBlockParser: Sendable {
             }
             i = html.end
         }
-        guard opened, inCell, i < lines.count, !Self.isBlank(lines[i]) else { return nil }
+        guard inCell, i < lines.count, !Self.isBlank(lines[i]) else { return nil }
         if let html = htmlImageLine(lines, at: i), !html.images.isEmpty {
+            // The picture line's own cell opener, before its first picture,
+            // opens the next cell as well as one on a line above.
+            guard opened || html.layout.contains(where: {
+                !$0.tag.isClosing && HTMLBlockSyntax.isCellTag($0.tag.name) && $0.beforeImage == 0
+            }) else { return nil }
             let newRow = html.layout.contains {
                 HTMLBlockSyntax.isRowBoundaryTag($0.tag.name) && $0.beforeImage < html.images.count
             }
             return newRow ? nil : (layout, i)
         }
-        guard InlineSyntaxScanner.imageOnlyLine(lines[i][...], references: references) != nil else { return nil }
+        guard opened, InlineSyntaxScanner.imageOnlyLine(lines[i][...], references: references) != nil else { return nil }
         return (layout, i)
     }
 
