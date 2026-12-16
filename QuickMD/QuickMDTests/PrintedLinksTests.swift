@@ -2201,3 +2201,63 @@ extension PrintedLinksTests {
         }
     }
 }
+
+// MARK: - HTML tables as layout (#68 T9)
+
+extension PrintedLinksTests {
+
+    /// The README's grid — a centred table of picture cells and caption
+    /// cells — prints as the window draws it: each row of pictures one row
+    /// centred on the column (the linked one with its link over it), each
+    /// caption a centred line under it, no table tag printed. The control:
+    /// the same table without its `<div align="center">` prints at the
+    /// column's leading edge.
+    func testAnHTMLTableOfPicturesPrintsItsRowsAndCaptionsAsDrawn() async throws {
+        let folder = try pictureFolder()
+        let table = """
+            <table>
+            <tr>
+            <td><img src="pic.png" alt="one"></td>
+            <td><a href="https://example.com/two"><img src="pic.png" alt="two"></a></td>
+            </tr>
+            <tr>
+            <td align="center"><em>First caption</em></td>
+            <td align="center"><em>Second caption</em></td>
+            </tr>
+            </table>
+            """
+        for centred in [true, false] {
+            let markdown = centred ? "<div align=\"center\">\n\(table)\n</div>" : table
+            let document = await PrintPreparation.prepare(documentText: markdown, options: exportOptions()) { _ in
+                DiagramPictures.Collected()
+            }
+            let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(
+                document, documentURL: folder.appendingPathComponent("doc.md")))
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let column = try printedColumn(pdf)
+            let frames = try pictures(data)
+            XCTAssertEqual(frames.count, 2, "both pictures print")
+            guard frames.count == 2 else { return }
+            XCTAssertEqual(frames[0].minY, frames[1].minY, accuracy: 0.5, "one row")
+            XCTAssertLessThan(frames[0].maxX, frames[1].minX)
+            let text = pdf.string ?? ""
+            XCTAssertFalse(text.contains("<"), "no tag prints: \(text)")
+            let first = try line(of: "First caption", in: pdf).rect
+            let second = try line(of: "Second caption", in: pdf).rect
+            XCTAssertGreaterThan(first.minY, second.maxY - 0.5, "one under the other (PDF y grows upwards)")
+            XCTAssertEqual(first.midX, column.midX, accuracy: 1.5, "the captions are centred in their cells")
+            XCTAssertEqual(second.midX, column.midX, accuracy: 1.5)
+            if centred {
+                XCTAssertEqual((frames[0].minX + frames[1].maxX) / 2, column.midX, accuracy: 0.5, "the row")
+            } else {
+                XCTAssertEqual(frames[0].minX, column.minX, accuracy: 0.5, "the row at the leading edge")
+            }
+            let found = links(in: pdf)
+            XCTAssertEqual(found.map(\.url?.absoluteString), ["https://example.com/two"])
+            if let link = found.first {
+                XCTAssertEqual(link.rect.minX, frames[1].minX, accuracy: 0.5)
+                XCTAssertEqual(link.rect.width, frames[1].width, accuracy: 0.5)
+            }
+        }
+    }
+}

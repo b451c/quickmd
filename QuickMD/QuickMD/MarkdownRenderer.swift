@@ -4316,6 +4316,13 @@ struct MarkdownRenderer: Sendable {
                         remaining = rest
                         continue
                     }
+                    // A table's tags draw nothing, alone or paired (`Meaning
+                    // .table`); a run of them between two visible characters
+                    // is one space. Read where any tag is read (below).
+                    if tag.meaning == .table, !escapesDisabled, tag.end <= plainLimit {
+                        remaining = afterTableTags(rest, in: text, limit: plainLimit, reach: &tagReach, &parse)
+                        continue
+                    }
                     // Every other tag is markup only as half of a PAIR in this
                     // text: an opener waits as its own text node, which a
                     // closer of its name turns into nothing (`openTag`,
@@ -4386,6 +4393,30 @@ struct MarkdownRenderer: Sendable {
     /// the pairs are known (`InlineParse.collapseSpacesAroundHiddenTags`).
     /// A heading's id keeps every space (`commentSpacesKept`), as GitHub's
     /// does.
+    /// The text after a table tag (`HTMLInlineTag.Meaning.table`, #68 T9),
+    /// and the space it stands for: the run of table tags and white space
+    /// starting at `rest` is one cell boundary — nothing at the start or
+    /// the end of the text or beside a space, ONE space between two visible
+    /// characters (`A</td><td>B` is "A B", `<td>A</td>` is "A"). A heading's
+    /// id keeps its spaces and takes no tag as text (as `<br>`). Each tag of
+    /// the run is lexed once and consumed: linear.
+    private func afterTableTags(_ rest: Substring, in text: String, limit: String.Index, reach: inout Int,
+                                _ parse: inout InlineParse) -> Substring {
+        guard !commentSpacesKept else { return rest }
+        func isSpace(_ c: Character) -> Bool { c == " " || c == "\t" }
+        var rest = rest.drop(while: isSpace)
+        while rest.first == "<", let tag = HTMLInlineTag.scan(rest, reach: &reach), tag.meaning == .table,
+              tag.end <= limit {
+            rest = text[tag.end...].drop(while: isSpace)
+        }
+        guard let next = rest.first, next != "\n", next != "\r" else {
+            parse.dropTrailingSpaces()
+            return rest
+        }
+        if !parse.endsWithSpaceOrIsEmpty { parse.append(.atom(bodyCharacters(" "), .body)) }
+        return rest
+    }
+
     private func afterInvisible(_ rest: Substring, at start: String.Index, in text: String,
                                 _ parse: inout InlineParse) -> Substring {
         guard !commentSpacesKept else { return rest }
@@ -4658,7 +4689,7 @@ struct MarkdownRenderer: Sendable {
                     links.append(LinkSpan(start: start, end: end, url: url(href), isAnchor: true))
                     hasAnchorLinks = true
                 }
-            case .span, .layout, .lineBreak:
+            case .span, .layout, .lineBreak, .table:
                 break
             }
             return true
@@ -4834,7 +4865,7 @@ struct MarkdownRenderer: Sendable {
                 case .bold: strong[span.start] += 1; strong[span.end] -= 1
                 case .italic: emphasis[span.start] += 1; emphasis[span.end] -= 1
                 case .code, .kbd: code[span.start] += 1; code[span.end] -= 1
-                case .link, .span, .lineBreak, .layout: break
+                case .link, .span, .lineBreak, .layout, .table: break
                 }
             }
         }

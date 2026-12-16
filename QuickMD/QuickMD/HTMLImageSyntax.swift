@@ -119,9 +119,14 @@ enum HTMLImageSyntax {
     /// Wrapper tags that may surround or sit next to `<img>` and are dropped.
     /// Opening forms may carry attributes (`<p align="center">`, `<a href=…>`,
     /// `<source srcset=…>`). An `<a href>` is kept for the images inside it
-    /// on the same line (`Tag.link`): a click on them follows it.
-    private static let openingWrappers: Set<String> = ["p", "div", "center", "a", "picture", "source", "br"]
-    private static let closingWrappers: Set<String> = ["p", "div", "center", "a", "picture"]
+    /// on the same line (`Tag.link`): a click on them follows it. The table
+    /// tags (`HTMLBlockSyntax.tableTags`, #68 T9) are layout wrappers: a
+    /// `<tr>` or `</td></tr>` line is a wrapper-only line, and `<td><img
+    /// …></td>` a line of pictures.
+    private static let openingWrappers: Set<String> = Set(["p", "div", "center", "a", "picture", "source", "br"])
+        .union(HTMLBlockSyntax.tableTags)
+    private static let closingWrappers: Set<String> = Set(["p", "div", "center", "a", "picture"])
+        .union(HTMLBlockSyntax.tableTags)
 
     /// Classifies a line (or several joined with `\n`), see `LineScan`. Nil
     /// when the text is anything else — including an empty or blank line.
@@ -273,7 +278,8 @@ enum HTMLImageSyntax {
         var width: Range<Int>?
         /// `href` of an `<a>` tag (only read for `a`).
         var href: Range<Int>?
-        /// `align` of a layout tag (only read for `p` and `div`).
+        /// `align` of a layout tag (only read for `p`, `div` and the table
+        /// tags).
         var align: Range<Int>?
     }
 
@@ -331,6 +337,14 @@ enum HTMLImageSyntax {
                 if let tag {
                     if isFirstTag { leadsWithLayout = true }
                     layout.append(Layout(tag: tag, beforeImage: images.count))
+                    // The next cell's picture never touches this cell's
+                    // (`</td><td>`): a gap, as a browser's cells have. A
+                    // row (or table) opened after a picture of the line
+                    // (`…</td></tr><tr><td><img …>`) starts a line of its own.
+                    if !tag.isClosing, HTMLBlockSyntax.isCellTag(tag.name) { pendingSpace = true }
+                    if !tag.isClosing, !images.isEmpty, HTMLBlockSyntax.isRowBoundaryTag(tag.name) {
+                        pendingBreak = true
+                    }
                 }
                 isFirstTag = false
                 i = end
@@ -397,10 +411,10 @@ enum HTMLImageSyntax {
         return Tag(url: url, alt: alt, width: width, lineOffset: lineOffset)
     }
 
-    /// `HTMLBlockSyntax.layoutTags` asked by comparison, not hashing: every
-    /// wrapper tag of every scan asks it.
+    /// `HTMLBlockSyntax.layoutTags` asked by comparison for the commonest
+    /// names first: every wrapper tag of every scan asks it.
     private static func isLayoutName(_ name: String) -> Bool {
-        name == "div" || name == "p" || name == "center"
+        name == "div" || name == "p" || name == "center" || HTMLBlockSyntax.isTableTag(name)
     }
 
     /// One tag starting at `start` (a `<`).

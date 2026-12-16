@@ -4900,24 +4900,93 @@ struct MarkdownBlockParser: Sendable {
         var layout: [HTMLImageSyntax.Layout] = []
         var lineBreakBefore = false
         var startsHTMLBlock = false
+        // A row boundary (`</tr>`, `</table>`, …) came after the last picture:
+        // the next cell is another row's (`continuesRow`).
+        var rowEnded = false
+        // Once the paragraph went on across a cell (`tookCell`), a line that
+        // is no pictures (a cell of text below) ends it where it was last a
+        // whole row of pictures (`rowEnd`: after a picture line or a line of
+        // closing tags), instead of unmaking the row.
+        var tookCell = false
+        var rowEnd = (index: start, layoutCount: 0)
+        // The paragraph starts with an HTML image line (`<td><img …>`, an
+        // `<img` spread over lines): only such a paragraph goes on across a
+        // cell — a Markdown picture's never does.
+        var startsWithHTML = false
+        // A cell was opened after the last picture (`<td>` on a wrapper line,
+        // `…</td><td>` at a line's end): blank lines may follow before the
+        // next cell's picture (`cellBridge`). `bridged`: the line at `index`
+        // was reached across such lines — the paragraph goes on there.
+        var cellOpened = false
+        var bridged = false
+        func notImages(_ index: Int) -> ImageParagraph {
+            guard tookCell else { return .notImages(checkedUntil: index) }
+            return .images(images, end: rowEnd.index, layout: Array(layout.prefix(rowEnd.layoutCount)))
+        }
         var index = start
         while index < lines.count {
             #if DEBUG
             Self.imageParagraphLineScans.add()
             #endif
-            if index > start, paragraphEnds(after: index - 1, in: lines, containerColumn: containerColumn) {
-                // A `\` hard break needs a line after it IN the paragraph.
-                return Self.endsWithBackslashBreak(lines[index - 1])
-                    ? .notImages(checkedUntil: index) : .images(images, end: index, layout: layout)
+            // A table row's next cell (`continuesRow`): the paragraph goes on
+            // across the HTML block that cell's line starts.
+            var cell: HTMLImageLine?
+            let wasBridged = bridged
+            bridged = false
+            if index > start, !wasBridged, paragraphEnds(after: index - 1, in: lines, containerColumn: containerColumn) {
+                if startsWithHTML, !rowEnded, let next = htmlImageLine(lines, at: index), next.continuesRow {
+                    cell = next
+                    tookCell = true
+                } else if !rowEnded, let bridge = cellBridge(lines, from: index, cellOpened: cellOpened,
+                                                             references: references) {
+                    // Blank lines and cell tags up to the next cell's picture
+                    // (a Markdown one between blank lines, as READMEs write
+                    // Markdown in a cell): the row goes on there.
+                    for event in bridge.layout { layout.append(.init(tag: event.tag, beforeImage: images.count)) }
+                    tookCell = true
+                    bridged = true
+                    lineBreakBefore = false
+                    index = bridge.next
+                    continue
+                } else {
+                    // A `\` hard break needs a line after it IN the paragraph.
+                    return Self.endsWithBackslashBreak(lines[index - 1])
+                        ? .notImages(checkedUntil: index) : .images(images, end: index, layout: layout)
+                }
             }
             let line = lines[index]
             let backslash = Self.endsWithBackslashBreak(line)
-            guard let found = InlineSyntaxScanner.imageOnlyLine(backslash ? line.dropLast() : line[...],
-                                                                references: references) else {
-                guard !backslash, let html = htmlImageLine(lines, at: index), !html.images.isEmpty else {
-                    return .notImages(checkedUntil: index)
+            // Cells stand side by side: the next cell's picture follows
+            // after a space, whatever broke the line in the cell before.
+            if cell != nil { lineBreakBefore = false }
+            if let html = cell, html.images.isEmpty {
+                // A cell's wrapper line (`</td>`, `<td align="center">`) holds
+                // no picture: its tags only.
+                for event in html.layout {
+                    layout.append(.init(tag: event.tag, beforeImage: images.count + event.beforeImage))
                 }
-                if index == start { startsHTMLBlock = Self.startsHTMLBlock(line, marker: Self.markerLine(line)) }
+                rowEnded = html.endsRow
+                index = html.end
+                if !html.layout.contains(where: { !$0.tag.isClosing }) { rowEnd = (index, layout.count) }
+                if html.layout.contains(where: { !$0.tag.isClosing && HTMLBlockSyntax.isCellTag($0.tag.name) }) {
+                    cellOpened = true
+                }
+                continue
+            }
+            guard let found = cell == nil ? InlineSyntaxScanner.imageOnlyLine(backslash ? line.dropLast() : line[...],
+                                                                             references: references) : nil else {
+                guard cell != nil || !backslash, let html = cell ?? htmlImageLine(lines, at: index),
+                      !html.images.isEmpty else {
+                    return notImages(index)
+                }
+                if index == start {
+                    startsHTMLBlock = Self.startsHTMLBlock(line, marker: Self.markerLine(line))
+                    startsWithHTML = true
+                }
+                rowEnded = html.endsRow
+                cellOpened = html.layout.contains {
+                    !$0.tag.isClosing && HTMLBlockSyntax.isCellTag($0.tag.name) && $0.beforeImage >= html.images.count
+                }
                 for event in html.layout {
                     layout.append(.init(tag: event.tag, beforeImage: images.count + event.beforeImage))
                 }
@@ -4936,9 +5005,11 @@ struct MarkdownBlockParser: Sendable {
                 }
                 lineBreakBefore = lines[html.end - 1].hasSuffix("  ") || html.endsWithBreak
                 index = html.end
+                rowEnd = (index, layout.count)
                 continue
             }
-            if startsHTMLBlock { return .notImages(checkedUntil: index) }
+            if startsHTMLBlock, !wasBridged { return notImages(index) }
+            cellOpened = false
             for (offset, image) in found.images.enumerated() {
                 let separator: RowImage.Separator
                 if images.isEmpty {
@@ -4954,9 +5025,48 @@ struct MarkdownBlockParser: Sendable {
             }
             lineBreakBefore = backslash || line.hasSuffix("  ") || found.endsWithBreak
             index += 1
+            rowEnd = (index, layout.count)
         }
         return Self.endsWithBackslashBreak(lines[index - 1])
             ? .notImages(checkedUntil: index) : .images(images, end: index, layout: layout)
+    }
+
+    /// The lines a table row of pictures goes on across between two cells'
+    /// pictures (#68 T9, `imageParagraph`): from `index`, where the
+    /// paragraph above ended, blank lines and lines of cell tags only
+    /// (`</td>`, `<td align="center">`, `<th>`) — at most
+    /// `htmlImageContinuationLimit` lines — then a line of pictures, HTML
+    /// or Markdown (`<td>⏎⏎![b](b.png)⏎⏎</td>`: GitHub reads Markdown in a
+    /// cell between blank lines). Nil unless a cell opener stands among
+    /// them or was crossed after the last picture (`cellOpened`), and when
+    /// a row boundary (`</tr>`, `<tr>`, `</table>`) or any other tag comes
+    /// first: such a picture is another row's, or no row's. `next`: the
+    /// picture line. Asked only where an image paragraph ends: bounded.
+    private func cellBridge(_ lines: [String], from index: Int, cellOpened: Bool, references: [String: String])
+        -> (layout: [HTMLImageSyntax.Layout], next: Int)? {
+        var layout: [HTMLImageSyntax.Layout] = []
+        var opened = cellOpened
+        var i = index
+        while i < lines.count, i - index <= Self.htmlImageContinuationLimit {
+            if Self.isBlank(lines[i]) { i += 1; continue }
+            guard let html = htmlImageLine(lines, at: i), html.images.isEmpty else { break }
+            guard html.leadsWithLayout, !html.lineBreakOnly,
+                  html.layout.allSatisfy({ HTMLBlockSyntax.isCellTag($0.tag.name) }) else { return nil }
+            for event in html.layout {
+                layout.append(event)
+                if !event.tag.isClosing { opened = true }
+            }
+            i = html.end
+        }
+        guard opened, i < lines.count, !Self.isBlank(lines[i]) else { return nil }
+        if let html = htmlImageLine(lines, at: i), !html.images.isEmpty {
+            let newRow = html.layout.contains {
+                HTMLBlockSyntax.isRowBoundaryTag($0.tag.name) && $0.beforeImage < html.images.count
+            }
+            return newRow ? nil : (layout, i)
+        }
+        guard InlineSyntaxScanner.imageOnlyLine(lines[i][...], references: references) != nil else { return nil }
+        return (layout, i)
     }
 
     #if DEBUG
@@ -5221,6 +5331,23 @@ struct MarkdownBlockParser: Sendable {
             layout = tags.layout
             leadsWithLayout = tags.leadsWithLayout
             self.end = end
+        }
+
+        /// It goes on a table row's pictures (#68 T9, `imageParagraph`):
+        /// led by a cell tag (`<td>`, `</td>`, `<th …>`), and no row
+        /// boundary (`HTMLBlockSyntax.isRowBoundaryTag`) stands before one
+        /// of its pictures — `</td></tr><tr><td><img>` starts another row.
+        var continuesRow: Bool {
+            guard leadsWithLayout, let first = layout.first, HTMLBlockSyntax.isCellTag(first.tag.name) else {
+                return false
+            }
+            return !layout.contains { HTMLBlockSyntax.isRowBoundaryTag($0.tag.name) && $0.beforeImage < images.count }
+        }
+
+        /// A row boundary stands after its last picture (`</td></tr>`): no
+        /// cell below goes on this row.
+        var endsRow: Bool {
+            layout.contains { HTMLBlockSyntax.isRowBoundaryTag($0.tag.name) && $0.beforeImage >= images.count }
         }
     }
 

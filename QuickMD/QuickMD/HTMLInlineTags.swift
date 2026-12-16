@@ -54,12 +54,24 @@ struct HTMLInlineTag {
         /// "text". `<hr>` has no closing tag, so it is half of no pair and
         /// stays text.
         case layout
+        /// `<table>`, `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<td>`,
+        /// `<th>` met in text (#68 T9): drawn as NOTHING wherever they
+        /// stand, paired or not — a browser never shows a table's tags, and
+        /// HTML lets `</td>` and `</tr>` be left out, so "a lone half is
+        /// text" would put raw cell tags on the page. Between two visible
+        /// characters such tags draw one space, so two cells never run
+        /// together (`A</td><td>B` reads "A B"). The block parser makes each
+        /// cell on a line of its own a paragraph (`HTMLBlockSyntax
+        /// .tableTags`); this is for the rest (a cell's later lines, a
+        /// quote, an item's text).
+        case table
     }
 
     /// THE vocabulary: every tag name the inline pass reads, lower case.
     enum Name: String, CaseIterable {
         case b, strong, i, em, code, kbd, a, span, br
         case p, div, center, h1, h2, h3, h4, h5, h6, hr
+        case table, thead, tbody, tfoot, tr, td, th
 
         var meaning: Meaning {
             switch self {
@@ -71,6 +83,7 @@ struct HTMLInlineTag {
             case .span: return .span
             case .br: return .lineBreak
             case .p, .div, .center, .h1, .h2, .h3, .h4, .h5, .h6, .hr: return .layout
+            case .table, .thead, .tbody, .tfoot, .tr, .td, .th: return .table
             }
         }
 
@@ -79,7 +92,8 @@ struct HTMLInlineTag {
         /// opener of its own name (`<b>x</strong>y` holds no pair), the
         /// nearest one. Nil for the void tags, which have no closing tag
         /// and so are half of no pair: `<br>` (a line break by itself) and
-        /// `<hr>`.
+        /// `<hr>`; and the table tags, which pair with nothing (`Meaning
+        /// .table`: nothing, alone or not).
         var stack: Int? {
             switch self {
             case .b: return 0
@@ -99,7 +113,7 @@ struct HTMLInlineTag {
             case .h4: return 14
             case .h5: return 15
             case .h6: return 16
-            case .br, .hr: return nil
+            case .br, .hr, .table, .thead, .tbody, .tfoot, .tr, .td, .th: return nil
             }
         }
 

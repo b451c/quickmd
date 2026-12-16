@@ -289,12 +289,15 @@ final class HTMLImageTests: XCTestCase {
                      "<p", "<>", "< img src=a.png>", "<imgsrc=a.png>",
                      // `</br>` left this list in 1.17: it is a line break,
                      // as `<br>` is (`LineBreakTagTests.testAClosingBrIsABreakToo`).
-                     "<img src=\"a.png\" alt=\"x\" <b>", "<table>"] {
+                     "<img src=\"a.png\" alt=\"x\" <b>", "<tabler>"] {
             let blocks = parse(line)
             XCTAssertTrue(images(blocks).isEmpty, line)
             XCTAssertEqual(kinds(blocks), ["text"], line)
-            XCTAssertEqual(plainText(blocks[0])?.contains("<"), true, "\(line) must stay literal")
+            XCTAssertEqual(blocks.first.flatMap(plainText)?.contains("<"), true, "\(line) must stay literal")
         }
+        // A table's tags are layout since #68 T9 (`HTMLTableTests`): a line
+        // of them draws nothing.
+        XCTAssertEqual(kinds(parse("<table>")), [])
     }
 
     func testInlineImgInsideParagraphStaysText() {
