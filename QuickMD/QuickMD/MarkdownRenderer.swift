@@ -1512,6 +1512,8 @@ struct MarkdownRenderer: Sendable {
         var githubText = self
         githubText.formulasDisabled = true
         githubText.commentSpacesKept = true
+        // A heading's id never depends on the interface language.
+        githubText.imagePlaceholderWords = ImagePlaceholderWords.anchorText
         let attributed = githubText.renderInlineFormatting(title)
         var text = ""
         for run in attributed.runs {
@@ -5182,6 +5184,11 @@ struct MarkdownRenderer: Sendable {
         /// "[Image: <slot>]": the alt fills the slot as written (no isolate
         /// around it, as before 1.18).
         let titled: L10n.Template
+
+        /// The words a heading's id reads (`headingAnchorText`): English in
+        /// every language, no lookup.
+        static let anchorText = ImagePlaceholderWords(
+            untitled: "[Image]", titled: L10n.Template("[Image: \(L10n.Template.slot(0))]"))
 
         /// The reader's language (English in tests: `L10n`'s seam).
         static let shown = ImagePlaceholderWords(
