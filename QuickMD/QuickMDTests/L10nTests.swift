@@ -287,6 +287,32 @@ final class L10nTests: XCTestCase {
         }
     }
 
+    /// The About window's copyright line (the owner's O23 / O24, 1.18):
+    /// Info.plist's `NSHumanReadableCopyright` and every entry of the key in
+    /// `InfoPlist.xcstrings` are one line, "Copyright © <year> <holder>. All
+    /// rights reserved.", whose holder and first year are the repository's
+    /// `LICENSE`'s ("Copyright (c) <year> <holder> (…)"): read from the
+    /// files, never from a calendar (constraint 28).
+    func testTheCopyrightLineNamesTheLicencesHolderAndYear() throws {
+        let root = Self.sourcesURL.deletingLastPathComponent().deletingLastPathComponent()
+        let licence = try String(contentsOf: root.appendingPathComponent("LICENSE"), encoding: .utf8)
+        let notice = try XCTUnwrap(licence.split(separator: "\n").first { $0.hasPrefix("Copyright (c) ") })
+        let licensed = try XCTUnwrap(notice.wholeMatch(of: /Copyright \(c\) (\d{4})(?:[-–]\d{4})? (.+?)(?: \(.*\))?/),
+                                     String(notice))
+        let plist = try XCTUnwrap(NSDictionary(contentsOf: Self.sourcesURL.appendingPathComponent("Info.plist")))
+        let line = try XCTUnwrap(plist["NSHumanReadableCopyright"] as? String)
+        let shown = try XCTUnwrap(line.wholeMatch(of: /Copyright © (\d{4})(?:[-–]\d{4})? (.+)\. All rights reserved\./),
+                                  line)
+        XCTAssertEqual(String(shown.1), String(licensed.1), "the first year")
+        XCTAssertEqual(String(shown.2), String(licensed.2), "the holder")
+        let entry = try XCTUnwrap(Self.strings(try Self.catalogJSON("InfoPlist"))["NSHumanReadableCopyright"])
+        let localizations = try XCTUnwrap(entry["localizations"] as? [String: [String: Any]])
+        XCTAssertNotNil(localizations["en"])
+        for (language, localization) in localizations {
+            XCTAssertEqual((localization["stringUnit"] as? [String: Any])?["value"] as? String, line, language)
+        }
+    }
+
     /// The audit against every real key: the catalog translated into Polish
     /// and into Chinese as a translator would (plurals with the language's
     /// categories, specifiers kept, no-interface keys left alone) passes; it

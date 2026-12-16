@@ -302,6 +302,28 @@
         }
       }
     },
+    "[Image: %@]" : {
+      "comment" : "Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it: the picture is not drawn there, only this word in square brackets with %@, its description (alt text) from the document, as the author wrote it (keep the brackets and the colon or your language's own). Use the same word for a picture as in \"Image\".",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[Obrazek: %@]"
+          }
+        }
+      }
+    },
+    "[Image]" : {
+      "comment" : "Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it that has no description: the picture is not drawn there, only this word in square brackets (keep the brackets). Use the same word for a picture as in \"Image\".",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[Obrazek]"
+          }
+        }
+      }
+    },
     "%@ (not installed)" : {
       "comment" : "Settings ▸ Fonts, a row of the font menu: %@ is a font family the settings still name but this Mac no longer has.",
       "localizations" : {

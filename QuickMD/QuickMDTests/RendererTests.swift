@@ -190,6 +190,31 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(rendered("![](https://x.org/p.png)"), "[Image]")
     }
 
+    /// The placeholder's English byte for byte as before 1.18, now that its
+    /// words are looked up once and filled per image (#69 part 3,
+    /// `ImagePlaceholderWords`): the alt as written after its character
+    /// references, a right-to-left alt with no isolate around it, an alt
+    /// never read as a format (`%@`, `%%`) or for slots (U+E000), an
+    /// isolate the AUTHOR wrote kept (only the lookup's own go), a linked
+    /// picture alike. Held to English by `L10n`'s seam (the test bundle's
+    /// en.lproj), whatever language the Mac runs in.
+    func testAnInlineImagesPlaceholderReadsAsBefore() {
+        let hebrew = "\u{05EA}\u{05DE}\u{05D5}\u{05E0}\u{05D4}"
+        let cases: [(String, String)] = [
+            ("![](p.png)", "[Image]"),
+            ("![logo](p.png)", "[Image: logo]"),
+            ("![a &amp; b &#169;](p.png)", "[Image: a & b \u{00A9}]"),
+            ("![\(hebrew)](p.png) x", "[Image: \(hebrew)] x"),
+            ("![50% %@ %lld %%](p.png)", "[Image: 50% %@ %lld %%]"),
+            ("![\u{E000}x\u{E001}](p.png)", "[Image: \u{E000}x\u{E001}]"),
+            ("![\u{2068}x\u{2069} e\u{0301}](p.png)", "[Image: \u{2068}x\u{2069} e\u{0301}]"),
+            ("see [![b](i.svg)](https://x.org) here", "see [Image: b] here"),
+        ]
+        for (markdown, expected) in cases {
+            XCTAssertEqual(rendered(markdown).unicodeScalars.map(\.value), expected.unicodeScalars.map(\.value), markdown)
+        }
+    }
+
     func testInlineImageTitleAndPointyDestination() {
         let titled = renderer.renderInline(#"![a](https://x.org/p.png "t")"#)
         XCTAssertEqual(titled.runs.compactMap(\.link).map(\.absoluteString), ["https://x.org/p.png"])
@@ -1038,11 +1063,14 @@ final class RendererTests: XCTestCase {
         XCTAssertEqual(DefaultZoom.normalized(-.infinity), 1.0)
     }
 
+    /// Settings ▸ Fonts ▸ Default zoom names each choice as the zoom pill
+    /// does (`ZoomText.percent`; the renderer's own `DefaultZoom.title` went
+    /// in 1.18, nothing called it).
     func testDefaultZoomTitles() {
-        XCTAssertEqual(DefaultZoom.title(for: 1.0), "100%")
-        XCTAssertEqual(DefaultZoom.title(for: 1.25), "125%")
-        XCTAssertEqual(DefaultZoom.title(for: 1.1), "110%")
-        XCTAssertEqual(DefaultZoom.title(for: 0.9), "90%")
+        XCTAssertEqual(ZoomText.percent(1.0), "100%")
+        XCTAssertEqual(ZoomText.percent(1.25), "125%")
+        XCTAssertEqual(ZoomText.percent(1.1), "110%")
+        XCTAssertEqual(ZoomText.percent(0.9), "90%")
     }
 
     func testDefaultZoomStoredReadsItsOwnSuite() throws {
