@@ -846,6 +846,59 @@ final class HTMLAnchorTests: XCTestCase {
         }
     }
 
+    /// The byte test answers as a letter-by-letter reading of the text
+    /// does (the model below: after a `<`, the letters before each `=`,
+    /// white space as one space, end with ` id` or ` name`), for 20 000
+    /// texts made of the bytes that matter, given as Swift and as bridged
+    /// strings; and on a line of megabytes it finds the anchor after a long
+    /// `data:` URL and says no without a `<`.
+    func testTheByteTestAnswersAsALetterByLetterReading() {
+        func model(_ text: String) -> Bool {
+            var tail: [UInt8] = []
+            var sawTag = false
+            for byte in text.utf8 {
+                switch byte {
+                case UInt8(ascii: "<"):
+                    sawTag = true
+                    tail = []
+                case UInt8(ascii: "="):
+                    var letters = tail[...]
+                    if letters.last == UInt8(ascii: " ") { letters = letters.dropLast() }
+                    if sawTag, letters.reversed().starts(with: " id".utf8.reversed())
+                        || letters.reversed().starts(with: " name".utf8.reversed()) { return true }
+                    tail = []
+                case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"):
+                    if !tail.isEmpty, tail.last != UInt8(ascii: " ") { tail.append(UInt8(ascii: " ")) }
+                default:
+                    tail.append(byte | 0x20)
+                }
+            }
+            return false
+        }
+        let pieces = ["<", "<a", "=", " ", "\t", "\n", "\r\n", " id", " ID", "id", " name", " NaMe", "name", "d",
+                      "i", "x", "\"", "é", "\u{0}", "hid", " i d", "<span"]
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        var holding = 0
+        for _ in 0..<20_000 {
+            var text = ""
+            for _ in 0..<(next(8) + 1) { text += pieces[next(pieces.count)] }
+            let expected = model(text)
+            if expected { holding += 1 }
+            XCTAssertEqual(HTMLAnchors.mayHoldAnchor(text), expected, text.debugDescription)
+            XCTAssertEqual(HTMLAnchors.mayHoldAnchor(NSString(string: text) as String), expected, text.debugDescription)
+        }
+        XCTAssertGreaterThan(holding, 100, "the texts reach both answers")
+        XCTAssertLessThan(holding, 19_000, "the texts reach both answers")
+        let url = String(repeating: "QUJD", count: 250_000)
+        XCTAssertTrue(HTMLAnchors.mayHoldAnchor("<img src=\"data:image/png;base64,\(url)=\"> <a id=\"x\"></a>"))
+        XCTAssertFalse(HTMLAnchors.mayHoldAnchor("<img src=\"data:image/png;base64,\(url)==\">"))
+        XCTAssertFalse(HTMLAnchors.mayHoldAnchor("![logo](data:image/png;base64,\(url) id=x)"))
+    }
+
     /// Point 5: a text with thousands of anchors draws in linear time, and
     /// the targets of a document with thousands of anchors are found in
     /// linear time (`CostScaling`, never the clock).

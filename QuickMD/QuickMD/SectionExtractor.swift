@@ -540,39 +540,53 @@ enum HTMLAnchors {
     /// where it can answer; never wrong the other way (every anchor has
     /// one).
     static func mayHoldAnchor(_ text: String) -> Bool {
-        var tail: [UInt8] = []   // the letters before the latest `=`, white space skipped
-        var sawTag = false
-        for byte in text.utf8 {
-            switch byte {
-            case UInt8(ascii: "<"):
-                sawTag = true
-                tail.removeAll(keepingCapacity: true)
-            case UInt8(ascii: "="):
-                if sawTag, endsWithAttribute(tail) { return true }
-                tail.removeAll(keepingCapacity: true)
-            case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"):
-                if !tail.isEmpty, tail.last != UInt8(ascii: " ") { tail.append(UInt8(ascii: " ")) }
-            default:
-                if tail.count > 6 { tail.removeFirst(tail.count - 6) }
-                tail.append(byte | 0x20)
-            }
-        }
-        return false
+        text.utf8.withContiguousStorageIfAvailable(mayHoldAnchor(bytes:))
+            ?? Array(text.utf8).withUnsafeBufferPointer(mayHoldAnchor(bytes:))
     }
 
     static func mayHoldAnchor(_ lines: [String]) -> Bool {
         lines.contains { mayHoldAnchor($0) }
     }
 
-    /// `tail` (lower-cased letters, perhaps a space at its end) ends with
-    /// ` id` or ` name`: an attribute name after white space.
-    private static func endsWithAttribute(_ tail: [UInt8]) -> Bool {
-        var letters = tail[...]
-        if letters.last == UInt8(ascii: " ") { letters = letters.dropLast() }
-        for name in [Array(" id".utf8), Array(" name".utf8)] where letters.count >= name.count {
-            if letters.suffix(name.count).elementsEqual(name) { return true }
+    /// `mayHoldAnchor` over UTF-8 bytes. It is asked of every line of a
+    /// paragraph made only of pictures, whose `data:` URLs run to
+    /// megabytes: nothing before the first `<` counts, so `memchr` skips
+    /// to it (a line of Markdown pictures has none); after it the letters
+    /// before an `=` are kept in a register, never in an array (an array
+    /// per byte cost about 100 instructions: +5 % on a parse of
+    /// test-images-extended.md).
+    private static func mayHoldAnchor(bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+        guard let base = bytes.baseAddress,
+              let first = memchr(base, Int32(UInt8(ascii: "<")), bytes.count) else { return false }
+        // The latest eight bytes before an `=` since the last `<` or `=`,
+        // the newest lowest, lower-cased (`| 0x20`, never 0: 0 is none);
+        // a run of white space is one space, none before the first letter.
+        var tail: UInt64 = 0
+        var index = UnsafeRawPointer(first) - UnsafeRawPointer(base)
+        while index < bytes.count {
+            let byte = bytes[index]
+            switch byte {
+            case UInt8(ascii: "<"):
+                tail = 0
+            case UInt8(ascii: "="):
+                if endsWithAttribute(tail) { return true }
+                tail = 0
+            case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"):
+                if tail != 0, tail & 0xFF != 0x20 { tail = tail << 8 | 0x20 }
+            default:
+                tail = tail << 8 | UInt64(byte | 0x20)
+            }
+            index += 1
         }
         return false
+    }
+
+    /// `tail` (`mayHoldAnchor(bytes:)`'s register, perhaps a space at its
+    /// end) ends with ` id` or ` name`: an attribute name after white space.
+    private static func endsWithAttribute(_ tail: UInt64) -> Bool {
+        let letters = tail & 0xFF == 0x20 ? tail >> 8 : tail
+        return letters & 0xFF_FFFF == 0x20_69_64                // " id"
+            || letters & 0xFF_FFFF_FFFF == 0x20_6E_61_6D_65     // " name"
     }
 
     /// The share of `text` (a text block's string) before the anchor
