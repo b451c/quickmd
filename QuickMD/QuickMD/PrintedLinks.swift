@@ -395,7 +395,10 @@ enum PrintedLinks {
         case .image(_, _, _, let link):
             return mayBe(link)
         case .imageRow(let images):
-            return images.contains { mayBe($0.link) }
+            // A picture's link, a link in a caption under it (O28).
+            return images.contains { image in
+                mayBe(image.link) || (image.caption?.text.runs[\.link].contains { mayBe($0.0) } ?? false)
+            }
         case .codeBlock, .mathBlock, .mermaidDiagram, .svgImage:
             return false
         }
@@ -502,7 +505,11 @@ enum PrintedLinks {
                 strings = (showsHeader ? headers : []).map { (renderer.renderInline($0), .header) }
                     + rows.enumerated().flatMap { index, row in row.map { (renderer.renderInline($0), .row(index)) } }
             }
-        case .codeBlock, .image, .imageRow, .mathBlock, .mermaidDiagram, .svgImage:
+        case .imageRow(let images):
+            // The captions under the pictures (O28), each the `Text` of its
+            // printed paragraph (`PrintableImageRowView`), in reading order.
+            strings = images.compactMap { image in image.caption.map { ($0.text, nil) } }
+        case .codeBlock, .image, .mathBlock, .mermaidDiagram, .svgImage:
             strings = []
         }
         let units = strings.enumerated().map { index, string in

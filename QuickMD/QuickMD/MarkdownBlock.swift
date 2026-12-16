@@ -167,6 +167,20 @@ struct RowImage: Sendable, Equatable {
     let separator: Separator
     /// HTML `<img width>` (nil for Markdown images) — `ImageWidth`.
     var width: ImageWidth? = nil
+    /// The words a README's table writes under this picture (1.18, O28):
+    /// nil for every row but a table row of pictures whose own table gives
+    /// it captions (`MarkdownBlockParser.captionRow`). Drawn under the
+    /// picture, wrapped to its column (`BlockLayout.ImageRow.columnWidth`).
+    var caption: Caption? = nil
+
+    /// A picture's caption: inline Markdown, rendered by the parse as the
+    /// paragraph its cell drew before (fonts, links, notes), lined up as its
+    /// cell's `align` says — centred where nothing says otherwise.
+    struct Caption: Sendable, Equatable {
+        /// The rendered text, its paragraph style already at `alignment`.
+        let text: AttributedString
+        let alignment: MarkdownBlock.Alignment
+    }
 }
 
 // MARK: - Table Style

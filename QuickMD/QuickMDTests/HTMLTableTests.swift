@@ -239,18 +239,20 @@ final class HTMLTableTests: XCTestCase {
 
     /// The README's grid: each row of picture cells is ONE picture row, with
     /// each picture's width and alt, lined up as its `<div align="center">`
-    /// says; the caption cells are centred paragraphs, one under another.
+    /// says; the caption cells stand under their own pictures (1.18, O28:
+    /// `PictureCaptionTests`), no paragraphs of their own.
     /// The control: the same pictures in `<p>` lines are separate pictures
     /// (only a table row joins lines).
     func testAReadmeRowOfPictureCellsIsOnePictureRow() {
         XCTAssertEqual(roles(Self.readmeScreenshots),
-                       ["row QuickMD/Screenshots/screenshot-1.png QuickMD/Screenshots/screenshot-2.png @C",
-                        "text \"Light Mode (GitHub theme)\" @C", "text \"Dark Mode (Dracula theme)\" @C"])
+                       ["row QuickMD/Screenshots/screenshot-1.png QuickMD/Screenshots/screenshot-2.png @C"])
         guard case .imageRow(let images)? = parse(Self.readmeScreenshots).first?.content else {
             return XCTFail("no row")
         }
         XCTAssertEqual(images.map(\.width), [.points(400), .points(400)])
         XCTAssertEqual(images.map(\.alt), ["Light Mode (GitHub theme)", "Dark Mode (Dracula theme)"])
+        XCTAssertEqual(images.map { $0.caption.map { String($0.text.characters) } },
+                       ["Light Mode (GitHub theme)", "Dark Mode (Dracula theme)"])
         // The control.
         XCTAssertEqual(roles("<p><img src=\"a.png\"></p>\n<p><img src=\"b.png\"></p>"), ["img a.png", "img b.png"])
     }
@@ -498,7 +500,12 @@ final class HTMLTableTests: XCTestCase {
                 + "\n</table>\n</div>"
         }
         let blocks = parse(table(10))
-        XCTAssertEqual(blocks.count, 15, "five picture rows, ten captions")
+        // Each caption under its own picture (1.18, O28).
+        XCTAssertEqual(blocks.count, 5, "five picture rows")
+        XCTAssertTrue(blocks.allSatisfy { block in
+            guard case .imageRow(let images) = block.content else { return false }
+            return images.map { $0.caption.map { String($0.text.characters) } } == ["A", "B"]
+        }, "ten captions")
         func scans(_ markdown: String) -> Int {
             let before = MarkdownBlockParser.imageParagraphLineScans.count
             _ = parse(markdown)

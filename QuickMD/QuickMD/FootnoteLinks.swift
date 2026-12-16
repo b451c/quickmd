@@ -181,8 +181,9 @@ enum FootnoteLinks {
     /// What a block's view draws that may hold a reference: a paragraph's
     /// string, a heading's, quote's or alert's body and a grid table's cells
     /// rendered as their views render them, for the blocks whose source
-    /// holds a `[^` at all (nothing else can draw one). Nothing for the
-    /// kinds that draw no inline text (code, pictures, display math).
+    /// holds a `[^` at all (nothing else can draw one), a picture row's
+    /// captions. Nothing for the kinds that draw no inline text (code,
+    /// pictures, display math).
     private static func drawnTexts(of block: MarkdownBlock, renderer: MarkdownRenderer) -> [AttributedString] {
         switch block.content {
         case .text(let text):
@@ -195,7 +196,11 @@ enum FootnoteLinks {
             // A front-matter value is never inlined with the notes.
             guard style == .grid else { return [] }
             return (headers + rows.joined()).filter { $0.contains("[^") }.map { renderer.renderInline($0) }
-        case .codeBlock, .image, .imageRow, .mathBlock, .mermaidDiagram, .svgImage:
+        case .imageRow(let images):
+            // A table row's captions under its pictures (1.18, O28): the
+            // paragraphs their cells drew, rendered by the parse.
+            return images.compactMap { $0.caption?.text }
+        case .codeBlock, .image, .mathBlock, .mermaidDiagram, .svgImage:
             return []
         }
     }

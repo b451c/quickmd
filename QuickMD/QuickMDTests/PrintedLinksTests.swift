@@ -2209,9 +2209,9 @@ extension PrintedLinksTests {
     /// The README's grid — a centred table of picture cells and caption
     /// cells — prints as the window draws it: each row of pictures one row
     /// centred on the column (the linked one with its link over it), each
-    /// caption a centred line under it, no table tag printed. The control:
-    /// the same table without its `<div align="center">` prints at the
-    /// column's leading edge.
+    /// caption under its own picture (1.18, O28), both on one line, no
+    /// table tag printed. The control: the same table without its
+    /// `<div align="center">` prints at the column's leading edge.
     func testAnHTMLTableOfPicturesPrintsItsRowsAndCaptionsAsDrawn() async throws {
         let folder = try pictureFolder()
         let table = """
@@ -2242,11 +2242,13 @@ extension PrintedLinksTests {
             XCTAssertLessThan(frames[0].maxX, frames[1].minX)
             let text = pdf.string ?? ""
             XCTAssertFalse(text.contains("<"), "no tag prints: \(text)")
+            XCTAssertTrue(text.contains("First caption") && text.contains("Second caption"), "both print: \(text)")
             let first = try line(of: "First caption", in: pdf).rect
             let second = try line(of: "Second caption", in: pdf).rect
-            XCTAssertGreaterThan(first.minY, second.maxY - 0.5, "one under the other (PDF y grows upwards)")
-            XCTAssertEqual(first.midX, column.midX, accuracy: 1.5, "the captions are centred in their cells")
-            XCTAssertEqual(second.midX, column.midX, accuracy: 1.5)
+            XCTAssertEqual(first.midY, second.midY, accuracy: 0.5, "the captions on one line: \(text)")
+            XCTAssertLessThan(first.maxY, frames[0].minY, "under the pictures (PDF y grows upwards)")
+            XCTAssertEqual(first.midX, frames[0].midX, accuracy: 1.5, "each centred under its own picture")
+            XCTAssertEqual(second.midX, frames[1].midX, accuracy: 1.5)
             if centred {
                 XCTAssertEqual((frames[0].minX + frames[1].maxX) / 2, column.midX, accuracy: 0.5, "the row")
             } else {
