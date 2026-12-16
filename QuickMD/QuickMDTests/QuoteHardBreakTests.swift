@@ -930,22 +930,25 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// goes on with it (`text⏎<span>⏎===` stays the heading, CommonMark).
     /// A line the page TAKES (a picture, a wrapper, `<details>`) is no
     /// HTML block's text, on the page or in a quote: what follows it is
-    /// Markdown, as before.
+    /// Markdown, as before. Since 1.18 a line that is only `<hr>` is drawn
+    /// as the rule on the page and in an item (#68 T3), and what follows it
+    /// is still that HTML block's text: `<hr>⏎===` is the rule and "===".
     func testAnHTMLBlockLineAboveAnUnderlineMakesNoHeading() throws {
+        let rule = pageKinds("---").first ?? "?"
         let page: [(String, [String])] = [
-            ("<hr>\n===", ["text:<hr> ==="]),
-            ("text\n<hr>\n===", ["text:text", "text:<hr> ==="]),
-            ("<hr/>\n===", ["text:<hr/> ==="]),
-            ("   <hr>\n===", ["text:<hr> ==="]),
+            ("<hr>\n===", [rule, "text:==="]),
+            ("text\n<hr>\n===", ["text:text", rule, "text:==="]),
+            ("<hr/>\n===", [rule, "text:==="]),
+            ("   <hr>\n===", [rule, "text:==="]),
             ("<table>\n===", ["text:<table> ==="]),
             ("</section>\n===", ["text:</section> ==="]),
             ("<pre>\n===", ["text:<pre> ==="]),
             ("text\n<pre>\n===", ["text:text", "text:<pre> ==="]),
             ("<span>\n===", ["text:<span> ==="]),
             ("<custom-tag>\n===", ["text:<custom-tag> ==="]),
-            ("<hr>\ntext\n===", ["text:<hr> text ==="]),
+            ("<hr>\ntext\n===", [rule, "text:text ==="]),
             ("<span>\ntext\n===", ["text:<span> text ==="]),
-            ("<hr>\n===\nmore", ["text:<hr> === more"]),
+            ("<hr>\n===\nmore", [rule, "text:=== more"]),
         ]
         for (markdown, expected) in page {
             XCTAssertEqual(pageKinds(markdown), expected, markdown.debugDescription)
@@ -961,8 +964,16 @@ final class HeadingsInQuotesTests: XCTestCase {
                          "- <hr>\n  ==="] {
             XCTAssertEqual(pageKinds(markdown).filter { $0.hasPrefix("h") }, [], markdown.debugDescription)
             XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [], markdown.debugDescription)
-            XCTAssertTrue(pageKinds(markdown).last?.hasSuffix("<hr> ===") == true
-                              || pageKinds(markdown).last?.hasSuffix("<span> ===") == true, markdown.debugDescription)
+            // An `<hr>` line in an item is the item's rule (1.18), its
+            // text item text; `- <hr>` is the item's own text, as before.
+            let kinds = pageKinds(markdown)
+            if markdown.contains("\n  <hr>") {
+                XCTAssertEqual(kinds.suffix(2).map { $0.replacingOccurrences(of: " ", with: "") },
+                               [rule, "text:==="], markdown.debugDescription)
+            } else {
+                XCTAssertTrue(kinds.last?.hasSuffix("<hr> ===") == true || kinds.last?.hasSuffix("<span> ===") == true,
+                              markdown.debugDescription)
+            }
         }
         // Still headings: a kind-7 line after text, an underline after a
         // line the page takes (a picture, a wrapper, a container).

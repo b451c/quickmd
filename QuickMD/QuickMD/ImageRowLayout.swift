@@ -126,6 +126,21 @@ extension BlockLayout {
             return lines.reduce(0) { $0 + $1.height } + CGFloat(lines.count - 1) * lineSpacing * fontScale
         }
 
+        /// Where a line `lineWidth` wide starts in a row `width` wide lined
+        /// up as `alignment` (#68 T5): 0 for natural, half the room left for
+        /// centred, all of it for right. Never negative: a line wider than
+        /// the row (the few frames of a live resize before the next measure)
+        /// starts at the leading edge, as a natural one.
+        static func lineOffset(lineWidth: CGFloat, in width: CGFloat,
+                               alignment: MarkdownBlock.Alignment) -> CGFloat {
+            let room = max(0, width - lineWidth)
+            switch alignment {
+            case .natural: return 0
+            case .center: return room / 2
+            case .right: return room
+            }
+        }
+
         /// The size a picture is drawn at in a row: its picture size
         /// (`ImageBlock.pictureSize` — natural size × zoom, or the HTML
         /// `width`, capped at the column: the single image's rule) once
@@ -194,10 +209,17 @@ enum PrintImageLayout {
 /// cell width: during a live resize the cell is wider or narrower for a few
 /// frames until the next measure lands, and wrapping at it would rewrap and
 /// report a new row height on every frame. Print passes nil (the page).
+///
+/// `alignment` (#68 T5 / T6: `MarkdownBlock.drawnAlignment`) places each
+/// line at that side of the bounds — centred or at the right edge, a wrapped
+/// second line too — and changes nothing else: the lines break, size and
+/// stack exactly as for a natural row, so the measured height holds at every
+/// alignment and a natural row is placed as it always was.
 struct ImageFlowLayout: Layout {
     let separators: [RowImage.Separator]
     let fontScale: CGFloat
     var wrapWidth: CGFloat? = nil
+    var alignment: MarkdownBlock.Alignment = .natural
 
     private func arrangement(width proposed: CGFloat, subviews: Subviews)
         -> (sizes: [CGSize], lines: [BlockLayout.ImageRow.Line]) {
@@ -215,14 +237,17 @@ struct ImageFlowLayout: Layout {
         let height = BlockLayout.ImageRow.height(of: lines, fontScale: fontScale)
         if width.isFinite { return CGSize(width: width, height: height) }
         // Unconstrained (an ideal-size query): the widest line.
-        let widest = lines.map { line in
-            line.range.reduce(CGFloat(0)) { x, index in
-                x + (index > line.range.lowerBound
-                     ? BlockLayout.ImageRow.gap(before: separators[safe: index], fontScale: fontScale) : 0)
-                    + sizes[index].width
-            }
-        }.max() ?? 0
+        let widest = lines.map { lineWidth($0, sizes: sizes) }.max() ?? 0
         return CGSize(width: widest, height: height)
+    }
+
+    /// A line's width: its pictures and the gaps between them.
+    private func lineWidth(_ line: BlockLayout.ImageRow.Line, sizes: [CGSize]) -> CGFloat {
+        line.range.reduce(CGFloat(0)) { x, index in
+            x + (index > line.range.lowerBound
+                 ? BlockLayout.ImageRow.gap(before: separators[safe: index], fontScale: fontScale) : 0)
+                + sizes[index].width
+        }
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -230,6 +255,10 @@ struct ImageFlowLayout: Layout {
         var y = bounds.minY
         for line in lines {
             var x = bounds.minX
+            if alignment != .natural {
+                x += BlockLayout.ImageRow.lineOffset(lineWidth: lineWidth(line, sizes: sizes),
+                                                     in: bounds.width, alignment: alignment)
+            }
             for index in line.range {
                 if index > line.range.lowerBound {
                     x += BlockLayout.ImageRow.gap(before: separators[safe: index], fontScale: fontScale)

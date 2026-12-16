@@ -664,3 +664,18 @@ final class HeadingFoldTests: XCTestCase {
         XCTAssertEqual(kept.offset, 6)
     }
 }
+
+// MARK: - Pictures split out of an HTML heading (#68 T4)
+
+extension HeadingFoldTests {
+    /// The pictures an HTML heading's leading images are split into stand
+    /// above it on its own source line: folding the section BEFORE that
+    /// heading leaves them, as section copy does.
+    func testFoldingTheSectionBeforeAPictureHeadingLeavesItsPictures() {
+        let blocks = parse("## Prev\n\ntext\n\n<h1><img src=\"logo.png\"> Name</h1>\n\nbody")
+        XCTAssertEqual(blocks.count, 5, blocks.map(label).joined(separator: "|"))
+        XCTAssertEqual(SectionBounds.sections(of: blocks).map(\.body), [1..<2, 4..<5])
+        let nested = parse("# Top\n\n## Prev\n\ntext\n\n<h1 align=\"center\">\n  <img src=\"logo.png\" width=\"120\"><br>\n  Name\n</h1>\n\nbody")
+        XCTAssertEqual(SectionBounds.sections(of: nested).map(\.body), [1..<3, 2..<3, 5..<6])
+    }
+}

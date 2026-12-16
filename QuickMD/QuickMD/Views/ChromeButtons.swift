@@ -47,8 +47,31 @@ struct HeadingBlockView: View {
     /// Folding (v1.17): nil for a heading whose section holds nothing (no
     /// chevron at all).
     var fold: Fold? = nil
+    /// How the heading is lined up in its column (`MarkdownBlock.drawnAlignment`,
+    /// #68 T5): its title's lines centred or at the column's right edge, the
+    /// title as wide as ever (`Metrics.titleInsets`: the row's height does
+    /// not change); the chevron stays in the gutter before the column; the
+    /// copy button and a folded section's hint sit right after a centred
+    /// title's last line (O17), in the gutter after the column for a
+    /// right-aligned one (`Metrics.copyButtonLeading(title:rowWidth:alignment:)`).
+    /// Contents, anchors, folds and section copy read the parse, never this.
+    var alignment: MarkdownBlock.Alignment = .natural
     @State private var isHovered = false
     @State private var hideWorkItem: DispatchWorkItem?
+
+    #if DEBUG
+    /// Offscreen pictures only (a board probe): every heading drawn as
+    /// under the pointer, its controls showing.
+    @MainActor static var drawsHoveredForTesting = false
+    #endif
+
+    /// Under the pointer (`isHovered`), or drawn so for a test picture.
+    private var showsHover: Bool {
+        #if DEBUG
+        if Self.drawsHoveredForTesting { return true }
+        #endif
+        return isHovered
+    }
 
     /// A heading's fold: whether its section is folded and how to flip it
     /// (`DocumentContainers.toggleFold`, the window's state).
@@ -67,6 +90,16 @@ struct HeadingBlockView: View {
         // converts this exact `renderHeader` output through the same converter.
         let renderer = MarkdownRenderer(theme: theme, fontScale: fontScale)
         let headingAttr = renderer.renderHeading(title, level: level, row: itemHeading)
+        // What the title's text view draws: lined up as the heading is. The
+        // natural string stays the one the copy button's place, the first
+        // baseline and the spoken title are read from (and cached by
+        // `titleKey`, which knows no alignment): alignment moves no line
+        // break and no baseline.
+        let drawnAttr = alignment == .natural ? headingAttr : MarkdownRenderer.aligned(headingAttr, alignment)
+        let insets = alignment == .natural
+            ? (leading: CGFloat(0), trailing: Metrics.titleTrailingPadding(isReadingMode: isReadingMode))
+            : Metrics.titleInsets(alignment: alignment)
+        let controlReach = Metrics.trailingControlReach(alignment: alignment)
         let headerFont = renderer.headerAppKitFont(level: level)
         // The title's first baseline from the fonts it is set in (a code
         // span is smaller, 13/14) and its formulas — the same call the
@@ -85,13 +118,14 @@ struct HeadingBlockView: View {
 
         TextBlockView(
             blockId: id,
-            attributed: headingAttr,
+            attributed: drawnAttr,
             theme: theme,
             fontScale: fontScale,
             contentVersion: contentVersion,
             searchTerm: searchText,
             focusedOccurrence: focusedOccurrence,
-            cacheScope: itemHeading.map { "\(level)|\(title)|\($0.glyphs)|\($0.lead)|\($0.textX)" } ?? "\(level)|\(title)",
+            cacheScope: (itemHeading.map { "\(level)|\(title)|\($0.glyphs)|\($0.lead)|\($0.textX)" } ?? "\(level)|\(title)")
+                + (alignment == .natural ? "" : "|\(alignment)"),
             // Formulas typeset at the heading's size (v1.15) — the
             // conversion `BlockTextConverter.headingTitle` gives the
             // measurer and the selection.
@@ -99,7 +133,8 @@ struct HeadingBlockView: View {
             mathFontSize: renderer.headerFontSize(level: level),
             onLink: onLink
         )
-        .padding(.trailing, Metrics.titleTrailingPadding(isReadingMode: isReadingMode))
+        .padding(.leading, insets.leading)
+        .padding(.trailing, insets.trailing)
         .padding(.top, geometry.titleTopInset)
         .frame(minHeight: geometry.minimumHeight, alignment: .top)
         .overlay {
@@ -109,7 +144,9 @@ struct HeadingBlockView: View {
             if showsCopyButton {
                 GeometryReader { proxy in
                     // `buttonTopInset` puts the icon's baseline on the title's first
-                    // baseline, as the old `.firstTextBaseline` HStack did.
+                    // baseline, as the old `.firstTextBaseline` HStack did — on
+                    // its last one after a centred title (`place.drop`).
+                    let place = copyButtonPlace(rowWidth: proxy.size.width, headingAttr: headingAttr)
                     Button {
                         onCopySection()
                     } label: {
@@ -127,9 +164,9 @@ struct HeadingBlockView: View {
                     .onContinuousHover { phase in
                         if case .active = phase { NSCursor.arrow.set() }
                     }
-                    .opacity(isHovered ? 1 : 0)
-                    .padding(.top, geometry.buttonTopInset)
-                    .padding(.leading, copyButtonLeading(rowWidth: proxy.size.width, headingAttr: headingAttr))
+                    .opacity(showsHover ? 1 : 0)
+                    .padding(.top, geometry.buttonTopInset + place.drop)
+                    .padding(.leading, place.leading)
                 }
             }
         }
@@ -140,10 +177,10 @@ struct HeadingBlockView: View {
             // takes the slot back. Drawn only: clicks and drags go through.
             if let fold, fold.isFolded {
                 GeometryReader { proxy in
+                    let place = copyButtonPlace(rowWidth: proxy.size.width, headingAttr: headingAttr)
                     FoldedSectionHint(theme: theme)
-                        .opacity(isHovered && showsCopyButton ? 0 : 1)
-                        .offset(x: copyButtonLeading(rowWidth: proxy.size.width, headingAttr: headingAttr),
-                                y: foldCentreY - Metrics.Fold.hintHeight / 2)
+                        .opacity(showsHover && showsCopyButton ? 0 : 1)
+                        .offset(x: place.leading, y: foldCentreY + place.drop - Metrics.Fold.hintHeight / 2)
                 }
                 .allowsHitTesting(false)
             }
@@ -155,7 +192,7 @@ struct HeadingBlockView: View {
             // a heading over nothing). Also in Reading Mode: folding is
             // reading.
             if let fold {
-                HeadingFoldChevron(isFolded: fold.isFolded, isShown: fold.isFolded || isHovered,
+                HeadingFoldChevron(isFolded: fold.isFolded, isShown: fold.isFolded || showsHover,
                                    title: spokenTitle, theme: theme, action: fold.toggle)
                     .offset(x: Metrics.Fold.hitLeading, y: foldCentreY - Metrics.Fold.hitHeight / 2)
             }
@@ -164,6 +201,10 @@ struct HeadingBlockView: View {
         // chevron is: padded out into it for the hover only and back, so the
         // title's layout is untouched.
         .padding(.leading, fold == nil ? 0 : Metrics.Fold.gutterWidth)
+        // An aligned heading's copy button and hint may lie in the gutter
+        // after the column (`Metrics.trailingControlReach`): the hover
+        // covers them the same way.
+        .padding(.trailing, controlReach)
         .contentShape(Rectangle())
         .documentHover { hovering in
             hideWorkItem?.cancel()
@@ -176,18 +217,30 @@ struct HeadingBlockView: View {
             }
         }
         .padding(.leading, fold == nil ? 0 : -Metrics.Fold.gutterWidth)
+        .padding(.trailing, -controlReach)
     }
 
-    /// The button's leading inset in a row `rowWidth` wide: right after the
-    /// title's widest line at the width the title wraps at. The string is the
-    /// one the title shows (the same conversion `MarkdownView.selectableText`
-    /// applies to headings); it is built once per layout key and laid out
-    /// once per wrap width, so a hover toggle is a lookup.
-    private func copyButtonLeading(rowWidth: CGFloat, headingAttr: AttributedString) -> CGFloat {
-        let usedWidth = Metrics.titleUsedWidth(
+    /// The button's place in a row `rowWidth` wide (and a folded hint's):
+    /// its leading inset right after the title's widest line at the width the
+    /// title wraps at, on the first line — after its LAST line, on that line,
+    /// when it is centred (`Metrics.copyButtonLeading(title:rowWidth:alignment:)`,
+    /// `Metrics.copyButtonDrop`). The string is the one the title shows (the
+    /// same conversion `MarkdownView.selectableText` applies to headings),
+    /// unaligned: alignment moves no line break and no baseline. It is built
+    /// once per layout key and laid out once per wrap width, so a hover
+    /// toggle is a lookup.
+    private func copyButtonPlace(rowWidth: CGFloat, headingAttr: AttributedString)
+        -> (leading: CGFloat, drop: CGFloat) {
+        // Right-aligned: a place in the gutter, the title's lines not needed.
+        guard alignment != .right else {
+            return (Metrics.copyButtonLeading(title: .init(widest: 0, last: 0, lastBaselineDrop: 0),
+                                              rowWidth: rowWidth, alignment: .right), 0)
+        }
+        let lines = Metrics.titleLines(
             cachedAs: titleKey, wrapWidth: Metrics.titleWrapWidth(rowWidth: rowWidth)
         ) { makeTitle(headingAttr) }
-        return Metrics.copyButtonLeading(titleUsedWidth: usedWidth, rowWidth: rowWidth)
+        return (Metrics.copyButtonLeading(title: lines, rowWidth: rowWidth, alignment: alignment),
+                Metrics.copyButtonDrop(title: lines, alignment: alignment))
     }
 
     private var titleKey: String {

@@ -319,10 +319,16 @@ final class HTMLBlockTests: XCTestCase {
         XCTAssertNotNil(stripped[stripped.range(of: "b")!].link)
     }
 
+    /// A wrapper-only `<div>` stays on the image path and `<img>` is the
+    /// image scanner's; `<p>text</p>` is a layout line since 1.18 (its
+    /// pair and its text: `HTMLLayoutTests`).
     func testOtherHTMLLinesAreNotContainers() {
-        for line in ["<div>", "<detailsx>", "<p>text</p>", "<img src=\"a.png\">", "< details>"] {
+        for line in ["<div>", "<detailsx>", "<img src=\"a.png\">", "< details>"] {
             XCTAssertNil(HTMLBlockSyntax.containerLine(in: [line], at: 0), line)
         }
+        XCTAssertEqual(HTMLBlockSyntax.containerLine(in: ["<p>text</p>"], at: 0)?.events,
+                       [.layout(.init(name: "p", isClosing: false, alignment: nil)), .text("<p>text</p>"),
+                        .layout(.init(name: "p", isClosing: true, alignment: nil))])
     }
 
     // MARK: - Presentation

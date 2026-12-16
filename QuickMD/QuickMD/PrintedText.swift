@@ -75,6 +75,10 @@ enum PrintedText {
         /// Arabic or Hebrew item or note): drawn line by line as the window
         /// lays it out (`windowLines`) — never the left-to-right split.
         case rightToLeft(AttributedString)
+        /// Paragraphs the window draws centred or at the column's right
+        /// edge (a layout container's, `MarkdownRenderer.aligned`, #68 T6),
+        /// as one `Text` as `.lines` are, its lines lined up so in the column.
+        case aligned(AttributedString, MarkdownBlock.Alignment)
     }
 
     /// How print lays out one paragraph (`layouts`).
@@ -83,6 +87,20 @@ enum PrintedText {
         case plain
         case hanging(Hanging)
         case rightToLeft
+        /// No indent, its lines centred or right-aligned (`style.alignment`):
+        /// broken as a plain paragraph (alignment moves no break), placed as
+        /// the window places them.
+        case aligned(MarkdownBlock.Alignment)
+
+        /// A run of paragraphs printed as one `Text` and lined up as this
+        /// (`pieces`); nil for a paragraph printed on its own.
+        var run: MarkdownBlock.Alignment? {
+            switch self {
+            case .plain: return .natural
+            case .aligned(let alignment): return alignment
+            case .hanging, .rightToLeft: return nil
+            }
+        }
     }
 
     #if DEBUG
@@ -91,20 +109,22 @@ enum PrintedText {
     static let layoutsWork = PrintedLayout.Count()
     #endif
 
-    /// The pieces `attributed` prints as; nil when no paragraph hangs or
-    /// runs right to left with an indent: the block prints its one `Text`,
-    /// as it always did.
+    /// The pieces `attributed` prints as; nil when no paragraph hangs, runs
+    /// right to left with an indent or is aligned: the block prints its one
+    /// `Text`, as it always did. Consecutive paragraphs lined up alike are
+    /// one piece (plain ones `.lines`, as before; aligned ones `.aligned`).
     static func pieces(of attributed: AttributedString) -> [Piece]? {
         let layouts = layouts(of: attributed)
         guard layouts.contains(where: { if case .plain = $0.layout { return false } else { return true } }) else {
             return nil
         }
         var pieces: [Piece] = []
-        var run: Range<AttributedString.Index>?
+        var run: (range: Range<AttributedString.Index>, alignment: MarkdownBlock.Alignment)?
         func endRun() {
-            guard let range = run else { return }
+            guard let (range, alignment) = run else { return }
             run = nil
-            pieces.append(.lines(naturalLines(lines(attributed, range))))
+            let text = naturalLines(lines(attributed, range))
+            pieces.append(alignment == .natural ? .lines(text) : .aligned(text, alignment))
         }
         for (paragraph, layout) in layouts {
             switch layout {
@@ -116,8 +136,16 @@ enum PrintedText {
                 var text = AttributedString(attributed[paragraph])
                 text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
                 pieces.append(.rightToLeft(text))
-            case .plain:
-                run = run.map { $0.lowerBound..<paragraph.upperBound } ?? paragraph
+            case .plain, .aligned:
+                let alignment = layout.run ?? .natural
+                // An empty paragraph (a blank line between two centred ones)
+                // has nothing to line up: it stays in the run it is in.
+                if let current = run, current.alignment == alignment || paragraph.isEmpty {
+                    run = (current.range.lowerBound..<paragraph.upperBound, current.alignment)
+                } else {
+                    endRun()
+                    run = (paragraph, alignment)
+                }
             }
         }
         endRun()
@@ -128,7 +156,8 @@ enum PrintedText {
     /// AppKit string with the paragraph style kept on exactly the
     /// paragraphs print lays out by it — hung, or right to left line by line
     /// as TextKit breaks them — and stripped from the others, as `Text`
-    /// ignores it there. Converted as the window's text is (`\.documentText`):
+    /// ignores it there (an aligned paragraph's too: its alignment moves no
+    /// line and no baseline, and its ink is measured as it always was). Converted as the window's text is (`\.documentText`):
     /// a task box keeps its tag, so the measurer's `TaskBoxLine` keeps the
     /// box's fallback font out of its line, as print's `Text` does — an
     /// AppKit-only copy drops the tag, and a line with "☐" measured 3 pt
@@ -138,7 +167,7 @@ enum PrintedText {
             ?? NSAttributedString(string: String(attributed.characters))
         let ns = NSMutableAttributedString(attributedString: appKit)
         for (paragraph, layout) in layouts(of: attributed, appKit: appKit) {
-            guard case .plain = layout else { continue }
+            guard layout.run != nil else { continue }
             let range = NSRange(paragraph, in: attributed)
             // Its newline too: TextKit reads a paragraph's style there as well.
             let end = min(ns.length, NSMaxRange(range) + 1)
@@ -284,6 +313,9 @@ enum PrintedText {
     /// - NO counted prefix and one x for every line (`firstLineHeadIndent` ==
     ///   `headIndent` > 0: a later paragraph written without indent
     ///   characters): the whole paragraph at that x, an empty prefix.
+    /// A paragraph with no indent whose lines are centred or right-aligned
+    /// (`style.alignment`: only `MarkdownRenderer.aligned` makes either in a
+    /// rendered string, a layout container's stamp, #68 T6) is `.aligned`.
     /// Anything else is `.plain`: it prints as it always did. A paragraph
     /// with an indent style that runs RIGHT TO LEFT (`runsRightToLeft`) is
     /// never split: the [prefix column][text] split lays it out from the left
@@ -296,7 +328,14 @@ enum PrintedText {
     /// Either shape keeps the style's line break mode: a clipped paragraph
     /// (a rule) is one line on paper as in the window (`Hanging.wraps`).
     private static func layout(_ paragraph: AttributedSubstring, style: NSParagraphStyle?) -> Layout {
-        guard let first = paragraph.runs.first, let style, style.headIndent > 0 else { return .plain }
+        guard let first = paragraph.runs.first, let style else { return .plain }
+        guard style.headIndent > 0 else {
+            switch style.alignment {
+            case .center: return .aligned(.center)
+            case .right: return .aligned(.right)
+            default: return .plain
+            }
+        }
         if runsRightToLeft(paragraph, style: style) { return .rightToLeft }
         let wraps = style.lineBreakMode != .byClipping
         guard let prefixLength = first[HangingPrefixLengthAttribute.self], prefixLength > 0 else {
@@ -1534,6 +1573,25 @@ struct TextKitParagraph {
     }
 }
 
+extension View {
+    /// Printed text or a picture lined up in its printed column `column`
+    /// wide as the window lines it up (#68 T6): natural = the view itself,
+    /// exactly as before (nothing added: a page without a stamp prints the
+    /// same PDF); centred or right = its lines so (`multilineTextAlignment`,
+    /// which `PrintedLines` also reads for a paragraph printed line by line)
+    /// in a frame of the column's width, the view placed at that side. The
+    /// frame adds no height, no colour and no clip.
+    @ViewBuilder
+    func printedAligned(_ alignment: MarkdownBlock.Alignment, column: CGFloat) -> some View {
+        if alignment == .natural {
+            self
+        } else {
+            multilineTextAlignment(alignment.textAlignment)
+                .frame(width: column, alignment: Alignment(horizontal: alignment.horizontal, vertical: .center))
+        }
+    }
+}
+
 /// A printed `.text` block (`MarkdownPrintableBlockView`): the pieces
 /// `PrintedText` splits it into, top to bottom with no space between them,
 /// or — no paragraph hangs — its single `Text`, as before (its lines after a
@@ -1594,6 +1652,11 @@ struct PrintedTextBlock<Lines: View>: View {
                         .padding(.leading, line.x)
                 }
             }
+        case .aligned(let lines, let alignment):
+            // As the window lines them up in the column: broken at its
+            // width as plain lines are, each centred or at its right edge.
+            text(lines, column)
+                .printedAligned(alignment, column: column)
         }
     }
 

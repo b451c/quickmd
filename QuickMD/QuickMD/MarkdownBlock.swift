@@ -287,11 +287,31 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// re-derived). Set for every quote and alert the parser
     /// builds; nil for every other block.
     let bodySourceLines: [Int]?
+    /// How the HTML layout containers around this block line it up
+    /// (`<p align="center">`, `<div align="right">`, `<center>`; #68 T3):
+    /// the innermost container's `align`, inherited from the one around it
+    /// when it has none. Set by the parser alone, for EVERY block inside
+    /// such a container (`MarkdownBlockParser`'s layout stack), `.natural`
+    /// outside any — every block of a document without layout tags. Stored,
+    /// like `id`: views and print read it per row. What draws it today: a
+    /// text row's plain paragraphs (their paragraph style,
+    /// `MarkdownRenderer.aligned`); lists, code, tables, quotes, alerts,
+    /// formulas and diagrams carry it and are never drawn centred, pictures
+    /// and headings read it later (their look comes with its own board).
+    let alignment: Alignment
+
+    /// The ways a layout container lines its content up. `left`, `justify`
+    /// and any other `align` value read as `.natural` (the text's own side:
+    /// right for right-to-left text).
+    enum Alignment: Sendable, Equatable {
+        case natural, center, right
+    }
 
     init(id: String, content: BlockContent, sourceLine: Int, joinsPrevious: Bool = false,
          isFrontMatter: Bool = false, substitutesFormula: Bool = false, listIndent: CGFloat = 0,
          container: Int? = nil, opensContainer: HTMLContainer? = nil, isFootnoteList: Bool = false,
-         itemHeading: MarkdownRenderer.ItemHeadingRow? = nil, bodySourceLines: [Int]? = nil) {
+         itemHeading: MarkdownRenderer.ItemHeadingRow? = nil, bodySourceLines: [Int]? = nil,
+         alignment: Alignment = .natural) {
         self.id = id
         self.content = content
         self.sourceLine = sourceLine
@@ -304,6 +324,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         self.isFootnoteList = isFootnoteList
         self.itemHeading = itemHeading
         self.bodySourceLines = bodySourceLines
+        self.alignment = alignment
     }
 
     /// This block drawn under a list item whose text starts `indent` points in.
@@ -311,7 +332,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: indent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment)
     }
 
     /// This block as a list item's heading row, its marker laid out as
@@ -320,7 +341,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: row, bodySourceLines: bodySourceLines)
+                      itemHeading: row, bodySourceLines: bodySourceLines, alignment: alignment)
     }
 
     /// This row as the header of `container` (the same container, now
@@ -329,7 +350,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: self.container, opensContainer: container, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment)
     }
 
     /// This block inside the container `id` (its innermost one).
@@ -337,7 +358,26 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: self.id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: id, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment)
+    }
+
+    /// This row continuing the row before it or not (`joinsPrevious`): a
+    /// long paragraph's later row after its first was left out for drawing
+    /// nothing (`MarkdownBlockParser.removingRowsThatDrawNothing`).
+    func joiningPrevious(_ joins: Bool) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joins,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment)
+    }
+
+    /// This block lined up as `alignment` (the layout containers around
+    /// it, `MarkdownBlockParser.stamping`).
+    func aligned(_ alignment: Alignment) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment)
     }
 
     /// This block with another content, everything else kept — a formula
@@ -348,7 +388,7 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment)
     }
 
     /// The level of the document section this block opens — what a folded
