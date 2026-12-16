@@ -1512,6 +1512,8 @@ struct MarkdownRenderer: Sendable {
         var githubText = self
         githubText.formulasDisabled = true
         githubText.commentSpacesKept = true
+        // A heading's id never depends on the interface language.
+        githubText.imagePlaceholderWords = ImagePlaceholderWords.anchorText
         let attributed = githubText.renderInlineFormatting(title)
         var text = ""
         for run in attributed.runs {
@@ -1634,9 +1636,15 @@ struct MarkdownRenderer: Sendable {
     /// one: a list line is drawn as a list line outside a quote (1.17), a
     /// fenced block as its code lines on a box (`quotedCode`, 1.17), a
     /// thematic break as the dash rule (`QuotedBodyLine.rule`, 1.17).
-    func renderQuotedBody(_ content: String) -> AttributedString {
+    ///
+    /// `tables`: what a table's stand-in line holds (`QuotedTableStandIn`):
+    /// its cells for a reader of the rendered body (Find, footnote links),
+    /// one carrier character for a body that goes straight into the
+    /// converter (`BlockTextConverter.quotedBody`), whose splice replaces the
+    /// stand-in whole — the converted string is the same either way.
+    func renderQuotedBody(_ content: String, tables: QuotedTableStandIn = .cells) -> AttributedString {
         var result = AttributedString()
-        let lines = renderedQuotedBodyLines(content)
+        let lines = quotedBodyRows(content, tables: tables)
         for (index, line) in lines.enumerated() {
             result.append(line.text)
             if index < lines.count - 1 {
@@ -1678,7 +1686,7 @@ struct MarkdownRenderer: Sendable {
     /// fitted to and centred in that column; print indents it by the item's
     /// characters (`printedQuotedBody`). Until then it was centred on the
     /// quote's whole body.
-    private func quotedBodyRows(_ content: String)
+    private func quotedBodyRows(_ content: String, tables standIn: QuotedTableStandIn = .cells)
         -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
         let body = Self.quotedBodyLinesIndexed(content, definitions: inlineDefinitions)
         let hasItem = body.lines.contains { entry in
@@ -1728,7 +1736,7 @@ struct MarkdownRenderer: Sendable {
                 let column = lists?.column(ofRow: row)
                 let air = scaled(BlockLayout.QuotedCode.air)
                 return (entry.line, quotedTable(headers, cells, alignments, under: column,
-                                                airAbove: air, airBelow: air), column)
+                                                airAbove: air, airBelow: air, standIn: standIn), column)
             case .rule:
                 // A rule an item of the body owns runs from the item's text,
                 // as outside a quote (`renderItemRule`); else the body's.
@@ -2646,14 +2654,36 @@ struct MarkdownRenderer: Sendable {
     /// reads), and its footnote references stay where the body's are read
     /// (`FootnoteLinks`). Its formulas carry no formula mark: the converter
     /// never reads the stand-in's lines as text with formulas.
+    ///
+    /// `standIn: .carrier` (a body that goes straight into the converter):
+    /// one space carries the source instead of the cells — the splice
+    /// throws the stand-in's characters away and builds the cells itself,
+    /// so rendering them here too was the same work twice, and the larger
+    /// part of what a quote's table cost over its page twin (a 10-column,
+    /// 2 000-row table opened in 1.9× the page's instructions). Whether
+    /// the table needs the math engine is then the page table's own gate
+    /// (`TableTextBuilder.needsMath`: only a cell with a `$` or a `&#`
+    /// reference can hold a formula, `formulaAtom`), which renders just
+    /// those cells.
     func quotedTable(_ headers: [String], _ rows: [[String]], _ alignments: [TextAlignment],
                      under column: ListItemColumn? = nil, airAbove: CGFloat = 0,
-                     airBelow: CGFloat = 0) -> AttributedString {
+                     airBelow: CGFloat = 0, standIn: QuotedTableStandIn = .cells) -> AttributedString {
+        if standIn == .carrier {
+            var carrier = AttributedString(" ")
+            carrier[QuotedTableSourceAttribute.self] = QuotedTableSource(
+                headers: headers, rows: rows, alignments: alignments, leading: column?.textIndent ?? 0,
+                airAbove: airAbove, airBelow: airBelow,
+                needsMath: TableTextBuilder.needsMath(headers: headers, rows: rows, style: .grid, renderer: self))
+            return carrier
+        }
         var result = AttributedString()
         var needsMath = false
         for (index, cell) in TableTextBuilder.shownCells(headers: headers, rows: rows, alignments: alignments)
             .enumerated() {
             if index > 0 { result.append(AttributedString("\n")) }
+            #if DEBUG
+            Self.standInCellRenders.add()
+            #endif
             var shown = renderInline(cell)
             if BlockTextConverter.needsMath(shown) {
                 needsMath = true
@@ -2672,6 +2702,29 @@ struct MarkdownRenderer: Sendable {
             airAbove: airAbove, airBelow: airBelow, needsMath: needsMath)
         return result
     }
+
+    /// What a table's stand-in line in a rendered body holds (`quotedTable`,
+    /// `renderQuotedBody(_:tables:)`).
+    enum QuotedTableStandIn {
+        /// The cells' inline Markdown, one cell per line: for whoever reads
+        /// the rendered body itself — Find before the converter
+        /// (`DocumentSearch`), the footnote links (`FootnoteLinks`), print's
+        /// lines, the tests.
+        case cells
+        /// One carrier character: for a body that goes straight into the
+        /// converter (`BlockTextConverter.quotedBody` — the measurer, the
+        /// quote and alert views, the selection's strings), whose splice
+        /// replaces the stand-in whole (`splicingQuotedTables`): the same
+        /// converted string, its cells rendered once.
+        case carrier
+    }
+
+    #if DEBUG
+    /// Unit tests only: the cells rendered into a table's stand-in line
+    /// (`quotedTable` with `.cells`) — none while a body is measured or
+    /// converted for its view, whose stand-in is a carrier.
+    static let standInCellRenders = MarkdownBlockParser.ThreadCounter()
+    #endif
 
     /// One shown line of a quote or alert body.
     enum QuotedBodyLine: Equatable {
@@ -4202,6 +4255,12 @@ struct MarkdownRenderer: Sendable {
     /// Linear in the line, no recursion (a link's text is part of the same
     /// pass), so 10 000 `[` or `*` cannot overflow the parse task's stack.
     private func renderInlineFormatting(_ text: String) -> AttributedString {
+        draw(parsedInline(text))
+    }
+
+    /// The pass of `renderInlineFormatting` up to its drawing: the nodes,
+    /// their spans and the anchors (`inlineAnchorNames` reads only those).
+    private func parsedInline(_ text: String) -> InlineParse {
         // Native contiguous UTF-8 storage up front (a no-op unless the line is
         // a lazily bridged NSString, e.g. from `components(separatedBy:)`):
         // `InlineSyntaxScanner` reads that storage directly, and would
@@ -4373,7 +4432,41 @@ struct MarkdownRenderer: Sendable {
         #if DEBUG
         if tagReach > 0 { Self.inlineTagWorkForTesting += tagReach + parsed.tagOperations }
         #endif
-        return draw(parsed)
+        return parsed
+    }
+
+    /// The names of the HTML anchors in one inline text, in reading order:
+    /// the `id` of every tag PAIR the inline pass makes there and the
+    /// `name` of an `<a>` pair (`<a id="top"></a>`, `<a name="x">Title</a>`,
+    /// `<span id="y">…</span>`), character references decoded — what a
+    /// browser registers as the targets of `#top`, `#x`, `#y`. The pass
+    /// alone decides (constraint 23): an opener without its closer is text
+    /// and no anchor. Asked on demand, never on the drawing path: a heading's
+    /// title when a link is followed (`HTMLAnchors`), a row that draws
+    /// nothing before the parser leaves it out (its anchors go to the block
+    /// after it, `MarkdownBlock.anchorsAbove`).
+    func inlineAnchorNames(_ text: String) -> [String] {
+        anchorEntries(of: parsedInline(text)).flatMap(\.names)
+    }
+
+    /// The anchors of a finished parse, by the node they stand at, in node
+    /// order (a nested pair closes before the one around it), each with its
+    /// names (`id`, then an `<a>`'s `name`), decoded; values that are empty
+    /// or hold the mark's separators (`InlineAnchorAttribute`) are no names.
+    private func anchorEntries(of parse: InlineParse) -> [(node: Int, names: [String])] {
+        guard !parse.anchorSpots.isEmpty else { return [] }
+        var spots = parse.anchorSpots
+        if !zip(spots, spots.dropFirst()).allSatisfy({ $0.node <= $1.node }) {
+            spots.sort { $0.node < $1.node }
+        }
+        return spots.compactMap { spot in
+            let names = [spot.id, spot.name].compactMap { range -> String? in
+                guard let range else { return nil }
+                let value = decodedText(String(parse.text[range]))
+                return InlineAnchorAttribute.isName(value) ? value : nil
+            }
+            return names.isEmpty ? nil : (spot.node, names)
+        }
     }
 
     /// What follows an inline HTML comment, which the pass draws as nothing
@@ -4503,11 +4596,24 @@ struct MarkdownRenderer: Sendable {
         /// A pair was made: some nodes are `.hidden`.
         private var hasHiddenTags = false
         /// An opening tag waiting for its closer: its text node, and the
-        /// `href` it was written with (`<a>`).
+        /// `href` it was written with (`<a>`), its `id` and an `<a>`'s
+        /// `name` (an anchor once the pair is made: `anchorSpots`).
         private struct OpenTag {
             let node: Int
             let href: Range<String.Index>?
+            var id: Range<String.Index>? = nil
+            var name: Range<String.Index>? = nil
         }
+        /// A pair whose opener has an `id` (or an `<a>` a `name`): an HTML
+        /// anchor at the opener's node, a target of `#id` links
+        /// (`MarkdownRenderer.anchorEntries`, `InlineAnchorAttribute`).
+        struct AnchorSpot {
+            let node: Int
+            let id: Range<String.Index>?
+            let name: Range<String.Index>?
+        }
+        /// The anchors of the pairs made, in the order they CLOSED.
+        private(set) var anchorSpots: [AnchorSpot] = []
         /// Per tag name (`HTMLInlineTag.Name.stack`), its openers waiting
         /// for a closer, nearest last. Empty until the text's first opener;
         /// what is left at the end is never walked (those openers stay text).
@@ -4620,7 +4726,8 @@ struct MarkdownRenderer: Sendable {
             if openTags.isEmpty {
                 openTags = Array(repeating: [], count: HTMLInlineTag.Name.stackCount)
             }
-            openTags[stack].append(OpenTag(node: nodes.count - 1, href: tag.href))
+            openTags[stack].append(OpenTag(node: nodes.count - 1, href: tag.href, id: tag.id,
+                                           name: tag.name == .a ? tag.anchorName : nil))
             #if DEBUG
             tagOperations += 1
             #endif
@@ -4647,6 +4754,9 @@ struct MarkdownRenderer: Sendable {
             nodes[opener.node] = .hidden
             nodes.append(.hidden)
             hasHiddenTags = true
+            if opener.id != nil || opener.name != nil {
+                anchorSpots.append(AnchorSpot(node: opener.node, id: opener.id, name: opener.name))
+            }
             let start = opener.node + 1
             let end = nodes.count - 1
             guard start < end else { return true }
@@ -4903,10 +5013,28 @@ struct MarkdownRenderer: Sendable {
         var result = AttributedString()
         var pending = ""
         var pendingStyle = InlineStyle()
+        // HTML anchors (`InlineAnchorAttribute`): where each stands in the
+        // drawn text, in UTF-16 units — the drawn length is kept only when
+        // the text has one (`anchorNode` is never reached otherwise). The
+        // text still pending counts as it will be drawn: each piece decoded
+        // alone when it holds a character reference or an escape (a
+        // reference never spans two pieces: a tag or a delimiter stands
+        // between them), so the count stays one pass.
+        let anchors = anchorEntries(of: parse)
+        var nextAnchor = 0
+        var anchorNode = anchors.first?.node ?? Int.max
+        var drawnLength = 0
+        var pendingLength = 0
+        var anchorPositions: [(position: Int, names: [String])] = []
+        func appendDrawn(_ attr: AttributedString) {
+            result.append(attr)
+            if !anchors.isEmpty { drawnLength += Self.utf16Length(attr) }
+        }
         func flushText() {
             guard !pending.isEmpty else { return }
             let decoded = decodedText(pending)
             pending = ""
+            pendingLength = 0
             // E-mail addresses in text outside links are links (GFM).
             let emails = pendingStyle.link < 0 && decoded.utf8.contains(UInt8(ascii: "@"))
                 ? Self.emailAutolinks(in: decoded) : []
@@ -4920,42 +5048,99 @@ struct MarkdownRenderer: Sendable {
                     attr.setDualForeground(theme.textColor)
                     if pendingStyle.code { attr.setDualBackground(theme.codeBackgroundColor) }
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
-                    result.append(attr)
+                    appendDrawn(attr)
                 }
                 if !email.isEmpty {
                     let address = String(decoded[email])
                     var attr = autolinkText(address, url: URL(string: "mailto:" + address))
                     restyle(&attr, .body, pendingStyle)
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
-                    result.append(attr)
+                    appendDrawn(attr)
                 }
                 start = email.upperBound
             }
         }
         for (index, node) in nodes.enumerated() {
+            if index == anchorNode {
+                // The anchor's own node (its opener, drawn as nothing).
+                anchorPositions.append((drawnLength + pendingLength, anchors[nextAnchor].names))
+                nextAnchor += 1
+                anchorNode = nextAnchor < anchors.count ? anchors[nextAnchor].node : Int.max
+            }
             let style = styles[index]
             switch node {
             case .text(let text):
                 guard !text.isEmpty else { continue }
                 if style != pendingStyle { flushText(); pendingStyle = style }
                 pending += text
+                if !anchors.isEmpty {
+                    let decodes = text.utf8.contains { $0 == UInt8(ascii: "&") || $0 == UInt8(ascii: "\\") }
+                    pendingLength += decodes ? decodedText(String(text)).utf16.count : text.utf16.count
+                }
             case .delimiter(let run):
                 let count = parse.delimiters.runs[run].count
                 guard count > 0 else { continue }
                 if style != pendingStyle { flushText(); pendingStyle = style }
                 pending += String(repeating: Character(Unicode.Scalar(parse.delimiters.runs[run].character)),
                                   count: count)
+                pendingLength += count
             case .atom(var attr, let font):
                 flushText()
                 restyle(&attr, font, style)
                 finish(&attr, style, parse.links, linkInEmphasis)
-                result.append(attr)
+                appendDrawn(attr)
             case .hidden:
                 continue
             }
         }
         flushText()
+        if !anchorPositions.isEmpty, drawnLength > 0 {
+            Self.markAnchors(anchorPositions, in: &result)
+        }
         return result
+    }
+
+    /// `text`'s length in UTF-16 units (an `NSString`'s, which the text
+    /// views count in).
+    private static func utf16Length<Text: AttributedStringProtocol>(_ text: Text) -> Int {
+        text.unicodeScalars.reduce(0) { $0 + ($1.value > 0xFFFF ? 2 : 1) }
+    }
+
+    /// Puts `InlineAnchorAttribute` on the drawn text: over the WHOLE run
+    /// (characters of one look) that holds each anchor's position, so the
+    /// mark adds no run boundary — no glyph, kerning, line break or height
+    /// can change for it — with the anchor's offset from the run's start.
+    /// An anchor after the last character goes to the last run, one past
+    /// its end (its line is the last). `positions` ascend (node order).
+    /// One walk over the runs: linear.
+    private static func markAnchors(_ positions: [(position: Int, names: [String])],
+                                    in text: inout AttributedString) {
+        var marks: [(range: Range<AttributedString.Index>, value: String)] = []
+        var next = 0
+        var runStart = 0
+        var last: (range: Range<AttributedString.Index>, start: Int, length: Int)?
+        var entries: [(offset: Int, names: [String])] = []
+        for run in text.runs {
+            guard next < positions.count else { break }
+            let length = utf16Length(text[run.range])
+            while next < positions.count, positions[next].position < runStart + length {
+                entries.append((max(positions[next].position - runStart, 0), positions[next].names))
+                next += 1
+            }
+            if !entries.isEmpty {
+                marks.append((run.range, InlineAnchorAttribute.value(entries)))
+                entries = []
+            }
+            last = (run.range, runStart, length)
+            runStart += length
+        }
+        if next < positions.count, let last {
+            // After the last character: the last run, one past its end.
+            var tail = marks.last?.range == last.range ? InlineAnchorAttribute.entries(marks.removeLast().value) : []
+            for anchor in positions[next...] { tail.append((last.length, anchor.names)) }
+            marks.append((last.range, InlineAnchorAttribute.value(tail)))
+        }
+        for mark in marks { text[mark.range][InlineAnchorAttribute.self] = mark.value }
     }
 
     /// The font an atom was drawn in (its own parser's `setDualFont` call),
@@ -5131,6 +5316,11 @@ struct MarkdownRenderer: Sendable {
         /// "[Image: <slot>]": the alt fills the slot as written (no isolate
         /// around it, as before 1.18).
         let titled: L10n.Template
+
+        /// The words a heading's id reads (`headingAnchorText`): English in
+        /// every language, no lookup.
+        static let anchorText = ImagePlaceholderWords(
+            untitled: "[Image]", titled: L10n.Template("[Image: \(L10n.Template.slot(0))]"))
 
         /// The reader's language (English in tests: `L10n`'s seam).
         static let shown = ImagePlaceholderWords(

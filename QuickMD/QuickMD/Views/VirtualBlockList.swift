@@ -1236,6 +1236,10 @@ struct VirtualBlockList: NSViewRepresentable {
                 } else if line == nil, case .heading(let index) = aim, row < blocks.count {
                     // A quote's heading: the share of its body before it.
                     noteShare = QuotedHeadings.of(blocks[row]).first { $0.index == index }?.share
+                } else if line == nil, case .anchor(let name) = aim, row < blocks.count,
+                          case .text(let text) = blocks[row].content {
+                    // An HTML anchor in a text row: the share of its text before it.
+                    noteShare = HTMLAnchors.share(of: name, in: text)
                 }
                 var landing = aim.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
                                              visibleHeight: contentHeight, line: line, noteShare: noteShare)
@@ -1317,6 +1321,14 @@ struct VirtualBlockList: NSViewRepresentable {
             case .heading(let number):
                 // Its text, not the air above it (`QuotedHeadings.landingLine`).
                 guard let start = QuotedHeadings.start(of: number, in: storage),
+                      let line = QuotedHeadings.landingLine(at: start, in: layoutManager, storage: storage)
+                else { return nil }
+                let origin = textView.textContainerOrigin
+                return textView.convert(line.offsetBy(dx: origin.x, dy: origin.y), to: tableView)
+            case .anchor(let name):
+                // An HTML anchor's line, without the air above it, as a
+                // quoted heading's (v1.18, `InlineAnchorAttribute`).
+                guard let start = InlineAnchorAttribute.location(of: name, in: storage),
                       let line = QuotedHeadings.landingLine(at: start, in: layoutManager, storage: storage)
                 else { return nil }
                 let origin = textView.textContainerOrigin

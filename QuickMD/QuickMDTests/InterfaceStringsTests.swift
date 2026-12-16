@@ -418,6 +418,22 @@ final class InterfaceStringsTests: XCTestCase {
                        "Czy chcesz zachowa\u{107} zmiany dokonane w\u{00A0}dokumencie \u{201E}\(osShown(name))\u{201D}?")
     }
 
+    /// A heading's id is the same in every interface language: a link to
+    /// `## ![logo](x.png) Title` written on one Mac works on another, in the
+    /// window and in an exported PDF. The heading itself reads Polish.
+    func testAPictureInAHeadingGivesOneIdInEveryLanguage() throws {
+        let words = MarkdownRenderer.ImagePlaceholderWords(
+            untitled: try Self.polish("[Image]"),
+            titled: L10n.Template(try Self.polish("[Image: \(L10n.Template.slot(0))]")))
+        let english = MarkdownRenderer(theme: MarkdownTheme.cached(for: .light))
+        let polish = english.withImagePlaceholderWords(words)
+        for (title, id) in [("![logo](x.png) Title", "image-logo-title"), ("![](x.png) Title", "image-title")] {
+            XCTAssertEqual(HeadingAnchors.ids(for: [english.headingAnchorText(title)]), [id])
+            XCTAssertEqual(HeadingAnchors.ids(for: [polish.headingAnchorText(title)]), [id])
+        }
+        XCTAssertEqual(String(polish.renderInline("![logo](x.png) Title").characters), "[Obrazek: logo] Title")
+    }
+
     /// An inline image's placeholder in Polish (#69 part 3, the owner's
     /// O11: words the app writes into the document are translated):
     /// "[Obrazek]" / "[Obrazek: alt]", the catalog's word for a picture, the
