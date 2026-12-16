@@ -622,8 +622,15 @@ enum SectionBounds {
             }
             guard let level = block.sectionLevel else { continue }
             let container = block.container.flatMap { $0 >= 0 && $0 < bodyEnd.count ? $0 : nil }
+            // Rows read from the heading's own line (the pictures an HTML
+            // heading's leading images are split into) stand above it: the
+            // closed section ends before them.
+            var cut = row
+            while cut > 0, blocks[cut - 1].sourceLine == block.sourceLine, blocks[cut - 1].sectionLevel == nil {
+                cut -= 1
+            }
             while let top = open.last, top.container == container, top.level >= level {
-                ends[top.index] = (row, block.sourceLine)
+                ends[top.index] = (max(cut, heads[top.index].row + 1), block.sourceLine)
                 open.removeLast()
             }
             open.append(Open(index: heads.count, level: level, container: container,

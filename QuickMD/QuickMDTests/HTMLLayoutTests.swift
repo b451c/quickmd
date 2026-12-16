@@ -2139,9 +2139,9 @@ extension HTMLLayoutTests {
     }
 
     /// Only a line led by `<h` and a digit 1-6 is read past one byte test,
-    /// and such a line reads at most `htmlHeadingReach` lines below it —
-    /// counted work, in both passes; a document of HTML headings costs
-    /// linear time.
+    /// and such a line reads at most `htmlHeadingReach` lines below it,
+    /// ONCE for both passes (the block loop takes the pre-pass's reading) —
+    /// counted work; a document of HTML headings costs linear time.
     func testOnlyLinesLedByAnHTMLHeadingTagAreRead() {
         func scans(_ markdown: String) -> Int {
             let before = MarkdownBlockParser.htmlHeadingScansForTesting.count
@@ -2151,12 +2151,14 @@ extension HTMLLayoutTests {
         let others = ["<hr>", "<header>x</header>", "<html>", "<h7>x</h7>", "<h>x", "## x", "text", "<p>x</p>",
                       "<div align=\"center\">", "- <h2>item</h2>", "    <h2>code</h2>", "> <h2>q</h2>"]
         XCTAssertEqual(scans(Array(repeating: others.joined(separator: "\n"), count: 50).joined(separator: "\n\n")), 0)
-        // One line each per pass for closed headings.
-        XCTAssertEqual(scans(Array(repeating: "<h2>x</h2>", count: 500).joined(separator: "\n")), 2 * 500)
-        // Never closed: each led line looks at most `htmlHeadingReach` below.
+        // One line each for closed headings, read once for both passes.
+        XCTAssertEqual(scans(Array(repeating: "<h2>x</h2>", count: 500).joined(separator: "\n")), 500)
+        // Never closed: no line within reach ends with the closer, so each
+        // opener costs its own line's reading and no look below it.
         let reach = MarkdownBlockParser.htmlHeadingReach
-        XCTAssertLessThanOrEqual(scans(Array(repeating: "<h2>x", count: 500).joined(separator: "\n")),
-                                 2 * 500 * (reach + 1))
+        XCTAssertEqual(scans(Array(repeating: "<h2>x", count: 500).joined(separator: "\n")), 500)
+        let unclosed = (0..<100).map { "<h2>open \($0)\n" + Array(repeating: "text", count: reach).joined(separator: "\n") }
+        XCTAssertLessThanOrEqual(scans(unclosed.joined(separator: "\n")), 100 * (reach + 1))
         let cost = CostScaling.compare(small: 2_500, limit: 24) { n in
             let markdown = Array(repeating: "<h2>x</h2>", count: n).joined(separator: "\n")
             return { _ = self.parse(markdown) }

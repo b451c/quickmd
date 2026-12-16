@@ -202,6 +202,9 @@ struct MarkdownBlockParser: Sendable {
         // `setextTitleDrawsNothing`'s answers in this parse, by title: the
         // pre-pass asks first, the block loop asks again of the same title.
         var setextTitleVerdicts = SetextTitleVerdicts()
+        // `htmlHeading`'s readings in this parse, by source line: the
+        // pre-pass reads an opener, the block loop takes its reading.
+        var htmlHeadingReads = HTMLHeadingReads()
         // `imageParagraph` is not tried again before this line, as in the
         // block loop (its `imageParagraphSkip`).
         var picturesTriedUntil = 0
@@ -882,7 +885,7 @@ struct MarkdownBlockParser: Sendable {
                     if originalIndex == htmlHeadingLastLine { placement.headingRow() }
                 } else if nestingHearsLine, Self.leadsWithHeadingTag(line),
                           definitionNesting.contentColumn(owning: line) == 0, !definitionNesting.lineIsRawText,
-                          let read = Self.htmlHeading(allLines, at: originalIndex),
+                          let read = htmlHeadingReads.heading(allLines, at: originalIndex),
                           let heading = Self.drawnHTMLHeading(read, renderer: renderer, verdicts: &setextTitleVerdicts) {
                     // An HTML heading, as the block loop reads it (`htmlHeading`):
                     // a block for the nesting, its other lines its own (heard
@@ -1619,7 +1622,7 @@ struct MarkdownBlockParser: Sendable {
             // lines it takes are none (`htmlHeading` refuses their shapes),
             // so they stand in `lines` one after another (`last`).
             if Self.leadsWithHeadingTag(line), nesting.contentColumn(owning: line) == 0, !nesting.lineIsRawText,
-               let read = Self.htmlHeading(allLines, at: sourceLine),
+               let read = htmlHeadingReads.taking(allLines, at: sourceLine),
                let heading = Self.drawnHTMLHeading(read, renderer: renderer, verdicts: &setextTitleVerdicts),
                case let last = i + (heading.end - 1 - sourceLine), last < lineMap.count,
                lineMap[last] == heading.end - 1 {
@@ -2875,6 +2878,10 @@ struct MarkdownBlockParser: Sendable {
         #endif
         let text = line.drop(while: { $0 == " " })
         guard let opener = HTMLBlockSyntax.headingOpener(text) else { return nil }
+        // The loop below returns a heading only at a line that ENDS with
+        // this level's closer: with none within reach, none, whatever the
+        // lines hold - an unclosed opener costs suffix tests, not scans.
+        guard closerEndsALine(lines, from: index, level: opener.level) else { return nil }
         let name = "h\(opener.level)"
         var pieces: [Substring] = []
         var piece = text[opener.end...]
@@ -2925,6 +2932,33 @@ struct MarkdownBlockParser: Sendable {
         guard !heading.pictures.isEmpty else { return nil }
         return HTMLHeading(level: heading.level, alignment: heading.alignment, pictures: heading.pictures,
                            title: "", end: heading.end, id: heading.id)
+    }
+
+    /// Whether a line from `index` to `htmlHeadingReach` lines below it
+    /// ends with `</hN>` for `level` (trailing spaces and tabs aside, the
+    /// `h` either case) - `contentBeforeCloser`'s test of a line's end.
+    private static func closerEndsALine(_ lines: [String], from index: Int, level: Int) -> Bool {
+        let last = min(lines.count - 1, index + htmlHeadingReach)
+        guard index <= last else { return false }
+        let digit = UInt8(ascii: "0") + UInt8(level)
+        for at in index...last {
+            var matched = 0
+            for byte in lines[at].utf8.reversed() {
+                if matched == 0, byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") { continue }
+                let wanted: UInt8
+                switch matched {
+                case 0: wanted = UInt8(ascii: ">")
+                case 1: wanted = digit
+                case 2: wanted = UInt8(ascii: "h")
+                case 3: wanted = UInt8(ascii: "/")
+                default: wanted = UInt8(ascii: "<")
+                }
+                guard (matched == 2 ? byte | 0x20 : byte) == wanted else { break }
+                matched += 1
+                if matched == 5 { return true }
+            }
+        }
+        return false
     }
 
     /// `piece` up to the closer `</hN>` (any case) that ends it, white
@@ -8490,6 +8524,30 @@ struct MarkdownBlockParser: Sendable {
     /// and `setextTitleSurelyDraws` let through.
     struct SetextTitleVerdicts {
         fileprivate(set) var drawsNothing: [String: Bool] = [:]
+    }
+
+    /// `htmlHeading`'s readings in one parse, by source line: a function of
+    /// the source lines alone, so the block loop takes the pre-pass's
+    /// reading instead of reading the opener and its look-ahead again (an
+    /// unclosed `<h2>` would cost both passes `htmlHeadingReach` lines).
+    /// Bounded by the document's lines led by a heading tag; an entry goes
+    /// when the block loop takes it.
+    struct HTMLHeadingReads {
+        private var read: [Int: HTMLHeading?] = [:]
+
+        /// The reading of line `index` of `lines`, kept for `taking`.
+        mutating func heading(_ lines: [String], at index: Int) -> HTMLHeading? {
+            if let known = read[index] { return known }
+            let heading = MarkdownBlockParser.htmlHeading(lines, at: index)
+            read[index] = .some(heading)
+            return heading
+        }
+
+        /// The reading of line `index`, the kept one if the pre-pass read it.
+        mutating func taking(_ lines: [String], at index: Int) -> HTMLHeading? {
+            if let known = read.removeValue(forKey: index) { return known }
+            return MarkdownBlockParser.htmlHeading(lines, at: index)
+        }
     }
 
     #if DEBUG
