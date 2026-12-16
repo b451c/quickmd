@@ -1236,3 +1236,43 @@ extension HTMLTableTests {
                        [.leading, .trailing])
     }
 }
+
+// MARK: - 9. A table under its footnote's marker (#68 T9)
+
+/// `[^f]: <table>` with the table's lines below it at the margin is ONE
+/// note (`FootnoteDefinitionBody`): the cells' text in the note, as when
+/// the table is written on the marker's line or indented under it. GitHub
+/// ends the note at `<tr>`, leaving it empty and the cells in the body.
+extension HTMLTableTests {
+
+    func testATableUnderItsFootnoteMarkerIsThatNotesText() {
+        let forms = [
+            "see[^f]\n\n[^f]: <table>\n<tr><th>A</th></tr>\n<tr><td>x</td></tr>\n</table>",
+            "see[^f]\n\n[^f]: <table><tr><th>A</th></tr><tr><td>x</td></tr></table>",
+            "see[^f]\n\n[^f]: <table>\n    <tr><th>A</th></tr>\n    <tr><td>x</td></tr>\n    </table>",
+            "see[^f]\n\n[^f]: <TABLE>\n  <TR><TH>A</TH></TR>\n<tr>\n<td>x</td>\n</tr>\n</Table >\n",
+        ]
+        for markdown in forms {
+            let shown = texts(markdown)
+            XCTAssertEqual(shown.first, "see¹", markdown)
+            XCTAssertEqual(shown.count, 2, "\(markdown) -> \(shown)")
+            XCTAssertTrue(shown.last?.contains("1. A x") == true, "\(markdown) -> \(shown)")
+        }
+    }
+
+    /// What ends a note still ends it: the line after the table's closer, a
+    /// blank line, a line no table tag leads while the table is open, and
+    /// a table that is not the note's own (below its text).
+    func testWhatEndsANoteStillEndsItAroundItsTable() {
+        let after = roles("see[^f]\n\n[^f]: <table>\n<tr><td>x</td></tr>\n</table>\n<tr><td>y</td></tr>\n# After")
+        XCTAssertTrue(after.contains("text \"y\""), "\(after)")
+        XCTAssertTrue(after.contains("h1 After"), "\(after)")
+        let blank = texts("see[^f]\n\n[^f]: <table>\n<tr><td>x</td></tr>\n\n<tr><td>y</td></tr>\n</table>")
+        XCTAssertTrue(blank.contains("y"), "\(blank)")
+        XCTAssertFalse(blank.last?.contains("y") ?? true, "\(blank)")
+        let heading = roles("see[^f]\n\n[^f]: <table>\n<tr><td>x</td></tr>\n# Heading")
+        XCTAssertTrue(heading.contains("h1 Heading"), "\(heading)")
+        let below = roles("see[^f]\n\n[^f]: Note\n<table>\n<tr><th>A</th></tr>\n<tr><td>x</td></tr>\n</table>")
+        XCTAssertTrue(below.contains("table [A]|[x]"), "\(below)")
+    }
+}

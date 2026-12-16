@@ -435,12 +435,16 @@ struct FootnoteDefinitionBody {
     private var onlyDefinitions = false
     /// A fence opened inside the footnote.
     private var fence: MarkdownBlockParser.Fence?
+    /// The note's text opened a `<table>` it has not closed yet
+    /// (`notesTable`): the table's own lines go on with it.
+    private var tableOpen = false
 
     init(firstLine: String, containerColumn: Int = 0) {
         let empty = MarkdownRenderer.isBlankLine(firstLine)
         lines = empty ? [] : [firstLine]
         paragraphOpen = !empty
         contentColumn = containerColumn + 4
+        notesTable(firstLine)
     }
 
     /// The footnote's text, paragraphs separated by an empty line.
@@ -470,6 +474,16 @@ struct FootnoteDefinitionBody {
             // from the margin, the second was the first one's text).
             // A `<br>` line is inline HTML in the paragraph
             // (`MarkdownBlockParser.isLineBreakLine`): more of it.
+            // A line led by a table tag while the note's `<table>` is open
+            // is that table's (#68 T9): `[^f]: <table>⏎<tr>…⏎</table>` is ONE
+            // note, as written on one line or indented — GitHub ends the
+            // note at `<tr>`, leaving it empty and the cells in the body.
+            if tableOpen, !afterBlank, fence == nil, HTMLBlockSyntax.leadsWithAnyTableTag(line[...]) {
+                lines.append(line)
+                onlyDefinitions = false
+                notesTable(line)
+                return .taken
+            }
             guard !afterBlank, fence == nil, paragraphOpen,
                   MarkdownBlockParser.startsNoBlock(line) || MarkdownBlockParser.isLineBreakLine(line),
                   MarkdownBlockParser.footnoteDefinitionStart(line, containerColumn: contentColumn - 4) == nil,
@@ -486,6 +500,7 @@ struct FootnoteDefinitionBody {
             if onlyDefinitions, isLinkDefinition(line) { return .linkDefinition(line) }
             lines.append(line)
             onlyDefinitions = false
+            notesTable(line)
             return .taken
         }
         let text = MarkdownBlockParser.removingIndentation(line, upTo: contentColumn)
@@ -525,6 +540,7 @@ struct FootnoteDefinitionBody {
         // A rule's shape four columns past the note's content is its text
         // (`MarkdownRenderer.indentedRuleAsText`).
         lines.append(MarkdownRenderer.indentedRuleAsText(text, containerColumn: 0) ?? text)
+        notesTable(text)
         // A heading by the parser's one rule (`atxHeading`): up to three
         // columns past the note's own, `##` alone too; further in, the line
         // is more of the paragraph. An HTML block of kind 7 (one tag alone,
@@ -536,6 +552,14 @@ struct FootnoteDefinitionBody {
         paragraphOpen = !closesParagraph
         onlyDefinitions = false
         return .taken
+    }
+
+    /// Notes whether the text line `line` the note took opens a `<table>`
+    /// (`MarkdownBlockParser.leadsWithTableTag`) or closes one (`</table`,
+    /// any case): what `tableOpen` says.
+    private mutating func notesTable(_ line: String) {
+        if !tableOpen, !MarkdownBlockParser.leadsWithTableTag(line) { return }
+        tableOpen = line.range(of: "</table", options: .caseInsensitive) == nil
     }
 
     /// A paragraph break before what comes next (none at the start).

@@ -185,6 +185,31 @@ enum HTMLBlockSyntax {
         default: return false
         }
     }
+    /// Whether `text` starts, after at most three spaces, with a table
+    /// tag (`tableTags`), opening or closing, any case: `<tr>`, `</TD>`,
+    /// `<tbody class="x">` - a line of an HTML table's source.
+    static func leadsWithAnyTableTag(_ text: Substring) -> Bool {
+        var rest = text.utf8.dropFirst(0)
+        var spaces = 0
+        while rest.first == UInt8(ascii: " "), spaces < 3 {
+            rest = rest.dropFirst()
+            spaces += 1
+        }
+        guard rest.first == UInt8(ascii: "<") else { return false }
+        rest = rest.dropFirst()
+        if rest.first == UInt8(ascii: "/") { rest = rest.dropFirst() }
+        var name = ""
+        while let byte = rest.first, name.utf8.count < 9,
+              (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte | 0x20) {
+            name.unicodeScalars.append(Unicode.Scalar(byte | 0x20))
+            rest = rest.dropFirst()
+        }
+        guard isTableTag(name) else { return false }
+        guard let after = rest.first else { return true }
+        return after == UInt8(ascii: ">") || after == UInt8(ascii: " ") || after == UInt8(ascii: "\t")
+            || after == UInt8(ascii: "/")
+    }
+
     static func isRowBoundaryTag(_ name: String) -> Bool {
         name == "tr" || name == "table" || name == "tbody" || name == "thead" || name == "tfoot"
     }
