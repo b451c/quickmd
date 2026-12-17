@@ -292,6 +292,49 @@ final class SourceEditSupportTests: XCTestCase {
                        (text as NSString).range(of: "bold"))
     }
 
+    // MARK: - Selection carry-over across sub- and superscripts (#68 T2)
+
+    /// A selection across a script is found in the source with its tags:
+    /// as the window's text ("H2O"), as plain copy writes it ("H₂O"), bare
+    /// ("1st"), nested, part of a run, in any case and with attributes; the
+    /// editor's range holds whole pairs. Context still picks the occurrence,
+    /// a literal match still wins, and lines without a `<su` find nothing new.
+    func testASelectionAcrossAScriptIsFoundWithItsTags() {
+        let text = "Water is H<sub>2</sub>O, the 1<sup>st</sup> one, x<sup>2</sup> + y<SUB class=\"v\">ij</SUB>,\n"
+            + "2<sup>2<sup>n</sup></sup> and 10<sup>\u{2212}3</sup>; H<sub>2</sub>O again."
+        func selected(_ needle: String, before: String = "", after: String = "") -> String? {
+            S.sourceRange(ofSelection: needle, before: before, after: after, in: text, lines: 0..<2)
+                .map { (text as NSString).substring(with: $0) }
+        }
+        XCTAssertEqual(selected("H2O"), "H<sub>2</sub>O")
+        XCTAssertEqual(selected("H₂O"), "H<sub>2</sub>O")
+        XCTAssertEqual(selected("1st"), "1<sup>st</sup>")
+        XCTAssertEqual(selected("x²"), "x<sup>2</sup>")
+        XCTAssertEqual(selected("yij"), "y<SUB class=\"v\">ij</SUB>")
+        XCTAssertEqual(selected("2²ⁿ"), "2<sup>2<sup>n</sup></sup>")
+        XCTAssertEqual(selected("10⁻³"), "10<sup>\u{2212}3</sup>")
+        XCTAssertEqual(selected("₂O,"), "<sub>2</sub>O,", "a run cut at its start takes its opener")
+        XCTAssertEqual(selected("the 1"), "the 1", "literal first")
+        let second = S.sourceRange(ofSelection: "H₂O", before: "and 10⁻³; ", after: " again", in: text, lines: 0..<2)
+        XCTAssertEqual(second?.location, (text as NSString).range(of: "H<sub>2</sub>O again").location,
+                       "the context picks the second")
+        XCTAssertNil(S.sourceRange(ofSelection: "H2O", before: "", after: "", in: "Water is H<b>2</b>O", lines: 0..<1))
+        XCTAssertNil(S.sourceRange(ofSelection: "H2O", before: "", after: "", in: "Water is H<subtle>2</subtle>O",
+                                   lines: 0..<1))
+    }
+
+    /// The script-aware search reads its lines once: 8x the text costs at
+    /// most 24x the time, also when every line holds tags and nothing is found.
+    func testASearchAcrossScriptsIsLinear() {
+        let line = "Some H<sub>2</sub>O and x<sup class=\"a b c\">2</sup> and <su and <sup unclosed and a word here"
+        let cost = CostScaling.compare(small: 2_000, limit: 24) { lines in
+            let text = NSMutableString(string: Array(repeating: line, count: lines).joined(separator: "\n"))
+            return { _ = S.sourceRange(ofSelection: "H₂O and x² and a missing word", before: "a", after: "b",
+                                       in: text, lines: 0..<lines) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+
     // MARK: - Selection carry-over with context
 
     private func match(_ selected: String, before: String = "", after: String = "",

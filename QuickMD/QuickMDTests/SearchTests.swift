@@ -922,6 +922,60 @@ extension SearchTests {
     /// Where the list centres a match: the rect of the occurrence the
     /// highlight paints orange, in the text view's coordinates (its container
     /// inset included).
+    /// #68 T2: a word with a sub- or superscript is ONE match and ONE word
+    /// (the window's text holds no tags): Find counts "H2O" once and paints
+    /// it whole, a double-click on any of its characters selects all of it,
+    /// and the match stands on its line as the plain word does — the
+    /// painted band and the scroll target where "H2O" written plain has them.
+    func testAScriptedWordIsOneMatchAndOneWord() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        func view(_ markdown: String) throws -> (NSTextView, MarkdownBlock) {
+            let block = try XCTUnwrap(MarkdownBlockParser(theme: theme).parse(markdown).first)
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+            view.configureForSelfSizing()
+            view.installDocumentSelectionLayoutManager()
+            view.textStorage?.setAttributedString(try XCTUnwrap(viewString(of: block, theme: theme)))
+            view.layoutManager?.ensureLayout(for: view.textContainer!)
+            return (view, block)
+        }
+        func band(_ range: NSRange, in view: NSTextView) -> [NSRect] {
+            var count = 0
+            guard let rects = view.layoutManager?.rectArray(forCharacterRange: range,
+                                                            withinSelectedCharacterRange: NSRange(location: NSNotFound,
+                                                                                                  length: 0),
+                                                            in: view.textContainer!, rectCount: &count) else { return [] }
+            return (0..<count).map { rects[$0] }
+        }
+        let (scripted, block) = try view("Water is H<sub>2</sub>O, the 1<sup>st</sup> one, and y<sub>i<sub>j</sub></sub> here.")
+        let (plain, _) = try view("Water is H2O, the 1st one, and yij here.")
+        XCTAssertEqual(scripted.string, plain.string)
+        let string = scripted.string as NSString
+        for word in ["H2O", "1st", "yij"] {
+            for term in [word, word.lowercased()] {
+                let counted = DocumentSearch.computeMatches(in: [block], term: term, converted: [:], theme: theme,
+                                                            fontScale: 1)
+                XCTAssertEqual(counted.matchBlockIds.count, 1, term)
+            }
+            let range = string.range(of: word)
+            XCTAssertEqual(searchMatchRanges(in: try XCTUnwrap(scripted.textStorage), term: word), [range], word)
+            applyNSSearchHighlight(in: scripted, term: word, focusedOccurrence: 0)
+            XCTAssertEqual(highlights(in: scripted).map(\.range), [range], word)
+            for offset in 0..<range.length {
+                let picked = scripted.selectionRange(forProposedRange: NSRange(location: range.location + offset, length: 0),
+                                                     granularity: .selectByWord)
+                XCTAssertEqual(picked, range, "\(word): a double-click at \(offset)")
+            }
+            let wanted = band(range, in: plain)
+            let painted = band(range, in: scripted)
+            XCTAssertEqual(painted.map(\.minY), wanted.map(\.minY), word)
+            XCTAssertEqual(painted.map(\.height), wanted.map(\.height), word)
+            let target = try XCTUnwrap(scripted.searchMatchRect(term: word, occurrence: 0))
+            let plainTarget = try XCTUnwrap(plain.searchMatchRect(term: word, occurrence: 0))
+            XCTAssertEqual(target.minY, plainTarget.minY, accuracy: 0.5, word)
+            XCTAssertEqual(target.height, plainTarget.height, accuracy: 0.5, word)
+        }
+    }
+
     func testTheMatchRectIsWhereTheFocusedHighlightIs() throws {
         let lines = (0..<120).map { $0 == 3 || $0 == 100 ? "row \($0) needle here" : "row \($0) filler text" }
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 10))

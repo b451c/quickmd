@@ -512,6 +512,49 @@ extension NSAttributedString.Key {
     static let script = NSAttributedString.Key(ScriptAttribute.name)
 }
 
+/// A sub- or superscript as plain text (#68 T2, the owner's rule of
+/// 2026-12-17): a run is written in Unicode's superscript / subscript
+/// characters when EVERY one of its characters has one (H₂O, x², 10⁻³),
+/// otherwise as its bare text ("1st", x_ij "xij"), as a browser copies.
+/// The run is a whole script run of the window's text, so part of a run
+/// is written the way the whole one is. Every form is ONE UTF-16 unit for
+/// one, so a written text's offsets are its source's.
+enum ScriptPlainText {
+    /// Unicode's superscript forms: the digits, `+ - − = ( )`, `i` and `n`.
+    static let superscripts = table("0123456789+-\u{2212}=()in", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁱⁿ")
+    /// Unicode's subscript forms: the digits, `+ - − = ( )` and the letters
+    /// `a e o x h k l m n p s t`.
+    static let subscripts = table("0123456789+-\u{2212}=()aeoxhklmnpst", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ")
+
+    /// Each form's character (`-` for ⁻ and ₋): what Source Edit's jump
+    /// reads a written script as (`SourceEditSupport.sourceRange`).
+    static let bases: [unichar: unichar] = {
+        var bases: [unichar: unichar] = [:]
+        for table in [superscripts, subscripts] {
+            for (base, form) in table where base != 0x2212 { bases[form] = base }
+        }
+        return bases
+    }()
+
+    /// The run `units` of a script at `place`, written in the forms of its
+    /// innermost step (`2<sup>2<sup>n</sup></sup>`: ²ⁿ); nil when one of its
+    /// characters has none (the run stays bare).
+    static func forms(of units: [unichar], at place: ScriptPlace) -> [unichar]? {
+        let table = (place.second ?? place.first) == .sup ? superscripts : subscripts
+        var forms: [unichar] = []
+        forms.reserveCapacity(units.count)
+        for unit in units {
+            guard let form = table[unit] else { return nil }
+            forms.append(form)
+        }
+        return forms
+    }
+
+    private static func table(_ bases: String, _ forms: String) -> [unichar: unichar] {
+        Dictionary(uniqueKeysWithValues: zip(bases.utf16, forms.utf16))
+    }
+}
+
 extension NSLayoutManager {
     /// The baseline of the line `glyph` stands on, from its line fragment's
     /// top. A glyph's location is on that baseline, moved by the glyph's

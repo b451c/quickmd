@@ -193,6 +193,7 @@ enum SourceEditSupport {
             searchFrom = found.location + 1
         }
         return best ?? indentedMatch(of: needle, in: text, scope: scope)
+            ?? scriptedMatch(of: needle, before: wantBefore, after: wantAfter, in: text, scope: scope)
     }
 
     /// A multi-line selection that is not in the source literally, found
@@ -207,6 +208,149 @@ enum SourceEditSupport {
             .joined(separator: "\n[ \t]*")
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         return regex.firstMatch(in: text as String, range: scope)?.range
+    }
+
+    // MARK: Sub- and superscripts (#68 T2)
+
+    /// A selection across a sub- or superscript: the rendered text has no
+    /// tags ("H2O"; the plain text the hint is, `ScriptPlainText`, writes
+    /// "H₂O"), the source has them ("H<sub>2</sub>O"). Looked for in the
+    /// lines read with every `<sub>` / `<sup>` tag left out (`scriptTag`)
+    /// and a written script read as its character (`ScriptPlainText.bases`),
+    /// each match scored by its context as the literal search scores; the
+    /// range then takes in the tags it cuts in half (`balanced`), so the
+    /// editor selects whole pairs. Tried only when the lines hold a `<su`
+    /// (any case); one walk over them, at most `scriptTagLimit` units read
+    /// per `<`.
+    private static func scriptedMatch(of needle: String, before wantBefore: [unichar], after wantAfter: [unichar],
+                                      in text: NSString, scope: NSRange) -> NSRange? {
+        guard text.range(of: "<su", options: .caseInsensitive, range: scope).location != NSNotFound else {
+            return nil
+        }
+        // The lines without the tags, and where each unit kept stands.
+        var kept: [unichar] = []
+        var origin: [Int] = []
+        kept.reserveCapacity(scope.length)
+        origin.reserveCapacity(scope.length)
+        let end = NSMaxRange(scope)
+        var index = scope.location
+        while index < end {
+            if let tag = scriptTag(in: text, at: index, end: end) {
+                index = NSMaxRange(tag.range)
+                continue
+            }
+            kept.append(plainMinus(text.character(at: index)))
+            origin.append(index)
+            index += 1
+        }
+        let read = needle.utf16.map { plainMinus(ScriptPlainText.bases[$0] ?? $0) }
+        guard !read.isEmpty, read.count <= kept.count else { return nil }
+        let keptText = NSString(characters: kept, length: kept.count)
+        let readText = NSString(characters: read, length: read.count) as String
+        var best: NSRange?
+        var bestScore = -1
+        var searchFrom = 0
+        while searchFrom < kept.count {
+            let found = keptText.range(of: readText, options: .literal,
+                                       range: NSRange(location: searchFrom, length: kept.count - searchFrom))
+            guard found.location != NSNotFound else { break }
+            let start = origin[found.location]
+            let stop = origin[NSMaxRange(found) - 1] + 1
+            let score = agreement(text, from: start, backwards: true, with: wantBefore)
+                + agreement(text, from: stop, backwards: false, with: wantAfter)
+            if score > bestScore {
+                best = NSRange(location: start, length: stop - start)
+                bestScore = score
+            }
+            if wantBefore.isEmpty && wantAfter.isEmpty { break }
+            searchFrom = found.location + 1
+        }
+        return best.map { balanced($0, in: text, scope: scope) }
+    }
+
+    /// `−` (U+2212) read as `-`: a script's minus is written ⁻ / ₋ either way.
+    private static func plainMinus(_ unit: unichar) -> unichar { unit == 0x2212 ? 0x2D : unit }
+
+    /// The longest script tag read, attributes and all.
+    private static let scriptTagLimit = 100
+
+    /// The `<sub>` / `<sup>` tag at `index`, if one is there and ends before
+    /// `end`: any case, a closer `</sub>`, attributes after a space, at most
+    /// `scriptTagLimit` units (the tags the inline pass draws as a script).
+    private static func scriptTag(in text: NSString, at index: Int, end: Int) -> (range: NSRange, closing: Bool)? {
+        guard text.character(at: index) == 0x3C else { return nil }   // <
+        var at = index + 1
+        let closing = at < end && text.character(at: at) == 0x2F    // /
+        if closing { at += 1 }
+        guard at + 3 < end else { return nil }
+        // ASCII letters to lower case: `| 0x20`.
+        let name = (text.character(at: at) | 0x20, text.character(at: at + 1) | 0x20, text.character(at: at + 2) | 0x20)
+        guard name.0 == 0x73, name.1 == 0x75, name.2 == 0x62 || name.2 == 0x70 else { return nil }   // s u b|p
+        at += 3
+        let after = text.character(at: at)
+        if after == 0x3E { return (NSRange(location: index, length: at + 1 - index), closing) }   // >
+        guard after == space || after == tab || after == newline || after == 0x2F else { return nil }
+        let limit = min(end, index + scriptTagLimit)
+        while at < limit {
+            let unit = text.character(at: at)
+            if unit == 0x3E { return (NSRange(location: index, length: at + 1 - index), closing) }
+            if unit == 0x3C { return nil }
+            at += 1
+        }
+        return nil
+    }
+
+    /// `range` widened over the script tags it cuts in half: an opener
+    /// inside whose closer is outside takes the closers right after the
+    /// range, a closer inside whose opener is outside the openers right
+    /// before it. Within `scope`.
+    private static func balanced(_ range: NSRange, in text: NSString, scope: NSRange) -> NSRange {
+        var open = 0
+        var unopened = 0
+        var index = range.location
+        while index < NSMaxRange(range) {
+            guard let tag = scriptTag(in: text, at: index, end: NSMaxRange(range)) else {
+                index += 1
+                continue
+            }
+            if !tag.closing {
+                open += 1
+            } else if open > 0 {
+                open -= 1
+            } else {
+                unopened += 1
+            }
+            index = NSMaxRange(tag.range)
+        }
+        var end = NSMaxRange(range)
+        while open > 0, end < NSMaxRange(scope),
+              let tag = scriptTag(in: text, at: end, end: NSMaxRange(scope)), tag.closing {
+            end = NSMaxRange(tag.range)
+            open -= 1
+        }
+        var start = range.location
+        while unopened > 0, let opener = scriptOpener(endingAt: start, in: text, floor: scope.location) {
+            start = opener.location
+            unopened -= 1
+        }
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// The opening script tag that ends right before `offset`, not before
+    /// `floor`.
+    private static func scriptOpener(endingAt offset: Int, in text: NSString, floor: Int) -> NSRange? {
+        guard offset - 1 >= floor, text.character(at: offset - 1) == 0x3E else { return nil }
+        var at = offset - 2
+        let lowest = max(floor, offset - scriptTagLimit)
+        while at >= lowest {
+            if text.character(at: at) == 0x3C {
+                guard let tag = scriptTag(in: text, at: at, end: offset), !tag.closing,
+                      NSMaxRange(tag.range) == offset else { return nil }
+                return tag.range
+            }
+            at -= 1
+        }
+        return nil
     }
 
     static func sourceRange(ofSelection selectedText: String, before: String, after: String,
