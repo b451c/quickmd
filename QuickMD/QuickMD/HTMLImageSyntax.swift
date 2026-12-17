@@ -52,6 +52,9 @@ enum HTMLImageSyntax {
         /// `<` — the parser maps it to the line the tag STARTS on, which is
         /// the block's `sourceLine` (a multi-line tag is scanned joined).
         let lineOffset: Int
+        /// Its `id` (`HTMLBlockSyntax.anchorName(ofValue:)`, v1.18): a target
+        /// of `#id` links, on its picture's block.
+        var id: String? = nil
     }
 
     /// A layout tag of a recognised line (`<p align="center">`, `</div>`,
@@ -424,6 +427,9 @@ enum HTMLImageSyntax {
         /// `align` of a layout tag (only read for `p`, `div` and the table
         /// tags).
         var align: Range<Int>?
+        /// `id` of a layout tag or an `<img>` (v1.18: a link target,
+        /// `LayoutTag.id`, `Tag.id`).
+        var id: Range<Int>?
     }
 
     private enum TagResult {
@@ -551,7 +557,8 @@ enum HTMLImageSyntax {
                 .joined(separator: " ")
         } ?? ""
         let width = attributes.width.flatMap { self.width(from: decodeEntities(string(bytes, $0))) }
-        return Tag(url: url, alt: alt, width: width, lineOffset: lineOffset)
+        return Tag(url: url, alt: alt, width: width, lineOffset: lineOffset,
+                   id: attributes.id.flatMap { HTMLBlockSyntax.anchorName(ofValue: string(bytes, $0)) })
     }
 
     /// `HTMLBlockSyntax.layoutTags` asked by comparison for the commonest
@@ -652,6 +659,9 @@ enum HTMLImageSyntax {
             if isLayout, attributes.align == nil, equalsLowercased(bytes, attrStart..<attrEnd, "align") {
                 attributes.align = value ?? (attrEnd..<attrEnd)
             }
+            if isLayout || isImage, attributes.id == nil, equalsLowercased(bytes, attrStart..<attrEnd, "id") {
+                attributes.id = value ?? (attrEnd..<attrEnd)
+            }
             if isImage {
                 let name = attrStart..<attrEnd
                 let present = value ?? (attrEnd..<attrEnd)
@@ -672,7 +682,10 @@ enum HTMLImageSyntax {
             // as `HTMLBlockSyntax` reads it.
             let alignment: MarkdownBlock.Alignment? = name == "center" ? .center
                 : attributes.align.map { HTMLBlockSyntax.alignment(ofValue: bytes[$0]) }
-            layout = HTMLBlockSyntax.LayoutTag(name: name, isClosing: false, alignment: alignment)
+            layout = HTMLBlockSyntax.LayoutTag(name: name, isClosing: false, alignment: alignment,
+                                               id: attributes.id.flatMap {
+                                                   HTMLBlockSyntax.anchorName(ofValue: string(bytes, $0))
+                                               })
         }
         return .wrapper(end: i, isLineBreak: name == "br", link: isLink ? .some(attributes.href) : .none,
                         layout: layout)

@@ -78,6 +78,8 @@ enum PrintedLinks {
     /// follows them.
     struct Anchors {
         let headings: [(id: String, text: String)]
+        /// The HTML anchors (v1.18, `HTMLAnchors`), with the headings.
+        let htmlAnchors: [HTMLAnchors.Anchor]
         let firstBlockID: String?
         /// The numbers of the notes the footnote list prints.
         let notes: Set<Int>
@@ -97,7 +99,9 @@ enum PrintedLinks {
             #if DEBUG
             PrintedLinks.anchorsBuilt.record()
             #endif
-            headings = HeadingAnchors.headings(of: blocks, renderer: renderer)
+            let targets = HeadingAnchors.targets(of: blocks, renderer: renderer)
+            headings = targets.headings
+            htmlAnchors = targets.anchors
             firstBlockID = blocks.first?.id
             var notes: Set<Int> = []
             for block in blocks where block.isFootnoteList {
@@ -145,11 +149,14 @@ enum PrintedLinks {
                 switch aim {
                 case .note(let number): return anchors.notes.contains(number) ? .note(number) : nil
                 case .reference(let number): return anchors.notes.contains(number) ? .reference(number) : nil
-                case .heading: return nil   // never a fragment's
+                case .heading, .anchor: return nil   // never a fragment's
                 }
             }
-            switch HeadingAnchors.target(forFragment: fragment, in: anchors.headings) {
+            switch HeadingAnchors.target(forFragment: fragment, in: anchors.headings, anchors: anchors.htmlAnchors) {
             case .heading(let id): return .block(id)
+            // An HTML anchor (v1.18): the top of the block that holds it,
+            // or of the block it stands right before.
+            case .anchor(let anchor): return .block(anchor.blockId)
             case .top: return anchors.firstBlockID.map(PrintedLinkTarget.block)
             case .none: return nil
             }

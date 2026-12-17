@@ -109,6 +109,10 @@ struct MarkdownView: View {
     /// Last measured height per block id — lets lazily re-created NSTextView
     /// blocks start at their real height instead of a placeholder (no scroll jumps)
     @State private var heightCache = BlockHeightCache()
+    /// What in-document links can name in `cachedBlocks`: found at the
+    /// first link followed after a parse, kept for that parse
+    /// (`contentVersion`), emptied with the document.
+    @State private var linkTargets = LinkTargetCache()
     /// Debounce so that rapid typing in the search bar coalesces into a single recompute
     @State private var searchDebounce: DispatchWorkItem?
     /// Monotonic token so stale background search results are dropped (the user
@@ -1379,6 +1383,7 @@ struct MarkdownView: View {
         guard !isClosed else { return }
         stopDocumentServices()
         heightCache.removeAll()
+        linkTargets.removeAll()
         cachedBlocks = []
         containers = DocumentContainers()
         textBlockMeta = [:]
@@ -2238,14 +2243,15 @@ struct MarkdownView: View {
         case .blockquote(let content, _):
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
-            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
-                                                 math: .swiftMath)
+            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                 renderer: renderer, math: .swiftMath)
         case .alert(let kind, let content):
             // The alert's TITLE is chrome, not text: only the body is selectable.
             guard !content.isEmpty else { return nil }
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
-            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
+            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                 renderer: renderer,
                                                  ground: MathGround.alert(kind, theme: theme), math: .swiftMath)
         case .codeBlock(let code, _):
             // The plain string the view shows until the highlight lands; the
@@ -2647,9 +2653,9 @@ struct MarkdownView: View {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Scrolls to the heading an in-document link names, as a ToC click does
-    /// (`HeadingAnchors.target`: `#` and an unclaimed `#top` are the top); an
-    /// id no heading has beeps. `isJump`: a link the reader clicked here (Go ▸
+    /// Scrolls to the heading or the HTML anchor an in-document link names,
+    /// as a ToC click does (`HeadingAnchors.target`: `#` and an unclaimed
+    /// `#top` are the top); an id nothing has beeps. `isJump`: a link the reader clicked here (Go ▸
     /// Back returns from it), not a cross-document open.
     ///
     /// A footnote link first (v1.17; `#fn:N` / `#fnref:N`, ids no
@@ -2665,15 +2671,42 @@ struct MarkdownView: View {
             requestScroll(to: targetId, anchor: .footnote(footnote.aim), animated: animated)
             return
         }
-        let headings = HeadingAnchors.headings(of: cachedBlocks, renderer: renderer)
-        switch HeadingAnchors.target(forFragment: fragment, in: headings) {
+        let targets = linkTargets.targets(version: contentVersion) {
+            HeadingAnchors.targets(of: cachedBlocks, renderer: renderer)
+        }
+        switch HeadingAnchors.target(forFragment: fragment, in: targets.headings, anchors: targets.anchors) {
         case .heading(let id):
             selectHeading(id, animated: animated, isJump: isJump)
+        case .anchor(let anchor):
+            goToAnchor(anchor, animated: animated, isJump: isJump)
         case .top where !cachedBlocks.isEmpty:
             if isJump { recordJump(to: cachedBlocks[0].id) }
             requestScroll(to: cachedBlocks[0].id, anchor: .top, animated: animated)
         case .top, .none:
             NSSound.beep()
+        }
+    }
+
+    /// An HTML anchor an in-document link names (v1.18, `HTMLAnchors`), gone
+    /// to as a heading is: the top of the block it stands before (or of the
+    /// page heading it is in), or its line in a block's drawn text
+    /// (`FootnoteAim.anchor`). A jump like any link (Go ▸ Back returns from
+    /// it, `recordJump`), revealing a folded section or a closed
+    /// `<details>` on the way (`requestScroll`). While editing, the editor
+    /// goes to the block's source line, as for a heading (`selectHeading`).
+    private func goToAnchor(_ anchor: HTMLAnchors.Anchor, animated: Bool, isJump: Bool) {
+        guard anchor.row < cachedBlocks.count, cachedBlocks[anchor.row].id == anchor.blockId else { return }
+        if editSession.isActive {
+            editSession.editor.scroll(toLine: cachedBlocks[anchor.row].sourceLine)
+            guard isSideBySide else { return }
+        }
+        switch anchor.place {
+        case .top:
+            if isJump { recordJump(to: anchor.blockId) }
+            requestScroll(to: anchor.blockId, anchor: .top, animated: animated)
+        case .inText:
+            if isJump { recordJump(to: anchor.blockId, aim: .anchor(anchor.name)) }
+            requestScroll(to: anchor.blockId, anchor: .footnote(.anchor(anchor.name)), animated: animated)
         }
     }
 

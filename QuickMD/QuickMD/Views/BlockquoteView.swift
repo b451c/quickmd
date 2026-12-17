@@ -96,6 +96,6 @@ struct BlockquoteView: View {
     /// comes into view, a search keystroke, ⌘G). A long quote's render is
     /// hundreds of milliseconds; a paragraph's string is stored in its block.
     private func renderedContent() -> AttributedString {
-        preconverted == nil ? renderer.renderQuotedBody(content) : AttributedString()
+        preconverted == nil ? renderer.renderQuotedBody(content, tables: .carrier) : AttributedString()
     }
 }
