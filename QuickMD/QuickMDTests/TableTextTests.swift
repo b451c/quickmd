@@ -967,8 +967,10 @@ final class QuotedTableTests: XCTestCase {
 
         override func drawBackground(in rect: NSRect) {
             super.drawBackground(in: rect)
-            drawQuotedTableGrounds(quotedTables(), in: rect)
-            (layoutManager as? DocumentSelectionLayoutManager)?.drawSelection(in: rect, of: self)
+            let layoutManager = layoutManager as? DocumentSelectionLayoutManager
+            layoutManager?.drawQuotedCodeBoxes(in: rect, of: self)
+            drawQuotedTableGrounds(quotedTables(around: rect), in: rect)
+            layoutManager?.drawSelection(in: rect, of: self)
         }
     }
 
@@ -1538,10 +1540,12 @@ final class QuotedTableTests: XCTestCase {
     /// on a cell's text, its padding, a rule, the outline, the lines
     /// between — meets the tables the whole walk finds meeting it, a point
     /// in a table finds that table, and a strip on the last table reads the
-    /// rects of at most two (`quotedTableRectReads`).
+    /// rects of at most two (`quotedTableRectReads`). The header's second
+    /// cell wraps beside a short first one: above that one's line TextKit
+    /// finds nothing at all.
     func testADrawReadsOnlyTheTablesNearIt() throws {
         let theme = theme()
-        let table = "> | a | b |\n> |---|---|\n> | 1 | 2 |\n> | a cell long enough to wrap over lines here | x |"
+        let table = "> | a | a heading long enough to wrap over several lines in its column here |\n> |---|---|\n> | 1 | 2 |\n> | a cell long enough to wrap over lines here | x |"
         let markdown = Array(repeating: table, count: 6).joined(separator: "\n>\n> text between\n>\n")
         for width in [CGFloat(320), 640] {
             let (blocks, measured) = self.measured(markdown, theme: theme, width: width)
