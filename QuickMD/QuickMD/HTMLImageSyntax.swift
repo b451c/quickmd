@@ -125,10 +125,12 @@ enum HTMLImageSyntax {
     /// on the same line (`Tag.link`): a click on them follows it. The table
     /// tags (`HTMLBlockSyntax.tableTags`, #68 T9) are layout wrappers: a
     /// `<tr>` or `</td></tr>` line is a wrapper-only line, and `<td><img
-    /// …></td>` a line of pictures.
+    /// …></td>` a line of pictures. `</img>` closes nothing (`<img>` is
+    /// void) and draws nothing, as a browser ignores it (the
+    /// all-contributors footer's `<img …>⏎<a …>…</a>⏎</img>`).
     private static let openingWrappers: Set<String> = Set(["p", "div", "center", "a", "picture", "source", "br"])
         .union(HTMLBlockSyntax.tableTags)
-    private static let closingWrappers: Set<String> = Set(["p", "div", "center", "a", "picture"])
+    private static let closingWrappers: Set<String> = Set(["p", "div", "center", "a", "picture", "img"])
         .union(HTMLBlockSyntax.tableTags)
 
     /// Classifies a line (or several joined with `\n`), see `LineScan`. Nil
@@ -242,7 +244,9 @@ enum HTMLImageSyntax {
                 textIsVisible = true
             }
             let isPicture = tag.name == "img"
-            if isPicture || (tag.isClosing ? closingWrappers : openingWrappers).contains(tag.name) {
+            // `</br>` joins the run as `<br>` does (`scanTag` reads both
+            // as a break): else the text after the picture opened on it.
+            if isPicture || (tag.isClosing ? closingWrappers : openingWrappers).contains(tag.name) || tag.name == "br" {
                 if run == nil { run = (range.lowerBound, open, false) }
                 if isPicture { run?.hasImage = true }
             } else {

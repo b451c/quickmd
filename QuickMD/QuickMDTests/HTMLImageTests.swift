@@ -317,10 +317,12 @@ final class HTMLImageTests: XCTestCase {
         XCTAssertTrue(images(wrapped).isEmpty)
         XCTAssertEqual(kinds(wrapped), ["text"])
         XCTAssertEqual(plainText(wrapped[0])?.contains("<"), false, "the wrapper's tags draw nothing")
-        for line in ["</img>", "<img src=\"a.png\"> caption", "<img src=a.png>text",
+        for line in ["<img src=\"a.png\"> caption", "<img src=a.png>text",
                      "<p", "<>", "< img src=a.png>", "<imgsrc=a.png>",
                      // `</br>` left this list in 1.17: it is a line break,
                      // as `<br>` is (`LineBreakTagTests.testAClosingBrIsABreakToo`).
+                     // `</img>` in 1.18: it closes nothing and draws
+                     // nothing, as a browser ignores it (below).
                      "<img src=\"a.png\" alt=\"x\" <b>", "<tabler>"] {
             let blocks = parse(line)
             XCTAssertTrue(images(blocks).isEmpty, line)
@@ -328,8 +330,10 @@ final class HTMLImageTests: XCTestCase {
             XCTAssertEqual(blocks.first.flatMap(plainText)?.contains("<"), true, "\(line) must stay literal")
         }
         // A table's tags are layout since #68 T9 (`HTMLTableTests`): a line
-        // of them draws nothing.
+        // of them draws nothing. So does a stray `</img>` (the
+        // all-contributors footer), as in a browser.
         XCTAssertEqual(kinds(parse("<table>")), [])
+        XCTAssertEqual(kinds(parse("</img>")), [])
     }
 
     func testInlineImgInsideParagraphStaysText() {

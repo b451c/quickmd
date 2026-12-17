@@ -1201,6 +1201,24 @@ extension HTMLTableTests {
         XCTAssertNil(HTMLImageSyntax.pictureSplit(deep(33)[...]))
     }
 
+    /// `</br>` after a picture is the break `<br>` is: the text under the
+    /// picture starts on its first line, never under an empty one. A stray
+    /// `</img>` draws nothing, as a browser ignores it.
+    func testAClosingBreakAfterAPictureIsABreak() {
+        for (closing, opening) in [
+            ("<p align=\"center\"><img src=\"a.png\"></br>Caption one</p>",
+             "<p align=\"center\"><img src=\"a.png\"><br>Caption one</p>"),
+            ("<div><a href=\"https://x.example\"><img src=\"a.png\"></a></br>One <b>two</b></div>",
+             "<div><a href=\"https://x.example\"><img src=\"a.png\"></a><br>One <b>two</b></div>"),
+        ] {
+            XCTAssertEqual(roles(closing), roles(opening), closing)
+            XCTAssertFalse(texts(closing).contains { $0.hasPrefix("\u{2028}") || $0.hasPrefix("\n") }, closing)
+        }
+        XCTAssertEqual(texts("<p align=\"center\"><img src=\"a.png\"></br>Caption one</p>"), ["Caption one"])
+        XCTAssertEqual(texts("<img src=\"logo.svg\">\n<a href=\"https://x.example\">Add your contributions</a>\n</img>"),
+                       ["Add your contributions"])
+    }
+
     /// An `<img` the text reads as text — escaped, in a code span — is no
     /// picture on a layout line: the line reads as 1.17 drew it, the escape
     /// and the code span whole. A tag written as a tag is still a picture.
