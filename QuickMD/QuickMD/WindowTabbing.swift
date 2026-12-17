@@ -144,6 +144,7 @@ struct WindowConfigurator: NSViewRepresentable {
         }
         waiting.remove(window)
         let merged = open && WindowTabbing.joinExistingTabs(window, among: hosts, in: defaults)
+        WindowTabbing.extendStrayTabWatch()
         sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
     }
 
@@ -360,6 +361,7 @@ enum WindowTabbing {
 
     static func registerDocumentWindow(_ window: NSWindow) {
         registeredDocumentWindows.add(window)
+        extendStrayTabWatch()
     }
 
     /// The windows state restoration brought back at launch. AppKit restores
@@ -402,7 +404,7 @@ enum WindowTabbing {
     /// views of restored windows attach before or after it — tabs of a
     /// restored group (`.tab` anyway) and windows of their own too (the
     /// first one restored in every run): `sizeOnAttach` asks again on the
-    /// next turn. Then the restored tab groups are watched for a while
+    /// next turn. Then the restored windows' groups are watched for a while
     /// (`watchStrayTabsAfterRestoration`).
     /// Call before the first window exists (`QuickMDApp.init`). `center`,
     /// `windows` and `watchStrays` are the tests' seams.
@@ -423,44 +425,94 @@ enum WindowTabbing {
         }
     }
 
-    // MARK: A restored tab on screen beside its group
+    // MARK: A restored window on screen beside its group
 
-    /// At a launch that restores a tab group and opens a document that is
-    /// already one of its tabs (not the one selected at quit), the group came
-    /// back with a second window on screen under it: the tab selected at
-    /// quit, at the group's frame, no longer selected — in Mission Control
-    /// and when the group is moved (measured on macOS 27.2, 4 of 4 launches).
-    /// The restorer orders that tab in; the document controller finds the
-    /// document open and shows its window, which selects it in its group;
-    /// the old tab reaches the screen only after that (0.2 s later, when the
-    /// opening animation that brought the document in ends), and nothing
-    /// orders it out again. No code of ours runs on that path: the window
-    /// is already a tab. So for `shownWaitLimit` after the windows are
-    /// restored, every change of a window's occlusion has the restored
-    /// groups checked on the next turn (`hideStrayTabs(ofGroupsOf:)`) —
-    /// only when a restored window is in a group, and never later: opening
-    /// an open document in a running app stays AppKit's alone.
+    /// At a launch that restores windows and opens documents, a window of a
+    /// tab group could stay on screen under its group, at the frame it came
+    /// back with, no longer selected — in Mission Control and when the group
+    /// is moved. Measured on macOS 27.2: a restored group [01,02,03] with 01
+    /// selected and 02 opened (already a tab), 4 of 4 launches. The restorer
+    /// orders 01 in; the document controller finds 02 open and shows its
+    /// window, which selects it in its group; 01 reaches the screen only
+    /// after that (0.2 s later, when the opening animation that brought the
+    /// document in ends) and nothing orders it out again. The same late
+    /// arrival leaves a window restored alone drawn under the group the
+    /// launch's documents joined it in (01 restored, launched with 01, 05
+    /// and 06: 6 of 6). No code of ours runs on the first path, and on the
+    /// second the join is right: the window comes back after it. So from
+    /// the end of the restore, every change of a window's
+    /// occlusion has the restored windows' groups checked on the next turn
+    /// (`hideStrayTabs(ofGroupsOf:)`), until `shownWaitLimit` has passed
+    /// without a document window attaching or ending its wait for a group
+    /// (`extendStrayTabWatch`) — a join made at that wait's own limit still
+    /// gets its time. Only when the restore brought a window back, and never
+    /// after: opening an open document in a running app stays AppKit's.
     /// `restored`, `center`, `later`, `atLimit` and `hide` are the tests'
     /// seams.
     static func watchStrayTabsAfterRestoration(
         of restored: @escaping () -> [NSWindow] = { restoredWindows.allObjects },
         center: NotificationCenter = .default,
         later: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
-        atLimit: (@escaping () -> Void) -> Void = afterShownWaitLimit,
+        atLimit: @escaping (@escaping () -> Void) -> Void = afterShownWaitLimit,
         hide: @escaping ([NSWindow]) -> Void = { hideStrayTabs(ofGroupsOf: $0) }
     ) {
-        guard restored().contains(where: { ($0.tabbedWindows?.count ?? 0) > 1 }) else { return }
-        final class TokenBox { var token: NSObjectProtocol? }
-        let box = TokenBox()
-        box.token = center.addObserver(
-            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: nil
-        ) { _ in
+        guard !restored().isEmpty else { return }
+        strayTabWatch?.end()
+        let watch = StrayTabWatch(center: center, atLimit: atLimit)
+        watch.observe { [weak watch] in
             // AppKit is still inside its occlusion update here.
-            later { if box.token != nil { hide(restored()) } }
+            later { if watch?.isWatching == true { hide(restored()) } }
         }
-        atLimit {
-            if let token = box.token { center.removeObserver(token) }
-            box.token = nil
+        strayTabWatch = watch
+        watch.extend()
+    }
+
+    /// A document window attached, or a new document's wait for its group
+    /// ended (`WindowConfigurator`): the watch under way, if any, runs
+    /// `shownWaitLimit` from now.
+    static func extendStrayTabWatch() {
+        strayTabWatch?.extend()
+    }
+
+    /// Whether a watch for stray windows runs (the tests).
+    static var isWatchingStrayTabs: Bool { strayTabWatch?.isWatching == true }
+
+    private static var strayTabWatch: StrayTabWatch?
+
+    /// One watch (`watchStrayTabsAfterRestoration`): an occlusion observer
+    /// on `center`, removed when the last `extend` reaches its limit.
+    private final class StrayTabWatch {
+        private let center: NotificationCenter
+        private let atLimit: (@escaping () -> Void) -> Void
+        private var token: NSObjectProtocol?
+        private var extensions = 0
+
+        init(center: NotificationCenter, atLimit: @escaping (@escaping () -> Void) -> Void) {
+            self.center = center
+            self.atLimit = atLimit
+        }
+
+        var isWatching: Bool { token != nil }
+
+        func observe(_ changed: @escaping () -> Void) {
+            token = center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
+                                       object: nil, queue: nil) { _ in changed() }
+        }
+
+        func extend() {
+            guard isWatching else { return }
+            extensions += 1
+            let this = extensions
+            atLimit { [weak self] in
+                guard let self, self.extensions == this else { return }
+                self.end()
+            }
+        }
+
+        func end() {
+            if let token { center.removeObserver(token) }
+            token = nil
+            if WindowTabbing.strayTabWatch === self { WindowTabbing.strayTabWatch = nil }
         }
     }
 
