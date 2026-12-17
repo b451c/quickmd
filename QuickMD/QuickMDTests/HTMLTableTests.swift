@@ -1421,11 +1421,11 @@ extension HTMLTableTests {
               let name = images.first?.caption?.text else { return XCTFail("no caption") }
         XCTAssertTrue(InlineSyntaxTests.structure(of: name).hasPrefix("B<https://a.example/p0>{Person 0}"),
                       "the name stays bold and linked: \(InlineSyntaxTests.structure(of: name))")
-        // Copy (`SelectionRows.pieces`): each avatar's alt, then its
-        // caption, so a selected row copies each name twice.
+        // Copy (`SelectionRows.pieces`): each avatar's caption, its alt
+        // left out as it repeats the name, so each name is copied once.
         let whole = DocumentSelection(anchor: SelectionPoint(row: 0, offset: 0), focus: SelectionPoint(row: 0, offset: 1))
         let pieces = SelectionRows.pieces(of: whole, blocks: parse(two), text: { _ in nil }, table: { _ in nil })
-        XCTAssertEqual(DocumentCopyBuilder.build(pieces).plain, "Person 0\nPerson 0\n💻 📖\n\nPerson 1\nPerson 1\n💻 📖")
+        XCTAssertEqual(DocumentCopyBuilder.build(pieces).plain, "Person 0\n💻 📖\n\nPerson 1\n💻 📖")
         for (people, rows) in [(7, [7]), (14, [7, 7])] {
             let blocks = captionedRows(Self.contributors(people))
             XCTAssertEqual(blocks.map(\.count), rows, "\(people) people")

@@ -140,12 +140,16 @@ enum SelectionRows {
     /// reading order: each picture's alt (as a row's alt is copied), its
     /// caption on the next line with its inline styles and links (RTF),
     /// a blank line between two pictures; a picture with neither adds
-    /// nothing.
+    /// nothing. An alt that only repeats its caption's first line (the
+    /// all-contributors avatar's alt is the name under it) is left out, so
+    /// the name is copied once (K43): the plain text and the RTF are both
+    /// this string, for every selection that holds the row.
     static func captionedRowText(_ images: [RowImage]) -> NSAttributedString {
         let text = NSMutableAttributedString()
         for image in images {
-            let alt = image.alt.trimmingCharacters(in: .whitespacesAndNewlines)
+            var alt = image.alt.trimmingCharacters(in: .whitespacesAndNewlines)
             let caption = image.caption.flatMap { try? NSAttributedString($0.text, including: \.appKit) }
+            if let caption, alt == firstLine(of: caption.string) { alt = "" }
             guard !alt.isEmpty || caption != nil else { continue }
             if text.length > 0 { text.append(NSAttributedString(string: "\n\n")) }
             text.append(NSAttributedString(string: alt))
@@ -155,6 +159,14 @@ enum SelectionRows {
             }
         }
         return text
+    }
+
+    /// A caption's first line as read: its drawn characters (its bold, its
+    /// links and its tags are no characters) up to its first line break,
+    /// white space trimmed.
+    static func firstLine(of caption: String) -> String {
+        let line = caption.prefix { $0 != "\n" && $0 != "\u{2028}" && $0 != "\u{2029}" && $0 != "\r" && $0 != "\r\n" }
+        return line.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// An image row's copy text: the non-empty alts in order, a space

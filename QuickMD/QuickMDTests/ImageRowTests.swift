@@ -1209,6 +1209,44 @@ final class PictureCaptionTests: XCTestCase {
         XCTAssertEqual(DocumentCopyBuilder.build(barePieces).plain, "alt 0 alt 1 alt 2")
     }
 
+    /// An alt that repeats its caption's first line — its drawn
+    /// characters, bold, links and tags off, white space trimmed — is left
+    /// out of the copy, so the name under an avatar is copied once, in the
+    /// plain text and the RTF alike. The control: an alt that differs from
+    /// the first line (a word more, another case, a later line) is copied
+    /// before its caption as before.
+    func testCopyLeavesOutAnAltThatRepeatsItsCaption() {
+        func copied(_ cells: [(alt: String, caption: String)]) -> DocumentCopyOutput {
+            let pictures = cells.indices.map { "<td><img src=\"p\($0).png\" width=\"200\" alt=\"\(cells[$0].alt)\"></td>" }
+            let captions = cells.map { "<td>\($0.caption)</td>" }
+            let markdown = "<table>\n<tr>\n" + pictures.joined(separator: "\n") + "\n</tr>\n<tr>\n"
+                + captions.joined(separator: "\n") + "\n</tr>\n</table>"
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            let whole = DocumentSelection(anchor: SelectionPoint(row: 0, offset: 0),
+                                          focus: SelectionPoint(row: 0, offset: 1))
+            return DocumentCopyBuilder.build(SelectionRows.pieces(of: whole, blocks: blocks, text: { _ in nil },
+                                                                  table: { _ in nil }))
+        }
+        let repeated = copied([
+            ("Ana", "<sub><b>Ana</b></sub>"),
+            ("  Bo Li ", "<a href=\"https://b.example\"><b> Bo Li </b></a><br>💻"),
+            ("Cy", "**Cy**<br>docs"),
+        ])
+        // The RTF keeps a `<br>` as U+2028, inside its paragraph as drawn.
+        func rtfText(_ output: DocumentCopyOutput) -> String {
+            output.rtf.string.replacingOccurrences(of: "\u{2028}", with: "\n")
+        }
+        XCTAssertEqual(repeated.plain, "Ana\n\nBo Li\n💻\n\nCy\ndocs")
+        XCTAssertEqual(rtfText(repeated), repeated.plain)
+        let control = copied([
+            ("Ana", "Ana (lead)"),
+            ("bo", "Bo"),
+            ("docs", "Cy<br>docs"),
+        ])
+        XCTAssertEqual(control.plain, "Ana\nAna (lead)\n\nbo\nBo\n\ndocs\nCy\ndocs")
+        XCTAssertEqual(rtfText(control), control.plain)
+    }
+
     /// A note cited in a caption is numbered and listed, and its way back
     /// leads to the row; a link in a caption is printed as a link (a
     /// `PrintedLinks` unit of the row, in reading order). The control: a
