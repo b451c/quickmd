@@ -962,13 +962,15 @@ final class QuotedTableTests: XCTestCase {
     /// grounds under the selection, `drawQuotedTables` around the text.
     private final class QuoteTestView: DocumentCellTextView {
         override func draw(_ dirtyRect: NSRect) {
-            drawQuotedTables(in: dirtyRect) { super.draw(dirtyRect) }
+            drawQuotedTables(in: dirtyRect) { super.draw($0) }
         }
 
         override func drawBackground(in rect: NSRect) {
             super.drawBackground(in: rect)
-            drawQuotedTableGrounds(quotedTables(), in: rect)
-            (layoutManager as? DocumentSelectionLayoutManager)?.drawSelection(in: rect, of: self)
+            let layoutManager = layoutManager as? DocumentSelectionLayoutManager
+            layoutManager?.drawQuotedCodeBoxes(in: rect, of: self)
+            drawQuotedTableGrounds(quotedTables(around: rect), in: rect)
+            layoutManager?.drawSelection(in: rect, of: self)
         }
     }
 
@@ -1018,6 +1020,41 @@ final class QuotedTableTests: XCTestCase {
             }
             let above = try XCTUnwrap(rep.colorAt(x: Int((view.bounds.width - 10) * scale), y: Int(2 * scale)))
             XCTAssertLessThan(above.alphaComponent, 0.05, "dark \(dark): the line above lies on no table ground")
+        }
+    }
+
+    /// A quoted table uncovered strip by strip shows what it shows drawn
+    /// whole, the header's ground in its padding too (`headerWhole`).
+    func testAStripOfAQuotedTableShowsWhatTheWholeShowsThere() throws {
+        for dark in [false, true] {
+            let theme = theme(dark: dark)
+            let (blocks, measured) = self.measured(
+                "> Above\n> | a | A heading long enough to wrap in its column |\n> |---|---|\n> | 1 | 2 |\n"
+                    + "> | 3 | far more words than the first cell has, so that this cell wraps over many lines in its narrow column |\n> Below",
+                theme: theme, width: 340)
+            let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+            let view = QuoteTestView(frame: NSRect(x: 0, y: 0, width: 300, height: 10))
+            view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            view.configureForSelfSizing()
+            view.installDocumentSelectionLayoutManager()
+            view.drawsBackground = false
+            view.textStorage?.setAttributedString(ns)
+            let layoutManager = try XCTUnwrap(view.layoutManager)
+            let container = try XCTUnwrap(view.textContainer)
+            layoutManager.ensureLayout(for: container)
+            view.frame.size.height = TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
+            layoutManager.ensureLayout(for: container)
+            let whole = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: Int(view.bounds.height) * 2, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+                bitsPerPixel: 0))
+            whole.size = view.bounds.size
+            view.cacheDisplay(in: view.bounds, to: whole)
+            for top in stride(from: CGFloat(0), to: view.bounds.height, by: 2) {
+                let strip = NSRect(x: 0, y: top, width: 300, height: 2)
+                XCTAssertEqual(TableRulesTests.pixels(of: view, in: strip, differingFrom: whole), 0,
+                               "dark \(dark): 2 pt at \(top)")
+            }
         }
     }
 
@@ -1503,10 +1540,12 @@ final class QuotedTableTests: XCTestCase {
     /// on a cell's text, its padding, a rule, the outline, the lines
     /// between — meets the tables the whole walk finds meeting it, a point
     /// in a table finds that table, and a strip on the last table reads the
-    /// rects of at most two (`quotedTableRectReads`).
+    /// rects of at most two (`quotedTableRectReads`). The header's second
+    /// cell wraps beside a short first one: above that one's line TextKit
+    /// finds nothing at all.
     func testADrawReadsOnlyTheTablesNearIt() throws {
         let theme = theme()
-        let table = "> | a | b |\n> |---|---|\n> | 1 | 2 |\n> | a cell long enough to wrap over lines here | x |"
+        let table = "> | a | a heading long enough to wrap over several lines in its column here |\n> |---|---|\n> | 1 | 2 |\n> | a cell long enough to wrap over lines here | x |"
         let markdown = Array(repeating: table, count: 6).joined(separator: "\n>\n> text between\n>\n")
         for width in [CGFloat(320), 640] {
             let (blocks, measured) = self.measured(markdown, theme: theme, width: width)

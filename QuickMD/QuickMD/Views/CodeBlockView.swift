@@ -511,7 +511,7 @@ class SelfSizingTextView: DocumentCellTextView {
     /// outlines over the text (`drawQuotedTables`, where the tests reach
     /// it; a string without one draws as before after one lookup).
     override func draw(_ dirtyRect: NSRect) {
-        drawQuotedTables(in: dirtyRect) { super.draw(dirtyRect) }
+        drawQuotedTables(in: dirtyRect) { super.draw($0) }
     }
 
     // Accessibility reports the DOCUMENT selection's part in this view, so
