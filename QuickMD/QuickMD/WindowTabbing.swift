@@ -144,6 +144,7 @@ struct WindowConfigurator: NSViewRepresentable {
         }
         waiting.remove(window)
         let merged = open && WindowTabbing.joinExistingTabs(window, among: hosts, in: defaults)
+        WindowTabbing.extendStrayTabWatch()
         sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
     }
 
@@ -360,6 +361,7 @@ enum WindowTabbing {
 
     static func registerDocumentWindow(_ window: NSWindow) {
         registeredDocumentWindows.add(window)
+        extendStrayTabWatch()
     }
 
     /// The windows state restoration brought back at launch. AppKit restores
@@ -402,11 +404,15 @@ enum WindowTabbing {
     /// views of restored windows attach before or after it — tabs of a
     /// restored group (`.tab` anyway) and windows of their own too (the
     /// first one restored in every run): `sizeOnAttach` asks again on the
-    /// next turn.
-    /// Call before the first window exists (`QuickMDApp.init`). `center` and
-    /// `windows` are the tests' seams.
+    /// next turn. Then the restored windows' groups are watched for a while
+    /// (`watchStrayTabsAfterRestoration`).
+    /// Call before the first window exists (`QuickMDApp.init`). `center`,
+    /// `windows` and `watchStrays` are the tests' seams.
     static func watchRestorationAtLaunch(center: NotificationCenter = .default,
-                                         windows: @escaping () -> [NSWindow] = { NSApplication.shared.windows }) {
+                                         windows: @escaping () -> [NSWindow] = { NSApplication.shared.windows },
+                                         watchStrays: @escaping (NotificationCenter) -> Void = {
+                                             watchStrayTabsAfterRestoration(center: $0)
+                                         }) {
         final class TokenBox { var token: NSObjectProtocol? }
         let box = TokenBox()
         box.token = center.addObserver(
@@ -415,7 +421,141 @@ enum WindowTabbing {
             noteRestored(windows())
             if let token = box.token { center.removeObserver(token) }
             box.token = nil
+            watchStrays(center)
         }
+    }
+
+    // MARK: A restored window on screen beside its group
+
+    /// At a launch that restores windows and opens documents, a window of a
+    /// tab group could stay on screen under its group, at the frame it came
+    /// back with, no longer selected — in Mission Control and when the group
+    /// is moved. Measured on macOS 27.2: a restored group [01,02,03] with 01
+    /// selected and 02 opened (already a tab), 4 of 4 launches. The restorer
+    /// orders 01 in; the document controller finds 02 open and shows its
+    /// window, which selects it in its group; 01 reaches the screen only
+    /// after that (0.2 s later, when the opening animation that brought the
+    /// document in ends) and nothing orders it out again. The same late
+    /// arrival leaves a window restored alone drawn under the group the
+    /// launch's documents joined it in (01 restored, launched with 01, 05
+    /// and 06: 6 of 6). No code of ours runs on the first path, and on the
+    /// second the join is right: the window comes back after it. So from
+    /// the end of the restore, every change of a window's
+    /// occlusion has the restored windows' groups checked on the next turn
+    /// (`hideStrayTabs(ofGroupsOf:)`), until `shownWaitLimit` has passed
+    /// without a document window attaching or ending its wait for a group
+    /// (`extendStrayTabWatch`) — a join made at that wait's own limit still
+    /// gets its time. Only when the restore brought a window back, and never
+    /// after: opening an open document in a running app stays AppKit's.
+    /// `restored`, `center`, `later`, `atLimit` and `hide` are the tests'
+    /// seams.
+    static func watchStrayTabsAfterRestoration(
+        of restored: @escaping () -> [NSWindow] = { restoredWindows.allObjects },
+        center: NotificationCenter = .default,
+        later: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+        atLimit: @escaping (@escaping () -> Void) -> Void = afterShownWaitLimit,
+        hide: @escaping ([NSWindow]) -> Void = { hideStrayTabs(ofGroupsOf: $0) }
+    ) {
+        guard !restored().isEmpty else { return }
+        strayTabWatch?.end()
+        let watch = StrayTabWatch(center: center, atLimit: atLimit)
+        watch.observe { [weak watch] in
+            // AppKit is still inside its occlusion update here.
+            later { if watch?.isWatching == true { hide(restored()) } }
+        }
+        strayTabWatch = watch
+        watch.extend()
+    }
+
+    /// A document window attached, or a new document's wait for its group
+    /// ended (`WindowConfigurator`): the watch under way, if any, runs
+    /// `shownWaitLimit` from now.
+    static func extendStrayTabWatch() {
+        strayTabWatch?.extend()
+    }
+
+    /// Whether a watch for stray windows runs (the tests).
+    static var isWatchingStrayTabs: Bool { strayTabWatch?.isWatching == true }
+
+    private static var strayTabWatch: StrayTabWatch?
+
+    /// One watch (`watchStrayTabsAfterRestoration`): an occlusion observer
+    /// on `center`, removed when the last `extend` reaches its limit.
+    private final class StrayTabWatch {
+        private let center: NotificationCenter
+        private let atLimit: (@escaping () -> Void) -> Void
+        private var token: NSObjectProtocol?
+        private var extensions = 0
+
+        init(center: NotificationCenter, atLimit: @escaping (@escaping () -> Void) -> Void) {
+            self.center = center
+            self.atLimit = atLimit
+        }
+
+        var isWatching: Bool { token != nil }
+
+        func observe(_ changed: @escaping () -> Void) {
+            token = center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
+                                       object: nil, queue: nil) { _ in changed() }
+        }
+
+        func extend() {
+            guard isWatching else { return }
+            extensions += 1
+            let this = extensions
+            atLimit { [weak self] in
+                guard let self, self.extensions == this else { return }
+                self.end()
+            }
+        }
+
+        func end() {
+            if let token { center.removeObserver(token) }
+            token = nil
+            if WindowTabbing.strayTabWatch === self { WindowTabbing.strayTabWatch = nil }
+        }
+    }
+
+    /// `hideStrayTabs` for the group of each of `windows`, once per group,
+    /// with the window server's answer (`isOnScreen`), in one visually atomic
+    /// change (`NSAnimationContext`, as AppKit's headers advise where
+    /// visual atomicity matters: the stray tab is selected for an instant).
+    static func hideStrayTabs(ofGroupsOf windows: [NSWindow]) {
+        var seen = Set<ObjectIdentifier>()
+        for window in windows {
+            guard let group = window.tabGroup, group.windows.count > 1,
+                  seen.insert(ObjectIdentifier(group)).inserted else { continue }
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                hideStrayTabs(group.windows, selected: group.selectedWindow, shown: isOnScreen) {
+                    group.selectedWindow = $0
+                }
+            }
+        }
+    }
+
+    /// The repair for one group: the tabs `shown` on screen besides
+    /// `selected` are selected in turn, then `selected` again — what a click
+    /// on their tabs and back does: AppKit orders each out as the next one is
+    /// selected, and the group stays whole (`orderOut` or `setIsVisible`
+    /// take a tab OUT of its group: measured). `selected`, the document just
+    /// opened, is the one shown at the end. Nothing while `selected` itself
+    /// is not on screen yet. Returns the stray tabs.
+    @discardableResult
+    static func hideStrayTabs(_ tabs: [NSWindow], selected: NSWindow?, shown: (NSWindow) -> Bool,
+                              select: (NSWindow) -> Void) -> [NSWindow] {
+        guard let selected, shown(selected) else { return [] }
+        let strays = tabs.filter { $0 !== selected && shown($0) }
+        guard !strays.isEmpty else { return [] }
+        strays.forEach(select)
+        select(selected)
+        return strays
+    }
+
+    /// Whether the window server has `window` on screen: in front or
+    /// covered, on any Space (`isShown` asks the same for a whole group).
+    static func isOnScreen(_ window: NSWindow) -> Bool {
+        (NSWindow.windowNumbers(options: [.allSpaces]) ?? []).contains { $0.intValue == window.windowNumber }
     }
 
     /// Whether a document window other than `excluded` is open: shown, or
