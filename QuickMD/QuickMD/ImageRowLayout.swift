@@ -214,6 +214,15 @@ extension BlockLayout {
         /// the page's.
         static let captionMinimumWidth: CGFloat = 120
 
+        /// `captionSpacing` and `captionedLineSpacing` at `fontScale`, in
+        /// whole points — measured and placed with the same value. The host
+        /// puts a caption at a whole point, so a fractional gap (6 × 0.8 =
+        /// 4.8) drew every wrapped line of a captioned row 0.2 pt lower
+        /// than it was measured (207 pt drawn for 206.4 measured over three
+        /// lines at zoom 0.8). Whole at 100 %: nothing changes there.
+        static func captionGap(fontScale: CGFloat) -> CGFloat { (captionSpacing * fontScale).rounded() }
+        static func captionedLineGap(fontScale: CGFloat) -> CGFloat { (captionedLineSpacing * fontScale).rounded() }
+
         /// A picture's column: the picture's width, or the caption's own
         /// (`unwrappedWidth`, rounded up plus a point so it is never wrapped
         /// by rounding) when that is wider — up to `captionMinimumWidth` —
@@ -268,14 +277,14 @@ extension BlockLayout {
                 let band = line.range.map { columns[$0].picture.height }.max() ?? 0
                 let caption = line.range.map { columns[$0].caption }.max() ?? 0
                 return CaptionedLine(range: line.range, pictureBand: band,
-                                     height: band + (caption > 0 ? captionSpacing * fontScale + caption : 0))
+                                     height: band + (caption > 0 ? captionGap(fontScale: fontScale) + caption : 0))
             }
         }
 
         /// A captioned row's height: its lines, `captionedLineSpacing` apart.
         static func captionedHeight(of lines: [CaptionedLine], fontScale: CGFloat) -> CGFloat {
             guard !lines.isEmpty else { return 0 }
-            return lines.reduce(0) { $0 + $1.height } + CGFloat(lines.count - 1) * captionedLineSpacing * fontScale
+            return lines.reduce(0) { $0 + $1.height } + CGFloat(lines.count - 1) * captionedLineGap(fontScale: fontScale)
         }
 
         /// A line of columns' width: the columns and the gaps between them.
@@ -520,11 +529,11 @@ struct ImageFlowLayout: Layout {
                                 y: y + line.pictureBand - column.picture.height),
                     anchor: .topLeading, proposal: ProposedViewSize(column.picture))
                 subviews[2 * index + 1].place(
-                    at: CGPoint(x: x, y: y + line.pictureBand + Row.captionSpacing * fontScale),
+                    at: CGPoint(x: x, y: y + line.pictureBand + Row.captionGap(fontScale: fontScale)),
                     anchor: .topLeading, proposal: ProposedViewSize(width: column.width, height: column.caption))
                 x += column.width
             }
-            y += line.height + Row.captionedLineSpacing * fontScale
+            y += line.height + Row.captionedLineGap(fontScale: fontScale)
         }
         // A subview past the row's pictures (none is made) is out of sight.
         for index in (2 * columns.count)..<subviews.count {

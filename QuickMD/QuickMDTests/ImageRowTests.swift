@@ -1296,3 +1296,24 @@ extension PictureCaptionTests {
         XCTAssertLessThan(top, 120)
     }
 }
+
+extension PictureCaptionTests {
+
+    /// The gap under a picture and between wrapped lines of a captioned row
+    /// is a whole point at every zoom, measured and placed alike: at 80 %
+    /// 5 and 16 pt (6 × 0.8 = 4.8 drew each line 0.2 pt lower than it was
+    /// measured, the host putting a caption at a whole point); at 100 %
+    /// 6 and 20 as before.
+    func testCaptionGapsAreWholePointsAtEveryZoom() {
+        typealias Row = BlockLayout.ImageRow
+        let columns = Array(repeating: Row.Column(width: 300, picture: CGSize(width: 48, height: 48), caption: 18.25),
+                            count: 3)
+        for (zoom, gap, lineGap) in [(CGFloat(0.8), CGFloat(5), CGFloat(16)), (1, 6, 20), (1.1, 7, 22), (2.5, 15, 50)] {
+            let lines = Row.captionedLines(columns, separators: [.none, .space, .space], width: 300, fontScale: zoom)
+            XCTAssertEqual(lines.count, 3, "zoom \(zoom)")
+            XCTAssertEqual(lines.map { $0.height - $0.pictureBand - 18.25 }, [gap, gap, gap], "zoom \(zoom)")
+            XCTAssertEqual(Row.captionedHeight(of: lines, fontScale: zoom), 3 * (48 + gap + 18.25) + 2 * lineGap,
+                           "zoom \(zoom)")
+        }
+    }
+}
