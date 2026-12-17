@@ -2816,6 +2816,25 @@ final class PrintedLinePitchTests: XCTestCase {
             return (CGFloat(dark), CGFloat(light))
         }
 
+        /// The bottom and the top of the ink in the first quarter of `word`
+        /// (its first letter), within `reach` points above and below its box:
+        /// for a word alone on its line, nothing else is that close. PDF space.
+        func ink(of word: CGRect, reach: CGFloat) -> (bottom: CGFloat, top: CGFloat)? {
+            let left = max(0, Int(((word.minX - origin.x) * scale).rounded(.down)))
+            let right = min(width - 1, Int(((word.minX + word.width / 4 - origin.x) * scale).rounded(.up)))
+            let low = max(0, Int(((word.minY - reach - origin.y) * scale).rounded(.down)))
+            let high = min(height - 1, Int(((word.maxY + reach - origin.y) * scale).rounded(.up)))
+            guard left < right, low < high else { return nil }
+            var bottom: Int?
+            var top: Int?
+            for y in low...high where extremes(y, left...right).dark < 128 {
+                if bottom == nil { bottom = y }
+                top = y
+            }
+            guard let bottom, let top else { return nil }
+            return (origin.y + CGFloat(bottom) / scale, origin.y + CGFloat(top + 1) / scale)
+        }
+
         /// The bottom edge of the ink of the first quarter of `word` (its
         /// first letter's left stem): from the word's middle down, row by
         /// row while there is ink (a tenth of the way from the ground to the
@@ -2858,6 +2877,8 @@ final class PrintedLinePitchTests: XCTestCase {
     private static func textKitLines(_ string: NSAttributedString, width: CGFloat, tag: String) -> [CGFloat] {
         let storage = NSTextStorage(attributedString: string)
         let layoutManager = NSLayoutManager()
+        // The window's line rule (a line holding a sub- or superscript keeps the face's pitch, 1.18).
+        layoutManager.delegate = TaskBoxLine.rule(for: string)
         let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         layoutManager.addTextContainer(container)
@@ -2869,7 +2890,7 @@ final class PrintedLinePitchTests: XCTestCase {
         while range.location != NSNotFound {
             let glyph = layoutManager.glyphIndexForCharacter(at: range.location)
             baselines.append(layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
-                             + layoutManager.location(forGlyphAt: glyph).y)
+                             + layoutManager.lineBaseline(atGlyph: glyph))
             let next = NSMaxRange(range)
             range = ns.range(of: tag, options: [], range: NSRange(location: next, length: ns.length - next))
         }
@@ -2988,6 +3009,151 @@ final class PrintedLinePitchTests: XCTestCase {
     func testLatinTextInAFaceWithoutLatinLettersPrintsEveryKindAtTheWindowsPitch() async throws {
         try await assertPrintedAtTheWindowsPitch(Self.everyKind, tags: Self.kindTagsInAChosenFace,
                                                  face: try Self.withoutLatin())
+    }
+
+    // MARK: Sub- and superscripts (#68 T2, 1.18)
+
+    /// `count` words of `tag`, every fifth raised ("Hpa<sup>2</sup>") and
+    /// every fifth lowered ("Hpa<sub>i</sub>"): most lines hold a script.
+    private static func scripted(_ tag: String, _ count: Int) -> String {
+        (0..<count).map { index -> String in
+            switch index % 5 {
+            case 2: return tag + "<sup>2</sup>"
+            case 4: return tag + "<sub>i</sub>"
+            default: return tag
+            }
+        }.joined(separator: " ")
+    }
+
+    /// `everyKind` with scripts among the words of every kind that draws
+    /// inline HTML (not the front matter's value, not code).
+    private static var everyKindWithScripts: String {
+        """
+        ---
+        title: \(words("Hfm", 40))
+        ---
+
+        \(scripted("Hpa", 60))
+
+        \(scripted("Hpb", 60))
+
+        - \(scripted("Hit", 60))
+
+        # \(scripted("Hha", 16))
+
+        ## \(scripted("Hhb", 18))
+
+        > \(scripted("Hqu", 60))
+
+        > [!NOTE]
+        > \(scripted("Hal", 60))
+
+        | Column | Two |
+        |---|---|
+        | \(scripted("Hce", 30)) | x |
+
+        ```
+        Hco one
+        Hco two
+        Hco three
+        Hco four
+        ```
+
+        Text with a note[^1].
+
+        [^1]: \(scripted("Hfn", 60))
+        """
+    }
+
+    /// A line holding a script prints at the window's pitch, where the line
+    /// rule keeps the face's (`TaskBoxLine`): in every kind, in the system
+    /// face and in faces TextKit gives more room.
+    ///
+    /// Not a table cell: it prints one `Text` in SwiftUI's own box, as since
+    /// 1.17 (`testATableCellPrintsInSwiftUIsOwnBoxAndKeepsItsLinks`: line by
+    /// line, a cell lost its links in PDFKit's reading order), and SwiftUI
+    /// makes a cell's line holding a script taller (the system face at 14 pt:
+    /// 20 against 17; `testACellsScriptPrintsInSwiftUIsOwnTallerLine`).
+    func testTheSystemFacePrintsScriptsAtTheWindowsPitch() async throws {
+        try await assertPrintedAtTheWindowsPitch(Self.everyKindWithScripts, tags: Self.kindTags.filter { $0 != "Hce" },
+                                                 face: Face(label: "the system face", fonts: .system))
+    }
+
+    /// The known limit, pinned so a change shows: a table cell's line that
+    /// holds a script prints taller than its plain lines (SwiftUI's own line
+    /// for the raised run), the cell's other lines at the window's pitch.
+    func testACellsScriptPrintsInSwiftUIsOwnTallerLine() async throws {
+        let markdown = "| Column | Two |\n|---|---|\n| \(Self.scripted("Hce", 30)) | x |\n"
+        let document = await PDFExportManager.prepare(documentText: markdown, options: .standard(fonts: .system))
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+        let printed = Self.paperLines(pdf, "Hce").flatMap(Self.pitches)
+        let window = PrintedLineBox.textKitLine(DocumentFonts.system.appKit(size: Self.bodySize)).pitch
+        XCTAssertFalse(printed.isEmpty, "the cell's lines are read")
+        // A ceiling, never the defect itself: an OS whose SwiftUI prints the
+        // window's pitch passes (the accepted limit is "never worse").
+        XCTAssertTrue(printed.allSatisfy { $0 > window - 0.5 && $0 < window + 5 },
+                      "a cell's script line: at most a few points taller than the window's \(window): \(printed)")
+    }
+
+    /// The tags never print: every kind prints its scripts' characters and
+    /// no `<sup>` / `<sub>`.
+    func testScriptsPrintWithoutTheirTags() async throws {
+        let document = await PDFExportManager.prepare(documentText: Self.everyKindWithScripts,
+                                                      options: .standard(fonts: .system))
+        let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+        let text = try XCTUnwrap(pdf.string)
+        for tag in ["<sup>", "</sup>", "<sub>", "</sub>"] {
+            XCTAssertFalse(text.contains(tag), "\(tag) printed")
+        }
+        for tag in Self.kindTags {
+            XCTAssertTrue(text.contains(tag), "\(tag)'s words printed")
+        }
+    }
+
+    /// A script prints where the window draws it: raised +5 pt and lowered
+    /// −2 pt at the body's 14 pt (+0.36 / −0.14 em, whole points), 0.75 of
+    /// the text's size — read off the INK of each word's first letter, an H.
+    func testAScriptPrintsRaisedOrLoweredAndSmaller() async throws {
+        for face in [Face(label: "the system face", fonts: .system), try Self.fewMore()] {
+            let markdown = "Hxa<sup>Hxb</sup> and Hxc<sub>Hxd</sub>"
+            let document = await PDFExportManager.prepare(documentText: markdown, options: .standard(fonts: face.fonts))
+            let pdf = try XCTUnwrap(PDFDocument(data: try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document))))
+            let page = try XCTUnwrap(pdf.page(at: 0))
+            let raster = try XCTUnwrap(Raster(page))
+            func ink(_ word: String) throws -> (bottom: CGFloat, top: CGFloat) {
+                let found = try XCTUnwrap(pdf.findString(word, withOptions: [.literal]).first, "\(face.label): \(word)")
+                return try XCTUnwrap(raster.ink(of: found.bounds(for: page), reach: 8), "\(face.label): \(word)'s ink")
+            }
+            let (text, raised) = (try ink("Hxa"), try ink("Hxb"))
+            let (other, lowered) = (try ink("Hxc"), try ink("Hxd"))
+            XCTAssertEqual(text.bottom, other.bottom, accuracy: 0.3, "\(face.label): one baseline")
+            XCTAssertEqual(raised.bottom - text.bottom, 5, accuracy: 0.5, "\(face.label): raised")
+            XCTAssertEqual(lowered.bottom - other.bottom, -2, accuracy: 0.5, "\(face.label): lowered")
+            let size = (raised.top - raised.bottom) / (text.top - text.bottom)
+            XCTAssertEqual(size, 0.75, accuracy: 0.06, "\(face.label): the raised word's size")
+        }
+    }
+
+    func testAFaceTextKitGivesAFewPointsMorePrintsScriptsAtTheWindowsPitch() async throws {
+        try await assertPrintedAtTheWindowsPitch(Self.everyKindWithScripts, tags: Self.kindTagsInAChosenFace,
+                                                 face: try Self.fewMore())
+    }
+
+    func testAFaceTextKitGivesMuchMorePrintsScriptsAtTheWindowsPitch() async throws {
+        try await assertPrintedAtTheWindowsPitch(Self.everyKindWithScripts, tags: Self.kindTagsInAChosenFace,
+                                                 face: try Self.muchMore())
+    }
+
+    /// A line that STARTS with a script stands on the window's baseline too
+    /// (a line `Text` is placed by its first baseline, the line's own, not
+    /// the raised run's), and so does one that ends with a script.
+    func testALineAScriptStartsOrEndsPrintsAtTheWindowsPitch() async throws {
+        let markdown = ["Hsl one, a plain line", "<sup>*</sup> Hsl two, raised at its start",
+                        "<sub>2</sub> Hsl three, lowered at its start", "Hsl four, raised at its end<sup>2</sup>",
+                        "Hsl five, lowered at its end<sub>i</sub>", "Hsl six, a plain line"].joined(separator: "  \n")
+        for face in [Face(label: "the system face", fonts: .system), try Self.fewMore()] {
+            try await assertPrintedAtTheWindowsPitch(markdown, tags: ["Hsl"], face: face)
+        }
     }
 
     /// A paragraph mostly in Chinese (kinds2.md's line) prints as before

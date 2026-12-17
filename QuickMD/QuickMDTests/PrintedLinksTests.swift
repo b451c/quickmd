@@ -148,6 +148,33 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(found[2].jump?.y ?? 0, startBookmark.point.y, accuracy: 0.01, "#top: the first block's top")
     }
 
+    /// #68 T2: a link inside a sub- or superscript (a note mark, a source)
+    /// is annotated over its own raised or lowered word, in a paragraph that
+    /// prints line by line; the jump lands on its heading, the web link
+    /// opens.
+    func testALinkInAScriptIsAnnotatedOverItsWord() async throws {
+        let pdf = try await export("""
+            # Start
+
+            Read the note<sup>[alpha](#notes)</sup> and the source<sub>[beta](https://example.com/s)</sub> here.
+
+            ## Notes
+
+            Done.
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.count, 2, "two links: \(found.map(\.words))")
+        guard found.count == 2 else { return }
+        XCTAssertNotNil(found[0].jump, "alpha jumps to its heading")
+        XCTAssertNil(found[0].url)
+        XCTAssertEqual(found[1].url?.absoluteString, "https://example.com/s")
+        for (link, word) in zip(found, ["alpha", "beta"]) {
+            let place = try XCTUnwrap(places(of: word, in: pdf).first, word)
+            XCTAssertTrue(covers(link, place), "\(word): the link is over its word (\(link.rect), \(place.rect))")
+            XCTAssertLessThan(link.rect.width, place.rect.width * 1.5, "\(word): over its word only")
+        }
+    }
+
     // MARK: - Over its own words
 
     /// The same link text twice, and also as plain text before them: each

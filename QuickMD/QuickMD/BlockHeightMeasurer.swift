@@ -768,6 +768,10 @@ enum BlockLayout {
         static func titleLines(_ title: NSAttributedString, wrapWidth: CGFloat) -> TitleLines {
             let storage = NSTextStorage(attributedString: title)
             let layoutManager = NSLayoutManager()
+            // The title's line rule, as its text view has it: a line holding
+            // a sub- or superscript stays the face's (#68 T2), so a centred
+            // title's last baseline is where it is drawn.
+            layoutManager.delegate = TaskBoxLine.rule(for: title)
             let container = NSTextContainer(size: NSSize(width: max(0, wrapWidth),
                                                         height: CGFloat.greatestFiniteMagnitude))
             container.lineFragmentPadding = 0
@@ -787,7 +791,7 @@ enum BlockLayout {
                 last = usedRect.maxX
                 // A glyph's location is on its line's baseline, from the
                 // fragment's top.
-                lastBaseline = rect.minY + layoutManager.location(forGlyphAt: glyphs.location).y
+                lastBaseline = rect.minY + layoutManager.lineBaseline(atGlyph: glyphs.location)
                 if firstBaseline == nil { firstBaseline = lastBaseline }
             }
             return TitleLines(widest: ceil(widest), last: last,
@@ -4114,6 +4118,24 @@ enum BlockTextConverter {
         needsMath(attributed)
     }
 
+    /// `containsInlineMath` and whether `attributed` holds a sub- or
+    /// superscript (`ScriptAttribute`, #68 T2) in ONE walk over its runs:
+    /// print sends a paragraph holding either line by line
+    /// (`PrintableMath.text`), and asks this of every printed text.
+    static func mathAndScripts(_ attributed: AttributedString) -> (math: Bool, scripts: Bool) {
+        var math = false
+        var scripts = false
+        for run in attributed.runs {
+            if !math, run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil
+                || run[QuotedTableSourceAttribute.self]?.needsMath == true {
+                math = true
+            }
+            if !scripts, run[ScriptAttribute.self] != nil { scripts = true }
+            if math, scripts { break }
+        }
+        return (math, scripts)
+    }
+
     /// The size an inline formula is typeset at when its caller names none
     /// (a heading names its own): the body's 14 × zoom, exactly, unless the
     /// formula stands in smaller text that says so (`textSize`,
@@ -4434,6 +4456,29 @@ enum BlockTextConverter {
             }
         }
         for line in raised { string.addAttribute(.baselineOffset, value: line.offset, range: line.range) }
+        guard !raised.isEmpty else { return }
+        // A sub- or superscript on a raised line moves from the raised
+        // baseline: its own offset (`ScriptRun`) on top of the line's, never
+        // replaced by it. Script runs and raised lines both come in order:
+        // one walk over each.
+        var line = 0
+        string.enumerateAttribute(.script, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+            guard let script = value as? ScriptRun else { return }
+            while line < raised.count, NSMaxRange(raised[line].range) <= range.location { line += 1 }
+            guard line < raised.count else { return }
+            // The run's part on each raised line it crosses (a run never
+            // crosses a paragraph's end, so this is one part).
+            var start = range.location
+            var index = line
+            while index < raised.count, raised[index].range.location < NSMaxRange(range) {
+                let part = NSIntersectionRange(raised[index].range, NSRange(location: start, length: NSMaxRange(range) - start))
+                if part.length > 0 {
+                    string.addAttribute(.baselineOffset, value: raised[index].offset + Double(script.offset), range: part)
+                    start = NSMaxRange(part)
+                }
+                index += 1
+            }
+        }
     }
 
     /// The heading a formula stands in: its font, paragraph style and
@@ -6604,7 +6649,7 @@ enum BlockHeightMeasurer {
             }
             func baseline(ofGlyph glyph: Int) -> CGFloat {
                 layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
-                    + layoutManager.location(forGlyphAt: glyph).y
+                    + layoutManager.lineBaseline(atGlyph: glyph)
             }
             var firstLine = NSRange()
             _ = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstLine)

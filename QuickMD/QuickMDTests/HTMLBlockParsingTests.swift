@@ -645,6 +645,35 @@ final class HTMLBlockParsingTests: XCTestCase {
         XCTAssertEqual(try traits(of: "a`b", in: summary)?.contains(.monoSpace), true, "one code span")
     }
 
+    /// #68 T2: `<sup>` / `<sub>` in a summary are scripts, as in a
+    /// paragraph (never "H 2 O"): a pair that is the whole caption draws
+    /// plain, inside `<code>` they are its text, one left open is closed at
+    /// the caption's end (a browser does), a stray closer is dropped; text
+    /// beside a container's tags on its line keeps its scripts too.
+    func testASummarysScriptsAreScripts() throws {
+        func scripts(_ block: MarkdownBlock?) -> [String] {
+            guard let block, case .text(let attributed) = block.content else { return [] }
+            return attributed.runs.filter { $0[ScriptAttribute.self] != nil }
+                .map { String(attributed.characters[$0.range]) }
+        }
+        let cases: [(caption: String, plain: String, scripts: [String])] = [
+            ("The 2<sup>nd</sup> edition of H<sub>2</sub>O", "The 2nd edition of H2O", ["nd", "2"]),
+            ("<sup>alone</sup>", "alone", []),
+            ("<code>a<sup>b</sup></code>", "ab", []),
+            ("x<sup>open", "xopen", ["open"]),
+            ("stray</sup> x", "stray x", []),
+            ("<b>H<sub>2</sub>O</b>", "H2O", ["2"]),
+        ]
+        for (caption, plain, expected) in cases {
+            let summary = parse("<details>\n<summary>\(caption)</summary>\n</details>").first
+            XCTAssertEqual(summary.flatMap(plainText), plain, caption)
+            XCTAssertEqual(scripts(summary), expected, caption)
+        }
+        let line = parse("<details><summary>S</summary>H<sub>2</sub>O and x<sup>2</sup></details>")
+        XCTAssertEqual(line.compactMap(plainText), ["S", "H2O and x2"])
+        XCTAssertEqual(scripts(line.last), ["2", "2"])
+    }
+
     // MARK: - A comment before the summary
 
     /// A browser takes the `<summary>` after a comment as the caption.

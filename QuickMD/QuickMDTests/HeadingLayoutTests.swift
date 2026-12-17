@@ -425,6 +425,20 @@ final class HeadingLayoutTests: XCTestCase {
         XCTAssertLessThan(narrow, first)
     }
 
+    /// #68 T2: a title's line holding a script is laid out with the line
+    /// rule its text view has, so a centred two-line title's last baseline
+    /// (where its copy button sits) is one plain line below the first.
+    func testATitleLineWithAScriptDropsOnePlainLine() {
+        let theme = MarkdownTheme.cached(for: .light)
+        let (_, plain) = headingString("Word one<br>Word two", level: 2, theme: theme, fontScale: 1)
+        // Lowered on the first line, raised on the second: both would move the second baseline down.
+        let (_, scripted) = headingString("H<sub>2</sub>O one<br>The 2<sup>nd</sup> two", level: 2, theme: theme,
+                                          fontScale: 1)
+        let pitch = Metrics.titleLines(plain, wrapWidth: 2000).lastBaselineDrop
+        XCTAssertGreaterThan(pitch, 0, "two lines")
+        XCTAssertEqual(Metrics.titleLines(scripted, wrapWidth: 2000).lastBaselineDrop, pitch, accuracy: 0.01)
+    }
+
     /// The title's lines behind the same caches (O17's centred button reads
     /// the last one): cached == uncached, one string per key; one line = its
     /// widest, no drop; wrapped, the last line is its own (shorter here) and

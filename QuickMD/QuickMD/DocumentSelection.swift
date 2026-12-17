@@ -1434,7 +1434,9 @@ enum SelectionPiece {
 /// RTF keeps U+2028, the break inside its paragraph as drawn. Every
 /// other character is the same in both, except the characters plain text
 /// writes after a break in an item or a definition (`plainText`): the way
-/// to the item's text that RTF's paragraph style gives the line.
+/// to the item's text that RTF's paragraph style gives the line; and a
+/// sub- or superscript plain text writes in Unicode's forms (H₂O, x²,
+/// `ScriptPlainText`) where RTF raises or lowers its characters.
 struct DocumentCopyOutput {
     /// What `.string` carries.
     let plain: String
@@ -1491,6 +1493,13 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.quotedTable, range: full)
         result.removeAttribute(.quotedTableCellEnd, range: full)
         result.removeAttribute(.holdsQuotedTables, range: full)
+        // Sub- and superscripts (#68 T2) as RTF's own (`\super`, `\sub`),
+        // in their smaller font, as WebKit copies `<sup>`: the app pasted
+        // into places them; the window's move goes with the line spacing.
+        result.enumerateAttribute(.script, in: full) { value, range, _ in
+            guard let script = value as? ScriptRun else { return }
+            result.addAttribute(.superscript, value: script.place.innermost == .sup ? 1 : -1, range: range)
+        }
         removeLineSpacing(from: result)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
@@ -1503,7 +1512,10 @@ enum DocumentCopyBuilder {
         // inside its paragraph, as drawn.
         let plain = plainText(of: result)
         // The stand-ins are gone: `full` is longer than the text now.
-        result.removeAttribute(.copiedLineLead, range: NSRange(location: 0, length: result.length))
+        let rest = NSRange(location: 0, length: result.length)
+        result.removeAttribute(.copiedLineLead, range: rest)
+        result.removeAttribute(.script, range: rest)
+        result.removeAttribute(.scriptForm, range: rest)
         return DocumentCopyOutput(plain: plain, rtf: result)
     }
 
@@ -1546,8 +1558,10 @@ enum DocumentCopyBuilder {
     /// then a new paragraph that started with those characters). A line the break
     /// leaves empty (another break, the end) gets none: an empty line is
     /// copied empty (`emptyWhitespaceLines`). One pass over the breaks.
+    /// A script whose whole run has Unicode forms is written in them
+    /// (`ScriptPlainText.written`; H₂O, x², the owner's rule of 2026-12-17).
     private static func plainText(of text: NSAttributedString) -> String {
-        let string = text.string as NSString
+        let string = ScriptPlainText.written(text)
         let breakUnit = (MarkdownRenderer.lineBreak as NSString).character(at: 0)
         var plain = ""
         var copied = 0

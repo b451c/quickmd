@@ -824,6 +824,11 @@ enum HTMLBlockSyntax {
                     addText(pending)
                     pending = ""
                     events.append(.layout(layout))
+                } else if tag.name == "sup" || tag.name == "sub" {
+                    // A sub- or superscript stays one (#68 T2): written back,
+                    // the inline pass draws it (dropped, "H<sub>2</sub>O"
+                    // read "H 2 O").
+                    pending += tag.isClosing ? "</\(tag.name)>" : "<\(tag.name)>"
                 } else {
                     // Another tag between them (`<p>`, `<br>`) is dropped; its
                     // text is kept, as a browser shows it.
@@ -839,7 +844,10 @@ enum HTMLBlockSyntax {
 
     /// A summary's content as Markdown inline text: the inline elements
     /// Markdown can say are said its way (`<b>`/`<strong>` `**`, `<i>`/`<em>`
-    /// `*`, `<code>` a code span), a `<br>` is written back as `<br>`,
+    /// `*`, `<code>` a code span), `<sup>` / `<sub>` and a `<br>` are written
+    /// back as themselves (the inline pass draws a script and a line break,
+    /// #68 T2: dropped, "2<sup>nd</sup>" read "2 nd"; a script is written
+    /// around its content as it stands, spaces and all),
     /// which the inline pass draws as a line break (as GitHub; inside
     /// `<code>` a space), any other tag is dropped and its text kept. Line
     /// breaks are spaces; runs of whitespace are one.
@@ -878,7 +886,7 @@ enum HTMLBlockSyntax {
                 open[open.count - 1].text += text
             case .tag(let tag):
                 switch tag.name {
-                case "b", "strong", "i", "em", "code":
+                case "b", "strong", "i", "em", "code", "sup", "sub":
                     if !tag.isClosing {
                         if inCode || open.count > summaryNestingLimit {
                             ignored[tag.name, default: 0] += 1
@@ -908,6 +916,7 @@ enum HTMLBlockSyntax {
         func isSpace(_ c: Character) -> Bool { c == " " || c == "\t" || c == "\n" || c == "\r" }
         guard let first = content.firstIndex(where: { !isSpace($0) }),
               let last = content.lastIndex(where: { !isSpace($0) }) else { return content }
+        if name == "sup" || name == "sub" { return "<\(name)>" + content + "</\(name)>" }
         let core = content[first...last]
         let lead = content[..<first], trail = content[content.index(after: last)...]
         let open: String, close: String

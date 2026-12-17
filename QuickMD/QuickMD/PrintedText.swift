@@ -1378,6 +1378,12 @@ extension PrintedLines {
     /// U+00AD and inside a word that holds one; a line `Text` would draw
     /// neither hyphen, one `Text` draws both).
     ///
+    /// A sub- or superscript (`holdsAScript`, #68 T2) is another: SwiftUI
+    /// makes a line holding one taller than the face's line in every face
+    /// (the system face at 14 pt: 20 against 17), where the window's line
+    /// rule (`TaskBoxLine`) keeps the face's pitch; such a paragraph prints
+    /// line by line as a formula's does.
+    ///
     /// A formula's picture is the one thing a face's box cannot answer:
     /// SwiftUI gives a line holding a picture `h` tall lowered by `d` a
     /// pitch of `h + d + 3` in EVERY face (an inline fraction at 14 pt: 32.33
@@ -1388,11 +1394,12 @@ extension PrintedLines {
     /// work for nothing in the default face (1.17's export cost, D60).
     nonisolated static func windowLines(of parts: [Part], in attributed: AttributedString,
                                         dominant: PrintedLineBox.Dominant?, face: PrintedLineBox.Lines?,
-                                        column: CGFloat?) -> PrintedLines? {
+                                        column: CGFloat?, holdsAScript: Bool = false) -> PrintedLines? {
         // Read once, from the parts the caller built: a typeset formula is
         // a `.picture` (one that does not typeset is its source, text).
         let holdsAFormula = parts.contains { if case .picture = $0 { return true } else { return false } }
-        guard let column, column > 0, let face, face.box != .none || holdsAFormula, Thread.isMainThread,
+        let forced = holdsAFormula || holdsAScript
+        guard let column, column > 0, let face, face.box != .none || forced, Thread.isMainThread,
               let dominant,
               !attributed.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft),
               !attributed.unicodeScalars.contains("\u{AD}") else { return nil }
@@ -1404,7 +1411,7 @@ extension PrintedLines {
                 if font != dominant.swiftUI { fonts.insert(font) }
             }
         }
-        guard !fonts.isEmpty || holdsAFormula
+        guard !fonts.isEmpty || forced
                 || PrintedLineBox.borrows(String(attributed.characters), font: dominant.appKit) else { return nil }
         guard let laidOut = TextKitParagraph(parts, column: column) else { return nil }
         // One `Text` in the box is exact when every TextKit line is the
@@ -1419,7 +1426,8 @@ extension PrintedLines {
         // A formula always prints line by line: SwiftUI makes a line with a
         // picture taller than its box says (Hiragino Sans, $x^2$ at 14 pt:
         // 22.5 against the window's 21, the picture well inside the box).
-        if alike, !holdsAFormula,
+        // So does a script (SwiftUI grows its line for the run's offset).
+        if alike, !forced,
            fonts.allSatisfy({ let box = PrintedLineBox.swiftUIBox($0)
                               return fits(ascent: box.baseline, descent: box.pitch - box.baseline) }) {
             return nil
@@ -1431,7 +1439,9 @@ extension PrintedLines {
 /// A printed paragraph laid out by TextKit as the window lays it out
 /// (`PrintedLines.windowLines`): the measurer's stack (`lineFragmentPadding`
 /// 0, `TaskBoxLine.rule`), no paragraph style and no AppKit baseline offset
-/// (`Text` draws neither, and print's text has none), a formula as an
+/// (`Text` draws neither, and print's text has none) but a sub- or
+/// superscript's own (`ScriptRun`: its SwiftUI twin moves the run in the
+/// line's `Text`, and the line rule keeps the line the face's), a formula as an
 /// attachment in the window's box (`Part.picture`). Each line
 /// fragment becomes a `PrintedLines.Line`: the parts it holds, without the
 /// line's break and its trailing spaces (a wrapped line ends there in the
@@ -1467,6 +1477,9 @@ struct TextKitParagraph {
         let whole = NSRange(location: 0, length: string.length)
         string.removeAttribute(.paragraphStyle, range: whole)
         string.removeAttribute(.baselineOffset, range: whole)
+        string.enumerateAttribute(.script, in: whole) { value, range, _ in
+            if let script = value as? ScriptRun { string.addAttribute(.baselineOffset, value: script.offset, range: range) }
+        }
 
         let storage = NSTextStorage(attributedString: string)
         let manager = NSLayoutManager()
@@ -1533,7 +1546,7 @@ struct TextKitParagraph {
     private static func baseline(of glyphs: NSRange, in manager: NSLayoutManager, storage: NSTextStorage) -> CGFloat {
         var first: (y: CGFloat, box: CGRect)?
         for glyph in glyphs.location..<NSMaxRange(glyphs) {
-            let y = manager.location(forGlyphAt: glyph).y
+            let y = manager.lineBaseline(atGlyph: glyph)
             let character = manager.characterIndexForGlyph(at: glyph)
             guard let picture = storage.attribute(.attachment, at: character, effectiveRange: nil) as? Picture else {
                 return y

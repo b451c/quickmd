@@ -105,41 +105,125 @@ final class InlineHTMLTests: XCTestCase {
 
     /// The layout tags' pairs met inside text draw nothing and keep their
     /// content; `<hr>` has no closing tag, so it is half of no pair: text.
-    /// `<sub>` and `<sup>` pairs with no text before them on their line
-    /// draw their content as plain text (#68 T9: the all-contributors
-    /// table's names; never raised or lowered); after text they stay as
-    /// written (`testSubAndSupAfterTextKeepTheirMeaning`); a lone half stays
-    /// text (K12). Unknown names are no tags of the vocabulary (text), and
-    /// neither are autolinks or generics.
+    /// `<sub>` and `<sup>` pairs draw their content smaller, lowered or
+    /// raised (`testSubAndSupAreScriptsUnlessTheyAreTheirWholeLine`); a lone
+    /// half stays text (K12). Unknown names are no tags of the vocabulary
+    /// (text), and neither are autolinks or generics.
     func testWhatIsNotDrawnAndWhatStaysText() {
         check([
             ("x <div>y</div> <center>z</center> <p>w</p> <h2>h</h2> a<hr>b", "x y z w h a<hr>b"),
-            ("H<sub>2</sub>O and x<sup>2</sup>", "H<sub>2</sub>O and x<sup>2</sup>"),
-            ("<sub><b>Ana</b></sub> and x<sup>2 and y</sub>", "B{Ana} and x<sup>2 and y</sub>"),
+            ("H<sub>2</sub>O and x<sup>2</sup>", "H_{2}O and x^{2}"),
+            ("<sub><b>Ana</b></sub> and x<sup>2 and y</sub>", "B_{Ana} and x<sup>2 and y</sub>"),
             ("Vec<T> and <foo>bar</foo> and <details>", "Vec<T> and <foo>bar</foo> and <details>"),
             ("<https://e.example/> and <a@b.example>", "<https://e.example/>{https://e.example/} and <mailto:a@b.example>{a@b.example}"),
         ])
     }
 
-    /// A `<sub>` / `<sup>` pair after text on its line reads as written,
-    /// as in 1.17: drawn flat, `2<sup>10</sup>` would read "210" and
-    /// `H<sub>2</sub>O` "H2O", a meaning the page never had. With only white
-    /// space and tags before it on its line (the all-contributors name
-    /// under its avatar, a note marker leading its line) it draws its
-    /// content; a line of the text starts afresh.
-    func testSubAndSupAfterTextKeepTheirMeaning() {
+    /// #68 T2: a `<sub>` / `<sup>` pair is a script, drawn smaller and
+    /// lowered / raised (`2<sup>10</sup>` reads 2 to the 10th, never "210"),
+    /// whenever text stands on its drawn line before its opener or after its
+    /// closer. A pair that is its whole line (only white space and tags of
+    /// the vocabulary around it; a line ends at a line break and at `<br>`)
+    /// draws its content as plain text: the all-contributors name under its
+    /// avatar keeps the K42 / O28 look. Entities, escapes and emphasis are
+    /// text; a line of the text starts afresh.
+    func testSubAndSupAreScriptsUnlessTheyAreTheirWholeLine() {
         check([
-            ("2<sup>10</sup> = 1024", "2<sup>10</sup> = 1024"),
-            ("x <sup>2</sup> and H<sub>2</sub>O", "x <sup>2</sup> and H<sub>2</sub>O"),
-            ("**2**<sup>10</sup> and `c`<sub>i</sub>", "B{2}<sup>10</sup> and C{c}<sub>i</sub>"),
-            ("<b>2</b><sup>10</sup>", "B{2}<sup>10</sup>"),
-            ("\\*<sup>1</sup> and &amp;<sup>2</sup>", "*<sup>1</sup> and &<sup>2</sup>"),
-            ("<sub><b>Ana</b></sub> then x<sup>2</sup>", "B{Ana} then x<sup>2</sup>"),
+            ("2<sup>10</sup> = 1024", "2^{10} = 1024"),
+            ("x <sup>2</sup> and H<sub>2</sub>O", "x ^{2} and H_{2}O"),
+            ("**2**<sup>10</sup> and `c`<sub>i</sub>", "B{2}^{10} and C{c}_{i}"),
+            ("<b>2</b><sup>10</sup>", "B{2}^{10}"),
+            ("\\*<sup>1</sup> and &amp;<sup>2</sup>", "*^{1} and &^{2}"),
+            ("<sub><b>Ana</b></sub> then x<sup>2</sup>", "B_{Ana} then x^{2}"),
+            ("<sup>*</sup> Note", "^{*} Note"),
+            ("1<sup>st</sup>, 2<sup>nd</sup>", "1^{st}, 2^{nd}"),
+            // Whole lines: plain content.
+            ("<sub><b>Ana</b></sub>", "B{Ana}"),
             ("<span></span><br /><sub><b>Ana</b></sub>", "\u{2028}B{Ana}"),
-            ("<sup>*</sup> Note", "* Note"),
+            ("<sub>a</sub><br>b", "a\u{2028}b"),
+            // A paragraph's soft break is a space of the drawn line: text before.
+            ("x\n<sup>1</sup>", "x ^{1}"),
+            ("<a href=\"https://e.example/ana\"><sub><b>Ana</b></sub></a><br /><a href=\"#code\">c</a>",
+             "B<https://e.example/ana>{Ana}\u{2028}<#code>{c}"),
+            // Inside a script: emphasis, code, entities, links keep their own marks.
+            ("x<sup>*i*</sup> and T<sup>`c`</sup> and x<sup>&amp;</sup>", "xI^{i} and TC^{c} and x^{&}"),
+            ("Note<sup><a href=\"#n\">1</a></sup>", "Note^<#n>{1}"),
+            // A lone half stays text (K12).
+            ("x<sup>2 and y</sub> and x<sub>2", "x<sup>2 and y</sub> and x<sub>2"),
         ])
         XCTAssertEqual(InlineSyntaxTests.structure(of: renderer.renderInline("<sub>a</sub> b<sub>c</sub>\n<sup>d</sup>")),
-                       "a b<sub>c</sub>\u{2028}d")
+                       "_{a} b_{c}\u{2028}d")
+    }
+
+    /// Scripts nest two steps deep, the outer step first (`2^(2^n)`,
+    /// `x_(i_j)`, `e^(x_i)`); a third step keeps the second's place and
+    /// size (flat), as browsers' smallest readable script.
+    func testScriptsNestTwoStepsThenStayFlat() {
+        check([
+            ("2<sup>2<sup>n</sup></sup>", "2^{2}^^{n}"),
+            ("x<sub>i<sub>j</sub></sub>", "x_{i}__{j}"),
+            ("e<sup>x<sub>i</sub></sup> and x<sub>a<sup>b</sup></sub>", "e^{x}^_{i} and x_{a}_^{b}"),
+            ("a<sup>b<sup>c<sup>d</sup>e</sup>f</sup>", "a^{b}^^{cde}^{f}"),
+        ])
+    }
+
+    /// A script's size is 3/4 of the text it stands in (code 3/4 of code),
+    /// a second step 3/4 again; its place is whole points from the text's
+    /// baseline (up +0.36 em, down -0.14 em; a second step +0.24 / -0.10 em
+    /// of the smaller size), in both scopes (SwiftUI and AppKit), at every
+    /// zoom: the numbers of the 1.18 board.
+    func testAScriptsSizeAndPlaceFollowTheTextAndTheZoom() throws {
+        for scale: CGFloat in [1, 2] {
+            let text = MarkdownRenderer(theme: theme, fontScale: scale)
+                .renderInline("x<sup>2</sup> H<sub>2</sub> 2<sup>2<sup>n</sup></sup> x<sub>i<sub>j</sub></sub> T<sup>`c`</sup>")
+            func run(_ character: String) throws -> AttributedString.Runs.Run {
+                try XCTUnwrap(text.runs.first { String(text[$0.range].characters) == character }, character)
+            }
+            func expect(_ character: String, size: CGFloat, offset: CGFloat, line: UInt = #line) throws {
+                let run = try run(character)
+                XCTAssertEqual(run[AttributeScopes.AppKitAttributes.FontAttribute.self]?.pointSize ?? 0, size,
+                               accuracy: 0.001, "\(character) @\(scale)", line: line)
+                XCTAssertEqual(run[AttributeScopes.AppKitAttributes.BaselineOffsetAttribute.self] ?? 0, offset,
+                               "\(character) @\(scale)", line: line)
+                XCTAssertEqual(run[AttributeScopes.SwiftUIAttributes.BaselineOffsetAttribute.self] ?? 0, offset,
+                               "\(character) @\(scale)", line: line)
+                XCTAssertEqual(run[ScriptAttribute.self]?.offset, offset, "\(character) @\(scale)", line: line)
+            }
+            let body = 14 * scale
+            try expect("n", size: body * 0.75 * 0.75, offset: (0.36 * body + 0.24 * body * 0.75).rounded())
+            try expect("j", size: body * 0.75 * 0.75, offset: (-0.14 * body - 0.10 * body * 0.75).rounded())
+            try expect("c", size: 13 * scale * 0.75, offset: (0.36 * body).rounded())
+            let raised = text.runs.filter { $0[ScriptAttribute.self]?.place == ScriptPlace(.sup) }
+            let lowered = text.runs.filter { $0[ScriptAttribute.self]?.place == ScriptPlace(.sub) }
+            XCTAssertEqual(raised.map { String(text[$0.range].characters) }, ["2", "2", "c"])
+            XCTAssertEqual(lowered.map { String(text[$0.range].characters) }, ["2", "i"])
+            for run in raised + lowered where run[AttributeScopes.AppKitAttributes.FontAttribute.self]?.fontDescriptor
+                .symbolicTraits.contains(.monoSpace) != true {
+                XCTAssertEqual(run[AttributeScopes.AppKitAttributes.FontAttribute.self]?.pointSize ?? 0, body * 0.75,
+                               accuracy: 0.001)
+            }
+            XCTAssertEqual(try run(" H")[AttributeScopes.AppKitAttributes.BaselineOffsetAttribute.self], nil,
+                           "the text around keeps its baseline")
+        }
+    }
+
+    /// A heading's script is 3/4 of the heading's size and placed by it
+    /// (the bold look re-derives every run's font), and a footnote's by the
+    /// footnote's smaller text.
+    func testAHeadingsScriptFollowsTheHeadingsSize() throws {
+        let title = renderer.renderHeader("The 2<sup>nd</sup> law and H<sub>2</sub>O", level: 3)
+        let the = try XCTUnwrap(title.runs.first)
+        let size = try XCTUnwrap(the[AttributeScopes.AppKitAttributes.FontAttribute.self]?.pointSize)
+        XCTAssertGreaterThan(size, 14, "a level 3 heading is larger than the body")
+        for (character, offset) in [("nd", (0.36 * size).rounded()), ("2", (-0.14 * size).rounded())] {
+            let run = try XCTUnwrap(title.runs.first { String(title[$0.range].characters) == character }, character)
+            XCTAssertEqual(run[AttributeScopes.AppKitAttributes.FontAttribute.self]?.pointSize ?? 0, size * 0.75,
+                           accuracy: 0.001, character)
+            XCTAssertTrue(run[AttributeScopes.AppKitAttributes.FontAttribute.self]?.fontDescriptor.symbolicTraits
+                .contains(.bold) ?? false, character)
+            XCTAssertEqual(run[AttributeScopes.AppKitAttributes.BaselineOffsetAttribute.self], offset, character)
+            XCTAssertEqual(run[AttributeScopes.SwiftUIAttributes.BaselineOffsetAttribute.self], offset, character)
+        }
     }
 
     // MARK: - Spans: nesting, unclosed, stray
@@ -419,9 +503,33 @@ final class InlineHTMLTests: XCTestCase {
                        ["hello-world-and-run", "a--b-k", "link-title"])
     }
 
+    /// #68 T2, GitHub's ids: a script is text of the id, its tags are not
+    /// (`Note<sup>1</sup>` is `note1`), and a link to that id lands on the
+    /// heading, in Markdown and in HTML headings; a second one counts on.
+    func testAScriptedHeadingsIdIsItsTextAndALinkLandsOnIt() throws {
+        let titles = ["Note<sup>1</sup>", "H<sub>2</sub>O and x<sup>2</sup>", "The 2<sup>nd</sup> law",
+                      "2<sup>2<sup>n</sup></sup> steps", "Note<sup>1</sup>"]
+        XCTAssertEqual(HeadingAnchors.ids(for: titles.map(renderer.headingAnchorText)),
+                       ["note1", "h2o-and-x2", "the-2nd-law", "22n-steps", "note1-1"])
+        let blocks = parse("# Note<sup>1</sup>\n\nSee [it](#note1).\n\n<h2>H<sub>2</sub>O</h2>\n\nAnd [this](#h2o).")
+        let headings = HeadingAnchors.headings(of: blocks, renderer: renderer)
+        let note = try XCTUnwrap(blocks.first?.id)
+        let water = try XCTUnwrap(blocks.first { if case .heading = $0.content { return $0.id != note }; return false }?.id)
+        XCTAssertEqual(HeadingAnchors.headingId(forFragment: "note1", in: headings), note)
+        XCTAssertEqual(HeadingAnchors.headingId(forFragment: "h2o", in: headings), water)
+    }
+
     func testContentsListsTheTitleWithoutTags() {
         let entries = ToCEntry.entries(of: parse("## Hello <b>World</b> and <code>run</code>"))
         XCTAssertEqual(entries.first?.shownTitle(renderer: renderer), "Hello World and run")
+    }
+
+    /// #68 T2: the Contents panel, the fold chevron's name and the PDF
+    /// outline list a scripted title as its plain text ("H2O"), never its
+    /// tags; a centred HTML heading's too.
+    func testContentsListsAScriptedTitleWithoutTags() {
+        let entries = ToCEntry.entries(of: parse("## H<sub>2</sub>O and x<sup>2</sup>\n\n<h3 align=\"center\">The 2<sup>nd</sup> one</h3>"))
+        XCTAssertEqual(entries.map { $0.shownTitle(renderer: renderer) }, ["H2O and x2", "The 2nd one"])
     }
 
     // MARK: - Linear
@@ -457,6 +565,13 @@ final class InlineHTMLTests: XCTestCase {
                 String(repeating: "<i><sup>", count: $0) + "x" + String(repeating: "</sup></i>", count: $0)
             }),
             ("sub after text", { String(repeating: "x<sub>1</sub> ", count: $0) }),
+            ("sups nested N deep after text", {
+                "x" + String(repeating: "<sup>", count: $0) + "y" + String(repeating: "</sup>", count: $0) + " z"
+            }),
+            ("whole-line pairs", { String(repeating: "<sub><b>a</b></sub><br>", count: $0) }),
+            ("closers before tags then text", {
+                String(repeating: "<sub>", count: $0) + "a" + String(repeating: "</sub><i>", count: $0) + "z"
+            }),
         ]
     }()
 

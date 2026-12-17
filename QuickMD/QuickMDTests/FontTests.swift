@@ -327,6 +327,125 @@ final class FontTests: XCTestCase {
         return false
     }
 
+    // MARK: - Scripts keep the paragraph's pitch
+
+    /// #68 T2: a line holding scripts (`<sup>`, `<sub>`, two steps deep,
+    /// code in a script) is exactly as tall as the paragraph's plain lines,
+    /// with the baseline in the same place, as a well-set book keeps its
+    /// pitch: in a paragraph broken by hand with the scripts on its middle
+    /// line, on a line they start and on a line they end (where the line's
+    /// first or last glyph is a script: `NSLayoutManager.lineBaseline`), in
+    /// both Spacing looks, with the system font, a serif
+    /// and a CJK family at 50 % and at every zoom step, with every other
+    /// shipped family at 100 %. In Comfortable a script's place adds to the
+    /// line's raise (`raiseLines`), never replaces it.
+    func testAScriptLineKeepsTheParagraphsPitch() throws {
+        var cases: [(String?, CGFloat)] = []
+        for family in Self.installedShippedFamilies {
+            let everyStep = family == nil || family == Self.body || family == "Hiragino Sans"
+            cases += (everyStep ? [0.5] + MarkdownZoom.steps : [1]).map { (family, CGFloat($0)) }
+        }
+        let markdown = ["Plain words on the first line", "Plain words on the second line",
+                        "E = mc<sup>2</sup>, H<sub>2</sub>O, 2<sup>2<sup>n</sup></sup>, x<sub>i<sub>j</sub></sub>, T<sup>`c`</sup>",
+                        "<sup>*</sup> A line a script starts", "A line a script ends<sup>2</sup>",
+                        "<sub>i</sub> and a lowered end x<sub>j</sub>",
+                        "Plain words on the seventh line", "Plain words on the eighth line"].joined(separator: "  \n")
+        var failures: [String] = []
+        for (family, scale) in cases {
+            for spacing in [BodySpacing.compact, .comfortable] {
+                let lines = lineBoxes(documentView(markdown, theme: theme(body: family).withSpacing(spacing),
+                                                   fontScale: scale, width: 600 * scale))
+                if lines.count != 8 || lines.contains(where: { !$0.matches(lines[0]) }) {
+                    failures.append("\(label(family)) @\(scale) \(spacing): \(lines)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(cases.count, MarkdownZoom.steps.count, "the system font at least")
+        XCTAssertEqual(failures, [], "\(failures.count) failures in \(cases.count * 2) cases")
+
+        let theme = theme(body: nil).withSpacing(.comfortable)
+        let attributed = MarkdownRenderer(theme: theme, fontScale: 1).render("x<sup>2</sup>")
+        let text = BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
+                                                             fontScale: 1, math: Self.noMath)
+        let raise = try XCTUnwrap((text.attribute(.baselineOffset, at: 0, effectiveRange: nil) as? NSNumber)?.doubleValue)
+        XCTAssertGreaterThan(raise, 0, "Comfortable raises the line")
+        XCTAssertEqual((text.attribute(.baselineOffset, at: 1, effectiveRange: nil) as? NSNumber)?.doubleValue, raise + 5)
+    }
+
+    /// A paragraph whose first or last glyph is a script keeps the gaps
+    /// around it (the rhythm reads its first and last baselines,
+    /// `BlockHeightMeasurer.textInk`): the same as with a plain glyph there,
+    /// in both Spacing looks. (Before `lineBaseline`, a raised first glyph
+    /// moved the next heading 5 pt down and its own line with it.)
+    func testAScriptAtAParagraphsEdgeMovesNoGap() {
+        func gaps(_ middle: String, _ spacing: BodySpacing) -> [CGFloat] {
+            let theme = theme(body: nil).withSpacing(spacing)
+            let blocks = MarkdownBlockParser(theme: theme).parse("Text above.\n\n" + middle + "\n\n### Braces\n\nText below.")
+            let table = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600,
+                                                    math: Self.noMath).table
+            return blocks.indices.map { table.spacing($0) } + blocks.indices.map { table.rowHeight($0) }
+        }
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let plain = gaps("A note that x, then 2.", spacing)
+            XCTAssertEqual(gaps("<sup>*</sup> note that x, then 2<sup>10</sup>", spacing), plain, "\(spacing) raised")
+            XCTAssertEqual(gaps("<sub>A</sub> note that x, then H<sub>2</sub>", spacing), plain, "\(spacing) lowered")
+        }
+    }
+
+    /// A table cell with a script keeps its row's height: the measurer's
+    /// table stack (`TableTextBuilder.height`) lays the cells out with the
+    /// line rule as `TableTextView` does (the micromatch README's
+    /// "`(pattern)` <sup>*</sup>" cell measured 1 pt taller than drawn).
+    func testATableCellWithAScriptKeepsItsRowHeight() {
+        func heights(_ cell: String, _ spacing: BodySpacing) -> [CGFloat] {
+            let theme = theme(body: nil).withSpacing(spacing)
+            let blocks = MarkdownBlockParser(theme: theme)
+                .parse("| pattern | regex |\n| --- | --- |\n| `@(pattern)` | " + cell + " |\n| x | y |")
+            return [600, 900, 1400].map { width in
+                let table = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                        math: Self.noMath).table
+                return blocks.indices.reduce(0) { $0 + table.rowHeight($1) }
+            }
+        }
+        for spacing in [BodySpacing.compact, .comfortable] {
+            XCTAssertEqual(heights("`(pattern)` <sup>*</sup>", spacing), heights("`(pattern)` *", spacing), "\(spacing)")
+            XCTAssertEqual(heights("<sub>i</sub> and H<sub>2</sub>", spacing), heights("i and H2", spacing), "\(spacing)")
+        }
+    }
+
+    /// Every other kind the window draws text in keeps its rows' heights
+    /// with scripts (#68 T2): a quote, an alert, footnote definitions, a
+    /// `<details>` summary, a quoted table, an HTML table, a captioned
+    /// picture of a layout table, a heading of two lines, a list item — row
+    /// by row and gap by gap the same as with the plain text, in both
+    /// Spacing looks and at three widths.
+    func testEveryKindWithAScriptKeepsItsRowHeights() {
+        func rows(_ a: String, _ b: String, _ spacing: BodySpacing) -> [CGFloat] {
+            let markdown = [
+                "> A quote with \(a) in it", "> [!NOTE]\n> An alert with \(b) in it",
+                "<details>\n<summary>A summary with \(a)</summary>\n\nInside.\n\n</details>",
+                "> | Formula | Value |\n> |---|---|\n> | \(a) | \(b) |",
+                "<table><tr><th>F</th><th>V</th></tr><tr><td>\(a)</td><td>\(b)</td></tr></table>",
+                "<table><tr><td align=\"center\"><img src=\"none.png\" width=\"64\" alt=\"\"/><br />\(a)</td></tr></table>",
+                "## A heading with \(a)<br>and \(b)", "- An item with \(a)\n- An item with \(b)",
+                "Text with a note[^n].", "[^n]: A note with \(a) and \(b) in it.",
+            ].joined(separator: "\n\n")
+            let theme = theme(body: nil).withSpacing(spacing)
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            return [600, 900, 1400].flatMap { width -> [CGFloat] in
+                let table = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                        math: Self.noMath).table
+                return blocks.indices.flatMap { [table.spacing($0), table.rowHeight($0)] }
+            }
+        }
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let plain = rows("H2O and x2", "the 1st one", spacing)
+            XCTAssertGreaterThan(plain.count, 30, "every kind is a row")
+            XCTAssertEqual(rows("H<sub>2</sub>O and x<sup>2</sup>", "the 1<sup>st</sup> one", spacing), plain,
+                           "\(spacing)")
+        }
+    }
+
     // MARK: - Task boxes keep the plain item's line
 
     private static let boxes: [Character] = ["☐", "☑"]
@@ -378,7 +497,7 @@ final class FontTests: XCTestCase {
         var lines: [LineBox] = []
         layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) {
             rect, _, _, glyphs, _ in
-            lines.append(LineBox(height: rect.height, baseline: layoutManager.location(forGlyphAt: glyphs.location).y))
+            lines.append(LineBox(height: rect.height, baseline: layoutManager.lineBaseline(atGlyph: glyphs.location)))
         }
         return lines
     }

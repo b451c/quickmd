@@ -41,7 +41,13 @@ extension NSAttributedString.Key {
 /// keep the plain pitch.
 ///
 /// The same delegate adds a quoted code box's vertical padding to the box's
-/// first and last line fragments (`QuotedCodeBox.padding`, 1.17).
+/// first and last line fragments (`QuotedCodeBox.padding`, 1.17), and keeps
+/// a line holding a sub- or superscript (`ScriptAttribute`, 1.18) at the
+/// height and baseline of the same line with the scripts on its baseline:
+/// TextKit 1 grows a line by what a moved run's font reaches past it, so
+/// `x<sup>2</sup>` on the middle line of a paragraph spread its lines apart;
+/// the script's ink stays inside the line (`ScriptPlace`'s numbers), as in a
+/// well-set book.
 ///
 /// ONE rule for every TextKit stack that lays out document text: a text view
 /// (its storage's delegate, `configureForSelfSizing`), a text view's measuring stack
@@ -71,6 +77,7 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
     static let marks: [NSAttributedString.Key] = [
         .taskBox,   // a task item's box (`TaskBoxAttribute`)
         .quotedCode,   // a quote's code box: its vertical padding (`QuotedCodeBox`, 1.17)
+        .script,   // a sub- or superscript: the line keeps its pitch (`ScriptRun`, 1.18)
     ]
 
     /// THE test of whether a stack laying out `string` needs the line rule:
@@ -78,15 +85,15 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
     /// `applyRule(to:)`).
     static func needsRule(_ string: NSAttributedString) -> Bool {
         let whole = NSRange(location: 0, length: string.length)
+        guard whole.length > 0 else { return false }
+        // One lookup per mark, no block per run: a string without the mark is
+        // one run of "none" from its start to its end. (Every string of the
+        // document is asked: three walks with a block per run cost a plain
+        // 20 000-paragraph document 0.5 % of its opening.)
         return marks.contains { key in
-            var found = false
-            string.enumerateAttribute(key, in: whole, options: .longestEffectiveRangeNotRequired) { value, _, stop in
-                if value != nil {
-                    found = true
-                    stop.pointee = true
-                }
-            }
-            return found
+            var none = NSRange(location: 0, length: 0)
+            return string.attribute(key, at: 0, longestEffectiveRange: &none, in: whole) != nil
+                || NSMaxRange(none) < whole.length
         }
     }
 
@@ -143,9 +150,10 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         guard let storage = layoutManager.textStorage else { return false }
         let line = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         var changed = false
-        if let box = Self.box(in: storage, line: line) {
-            let change = change(in: storage, line: line, box: box, lineFragment: lineFragmentRect.pointee,
-                                container: textContainer)
+        let box = Self.box(in: storage, line: line)
+        if box != nil || Self.holdsScript(storage, line: line) {
+            let change = change(in: storage, line: line, box: box ?? NSRange(location: NSNotFound, length: 0),
+                                lineFragment: lineFragmentRect.pointee, container: textContainer)
             if change.height > 0 {
                 lineFragmentRect.pointee.size.height -= change.height
                 lineFragmentUsedRect.pointee.size.height -= change.height
@@ -182,9 +190,23 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         return storage.attribute(.taskBox, at: next, longestEffectiveRange: &run, in: line) != nil ? run : nil
     }
 
-    /// What the box in `box` adds to `line` (characters of `storage`), laid
-    /// out on `lineFragment` in `container` (where an attachment on the line
-    /// gets its size). Cached per `LineRuns`: a document's box lines share a
+    /// Whether `line` (characters of `storage`) holds a sub- or superscript
+    /// run: one attribute lookup (as `box`).
+    static func holdsScript(_ storage: NSAttributedString, line: NSRange) -> Bool {
+        guard line.length > 0, NSMaxRange(line) <= storage.length else { return false }
+        var run = NSRange()
+        if storage.attribute(.script, at: line.location, longestEffectiveRange: &run, in: line) != nil { return true }
+        // The stretch without one ends where one starts, or at the line's end.
+        return NSMaxRange(run) < NSMaxRange(line)
+    }
+
+    /// What the box in `box` (none: `location` NSNotFound) and the moves of
+    /// the line's sub- and superscripts add to `line` (characters of
+    /// `storage`), laid out on `lineFragment` in `container` (where an
+    /// attachment on the line gets its size): the line with them against
+    /// the line without the box and with every script on the line's
+    /// baseline (its own offset taken off, Settings ▸ Spacing's raise kept).
+    /// Cached per `LineRuns`: a document's box and script lines share a
     /// handful.
     func change(in storage: NSAttributedString, line: NSRange, box: NSRange,
                 lineFragment: NSRect, container: NSTextContainer?) -> Change {
@@ -192,14 +214,15 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         let (runs, starts) = Self.lineRuns(of: storage, text: text, line: line, box: box,
                                            lineFragment: lineFragment, container: container)
         // The box shares its font with the text (the system font has "☑"):
-        // it adds nothing.
-        guard runs.box >= 0 else { return .zero }
+        // it adds nothing; neither does a line with no script on it.
+        guard runs.box >= 0 || runs.runs.contains(where: { $0.script != nil }) else { return .zero }
         if let known = cache.change(for: runs) { return known }
         let with = NSMutableAttributedString(), without = NSMutableAttributedString()
         for (index, run) in runs.runs.enumerated() {
-            let piece = run.probe(text.substring(with: text.rangeOfComposedCharacterSequence(at: starts[index])))
+            let character = text.substring(with: text.rangeOfComposedCharacterSequence(at: starts[index]))
+            let piece = run.probe(character)
             with.append(piece)
-            if index != runs.box { without.append(piece) }
+            if index != runs.box { without.append(run.script == nil ? piece : run.onBaseline.probe(character)) }
         }
         if runs.minimumHeight > 0 {
             // Both probes at the line's minimum height: what the box adds is
@@ -224,6 +247,20 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         var baselineOffset: CGFloat?
         var superscript: Int?
         var attachment: AttachmentBox?
+        /// A sub- or superscript's own offset (`ScriptRun`), part of
+        /// `baselineOffset`.
+        var script: ScriptRun?
+
+        /// The run with its script's move taken off: on the line's baseline.
+        var onBaseline: RunMetrics {
+            var metrics = self
+            if let script {
+                let rest = (baselineOffset ?? 0) - script.offset
+                metrics.baselineOffset = rest == 0 ? nil : rest
+                metrics.script = nil
+            }
+            return metrics
+        }
 
         /// `character` (the run's first) with these metrics; an attachment
         /// is a stand-in laid out in the same box.
@@ -233,6 +270,8 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
             if let baselineOffset { attributes[.baselineOffset] = baselineOffset }
             if let superscript { attributes[.superscript] = superscript }
             if let attachment { attributes[.attachment] = StandInAttachment(attachment.rect) }
+            // The mark too: the probe's baseline is read past the script's own move (`lineBaseline`).
+            if let script { attributes[.script] = script }
             return NSAttributedString(string: character, attributes: attributes)
         }
     }
@@ -305,6 +344,7 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
                 var metrics = RunMetrics(font: attributes[.font] as? NSFont)
                 metrics.baselineOffset = (attributes[.baselineOffset] as? NSNumber).map { CGFloat($0.doubleValue) }
                 metrics.superscript = (attributes[.superscript] as? NSNumber)?.intValue
+                metrics.script = attributes[.script] as? ScriptRun
                 if let attachment = attributes[.attachment] as? NSTextAttachment {
                     metrics.attachment = AttachmentBox(attachment.attachmentBounds(
                         for: container, proposedLineFragment: lineFragment, glyphPosition: .zero,
@@ -354,7 +394,7 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
             layoutManager.ensureLayout(for: container)
             guard layoutManager.numberOfGlyphs > 0 else { return (0, 0) }
             return (layoutManager.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil).height,
-                    layoutManager.location(forGlyphAt: 0).y)
+                    layoutManager.lineBaseline(atGlyph: 0))
         }
     }
 

@@ -148,7 +148,13 @@ enum SelectionRows {
         let text = NSMutableAttributedString()
         for image in images {
             var alt = image.alt.trimmingCharacters(in: .whitespacesAndNewlines)
-            let caption = image.caption.flatMap { try? NSAttributedString($0.text, including: \.appKit) }
+            // Its scripts too: plain text writes their forms, RTF raises them.
+            let caption = image.caption.flatMap { caption in
+                (try? NSAttributedString(caption.text, including: \.appKit)).map {
+                    let scripted = ScriptPlainText.carryingScripts(of: caption.text, into: $0)
+                    return ScriptPlainText.cut(scripted, NSRange(location: 0, length: scripted.length))
+                }
+            }
             if let caption, alt == firstLine(of: caption.string) { alt = "" }
             guard !alt.isEmpty || caption != nil else { continue }
             if text.length > 0 { text.append(NSAttributedString(string: "\n\n")) }
@@ -257,7 +263,8 @@ enum SelectionRows {
                 // its text copies as that text, like any selection.
                 return .displayMath(latex: latex)
             }
-            let part = string.attributedSubstring(from: covered)
+            // A script's characters marked for plain text (`ScriptPlainText.cut`).
+            let part = ScriptPlainText.cut(string, covered)
             if case .codeBlock = block.content { return .code(part) }
             switch block.content {
             case .blockquote, .alert: return .text(quotedTablesAsText(part))
@@ -344,7 +351,7 @@ enum SelectionRows {
         if first.band == last.band && first.column == last.column {
             let range = coveredText(first.band, first.column)
             guard range.length > 0 else { return nil }
-            return .text(withoutCellLayout(table.string.attributedSubstring(from: range)))
+            return .text(withoutCellLayout(ScriptPlainText.cut(table.string, range)))
         }
         let text = copiedText(of: table.string)
         var bands: [[String]] = []
@@ -383,11 +390,13 @@ enum SelectionRows {
     private static func copiedText(of string: NSAttributedString) -> (NSRange) -> String {
         let plain = string.string as NSString
         let marks = DocumentCopyBuilder.holdsLayoutMarks(string)
-        guard string.containsAttachments || marks else { return { plain.substring(with: $0) } }
+        // A cell's scripts are written as plain text writes them (#68 T2).
+        let scripts = ScriptPlainText.holdsScripts(string)
+        guard string.containsAttachments || marks || scripts else { return { plain.substring(with: $0) } }
         return { range in
-            let text = DocumentCopyBuilder.replacingAttachments(in: string.attributedSubstring(from: range))
+            let text = DocumentCopyBuilder.replacingAttachments(in: ScriptPlainText.cut(string, range))
             if marks { DocumentCopyBuilder.removeLayoutMarks(from: text) }
-            return text.string
+            return ScriptPlainText.written(text) as String
         }
     }
 
