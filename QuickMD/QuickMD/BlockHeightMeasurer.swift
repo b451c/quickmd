@@ -4114,6 +4114,24 @@ enum BlockTextConverter {
         needsMath(attributed)
     }
 
+    /// `containsInlineMath` and whether `attributed` holds a sub- or
+    /// superscript (`ScriptAttribute`, #68 T2) in ONE walk over its runs:
+    /// print sends a paragraph holding either line by line
+    /// (`PrintableMath.text`), and asks this of every printed text.
+    static func mathAndScripts(_ attributed: AttributedString) -> (math: Bool, scripts: Bool) {
+        var math = false
+        var scripts = false
+        for run in attributed.runs {
+            if !math, run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil
+                || run[QuotedTableSourceAttribute.self]?.needsMath == true {
+                math = true
+            }
+            if !scripts, run[ScriptAttribute.self] != nil { scripts = true }
+            if math, scripts { break }
+        }
+        return (math, scripts)
+    }
+
     /// The size an inline formula is typeset at when its caller names none
     /// (a heading names its own): the body's 14 × zoom, exactly, unless the
     /// formula stands in smaller text that says so (`textSize`,

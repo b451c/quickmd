@@ -2027,7 +2027,11 @@ enum PrintableMath {
         let measured = inWindowsBox ? PrintedLineBox.measured(attributed) : nil
         let dominant = measured?.dominant
         var face = measured?.lines
-        let holdsMath = BlockTextConverter.containsInlineMath(attributed)
+        // A sub- or superscript (#68 T2) prints line by line, as a formula
+        // does: SwiftUI makes a line holding a raised or lowered run taller
+        // than its face's (the system face at 14 pt: 20 against the
+        // window's 17), where the window's line rule keeps the face's pitch.
+        let (holdsMath, holdsScript) = BlockTextConverter.mathAndScripts(attributed)
         // A script written without spaces keeps SwiftUI's own box, as before
         // 1.17: with more room between its lines (the window's box, or a
         // `Text` per line) PDFKit ends a line at every wrap, and a copy or a
@@ -2035,14 +2039,14 @@ enum PrintableMath {
         // `none` (the system face) is printed line by line only for a formula
         // (1.18): only then is it looked for there, so a paragraph without
         // one reads its scalars no more than in 1.17.
-        if let lines = face, lines.box != .none || holdsMath,
+        if let lines = face, lines.box != .none || holdsMath || holdsScript,
            attributed.unicodeScalars.contains(where: PrintedText.isWrittenWithoutSpaces) {
             face = nil
         }
         let box = face?.box ?? .none
         guard holdsMath else {
             return PrintedLines.windowLines(of: [.text(attributed)], in: attributed, dominant: dominant, face: face,
-                                            column: column)
+                                            column: column, holdsAScript: holdsScript)
                 ?? PrintedLines(Text(attributed), box: box)
         }
 
@@ -2154,7 +2158,8 @@ enum PrintableMath {
                 }
             }
         }
-        return PrintedLines.windowLines(of: parts, in: attributed, dominant: dominant, face: face, column: column)
+        return PrintedLines.windowLines(of: parts, in: attributed, dominant: dominant, face: face, column: column,
+                                        holdsAScript: holdsScript)
             ?? PrintedLines(result, box: box)
     }
 
