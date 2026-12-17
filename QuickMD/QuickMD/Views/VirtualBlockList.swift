@@ -1296,13 +1296,19 @@ struct VirtualBlockList: NSViewRepresentable {
 
         /// The focused match's middle (document y) in `row`, from its text view
         /// — nil when the row is not the focused block or its view is not on
-        /// display.
+        /// display. A row of pictures with captions registers no text view:
+        /// the caption that holds the match says where it is
+        /// (`RowCaptionMatch`, 1.18).
         private func focusedMatchMidY(row: Int) -> CGFloat? {
             guard let tableView, row < blocks.count, !searchText.isEmpty,
-                  let occurrence = focusedOccInBlock, focusedBlockId == blocks[row].id,
-                  let textView = selection.displayedTextView(for: blocks[row].id, in: tableView),
-                  let rect = textView.searchMatchRect(term: searchText, occurrence: occurrence) else { return nil }
-            return textView.convert(rect, to: tableView).midY
+                  let occurrence = focusedOccInBlock, focusedBlockId == blocks[row].id else { return nil }
+            if let textView = selection.displayedTextView(for: blocks[row].id, in: tableView) {
+                guard let rect = textView.searchMatchRect(term: searchText, occurrence: occurrence) else { return nil }
+                return textView.convert(rect, to: tableView).midY
+            }
+            guard case .imageRow = blocks[row].content,
+                  let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) else { return nil }
+            return RowCaptionMatch.midY(in: cell, term: searchText, to: tableView)
         }
 
         /// The line a footnote link aims at in `row` (v1.17), in the
@@ -3072,13 +3078,34 @@ final class SelectionController: NSObject {
         // pointer opens through the text view's delegate, i.e. the same
         // `clickedOnLink` → `onLink` → `handleLinkActivation` path as before
         // (including the confirmation for non-web schemes).
+        // A picture's caption in a row (O28) is part of an atomic row: the
+        // text view under the pointer that follows this document
+        // (`followingTextView`).
         if !dragged, clickCount == 1, !isExtending,
            let release = hit(atWindowPoint: event.locationInWindow),
-           let textView = release.textView, let local = release.pointInTextView,
+           let textView = release.textView
+                ?? (release.isAtomic ? followingTextView(atWindowPoint: event.locationInWindow) : nil),
+           case let local = release.pointInTextView ?? textView.convert(event.locationInWindow, from: nil),
            let index = textView.selectionGlyphCharacterIndex(at: local, requireInside: true),
            let link = textView.textStorage?.attribute(.link, at: index, effectiveRange: nil) {
             textView.clicked(onLink: link, at: index)
         }
+    }
+
+    /// The text view under `windowPoint` that follows this controller
+    /// without being registered for a row (`SelfSizingTextView
+    /// .followSelection`: a picture's caption in a row, 1.18 O28), found
+    /// through the table's own hit test — nil anywhere else.
+    private func followingTextView(atWindowPoint windowPoint: NSPoint) -> SelfSizingTextView? {
+        guard let tableView, let superview = tableView.superview else { return nil }
+        var view = tableView.hitTest(superview.convert(windowPoint, from: nil))
+        while let current = view, current !== tableView {
+            if let textView = current as? SelfSizingTextView {
+                return textView.selectionController === self && textView.selectionBlockId == nil ? textView : nil
+            }
+            view = current.superview
+        }
+        return nil
     }
 
     /// Points per periodic tick when autoscrolling from a screen-edge zone,

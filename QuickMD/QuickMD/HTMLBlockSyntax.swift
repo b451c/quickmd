@@ -161,8 +161,65 @@ enum HTMLBlockSyntax {
     /// paragraph boundaries and push or pop the alignment (`LayoutStack`).
     /// `<center>` is no tag on GitHub (its sanitizer drops it); browsers
     /// centre it, and so do we. `HTMLImageSyntax` reads the same names on
-    /// the lines it takes (`HTMLImageSyntax.Layout`).
-    static let layoutTags: Set<String> = ["p", "div", "center"]
+    /// the lines it takes (`HTMLImageSyntax.Layout`). The table tags
+    /// (`tableTags`) are layout tags too.
+    static let layoutTags: Set<String> = Set(["p", "div", "center"]).union(tableTags)
+
+    /// An HTML table read as LAYOUT, not as a grid (#68 T9, the owner's O7:
+    /// READMEs lay screenshots out with `<table><tr><td><img …></td>`):
+    /// each tag is a layout tag (its `align` read as `<div>`'s), each cell
+    /// is a paragraph boundary — the text of every cell is its own
+    /// paragraph, in reading order, and a row of picture cells is one
+    /// picture row (`MarkdownBlockParser.imageParagraph`). No grid, no
+    /// borders, no spans: columns are not kept. A table tag never shows
+    /// as text (`HTMLInlineTag.Meaning.table`). `<caption>` is a cell of
+    /// its own, centred (`layoutTag`): its text a centred paragraph, as a
+    /// browser draws it; `<colgroup>` and `<col>` only size columns, which
+    /// the layout has none of: they draw nothing (D2).
+    static let tableTags: Set<String> = ["table", "thead", "tbody", "tfoot", "tr", "td", "th",
+                                         "caption", "colgroup", "col"]
+
+    /// The tags a cell starts or ends with, and the tags that bound a row
+    /// (`tr`, `table` and the sections): what a picture row may go on
+    /// across, and what ends it (`MarkdownBlockParser.imageParagraph`).
+    static func isCellTag(_ name: String) -> Bool { name == "td" || name == "th" }
+
+    /// `tableTags.contains(name)`, answered by the first byte for every
+    /// other name (`<a>`, `<br>`, `<img>`: asked per tag of every scan).
+    static func isTableTag(_ name: String) -> Bool {
+        switch name.utf8.first {
+        case UInt8(ascii: "t"), UInt8(ascii: "c"): return tableTags.contains(name)
+        default: return false
+        }
+    }
+    /// Whether `text` starts, after at most three spaces, with a table
+    /// tag (`tableTags`), opening or closing, any case: `<tr>`, `</TD>`,
+    /// `<tbody class="x">` - a line of an HTML table's source.
+    static func leadsWithAnyTableTag(_ text: Substring) -> Bool {
+        var rest = text.utf8.dropFirst(0)
+        var spaces = 0
+        while rest.first == UInt8(ascii: " "), spaces < 3 {
+            rest = rest.dropFirst()
+            spaces += 1
+        }
+        guard rest.first == UInt8(ascii: "<") else { return false }
+        rest = rest.dropFirst()
+        if rest.first == UInt8(ascii: "/") { rest = rest.dropFirst() }
+        var name = ""
+        while let byte = rest.first, name.utf8.count < 9,
+              (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte | 0x20) {
+            name.unicodeScalars.append(Unicode.Scalar(byte | 0x20))
+            rest = rest.dropFirst()
+        }
+        guard isTableTag(name) else { return false }
+        guard let after = rest.first else { return true }
+        return after == UInt8(ascii: ">") || after == UInt8(ascii: " ") || after == UInt8(ascii: "\t")
+            || after == UInt8(ascii: "/")
+    }
+
+    static func isRowBoundaryTag(_ name: String) -> Bool {
+        name == "tr" || name == "table" || name == "tbody" || name == "thead" || name == "tfoot"
+    }
 
     /// A rule's tag: a line that is only it is the rule row (`.rule`).
     private static let ruleTag = "hr"
@@ -173,7 +230,7 @@ enum HTMLBlockSyntax {
         let alignment: MarkdownBlock.Alignment?
         if tag.isClosing {
             alignment = nil
-        } else if tag.name == "center" {
+        } else if tag.name == "center" || tag.name == "caption" {
             alignment = .center
         } else {
             alignment = tag.attributes["align"].map { Self.alignment(ofValue: $0.utf8) }
@@ -404,8 +461,8 @@ enum HTMLBlockSyntax {
 
     private static func lineStart(_ text: Substring) -> LineStart? {
         guard let name = leadingName(text) else { return nil }
-        // `layoutTags`, compared: no second lookup.
-        if name == "div" || name == "p" || name == "center" {
+        // `layoutTags`, compared: no second lookup for the commonest names.
+        if name == "div" || name == "p" || name == "center" || isTableTag(name) {
             // The order rule: pictures and wrapper-only lines (`<p
             // align="center">`, `<p …><img></p>`, an `<img` that goes on
             // below) are the image path's. Asked BEFORE the tag's attributes
@@ -462,16 +519,22 @@ enum HTMLBlockSyntax {
     /// container or summary tag too: such a line is read as every container
     /// line is (`events`).
     ///
-    /// Blocks side by side (`<p>one</p><p>two</p>`, v1.18): where all the
-    /// line opened is closed and a layout tag opens again, the next block
-    /// starts. Two of them with text are read as if written on two lines
-    /// (`<p>one</p>⏎<p>two</p>`): each one's text is a text event of its
-    /// own, its part of the line as written (`blockTexts`), so the close
-    /// event between them ends the paragraph and two words never run into
-    /// one ("onetwo"). A line with text after a pair inside a block (`<p
-    /// align="center">x</p> tail`, review N1) or a picture (the image
-    /// path's) is read as before; so is one with text in a single block
-    /// (`<p></p><p>two</p>`: nothing runs together there).
+    /// A table tag (`tableTags`) is a CELL BOUNDARY: the text after it is
+    /// a text of its own (`cellSegments`), so each cell is its own
+    /// paragraph — every layout event flushes the text above it — with the
+    /// alignment of its cell, and `<td>A</td><td>B</td>` never reads "AB".
+    ///
+    /// Blocks side by side on a line without a table tag (`<p>one</p><p>
+    /// two</p>`, v1.18): where all the line opened is closed and a layout
+    /// tag opens again, the next block starts. Two of them with text are
+    /// read as if written on two lines (`<p>one</p>⏎<p>two</p>`): each
+    /// one's text is a text event of its own, its part of the line as
+    /// written (`blockTexts`), so the close event between them ends the
+    /// paragraph and two words never run into one ("onetwo"). A line with
+    /// text after a pair inside a block (`<p align="center">x</p> tail`,
+    /// review N1) or a picture (the image path's) is read as before; so is
+    /// one with text in a single block (`<p></p><p>two</p>`: nothing runs
+    /// together there). Any other line has one text, the whole line.
     private static func layoutEvents(in pieces: [Piece], line: Substring)
         -> (events: [ContainerEvent], textAfterPair: Bool)? {
         var events: [ContainerEvent] = []
@@ -480,8 +543,13 @@ enum HTMLBlockSyntax {
         var openedHere = 0
         var closedPair = false
         var textAfterPair = false
-        // The blocks after the first, by the number of the tag each starts
-        // at; each text event with its block; the openers of those blocks.
+        // The line's texts between its table tags; nil: no table tag, the
+        // one text is the whole line. `segment`: the one being read.
+        let segments = cellSegments(of: line, pieces: pieces)
+        var segment = 0
+        // Without a table tag: the blocks after the first, by the number of
+        // the tag each starts at; each text event with its block; the
+        // openers of those blocks.
         var tagNumber = 0
         var blocks: [Int] = []
         var texts: [(event: Int, block: Int)] = []
@@ -494,8 +562,15 @@ enum HTMLBlockSyntax {
                 let number = tagNumber
                 tagNumber += 1
                 if let layout = layoutTag(tag) {
-                    if !layout.isClosing {
-                        if closedPair, openedHere == 0 {
+                    if segments != nil, tableTags.contains(tag.name) {
+                        // The next cell: a new text, and a pair closed in the
+                        // cell before is no pair of this one.
+                        segment += 1
+                        hasText = false
+                        openedHere = 0
+                        closedPair = false
+                    } else if !layout.isClosing {
+                        if segments == nil, closedPair, openedHere == 0 {
                             blocks.append(number)
                             closedPair = false
                             hasText = false
@@ -517,8 +592,12 @@ enum HTMLBlockSyntax {
             // Text, or an inline tag (`<b>`, `<a href>`, `<br>`): the line's text.
             if !hasText {
                 hasText = true
-                texts.append((events.count, blocks.count))
-                events.append(.text(texts.count == 1 ? line.trimmingCharacters(in: .whitespaces) : ""))
+                if let segments {
+                    events.append(.text(segments[segment].trimmingCharacters(in: .whitespaces)))
+                } else {
+                    texts.append((events.count, blocks.count))
+                    events.append(.text(texts.count == 1 ? line.trimmingCharacters(in: .whitespaces) : ""))
+                }
             }
         }
         // No text after the first block: the line as it was always read.
@@ -551,17 +630,44 @@ enum HTMLBlockSyntax {
     /// block after the first starts at; `texts`: the blocks with text, in
     /// order. Nil if a tag is not where the first reading found it.
     private static func blockTexts(of line: Substring, blocks: [Int], texts: [Int]) -> [String]? {
-        var starts: [String.Index]? = []
-        _ = tags(in: line, starts: &starts)
-        guard let starts, let lastTag = blocks.last, lastTag < starts.count else { return nil }
+        var places: [Range<Substring.Index>]? = []
+        _ = lex(line, tagRanges: &places)
+        guard let places, let lastTag = blocks.last, lastTag < places.count else { return nil }
         var parts: [String] = []
         var from = line.startIndex
         for (k, block) in texts.enumerated() {
-            let to = k + 1 < texts.count ? starts[blocks[block]] : line.endIndex
+            let to = k + 1 < texts.count ? places[blocks[block]].lowerBound : line.endIndex
             parts.append(line[from..<to].trimmingCharacters(in: .whitespaces))
             from = to
         }
         return parts
+    }
+
+    /// The texts of a layout line between its table tags (`tableTags`), as
+    /// written — every other tag kept for the inline pass, as a layout
+    /// line's text keeps them — one more than the line has table tags; nil
+    /// when `pieces` (the line's, `tags(in:)`) hold no table tag. Only such
+    /// a line is lexed a second time, for the tags' places.
+    private static func cellSegments(of line: Substring, pieces: [Piece]) -> [Substring]? {
+        guard pieces.contains(where: { piece in
+            if case .tag(let tag) = piece { return isTableTag(tag.name) }
+            return false
+        }) else { return nil }
+        var places: [Range<Substring.Index>]? = []
+        let relexed = lex(line, tagRanges: &places)
+        let ranges = places ?? []
+        var segments: [Substring] = []
+        var start = line.startIndex
+        var tagNumber = 0
+        for piece in relexed.pieces {
+            guard case .tag(let tag) = piece else { continue }
+            defer { tagNumber += 1 }
+            guard tableTags.contains(tag.name), tagNumber < ranges.count else { continue }
+            segments.append(line[start..<ranges[tagNumber].lowerBound])
+            start = ranges[tagNumber].upperBound
+        }
+        segments.append(line[start...])
+        return segments
     }
 
     /// A container line as `containerLine` reads it.
@@ -840,13 +946,32 @@ enum HTMLBlockSyntax {
     /// text. Only called on container lines (they start with a container
     /// tag), never on paragraph text.
     static func tags(in text: Substring) -> (pieces: [Piece], opensComment: Bool) {
-        var starts: [String.Index]?
-        return tags(in: text, starts: &starts)
+        var ranges: [Range<Substring.Index>]?
+        return lex(text, tagRanges: &ranges)
     }
 
-    /// `tags(in:)`, noting in `starts` (unless nil) where each tag starts:
-    /// the parts of a line of blocks side by side (`blockTexts`).
-    private static func tags(in text: Substring, starts: inout [String.Index]?)
+    /// The tags of `line` (`tags(in:)`) with where each stands, for the
+    /// data-table reader (`MarkdownBlockParser.htmlDataTable`): a cell's
+    /// text is the source between two table tags, its inline tags kept as
+    /// written, as a Markdown cell holds them.
+    static func placedTags(in line: Substring)
+        -> (tags: [(tag: HTMLTag, range: Range<Substring.Index>)], opensComment: Bool) {
+        var places: [Range<Substring.Index>]? = []
+        let lexed = lex(line, tagRanges: &places)
+        let ranges = places ?? []
+        var placed: [(tag: HTMLTag, range: Range<Substring.Index>)] = []
+        for piece in lexed.pieces {
+            guard case .tag(let tag) = piece, placed.count < ranges.count else { continue }
+            placed.append((tag: tag, range: ranges[placed.count]))
+        }
+        return (placed, lexed.opensComment)
+    }
+
+    /// `tags(in:)`, and — when `tagRanges` is not nil — where each tag
+    /// stands in `text` (one range per `.tag` piece, in order), for a layout
+    /// line's cells (`cellSegments`) and blocks (`blockTexts`), the readers
+    /// that need the places.
+    private static func lex(_ text: Substring, tagRanges: inout [Range<Substring.Index>]?)
         -> (pieces: [Piece], opensComment: Bool) {
         var pieces: [Piece] = []
         var plain = ""
@@ -864,7 +989,7 @@ enum HTMLBlockSyntax {
             if text[i] == "<", let (tag, next) = tag(in: text, at: i) {
                 if !plain.isEmpty { pieces.append(.text(plain)); plain = "" }
                 pieces.append(.tag(tag))
-                starts?.append(i)
+                tagRanges?.append(i..<next)
                 i = next
             } else {
                 plain.append(text[i])
@@ -1476,11 +1601,30 @@ struct HTMLTag: Equatable {
 /// (4000 unclosed `<div>`s cost what 16 do per line).
 struct LayoutStack {
     static let depthLimit = 16
-    private var open: [(name: String, alignment: MarkdownBlock.Alignment)] = []
+    /// `cells`: for a `<tr>`, the cells opened in it so far (O28 review:
+    /// a row of pictures with captions starts at its row's FIRST cell).
+    private var open: [(name: String, alignment: MarkdownBlock.Alignment, cells: Int)] = []
     private var ignored: [String: Int] = [:]
 
     /// The alignment of what is appended now.
     var alignment: MarkdownBlock.Alignment { open.last?.alignment ?? .natural }
+
+    /// A table row (`<tr>`) is the innermost thing open and no cell of it
+    /// has been opened yet: a row of pictures over their captions may start
+    /// here (`MarkdownBlockParser.picturesOverCaptions`), so it is tried
+    /// once per row, never from a later cell (O28 review: a row's
+    /// captions are all its cells, and a cell after a text cell is none).
+    var innermostIsFreshRow: Bool { open.last.map { $0.name == "tr" && $0.cells == 0 } ?? false }
+
+    /// What is appended now stands in a table cell (`<td>`, `<th>`), the
+    /// innermost thing open, and that cell is its row's FIRST: a picture
+    /// row whose first picture is in it spans the whole row, so the row
+    /// below may hold its captions (`MarkdownBlockParser.captionRow`).
+    var innermostIsRowsFirstCell: Bool {
+        guard open.count >= 2, let cell = open.last, HTMLBlockSyntax.isCellTag(cell.name) else { return false }
+        let row = open[open.count - 2]
+        return row.name == "tr" && row.cells == 1
+    }
 
     /// A `<p>` is open (always the innermost: every block start closes it):
     /// the block loop closes it at the next blank line.
@@ -1490,12 +1634,19 @@ struct LayoutStack {
     }
 
     private static let paragraph = "p"
+    private static let column = "col"
 
     mutating func apply(_ tag: HTMLBlockSyntax.LayoutTag) {
+        // `<col>` has no closing tag (a void element): it opens nothing.
+        if tag.name == Self.column { return }
         guard tag.isClosing else {
             closeParagraph()
+            closeImplied(by: tag.name)
             if open.count < Self.depthLimit {
-                open.append((tag.name, tag.alignment ?? alignment))
+                if HTMLBlockSyntax.isCellTag(tag.name), let row = open.indices.last, open[row].name == "tr" {
+                    open[row].cells += 1
+                }
+                open.append((tag.name, tag.alignment ?? alignment, 0))
             } else {
                 ignored[tag.name, default: 0] += 1
             }
@@ -1509,6 +1660,34 @@ struct LayoutStack {
         open.removeSubrange(index...)
         // Every opener past the depth limit is inside what closed (review N4).
         if !ignored.isEmpty { ignored.removeAll() }
+    }
+
+    /// HTML's omitted end tags of a table (#68 T9; `</td>` and `</tr>` may
+    /// be left out, and READMEs do): a cell opener closes the open cell of
+    /// its row, a row opener the open row of its table (with its cell), a
+    /// section opener (`<thead>`, `<tbody>`, `<tfoot>`) the open section —
+    /// each only when nothing that bounds it (the row, the table) is nearer.
+    /// So a forgotten `</td>` never hands one cell's alignment to the next
+    /// cell or row. The stack holds at most `depthLimit`: bounded.
+    private mutating func closeImplied(by name: String) {
+        let ended: (String) -> Bool
+        let bounds: (String) -> Bool
+        switch name {
+        case "td", "th":
+            ended = HTMLBlockSyntax.isCellTag
+            bounds = HTMLBlockSyntax.isRowBoundaryTag
+        case "tr":
+            ended = { $0 == "tr" }
+            bounds = { $0 == "table" || $0 == "tbody" || $0 == "thead" || $0 == "tfoot" }
+        case "tbody", "thead", "tfoot":
+            ended = { $0 == "tbody" || $0 == "thead" || $0 == "tfoot" }
+            bounds = { $0 == "table" }
+        default:
+            return
+        }
+        guard let index = open.lastIndex(where: { ended($0.name) || bounds($0.name) }),
+              ended(open[index].name) else { return }
+        open.removeSubrange(index...)
     }
 
     /// An open `<p>` ends: at a block start (`apply`, a rule) or at the end

@@ -122,9 +122,16 @@ enum HTMLImageSyntax {
     /// Wrapper tags that may surround or sit next to `<img>` and are dropped.
     /// Opening forms may carry attributes (`<p align="center">`, `<a href=…>`,
     /// `<source srcset=…>`). An `<a href>` is kept for the images inside it
-    /// on the same line (`Tag.link`): a click on them follows it.
-    private static let openingWrappers: Set<String> = ["p", "div", "center", "a", "picture", "source", "br"]
-    private static let closingWrappers: Set<String> = ["p", "div", "center", "a", "picture"]
+    /// on the same line (`Tag.link`): a click on them follows it. The table
+    /// tags (`HTMLBlockSyntax.tableTags`, #68 T9) are layout wrappers: a
+    /// `<tr>` or `</td></tr>` line is a wrapper-only line, and `<td><img
+    /// …></td>` a line of pictures. `</img>` closes nothing (`<img>` is
+    /// void) and draws nothing, as a browser ignores it (the
+    /// all-contributors footer's `<img …>⏎<a …>…</a>⏎</img>`).
+    private static let openingWrappers: Set<String> = Set(["p", "div", "center", "a", "picture", "source", "br"])
+        .union(HTMLBlockSyntax.tableTags)
+    private static let closingWrappers: Set<String> = Set(["p", "div", "center", "a", "picture", "img"])
+        .union(HTMLBlockSyntax.tableTags)
 
     /// Classifies a line (or several joined with `\n`), see `LineScan`. Nil
     /// when the text is anything else — including an empty or blank line.
@@ -147,12 +154,226 @@ enum HTMLImageSyntax {
         scalar.isASCII ? scalar.value == 0x20 || (0x09...0x0D).contains(scalar.value) : scalar.properties.isWhitespace
     }
 
+    // MARK: Pictures and text in one layout text (#68 T9, D2)
+
+    /// A piece of a layout text that holds pictures AND text
+    /// (`pictureSplit`), in source order.
+    enum TextPiece: Equatable {
+        /// Pictures with nothing but white space, `<br>` and wrapper tags
+        /// between them — what `scan` reads as a line of pictures: one
+        /// picture, or one row of them.
+        case pictures([Tag])
+        /// The text between them, its tags balanced: a pair the pictures
+        /// cut (`<a href="u"><img …><br><b>Ana</b></a>`) is opened again
+        /// before the text and closed after it, so the inline pass pairs it
+        /// (K12) and no half of it is drawn raw.
+        case text(String)
+
+        var isPictures: Bool {
+            if case .pictures = self { return true }
+            return false
+        }
+    }
+
+    /// A layout text — a cell's (`<td align="center"><img …><br>Swift
+    /// </td>`), a `<p align="center">` line's — that holds a picture and
+    /// text, cut into its pictures and its text in source order, as a
+    /// browser stacks them: the all-contributors table (`<a href><img …/>
+    /// <br /><sub><b>Name</b></sub></a><br /><a href="#code">💻</a>`) is
+    /// the linked picture, then "Name" (linked) and "💻" below it. A run of
+    /// pictures is what `scan` reads (an `<a href>` around one keeps its
+    /// link, the `<br>` beside it is the run's); the text between runs is a
+    /// text piece. Text with no visible character (a lone `<a href>`, a
+    /// `<br>`) is no piece. Nil — the text stays as written — when it holds
+    /// no `<img`, opens a comment, or holds a picture `scan` does not read.
+    /// Linear: one lex, one walk, one `scan` per run.
+    static func pictureSplit(_ text: Substring) -> [TextPiece]? {
+        guard holdsImageTag(text) else { return nil }
+        let placed = HTMLBlockSyntax.placedTags(in: text)
+        guard !placed.opensComment else { return nil }
+        // A tag the inline pass reads as text (escaped, in a code
+        // span or a formula) is text here too: `Use `<img …>` here`.
+        let literal = literalTagStarts(in: text)
+        // A tag that has a closing tag, open at this point, as written.
+        struct Open {
+            let name: String
+            let source: Substring
+            let isLink: Bool
+        }
+        var open: [Open] = []
+        var pieces: [TextPiece] = []
+        // The text piece being read: where it starts, what is open there,
+        // whether it has a visible character yet.
+        var textStart = text.startIndex
+        var openAtText: [Open] = []
+        var textIsVisible = false
+        // The run of pictures being read (nil: none), what is open at it.
+        var run: (start: Substring.Index, open: [Open], hasImage: Bool)?
+
+        func emitText(upTo end: Substring.Index, closing: [Open]?) {
+            defer { textIsVisible = false }
+            guard textIsVisible else { return }
+            var shown = openAtText.map { String($0.source) }.joined() + text[textStart..<end]
+            if let closing { shown += closing.reversed().map { "</\($0.name)>" }.joined() }
+            let trimmed = shown.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { pieces.append(.text(trimmed)) }
+        }
+        /// Ends the run at `end`: a run with a picture is a piece (the text
+        /// before it one too); one without is the text's.
+        func endRun(at end: Substring.Index) -> Bool {
+            guard let current = run else { return true }
+            run = nil
+            guard current.hasImage else { return true }
+            let link = current.open.last(where: \.isLink).map { String($0.source) } ?? ""
+            guard case .tags(let tags)? = scan((link + text[current.start..<end])[...]), !tags.images.isEmpty
+            else { return false }
+            emitText(upTo: current.start, closing: current.open)
+            pieces.append(.pictures(tags.images))
+            textStart = end
+            openAtText = open
+            return true
+        }
+
+        var cursor = text.startIndex
+        for (tag, range) in placed.tags {
+            if !literal.isEmpty, literal.contains(text.utf8.distance(from: text.startIndex, to: range.lowerBound)) {
+                continue
+            }
+            if !isBlank(text[cursor..<range.lowerBound]) {
+                guard endRun(at: cursor) else { return nil }
+                textIsVisible = true
+            }
+            let isPicture = tag.name == "img"
+            // `</br>` joins the run as `<br>` does (`scanTag` reads both
+            // as a break): else the text after the picture opened on it.
+            if isPicture || (tag.isClosing ? closingWrappers : openingWrappers).contains(tag.name) || tag.name == "br" {
+                if run == nil { run = (range.lowerBound, open, false) }
+                if isPicture { run?.hasImage = true }
+            } else {
+                // A tag is no visible text (its content is); a run ends at it.
+                guard endRun(at: range.lowerBound) else { return nil }
+            }
+            if hasClosingTag(tag.name) {
+                if !tag.isClosing {
+                    open.append(Open(name: tag.name, source: text[range],
+                                     isLink: tag.name == "a" && tag.hasAttribute("href")))
+                    // Every text piece re-opens what is open; a
+                    // deeper nest than any cell holds stays as written (k
+                    // open tags over k pictures cost k² otherwise).
+                    if open.count > maxReopened { return nil }
+                } else if let index = open.lastIndex(where: { $0.name == tag.name }) {
+                    open.removeSubrange(index...)
+                }
+            }
+            cursor = range.upperBound
+        }
+        if !isBlank(text[cursor...]) {
+            guard endRun(at: cursor) else { return nil }
+            textIsVisible = true
+        }
+        // Read from the pieces, not a flag `endRun` sets: the Debug
+        // build's flow check does not see a local function's writes and
+        // warned that the line after this guard never runs.
+        guard endRun(at: text.endIndex), pieces.contains(where: \.isPictures) else { return nil }
+        emitText(upTo: text.endIndex, closing: nil)
+        return pieces
+    }
+
+    /// How many open tags a text piece re-opens at most: a deeper nest
+    /// than any cell holds is left as written (`pictureSplit` nil).
+    private static let maxReopened = 32
+
+    /// The UTF-8 offsets (from `text.startIndex`) of the `<`s the
+    /// inline pass reads as text — escaped (`\<`), inside a code span or a
+    /// formula — walked as `HTMLBlockSyntax.unclosedCommentStart` walks.
+    private static func literalTagStarts(in text: Substring) -> Set<Int> {
+        guard text.utf8.contains(where: { $0 == UInt8(ascii: "`") || $0 == UInt8(ascii: "\\")
+            || $0 == UInt8(ascii: "$") }) else { return [] }
+        let string = String(text)
+        let bytes = string.utf8
+        let codeSpans = InlineSyntaxScanner.CodeSpanTable(string)
+        var formulas = InlineMathSegmenter.Cursor(string, codeSpans: codeSpans)
+        var literal: Set<Int> = []
+        func markTags(from start: String.Index, to stop: String.Index) {
+            var i = start
+            while i < stop {
+                if bytes[i] == UInt8(ascii: "<") { literal.insert(bytes.distance(from: bytes.startIndex, to: i)) }
+                i = bytes.index(after: i)
+            }
+        }
+        var index = string.startIndex
+        while index < string.endIndex {
+            let offset = bytes.distance(from: bytes.startIndex, to: index)
+            if !formulas.formulas.isEmpty, let formula = formulas.formula(at: offset) {
+                formulas.pass()
+                let stop = bytes.index(bytes.startIndex, offsetBy: formula.end)
+                markTags(from: index, to: stop)
+                index = stop
+                continue
+            }
+            let byte = bytes[index]
+            let next = bytes.index(after: index)
+            if byte == UInt8(ascii: "\\"), next < string.endIndex, bytes[next] < 0x80,
+               MarkdownTheme.escapableChars.contains(Character(Unicode.Scalar(bytes[next]))) {
+                if bytes[next] == UInt8(ascii: "<") { literal.insert(offset + 1) }
+                index = bytes.index(after: next)
+                continue
+            }
+            if byte == UInt8(ascii: "`") {
+                let span = codeSpans.span(at: string[index...])
+                if span.content != nil { markTags(from: index, to: span.end) }
+                index = span.end
+                continue
+            }
+            index = next
+        }
+        return literal
+    }
+
+    /// Whether `text` holds `<img` in any case: the one test every layout
+    /// text pays before `pictureSplit` lexes it.
+    private static func holdsImageTag(_ text: Substring) -> Bool {
+        var bytes = text.utf8.makeIterator()
+        var matched = 0
+        let expected: [UInt8] = [UInt8(ascii: "<"), UInt8(ascii: "i"), UInt8(ascii: "m"), UInt8(ascii: "g")]
+        while let byte = bytes.next() {
+            let lowered = matched == 0 ? byte : byte | 0x20
+            if lowered == expected[matched] {
+                matched += 1
+                if matched == expected.count { return true }
+            } else {
+                matched = byte == UInt8(ascii: "<") ? 1 : 0
+            }
+        }
+        return false
+    }
+
+    /// White space and no-break spaces (`&nbsp;`) only, as `scan` reads
+    /// what stands between two tags of a line of pictures.
+    private static func isBlank(_ text: Substring) -> Bool {
+        guard !text.allSatisfy(\.isWhitespace) else { return true }
+        return text.replacingOccurrences(of: "&nbsp;", with: " ", options: .caseInsensitive).allSatisfy(\.isWhitespace)
+    }
+
+    /// The names without a closing tag (void elements): they open nothing.
+    private static let voidNames: Set<String> = ["br", "img", "hr", "source", "col", "wbr", "input", "area",
+                                                 "embed", "track", "meta", "link", "param", "base"]
+    private static func hasClosingTag(_ name: String) -> Bool { !voidNames.contains(name) }
+
     /// `width` attribute → `ImageWidth`: `120` / `120px` → 120 pt at 100 %
     /// zoom; `50%` → half the column cap. Decimals are accepted; zero,
     /// negative, empty or any other unit/garbage → nil (the attribute is
     /// ignored and the image's own width applies, like a Markdown image).
+    /// One `;` at the end is read past (`100px;`, as the all-contributors
+    /// generator writes every avatar's width, CSS-like): a browser reads the
+    /// number before it; ignored here, an avatar was drawn at its file's
+    /// own size (GitHub serves 460 px) instead of 100.
     static func width(from raw: String) -> ImageWidth? {
         var text = Substring(raw.trimmingCharacters(in: .whitespaces))
+        if text.hasSuffix(";") {
+            text = text.dropLast()
+            while text.last?.isWhitespace == true { text = text.dropLast() }
+        }
         var isPercent = false
         if text.hasSuffix("%") {
             isPercent = true
@@ -276,7 +497,8 @@ enum HTMLImageSyntax {
         var width: Range<Int>?
         /// `href` of an `<a>` tag (only read for `a`).
         var href: Range<Int>?
-        /// `align` of a layout tag (only read for `p` and `div`).
+        /// `align` of a layout tag (only read for `p`, `div` and the table
+        /// tags).
         var align: Range<Int>?
         /// `id` of a layout tag or an `<img>` (v1.18: a link target,
         /// `LayoutTag.id`, `Tag.id`).
@@ -337,6 +559,14 @@ enum HTMLImageSyntax {
                 if let tag {
                     if isFirstTag { leadsWithLayout = true }
                     layout.append(Layout(tag: tag, beforeImage: images.count))
+                    // The next cell's picture never touches this cell's
+                    // (`</td><td>`): a gap, as a browser's cells have. A
+                    // row (or table) opened after a picture of the line
+                    // (`…</td></tr><tr><td><img …>`) starts a line of its own.
+                    if !tag.isClosing, HTMLBlockSyntax.isCellTag(tag.name) { pendingSpace = true }
+                    if !tag.isClosing, !images.isEmpty, HTMLBlockSyntax.isRowBoundaryTag(tag.name) {
+                        pendingBreak = true
+                    }
                 }
                 isFirstTag = false
                 i = end
@@ -404,10 +634,10 @@ enum HTMLImageSyntax {
                    id: attributes.id.flatMap { HTMLBlockSyntax.anchorName(ofValue: string(bytes, $0)) })
     }
 
-    /// `HTMLBlockSyntax.layoutTags` asked by comparison, not hashing: every
-    /// wrapper tag of every scan asks it.
+    /// `HTMLBlockSyntax.layoutTags` asked by comparison for the commonest
+    /// names first: every wrapper tag of every scan asks it.
     private static func isLayoutName(_ name: String) -> Bool {
-        name == "div" || name == "p" || name == "center"
+        name == "div" || name == "p" || name == "center" || HTMLBlockSyntax.isTableTag(name)
     }
 
     /// One tag starting at `start` (a `<`).

@@ -194,7 +194,15 @@ struct WindowConfigurator: NSViewRepresentable {
         // scene setup has finished; apply() is a no-op when the size
         // already matches, so this never causes a visible double-jump.
         DispatchQueue.main.async {
-            WindowSizeMemory.apply(to: window, in: defaults)
+            // Restored after all: its view attached before AppKit had
+            // finished restoring windows (`watchRestorationAtLaunch`), and
+            // the frame restoration set since stays, as above. The
+            // remembered size is by now the last restored window's
+            // (measured on macOS 27.2: two windows left at 700 and 900 both
+            // came back at 900).
+            if !WindowTabbing.wasRestored(window) {
+                WindowSizeMemory.apply(to: window, in: defaults)
+            }
             sized?(window)
         }
     }
@@ -391,8 +399,10 @@ enum WindowTabbing {
     /// document opened at the same launch gets its window after it; the
     /// notification comes at every launch, also with nothing to restore
     /// (then before `didFinishLaunching`, before any document window). The
-    /// views of restored windows attach before or after it — the ones
-    /// before it were tabs of a restored group in every run, `.tab` anyway.
+    /// views of restored windows attach before or after it — tabs of a
+    /// restored group (`.tab` anyway) and windows of their own too (the
+    /// first one restored in every run): `sizeOnAttach` asks again on the
+    /// next turn.
     /// Call before the first window exists (`QuickMDApp.init`). `center` and
     /// `windows` are the tests' seams.
     static func watchRestorationAtLaunch(center: NotificationCenter = .default,
@@ -731,6 +741,67 @@ enum WindowSizeMemory {
                                         isFullScreen: window.styleMask.contains(.fullScreen))
     }
 
+    // MARK: Side by side's growth across a relaunch
+
+    /// At ⌘Q nothing of ours can: AppKit saves a window's frame for state
+    /// restoration before any quit hook could give the growth back
+    /// (measured, macOS 27.2: a frame set in `applicationShouldTerminate` or
+    /// `applicationWillTerminate` never reached the saved state, and side by
+    /// side's minimum widened the window again a turn later). A window quit
+    /// while side by side had grown it came back that wide, without side by
+    /// side (it never comes back by itself). So the width it owes travels in
+    /// the window's own restorable state (`TabAwareView`): only that number,
+    /// only while the growth is in effect, and it is given back when the
+    /// window is restored (`giveBackAfterRelaunch`). The growth itself stays
+    /// `SideBySideGrowthState`'s alone.
+    static let widthToGiveBackKey = "QuickMD.sideBySide.widthToGiveBack"
+
+    /// The width `window` owes side by side's growth now: the width of the
+    /// size it would remember (`sizeToRemember`) while that is narrower
+    /// than the window — grown and not resized by hand since. nil
+    /// otherwise, and in full screen.
+    static func widthToGiveBack(_ window: NSWindow) -> CGFloat? {
+        guard let size = sizeToRemember(window), size.width < window.frame.width - 1 else { return nil }
+        return size.width
+    }
+
+    /// Writes what `window` owes (`widthToGiveBack`) into its restorable
+    /// state; nothing when it owes nothing.
+    static func encodeGrowth(of window: NSWindow, into coder: NSCoder) {
+        guard let width = widthToGiveBack(window) else { return }
+        coder.encode(Double(width), forKey: widthToGiveBackKey)
+    }
+
+    /// Reads what `window` owed when its state was saved, if anything, and
+    /// gives it back (`giveBackAfterRelaunch`).
+    static func restoreGrowth(of window: NSWindow, from coder: NSCoder, in defaults: UserDefaults = .standard) {
+        guard coder.containsValue(forKey: widthToGiveBackKey) else { return }
+        giveBackAfterRelaunch(window, width: coder.decodeDouble(forKey: widthToGiveBackKey), in: defaults)
+    }
+
+    /// State restoration just set `window`'s saved frame; `width` is what it
+    /// owed side by side when that frame was saved. The window gets that
+    /// width at its current origin, kept on the screen, no narrower than the
+    /// column's floor (`openingSize`), and the size is remembered
+    /// (`persist`): the restorer's own resize ends a live resize and was
+    /// just remembered at the grown width, and the second `apply` of a
+    /// window that attached before the restoration (still queued,
+    /// `WindowConfigurator.sizeOnAttach`) would put that width back
+    /// (measured). Nothing when `width` is not a usable width or not
+    /// narrower than the window, in full screen, or while side by side has
+    /// grown the window in this process (it keeps that width).
+    static func giveBackAfterRelaunch(_ window: NSWindow, width: Double, in defaults: UserDefaults = .standard) {
+        guard width.isFinite, CGFloat(width) >= minSize.width, CGFloat(width) < window.frame.width - 1,
+              !window.styleMask.contains(.fullScreen),
+              !sideBySideGrowth.isGrown(group: group(window)) else { return }
+        let target = openingSize(NSSize(width: CGFloat(width), height: window.frame.height), in: defaults).width
+        guard target < window.frame.width - 1 else { return }
+        let frame = SideBySideGrowthState.restoredFrame(current: window.frame, width: target,
+                                                       screen: (window.screen ?? NSScreen.main)?.visibleFrame)
+        window.setFrame(frame, display: false)
+        persist(window)
+    }
+
     private static func persist(_ window: NSWindow) {
         guard let size = sizeToRemember(window) else { return }
         guard size.width >= minSize.width, size.height >= minSize.height else { return }
@@ -821,14 +892,46 @@ enum WindowSizeMemory {
 /// NSView subclass that fires `onWindowAttached` exactly once, when the host
 /// NSWindow becomes available via `viewDidMoveToWindow`. More reliable than
 /// `DispatchQueue.main.async` polling.
-private final class TabAwareView: NSView {
+///
+/// It also carries the width side by side's growth owes into the window's
+/// restorable state (`WindowSizeMemory.encodeGrowth` / `restoreGrowth`):
+/// the one view of ours in every document window. AppKit saves and restores
+/// a view's state only when it has an identifier (set at the attach, which
+/// comes before AppKit restores the window's state: measured), and saves it
+/// again only after `invalidateRestorableState` — at every resize of the
+/// window, as every growth, give-back and resize by hand is one. Internal
+/// for the tests.
+final class TabAwareView: NSView {
     var onWindowAttached: ((NSWindow) -> Void)?
     private var fired = false
+    private var resizeToken: NSObjectProtocol?
+
+    static let restorationIdentifier = NSUserInterfaceItemIdentifier("QuickMD.TabAwareView")
+
+    deinit {
+        if let resizeToken { NotificationCenter.default.removeObserver(resizeToken) }
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard !fired, let window = self.window else { return }
         fired = true
+        identifier = Self.restorationIdentifier
+        resizeToken = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: window, queue: nil
+        ) { [weak self] _ in
+            self?.invalidateRestorableState()
+        }
         onWindowAttached?(window)
+    }
+
+    override func encodeRestorableState(with coder: NSCoder) {
+        super.encodeRestorableState(with: coder)
+        if let window { WindowSizeMemory.encodeGrowth(of: window, into: coder) }
+    }
+
+    override func restoreState(with coder: NSCoder) {
+        super.restoreState(with: coder)
+        if let window { WindowSizeMemory.restoreGrowth(of: window, from: coder) }
     }
 }

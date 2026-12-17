@@ -167,6 +167,20 @@ struct RowImage: Sendable, Equatable {
     let separator: Separator
     /// HTML `<img width>` (nil for Markdown images) — `ImageWidth`.
     var width: ImageWidth? = nil
+    /// The words a README's table writes under this picture (1.18, O28):
+    /// nil for every row but a table row of pictures whose own table gives
+    /// it captions (`MarkdownBlockParser.captionRow`). Drawn under the
+    /// picture, wrapped to its column (`BlockLayout.ImageRow.columnWidth`).
+    var caption: Caption? = nil
+
+    /// A picture's caption: inline Markdown, rendered by the parse as the
+    /// paragraph its cell drew before (fonts, links, notes), lined up as its
+    /// cell's `align` says — centred where nothing says otherwise.
+    struct Caption: Sendable, Equatable {
+        /// The rendered text, its paragraph style already at `alignment`.
+        let text: AttributedString
+        let alignment: MarkdownBlock.Alignment
+    }
 }
 
 // MARK: - Table Style
@@ -174,12 +188,26 @@ struct RowImage: Sendable, Equatable {
 /// How a `.table` block is drawn. Every Markdown table is `.grid`; YAML front
 /// matter that `FrontMatter` can read is a `.properties` table — two columns,
 /// key | value, no header band, keys literal and in the secondary text colour
-/// with a column only as wide as the widest key (capped at 40 %). One block
-/// kind for both, so selection, copy, search and the `.exact` measurement are
-/// the table pipeline's, not a parallel one.
+/// with a column only as wide as the widest key (capped at 40 %). A
+/// text-only HTML table without a header row is a `.headerlessGrid` (#68,
+/// the owner's O29): the front-matter table's look — no header band, the
+/// first column as wide as its widest cell (the same 40 % cap) — with grid
+/// cells (inline Markdown and formulas, no key colour), any column count.
+/// One block kind for all three, so selection, copy, search and the
+/// `.exact` measurement are the table pipeline's, not a parallel one.
 enum TableStyle: Sendable, Equatable {
     case grid
     case properties
+    case headerlessGrid
+
+    /// Whether the cells are inline Markdown with formulas, as a Markdown
+    /// table's (`.grid`, `.headerlessGrid`); a front-matter table's are its
+    /// literal keys and YAML values.
+    var hasGridCells: Bool { self != .properties }
+
+    /// Whether the first column is as wide as its widest cell (capped at
+    /// `BlockLayout.Table.keyColumnMaxFraction`), not an equal share.
+    var fitsFirstColumn: Bool { self != .grid }
 }
 
 // MARK: - Content Block Types
@@ -285,7 +313,11 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// What a quoted heading's `sourceLine` is read from
     /// (`QuotedHeadings.of`; constraint 15: parser-assigned, never
     /// re-derived). Set for every quote and alert the parser
-    /// builds; nil for every other block.
+    /// builds. An HTML table's (#68): the source line each of its rows
+    /// starts on, its header row first when it has one, then the line after
+    /// its `</table>` — its rows are no line each, as a Markdown table's are
+    /// (`SelectionRows.sourceLines(ofBand:in:block:)`). nil for every other
+    /// block.
     let bodySourceLines: [Int]?
     /// How the HTML layout containers around this block line it up
     /// (`<p align="center">`, `<div align="right">`, `<center>`; #68 T3):
@@ -527,10 +559,11 @@ struct MarkdownBlock: Identifiable, Sendable {
         return MarkdownBlock(id: text.id, content: text.content, sourceLine: sourceLine, isFootnoteList: true)
     }
     static func table(index: Int, headers: [String], rows: [[String]], alignments: [TextAlignment],
-                      style: TableStyle, sourceLine: Int, isFrontMatter: Bool = false) -> MarkdownBlock {
+                      style: TableStyle, sourceLine: Int, isFrontMatter: Bool = false,
+                      bodySourceLines: [Int]? = nil) -> MarkdownBlock {
         MarkdownBlock(id: "table-\(index)",
                       content: .table(headers: headers, rows: rows, alignments: alignments, style: style),
-                      sourceLine: sourceLine, isFrontMatter: isFrontMatter)
+                      sourceLine: sourceLine, isFrontMatter: isFrontMatter, bodySourceLines: bodySourceLines)
     }
     static func codeBlock(index: Int, code: String, language: String, sourceLine: Int,
                           isFrontMatter: Bool = false) -> MarkdownBlock {

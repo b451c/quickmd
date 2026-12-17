@@ -160,6 +160,38 @@ final class HTMLImageTests: XCTestCase {
                        [Found(url: "g.png", alt: "", width: nil, line: 0)])
     }
 
+    /// The all-contributors generator writes every avatar `width="100px;"`
+    /// (CSS-like): read as 100, as a browser reads it, the avatar is drawn
+    /// 100 pt wide, never at its file's own size. One `;` at the end is
+    /// read past whatever stands before it; a `%` and anything that is no
+    /// width read as before.
+    func testAnAvatarsWidthWithASemicolonIsItsWidth() {
+        let cases: [(String, ImageWidth?)] = [
+            ("100px;", .points(100)),
+            ("100px", .points(100)),
+            ("100 ", .points(100)),
+            ("100;", .points(100)),
+            (" 80PX ; ", .points(80)),
+            ("50%;", .fraction(0.5)),
+            ("50%", .fraction(0.5)),
+            (";", nil),
+            ("px;", nil),
+            ("%;", nil),
+            ("100px;;", nil),
+            ("auto;", nil),
+            ("10em;", nil),
+            ("-5;", nil),
+            ("0;", nil),
+            ("100;px", nil),
+        ]
+        for (raw, expected) in cases {
+            XCTAssertEqual(HTMLImageSyntax.width(from: raw), expected, "width=\(raw)")
+        }
+        let avatar = #"<a href="https://a.example/ana"><img src="https://avatars.example/u/1?v=4" "#
+            + #"width="100px;" alt="Ana"/></a>"#
+        XCTAssertEqual(images(parse(avatar)).map(\.width), [.points(100)])
+    }
+
     func testImageWidthDisplayRule() {
         // Points scale with zoom and never exceed the column; a percentage is
         // a fraction of the (already zoomed) cap, clamped to 100 %.
@@ -285,16 +317,23 @@ final class HTMLImageTests: XCTestCase {
         XCTAssertTrue(images(wrapped).isEmpty)
         XCTAssertEqual(kinds(wrapped), ["text"])
         XCTAssertEqual(plainText(wrapped[0])?.contains("<"), false, "the wrapper's tags draw nothing")
-        for line in ["</img>", "<img src=\"a.png\"> caption", "<img src=a.png>text",
+        for line in ["<img src=\"a.png\"> caption", "<img src=a.png>text",
                      "<p", "<>", "< img src=a.png>", "<imgsrc=a.png>",
                      // `</br>` left this list in 1.17: it is a line break,
                      // as `<br>` is (`LineBreakTagTests.testAClosingBrIsABreakToo`).
-                     "<img src=\"a.png\" alt=\"x\" <b>", "<table>"] {
+                     // `</img>` in 1.18: it closes nothing and draws
+                     // nothing, as a browser ignores it (below).
+                     "<img src=\"a.png\" alt=\"x\" <b>", "<tabler>"] {
             let blocks = parse(line)
             XCTAssertTrue(images(blocks).isEmpty, line)
             XCTAssertEqual(kinds(blocks), ["text"], line)
-            XCTAssertEqual(plainText(blocks[0])?.contains("<"), true, "\(line) must stay literal")
+            XCTAssertEqual(blocks.first.flatMap(plainText)?.contains("<"), true, "\(line) must stay literal")
         }
+        // A table's tags are layout since #68 T9 (`HTMLTableTests`): a line
+        // of them draws nothing. So does a stray `</img>` (the
+        // all-contributors footer), as in a browser.
+        XCTAssertEqual(kinds(parse("<table>")), [])
+        XCTAssertEqual(kinds(parse("</img>")), [])
     }
 
     func testInlineImgInsideParagraphStaysText() {

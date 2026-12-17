@@ -9,7 +9,7 @@ import Foundation
 
 /// An inline HTML tag the inline pass reads (`MarkdownRenderer
 /// .renderInlineFormatting`): `<b>`, `<strong>`, `<i>`, `<em>`, `<code>`,
-/// `<kbd>`, `<a href>`, `<span>`, `<br>`, and the layout tags met inside
+/// `<kbd>`, `<a href>`, `<span>`, `<sub>`, `<sup>`, `<br>`, and the layout tags met inside
 /// text, as READMEs write them in running text.
 ///
 /// A tag is markup only as half of a PAIR inside its own text (a
@@ -42,7 +42,13 @@ struct HTMLInlineTag {
         case kbd
         /// `<a>`: a link when it has an `href`, else nothing (an anchor).
         case link
-        /// `<span>`: nothing, its content as it is.
+        /// `<span>`: nothing, its content as it is. `<sub>` and `<sup>`
+        /// too (#68 T9, D2), but only where no text stands before the
+        /// opener on its line (`LineText`): the all-contributors table's
+        /// `<sub><b>Name</b></sub>` reads "Name". After text they stay as
+        /// written, as in 1.17: drawn flat, `2<sup>10</sup>` would read
+        /// "210" and `H<sub>2</sub>O` "H2O" — a meaning the page never had.
+        /// Never raised or lowered (a look the owner has not been shown).
         case span
         /// `<br>`, `</br>`: one line break (`MarkdownRenderer.lineBreak`).
         case lineBreak
@@ -54,12 +60,25 @@ struct HTMLInlineTag {
         /// "text". `<hr>` has no closing tag, so it is half of no pair and
         /// stays text.
         case layout
+        /// `<table>`, `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<td>`,
+        /// `<th>`, `<caption>`, `<colgroup>`, `<col>` met in text (#68
+        /// T9): drawn as NOTHING wherever they
+        /// stand, paired or not — a browser never shows a table's tags, and
+        /// HTML lets `</td>` and `</tr>` be left out, so "a lone half is
+        /// text" would put raw cell tags on the page. Between two visible
+        /// characters such tags draw one space, so two cells never run
+        /// together (`A</td><td>B` reads "A B"). The block parser makes each
+        /// cell on a line of its own a paragraph (`HTMLBlockSyntax
+        /// .tableTags`); this is for the rest (a cell's later lines, a
+        /// quote, an item's text).
+        case table
     }
 
     /// THE vocabulary: every tag name the inline pass reads, lower case.
     enum Name: String, CaseIterable {
-        case b, strong, i, em, code, kbd, a, span, br
+        case b, strong, i, em, code, kbd, a, span, sub, sup, br
         case p, div, center, h1, h2, h3, h4, h5, h6, hr
+        case table, thead, tbody, tfoot, tr, td, th, caption, colgroup, col
 
         var meaning: Meaning {
             switch self {
@@ -68,9 +87,10 @@ struct HTMLInlineTag {
             case .code: return .code
             case .kbd: return .kbd
             case .a: return .link
-            case .span: return .span
+            case .span, .sub, .sup: return .span
             case .br: return .lineBreak
             case .p, .div, .center, .h1, .h2, .h3, .h4, .h5, .h6, .hr: return .layout
+            case .table, .thead, .tbody, .tfoot, .tr, .td, .th, .caption, .colgroup, .col: return .table
             }
         }
 
@@ -79,7 +99,8 @@ struct HTMLInlineTag {
         /// opener of its own name (`<b>x</strong>y` holds no pair), the
         /// nearest one. Nil for the void tags, which have no closing tag
         /// and so are half of no pair: `<br>` (a line break by itself) and
-        /// `<hr>`.
+        /// `<hr>`; and the table tags, which pair with nothing (`Meaning
+        /// .table`: nothing, alone or not).
         var stack: Int? {
             switch self {
             case .b: return 0
@@ -99,12 +120,14 @@ struct HTMLInlineTag {
             case .h4: return 14
             case .h5: return 15
             case .h6: return 16
-            case .br, .hr: return nil
+            case .sub: return 17
+            case .sup: return 18
+            case .br, .hr, .table, .thead, .tbody, .tfoot, .tr, .td, .th, .caption, .colgroup, .col: return nil
             }
         }
 
         /// How many stacks `stack` numbers.
-        static let stackCount = 17
+        static let stackCount = 19
     }
 
     let name: Name
@@ -293,6 +316,50 @@ struct HTMLInlineTag {
             return true
         default:
             return false
+        }
+    }
+}
+
+extension HTMLInlineTag {
+
+    /// Whether text stands before a place on its line, for a `<sub>` /
+    /// `<sup>` opener (`Meaning.span`): a pair after text stays as written
+    /// (`x<sup>2</sup>`, `2<sup>10</sup>`, `H<sub>2</sub>O`), a pair with
+    /// only white space and tags of the vocabulary before it on its line
+    /// draws its content (`<img …/><br /><sub><b>Name</b></sub>`). Anything
+    /// else is text: a character, an escape, a backtick, an entity, a `<`
+    /// that is no tag of the vocabulary. A line ends at a `\n` of the text
+    /// (a `<br>` is a tag, so it ends none).
+    ///
+    /// Asked at places in order (the inline pass walks forward): each byte
+    /// is looked at once more at most — linear, never a search back from
+    /// every opener (constraint 23).
+    struct LineText {
+        private var checked: String.Index
+        private var hasText = false
+
+        init(_ text: String) { checked = text.startIndex }
+
+        mutating func standsBefore(_ place: String.Index, in text: String) -> Bool {
+            let bytes = text.utf8
+            var i = checked
+            while i < place {
+                let byte = bytes[i]
+                if byte == UInt8(ascii: "\n") {
+                    hasText = false
+                } else if !hasText, byte != UInt8(ascii: " "), byte != UInt8(ascii: "\t") {
+                    // A tag of the vocabulary draws no character; it is
+                    // skipped whole (lexed up to `place` at most).
+                    if byte == UInt8(ascii: "<"), let tag = HTMLInlineTag.scan(text[i..<place]) {
+                        i = tag.end
+                        continue
+                    }
+                    hasText = true
+                }
+                i = bytes.index(after: i)
+            }
+            if place > checked { checked = place }
+            return hasText
         }
     }
 }
