@@ -866,17 +866,35 @@ extension NSTextView {
     /// describe the installed string; while it does not (no table yet), only
     /// the text is drawn.
     func drawTable(in dirtyRect: NSRect, background: NSColor, layout: TableTextLayout?, ruleColor: NSColor,
-                   drawText: () -> Void) {
+                   drawText: (NSRect) -> Void) {
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(roundedRect: bounds, xRadius: BlockLayout.Table.cornerRadius,
                      yRadius: BlockLayout.Table.cornerRadius).addClip()
         background.setFill()
         dirtyRect.fill()
-        drawText()
+        drawText(layout.map { headerWhole(in: dirtyRect, of: [$0]) } ?? dirtyRect)
         if let layout, layout.length == (textStorage?.length ?? 0) {
             paintTableRules(layout: layout, color: ruleColor, in: dirtyRect)
         }
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// `dirtyRect`, with the whole header band of every table of `layouts`
+    /// it meets: what to ask the text to draw. A header cell's ground is
+    /// AppKit's (`NSTextBlock.backgroundColor`), and AppKit paints it only
+    /// for a rect that holds one of that cell's LINES. A scroll that uncovers
+    /// the table draws it strip by strip, and a strip inside the cell's
+    /// padding holds none: it stayed without the ground, a bare band above or
+    /// below the header's text until the next whole draw. The context stays
+    /// clipped to the dirty part, so nothing is painted twice.
+    func headerWhole(in dirtyRect: NSRect, of layouts: [TableTextLayout]) -> NSRect {
+        layouts.reduce(dirtyRect) { rect, layout in
+            guard layout.showsHeader else { return rect }
+            let header = (0..<layout.columnCount)
+                .compactMap { tableCellBounds(band: 0, column: $0, layout: layout) }
+                .reduce(NSRect.null) { $0.union($1) }
+            return header.intersects(dirtyRect) ? rect.union(header) : rect
+        }
     }
 
     /// The insertion index for `point` (view coordinates), confined to the cell
@@ -1011,7 +1029,7 @@ extension NSTextView {
     /// lookup, for a string without one (`holdsQuotedTables`).
     ///
     /// `around` (a dirty rect, a point's empty rect): only the tables laid
-    /// out across its height — every one that meets it, perhaps one more —
+    /// out across its height — every one that meets it, perhaps one or two more —
     /// read from the characters laid out there, so a draw or a click in a
     /// body of many tables reads the few it touches, not all of them. The
     /// height is widened by what of a cell no line covers (its padding and
@@ -1028,7 +1046,13 @@ extension NSTextView {
             let band = NSRect(x: 0, y: rect.minY - textContainerOrigin.y - reach,
                               width: max(textContainer.size.width, bounds.width), height: rect.height + 2 * reach)
             let glyphs = layoutManager.glyphRange(forBoundingRect: band, in: textContainer)
-            range = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            // TextKit looks through the lines in reading order: above the one
+            // line of a band's first cell, centred beside a taller cell, it
+            // finds nothing, or only what stands before the band. One
+            // character more on either side reaches into that band.
+            let near = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            let start = max(0, near.location - 1), end = min(storage.length, NSMaxRange(near) + 1)
+            range = NSRange(location: start, length: end - start)
             guard range.length > 0 else { return [] }
         }
         var tables: [(box: QuotedTableBox, rect: NSRect)] = []
@@ -1086,11 +1110,11 @@ extension NSTextView {
     /// layout in this string), then its 1 pt outline, inside its rect
     /// (a table row's stroke lies half outside its view, where this view
     /// would clip it) — grounds, clip and outline on device pixels.
-    func drawQuotedTables(in dirtyRect: NSRect, drawText: () -> Void) {
+    func drawQuotedTables(in dirtyRect: NSRect, drawText: (NSRect) -> Void) {
         let tables = quotedTables(around: dirtyRect).filter { $0.rect.intersects(dirtyRect) }
             .map { (box: $0.box, rect: onDevicePixels($0.rect)) }
         guard !tables.isEmpty else {
-            drawText()
+            drawText(dirtyRect)
             return
         }
         let radius = BlockLayout.Table.cornerRadius
@@ -1104,7 +1128,7 @@ extension NSTextView {
         }
         clip.windingRule = .evenOdd
         clip.addClip()
-        drawText()
+        drawText(headerWhole(in: dirtyRect, of: tables.map(\.box.layout)))
         NSGraphicsContext.restoreGraphicsState()
         let width = BlockLayout.Table.borderWidth
         for table in tables {

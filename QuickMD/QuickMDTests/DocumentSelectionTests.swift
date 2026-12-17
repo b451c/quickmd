@@ -1464,7 +1464,7 @@ final class SelectionAcrossCutTests: XCTestCase {
         override func draw(_ dirtyRect: NSRect) {
             guard let table else { return super.draw(dirtyRect) }
             drawTable(in: dirtyRect, background: table.background, layout: table.layout, ruleColor: table.rules) {
-                super.draw(dirtyRect)
+                super.draw($0)
             }
         }
 

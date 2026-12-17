@@ -167,7 +167,7 @@ final class TableTextView: SelfSizingTextView {
     /// be untested.
     override func draw(_ dirtyRect: NSRect) {
         drawTable(in: dirtyRect, background: tableBackground, layout: tableLayout, ruleColor: tableRuleColor) {
-            super.draw(dirtyRect)
+            super.draw($0)
         }
     }
 
