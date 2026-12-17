@@ -377,6 +377,29 @@ final class WindowTabbingTests: XCTestCase {
         last.fakeTabs = nil
     }
 
+    /// A window restoration brought back keeps the size the reader left it
+    /// with, not the remembered size of the last window resized; a window
+    /// opened on its own still takes the remembered size.
+    func testARestoredWindowKeepsTheSizeItWasLeftWith() {
+        defaults.set(450.0, forKey: "lastWindowFrameWidth")
+        defaults.set(400.0, forKey: "lastWindowFrameHeight")
+        let restored = FakeWindow(width: 640, height: 480)
+        restored.fakeVisible = true
+        let left = restored.frame.size
+        WindowTabbing.noteRestored([restored])
+        let opened = FakeWindow(width: 640, height: 480)
+        opened.fakeVisible = true
+        var sized: [CGFloat] = []
+        for window in [restored, opened] {
+            WindowConfigurator.joinAndSize(window, among: { [window] }, appKitTabs: true, in: defaults,
+                                           sized: { sized.append($0.frame.width) })
+        }
+        drainMainQueue()
+        XCTAssertEqual(restored.frame.size, left, "the size it was left with")
+        XCTAssertEqual(opened.frame.width, 450, "a new window of its own: the remembered size")
+        XCTAssertEqual(sized, [640, 450], "each sized once")
+    }
+
     /// The windows that exist when AppKit says it has finished restoring are
     /// the restored ones; later windows (a document opened at the same
     /// launch) are not, and the note is taken once.

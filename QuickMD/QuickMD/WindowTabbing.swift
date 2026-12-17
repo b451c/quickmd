@@ -104,8 +104,13 @@ struct WindowConfigurator: NSViewRepresentable {
     /// size is remembered (tests pass their own suite: constraint 28).
     static func sizeOnAttach(_ window: NSWindow, merged: Bool, in defaults: UserDefaults = .standard,
                              sized: ((NSWindow) -> Void)?) {
-        guard !merged else {
-            // A tab has the group's frame.
+        guard !merged, !WindowTabbing.wasRestored(window) else {
+            // A tab has the group's frame; a window state restoration
+            // brought back, the frame the reader left it with — the
+            // remembered size is the last one chosen in ANY window, and it
+            // made every restored window the same size (measured on macOS
+            // 27.2: a window left at 640 came back at 800, the size of the
+            // window restored before it).
             sized?(window)
             return
         }
@@ -285,6 +290,11 @@ enum WindowTabbing {
     /// — a layout the reader never left (issue #74 review). Weak.
     private static let restoredWindows = NSHashTable<NSWindow>.weakObjects()
 
+    /// Whether state restoration brought `window` back at launch.
+    static func wasRestored(_ window: NSWindow) -> Bool {
+        restoredWindows.contains(window)
+    }
+
     /// Marks `windows` as brought back by state restoration
     /// (`watchRestorationAtLaunch`; the tests).
     static func noteRestored(_ windows: [NSWindow]) {
@@ -352,7 +362,7 @@ enum WindowTabbing {
     static func joining(_ newWindow: NSWindow, among documentWindows: [NSWindow],
                         in defaults: UserDefaults = .standard) -> Joining {
         if (newWindow.tabbedWindows?.count ?? 0) > 1 { return .tab }
-        guard !separateWindowsEnabled(in: defaults), !restoredWindows.contains(newWindow),
+        guard !separateWindowsEnabled(in: defaults), !wasRestored(newWindow),
               let host = host(for: newWindow, among: documentWindows),
               !host.styleMask.contains(.fullScreen), !newWindow.styleMask.contains(.fullScreen) else {
             return .standalone
