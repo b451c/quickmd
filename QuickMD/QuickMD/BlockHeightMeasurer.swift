@@ -4963,8 +4963,18 @@ enum BlockTextConverter {
     /// (`attributed`) through `makeMathString`, formulas at the heading's size.
     static func headingTitle(_ attributed: AttributedString, level: Int, renderer: MarkdownRenderer,
                              math: MathRendering) -> NSAttributedString {
-        makeMathString(from: attributed, mathFontSize: renderer.headerFontSize(level: level),
+        makeMathString(from: scriptRoomTitle(attributed), mathFontSize: renderer.headerFontSize(level: level),
                        theme: renderer.theme, fontScale: renderer.fontScale, math: math)
+    }
+
+    /// A heading row's title as its text view and the measurer lay it out:
+    /// marked whole (`TitleScriptRoomAttribute`) when it holds a sub- or
+    /// superscript, so its first line takes the whole title's script room.
+    static func scriptRoomTitle(_ attributed: AttributedString) -> AttributedString {
+        guard attributed.runs[ScriptAttribute.self].contains(where: { $0.0 != nil }) else { return attributed }
+        var marked = attributed
+        marked[TitleScriptRoomAttribute.self] = true
+        return marked
     }
 
     /// The size a display formula in text is typeset at: the `$$` block's

@@ -478,7 +478,8 @@ final class FontTests: XCTestCase {
             let theme = theme(body: nil).withSpacing(spacing)
             for zoom in [CGFloat(1), 2] {
                 for kind in kinds {
-                    let blocks = MarkdownBlockParser(theme: theme).parse(kind.markdown)
+                    // The parser sets a text kind's fonts: at the zoom, as the window's does.
+                    let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(kind.markdown)
                     let converted = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
                                                                 contentWidth: width, math: Self.noMath).converted
                     let strings = blocks.compactMap { converted[$0.id] }.filter(Self.holdsScript)
@@ -614,6 +615,55 @@ final class FontTests: XCTestCase {
                                                                                          headerFont: headerFont),
                                          "H\(level) @\(scale): the superscript's ink moves the line down")
                 }
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 12)
+    }
+
+    /// The same when the title wraps and its superscript is on a LATER line
+    /// (`TitleScriptRoomAttribute`): the first line takes the whole title's
+    /// room, so the laid-out first baseline is still the one the copy button,
+    /// the fold chevron and the title's inset read. Control: the same string
+    /// without the mark lays its first line out higher (its own line holds
+    /// no script), by the room the button would be off.
+    func testAWrappedHeadingsFirstBaselineFollowsALaterLinesScript() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        var checked = 0
+        for scale in [1.0, 2.0] as [CGFloat] {
+            let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
+            for level in 1...6 {
+                let attributed = renderer.renderHeader(
+                    "A heading long enough to wrap onto its second line, ending in x<sup>(Á)</sup>", level: level)
+                let ns = BlockTextConverter.headingTitle(attributed, level: level, renderer: renderer, math: .none)
+                let plain = NSMutableAttributedString(attributedString: ns)
+                plain.removeAttribute(.titleScriptRoom, range: NSRange(location: 0, length: plain.length))
+                func firstLine(_ string: NSAttributedString) -> (baseline: CGFloat, holdsScript: Bool, lines: Int) {
+                    let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 260 * scale, height: 10))
+                    view.configureForSelfSizing()
+                    view.textStorage?.setAttributedString(string)
+                    let (layoutManager, container) = (view.layoutManager!, view.textContainer!)
+                    layoutManager.ensureLayout(for: container)
+                    var first = NSRange()
+                    let fragment = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &first)
+                    var lines = 0
+                    layoutManager.enumerateLineFragments(
+                        forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) { _, _, _, _, _ in
+                        lines += 1
+                    }
+                    let characters = layoutManager.characterRange(forGlyphRange: first, actualGlyphRange: nil)
+                    return (fragment.minY + layoutManager.lineBaseline(atGlyph: 0),
+                            TaskBoxLine.holdsScript(string, line: characters), lines)
+                }
+                let marked = firstLine(ns)
+                let label = "H\(level) @\(scale)"
+                XCTAssertGreaterThan(marked.lines, 1, "\(label): the title wraps")
+                XCTAssertFalse(marked.holdsScript, "\(label): the superscript is on a later line")
+                let computed = BlockLayout.Heading.titleFirstBaseline(of: attributed,
+                                                                      headerFont: renderer.headerAppKitFont(level: level),
+                                                                      shown: { ns })
+                XCTAssertEqual(marked.baseline, computed, accuracy: 0.01, "\(label): the button's baseline")
+                XCTAssertLessThan(firstLine(plain).baseline, computed - 0.5, "\(label): without the mark it is higher")
                 checked += 1
             }
         }

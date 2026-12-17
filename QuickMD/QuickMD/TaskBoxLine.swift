@@ -177,7 +177,9 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         let line = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         var changed = false
         let box = Self.box(in: storage, line: line)
-        let holdsScript = Self.holdsScript(storage, line: line)
+        // A box line changes for its box whatever else it holds: its scripts
+        // count on the text's first line alone (the room below).
+        let holdsScript = (box == nil || line.location == 0) && Self.holdsScript(storage, line: line)
         if box != nil || holdsScript {
             let change = change(in: storage, line: line, box: box ?? NSRange(location: NSNotFound, length: 0),
                                 lineFragment: lineFragmentRect.pointee, container: textContainer)
@@ -189,15 +191,19 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
             }
         }
         // A script's ink above the text's top gets its room: the first line
-        // grows by it, its glyphs moving down with the baseline
-        // (`scriptInkAbove`; the room below is the text's height's,
-        // `scriptInkBelow`).
-        if holdsScript, roomForScriptInk, line.location == 0,
-           let room = Self.scriptInkAbove(in: storage, line: line, glyphs: glyphRange, layoutManager: layoutManager,
-                                          baseline: baselineOffset.pointee) {
-            lineFragmentRect.pointee.size.height += room
-            lineFragmentUsedRect.pointee.size.height += room
-            baselineOffset.pointee += room
+        // moves down by it, its box and baseline as they were — so its own
+        // box (a selection's or a Find match's band, a code chip) stays the
+        // line's, as the last line's does (`scriptInkAbove`; the room below
+        // is the text's height's, `scriptInkBelow`; the text's height reads
+        // the used rect's bottom, `TableTextBuilder.textHeight`).
+        // A heading row's title (`TitleScriptRoomAttribute`) takes the room
+        // of every script in it, read as its copy button's place is
+        // (`wholeTextScriptRoom`), wherever the title wraps.
+        if roomForScriptInk, line.location == 0, storage.length > 0,
+           let room = Self.firstLineScriptRoom(in: storage, line: line, holdsScript: holdsScript, glyphs: glyphRange,
+                                               layoutManager: layoutManager, baseline: baselineOffset.pointee) {
+            lineFragmentRect.pointee.origin.y += room
+            lineFragmentUsedRect.pointee.origin.y += room
             changed = true
         }
         // The same rule lays out a quoted code box's vertical padding
@@ -245,10 +251,10 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
     // that leaves it, for the view and the measurer alike (one rule, one
     // height function): a block with a script grows only where its ink needs
     // it, and the script's size, drop and raise and the lines' pitch stay as
-    // they were. Above, the first line grows (`scriptInkAbove`, the glyphs
-    // moving down); below, the text's height takes the room after its last
-    // line (`scriptInkBelow`), so the last line's own box — a selection's or
-    // a Find match's band — stays the line's.
+    // they were. Above, the first line moves down (`scriptInkAbove`, its
+    // box with it); below, the text's height takes the room after its last
+    // line (`scriptInkBelow`), so either line's own box — a selection's or
+    // a Find match's band, a code chip — stays the line's.
     //
     // The room above is whole points (`wholeRoom`): TextKit sets a line's
     // baseline on a whole point, and a first line moved by a fraction drew
@@ -275,6 +281,20 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         }
         let room = wholeRoom(reach + scriptInkMargin - baseline)
         return room > 0 ? room : nil
+    }
+
+    /// The room a text's first line takes above it for its scripts' ink: a
+    /// heading row's title's (`TitleScriptRoomAttribute`) for every script
+    /// in it (`wholeTextScriptRoom`), any other text's for its own line's
+    /// (`scriptInkAbove`); nil when none.
+    private static func firstLineScriptRoom(in storage: NSAttributedString, line: NSRange, holdsScript: Bool,
+                                            glyphs: NSRange, layoutManager: NSLayoutManager,
+                                            baseline: CGFloat) -> CGFloat? {
+        if storage.attribute(.titleScriptRoom, at: 0, effectiveRange: nil) != nil {
+            return wholeTextScriptRoom(of: storage, baseline: baseline)
+        }
+        guard holdsScript else { return nil }
+        return scriptInkAbove(in: storage, line: line, glyphs: glyphs, layoutManager: layoutManager, baseline: baseline)
     }
 
     /// `room` in whole points, up: what is left over a whole point by less
@@ -319,7 +339,15 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
     /// button and fold chevron, which sit on the first baseline
     /// (`BlockLayout.Heading.titleFirstBaseline(of:headerFont:shown:)`).
     static func firstBaselineForScriptInk(of string: NSAttributedString, baseline: CGFloat) -> CGFloat {
-        guard string.length > 0 else { return baseline }
+        baseline + (wholeTextScriptRoom(of: string, baseline: baseline) ?? 0)
+    }
+
+    /// The room `firstBaselineForScriptInk` moves the first baseline by: nil
+    /// when none. Also what a heading row's title's first line takes
+    /// (`TitleScriptRoomAttribute`): one read, on its own copy of the string
+    /// (no layout of the stack being laid out).
+    static func wholeTextScriptRoom(of string: NSAttributedString, baseline: CGFloat) -> CGFloat? {
+        guard string.length > 0 else { return nil }
         let storage = NSTextStorage(attributedString: string)
         let layoutManager = NSLayoutManager()
         storage.addLayoutManager(layoutManager)
@@ -329,8 +357,9 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         forEachScriptPiece(in: storage, line: whole, glyphs: glyphs, layoutManager: layoutManager) { ink, offset, _ in
             reach = max(reach ?? -.greatestFiniteMagnitude, offset + ink.maxY)
         }
-        guard let reach else { return baseline }
-        return baseline + wholeRoom(reach + scriptInkMargin - baseline)
+        guard let reach else { return nil }
+        let room = wholeRoom(reach + scriptInkMargin - baseline)
+        return room > 0 ? room : nil
     }
 
     /// Calls `body` for each run of `line`'s script characters in one font

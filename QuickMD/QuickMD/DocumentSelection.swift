@@ -1516,6 +1516,7 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.copiedLineLead, range: rest)
         result.removeAttribute(.script, range: rest)
         result.removeAttribute(.scriptForm, range: rest)
+        result.removeAttribute(.titleScriptRoom, range: rest)
         return DocumentCopyOutput(plain: plain, rtf: result)
     }
 

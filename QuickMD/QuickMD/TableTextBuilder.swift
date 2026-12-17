@@ -647,7 +647,8 @@ enum TableTextBuilder {
         guard let storage = layoutManager.textStorage, storage.length > 0 else { return 0 }
         layoutManager.ensureLayout(for: container)
         let extra = layoutManager.extraLineFragmentRect
-        return ceil(extra.isEmpty ? layoutManager.usedRect(for: container).height : extra.minY)
+        // The used rect's bottom: a script's room above the first line moves it down (`TaskBoxLine.scriptInkAbove`).
+        return ceil(extra.isEmpty ? layoutManager.usedRect(for: container).maxY : extra.minY)
     }
 
     /// The height of a TEXT row's laid-out string (a paragraph, a quote's
@@ -665,7 +666,9 @@ enum TableTextBuilder {
             return tableHeight(layoutManager: layoutManager, container: container)
         }
         // A script's foot below the last line is the text's too (`TaskBoxLine.scriptInkBelow`).
-        return ceil(layoutManager.usedRect(for: container).height
+        // The used rect's bottom, not its height: a script's room above the
+        // first line moves that line down from the text's top (`TaskBoxLine.scriptInkAbove`).
+        return ceil(layoutManager.usedRect(for: container).maxY
                     + TaskBoxLine.scriptInkBelow(layoutManager: layoutManager, container: container))
     }
 
