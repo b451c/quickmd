@@ -523,7 +523,7 @@ extension NSAttributedString.Key {
 /// A sub- or superscript as plain text (#68 T2, the owner's rule of
 /// 2026-12-17): a run is written in Unicode's superscript / subscript
 /// characters when EVERY one of its characters has one (H₂O, x², 10⁻³),
-/// otherwise as its bare text ("1st", x_ij "xij"), as a browser copies.
+/// otherwise as its bare text ("1st", x_ab "xab"), as a browser copies.
 /// The run is a whole script run of the window's text, so part of a run
 /// is written the way the whole one is. Every form is ONE UTF-16 unit for
 /// one, so a written text's offsets are its source's.
@@ -531,8 +531,10 @@ enum ScriptPlainText {
     /// Unicode's superscript forms: the digits, `+ - − = ( )`, `i` and `n`.
     static let superscripts = table("0123456789+-\u{2212}=()in", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁱⁿ")
     /// Unicode's subscript forms: the digits, `+ - − = ( )` and the letters
-    /// `a e o x h k l m n p s t`.
-    static let subscripts = table("0123456789+-\u{2212}=()aeoxhklmnpst", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ")
+    /// `a e o x h k l m n p s t i r u v j` (an index, x_ij, is the commonest
+    /// subscript there is).
+    static let subscripts = table("0123456789+-\u{2212}=()aeoxhklmnpstiruvj",
+                                  "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜᵢᵣᵤᵥⱼ")
 
     /// Each form's character (`-` for ⁻ and ₋): what Source Edit's jump
     /// reads a written script as (`SourceEditSupport.sourceRange`).

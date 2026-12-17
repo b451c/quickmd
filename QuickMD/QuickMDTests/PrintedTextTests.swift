@@ -3089,8 +3089,10 @@ final class PrintedLinePitchTests: XCTestCase {
         let printed = Self.paperLines(pdf, "Hce").flatMap(Self.pitches)
         let window = PrintedLineBox.textKitLine(DocumentFonts.system.appKit(size: Self.bodySize)).pitch
         XCTAssertFalse(printed.isEmpty, "the cell's lines are read")
-        XCTAssertTrue(printed.allSatisfy { $0 > window + 1 && $0 < window + 5 },
-                      "a cell's script line: SwiftUI's own, a few points taller than the window's \(window): \(printed)")
+        // A ceiling, never the defect itself: an OS whose SwiftUI prints the
+        // window's pitch passes (the accepted limit is "never worse").
+        XCTAssertTrue(printed.allSatisfy { $0 > window - 0.5 && $0 < window + 5 },
+                      "a cell's script line: at most a few points taller than the window's \(window): \(printed)")
     }
 
     /// The tags never print: every kind prints its scripts' characters and

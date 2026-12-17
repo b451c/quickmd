@@ -285,14 +285,14 @@ final class DocumentSelectionTests: XCTestCase {
 
     /// The owner's rule of 2026-12-17: plain text writes a script in
     /// Unicode's forms when its WHOLE run has them (H₂O, 2¹⁰, 10⁻³, 2²ⁿ),
-    /// otherwise its bare text ("1st", "xij"); part of a run is written as
+    /// otherwise its bare text ("1st", "xab"); part of a run is written as
     /// the whole one is. RTF carries the base characters as real scripts
     /// (`\super`, `\sub`) in their smaller font, without the window's
     /// move and without the copy's own keys. A code span stays its text.
     func testScriptsCopyInTheirFormsOrBareAndAsRealScriptsInRTF() throws {
         let theme = MarkdownTheme.cached(for: .light)
         let markdown = "Water is H<sub>2</sub>O, the 1<sup>st</sup> one, 2<sup>10</sup>, 10<sup>-3</sup>, "
-            + "x<sub>ij</sub>, 2<sup>2<sup>n</sup></sup>, 3<sup>2x</sup> and `H<sub>2</sub>O`."
+            + "x<sub>ij</sub>, x<sub>ab</sub>, 2<sup>2<sup>n</sup></sup>, 3<sup>2x</sup> and `H<sub>2</sub>O`."
         let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
         let string = try XCTUnwrap(blocks.first.flatMap { block -> NSAttributedString? in
             guard case .text(let attributed) = block.content else { return nil }
@@ -315,19 +315,20 @@ final class DocumentSelectionTests: XCTestCase {
                                                                         text: { _ in string }, table: { _ in nil }))
         }
         let whole = copy()
-        XCTAssertEqual(whole.plain, "Water is H₂O, the 1st one, 2¹⁰, 10⁻³, xij, 2²ⁿ, 32x and H<sub>2</sub>O.")
-        XCTAssertEqual(whole.rtf.string, "Water is H2O, the 1st one, 210, 10-3, xij, 22n, 32x and H<sub>2</sub>O.")
+        XCTAssertEqual(whole.plain, "Water is H₂O, the 1st one, 2¹⁰, 10⁻³, xᵢⱼ, xab, 2²ⁿ, 32x and H<sub>2</sub>O.")
+        XCTAssertEqual(whole.rtf.string, "Water is H2O, the 1st one, 210, 10-3, xij, xab, 22n, 32x and H<sub>2</sub>O.")
         XCTAssertEqual(copy("H2O").plain, "H₂O")
         XCTAssertEqual(copy("210").plain, "2¹⁰")
         XCTAssertEqual(copy("21").plain, "2¹", "part of a run as the whole run")
         XCTAssertEqual(copy("1st").plain, "1st")
+        XCTAssertEqual(copy("xab").plain, "xab", "b has no subscript form")
         XCTAssertEqual(copy("32").plain, "32", "part of a bare run stays bare")
 
         let rtf = whole.rtf
         let text = rtf.string as NSString
         let body = try XCTUnwrap(rtf.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
         let places: [(String, Int, Int)] = [("H2O", 1, -1), ("1st", 1, 1), ("1st", 2, 1), ("210", 1, 1),
-                                            ("10-3", 2, 1), ("xij", 1, -1), ("22n", 2, 1)]
+                                            ("10-3", 2, 1), ("xij", 1, -1), ("xab", 1, -1), ("22n", 2, 1)]
         for (word, offset, level) in places {
             let index = text.range(of: word).location + offset
             XCTAssertEqual(rtf.attribute(.superscript, at: index, effectiveRange: nil) as? Int, level, "\(word) \(offset)")

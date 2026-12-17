@@ -323,6 +323,28 @@ final class SourceEditSupportTests: XCTestCase {
                                    lines: 0..<1))
     }
 
+    /// A selection that starts or ends INSIDE a script's content takes in
+    /// the whole pair, so typing over the editor's selection never leaves a
+    /// lone tag (`x<sup>1` would leave `2</sup>`); and text that really holds
+    /// ₂ or ² beside a tagged script is found (the selection's forms and the
+    /// source's both read as their characters).
+    func testASelectionCuttingAScriptSelectsWholePairsAndReadsWrittenForms() {
+        let text = "x<sup>12</sup> y, the 1<sup>st</sup> one, 2<sup>2<sup>n</sup></sup> end"
+        func selected(_ needle: String, in source: String) -> String? {
+            S.sourceRange(ofSelection: needle, before: "", after: "", in: source, lines: 0..<1)
+                .map { (source as NSString).substring(with: $0) }
+        }
+        XCTAssertEqual(selected("x¹", in: text), "x<sup>12</sup>")
+        XCTAssertEqual(selected("² y", in: text), "<sup>12</sup> y")
+        XCTAssertEqual(selected("1s", in: text), "1<sup>st</sup>")
+        XCTAssertEqual(selected("t one", in: text), "<sup>st</sup> one")
+        XCTAssertEqual(selected("2²", in: text), "2<sup>2<sup>n</sup></sup>")
+        XCTAssertEqual(selected("²ⁿ end", in: text), "<sup>2<sup>n</sup></sup> end")
+        let written = "Typed H₂O and tagged H<sub>2</sub>O, typed x² and tagged x<sup>2</sup>."
+        XCTAssertEqual(selected("Typed H₂O and tagged H₂O", in: written), "Typed H₂O and tagged H<sub>2</sub>O")
+        XCTAssertEqual(selected("x² and tagged x²", in: written), "x² and tagged x<sup>2</sup>")
+    }
+
     /// The script-aware search reads its lines once: 8x the text costs at
     /// most 24x the time, also when every line holds tags and nothing is found.
     func testASearchAcrossScriptsIsLinear() {

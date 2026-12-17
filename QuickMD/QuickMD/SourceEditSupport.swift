@@ -239,7 +239,10 @@ enum SourceEditSupport {
                 index = NSMaxRange(tag.range)
                 continue
             }
-            kept.append(plainMinus(text.character(at: index)))
+            // A written script of the source (H₂O typed as such) reads as
+            // its character too: the selection's forms are read so.
+            let unit = text.character(at: index)
+            kept.append(plainMinus(ScriptPlainText.bases[unit] ?? unit))
             origin.append(index)
             index += 1
         }
@@ -301,9 +304,13 @@ enum SourceEditSupport {
     }
 
     /// `range` widened over the script tags it cuts in half: an opener
-    /// inside whose closer is outside takes the closers right after the
-    /// range, a closer inside whose opener is outside the openers right
-    /// before it. Within `scope`.
+    /// inside whose closer is outside takes in the script up to that closer,
+    /// a closer inside whose opener is outside goes back to that opener —
+    /// also when the range starts or ends INSIDE the script's content
+    /// (`x<sup>12</sup>` selected as "x¹" is the whole pair, never
+    /// `x<sup>1`, which typing would leave a lone `</sup>`). Within `scope`;
+    /// a partner not found there leaves that side as it is. Each side reads
+    /// its stretch once (at most `scriptTagLimit` units per `<`).
     private static func balanced(_ range: NSRange, in text: NSString, scope: NSRange) -> NSRange {
         var open = 0
         var unopened = 0
@@ -323,34 +330,30 @@ enum SourceEditSupport {
             index = NSMaxRange(tag.range)
         }
         var end = NSMaxRange(range)
-        while open > 0, end < NSMaxRange(scope),
-              let tag = scriptTag(in: text, at: end, end: NSMaxRange(scope)), tag.closing {
-            end = NSMaxRange(tag.range)
-            open -= 1
+        if open > 0 {
+            var at = end
+            while open > 0, at < NSMaxRange(scope) {
+                guard let tag = scriptTag(in: text, at: at, end: NSMaxRange(scope)) else {
+                    at += 1
+                    continue
+                }
+                open += tag.closing ? -1 : 1
+                at = NSMaxRange(tag.range)
+            }
+            if open == 0 { end = at }
         }
         var start = range.location
-        while unopened > 0, let opener = scriptOpener(endingAt: start, in: text, floor: scope.location) {
-            start = opener.location
-            unopened -= 1
+        if unopened > 0 {
+            var at = start - 1
+            while unopened > 0, at >= scope.location {
+                if text.character(at: at) == 0x3C, let tag = scriptTag(in: text, at: at, end: start) {
+                    unopened += tag.closing ? 1 : -1
+                    if unopened == 0 { start = at }
+                }
+                at -= 1
+            }
         }
         return NSRange(location: start, length: end - start)
-    }
-
-    /// The opening script tag that ends right before `offset`, not before
-    /// `floor`.
-    private static func scriptOpener(endingAt offset: Int, in text: NSString, floor: Int) -> NSRange? {
-        guard offset - 1 >= floor, text.character(at: offset - 1) == 0x3E else { return nil }
-        var at = offset - 2
-        let lowest = max(floor, offset - scriptTagLimit)
-        while at >= lowest {
-            if text.character(at: at) == 0x3C {
-                guard let tag = scriptTag(in: text, at: at, end: offset), !tag.closing,
-                      NSMaxRange(tag.range) == offset else { return nil }
-                return tag.range
-            }
-            at -= 1
-        }
-        return nil
     }
 
     static func sourceRange(ofSelection selectedText: String, before: String, after: String,
