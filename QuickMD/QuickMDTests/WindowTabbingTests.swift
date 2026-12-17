@@ -572,6 +572,84 @@ final class WindowTabbingTests: XCTestCase {
         drainMainQueue()
     }
 
+    // MARK: - A restored tab on screen beside its group
+
+    private func ids(_ windows: [NSWindow]) -> [ObjectIdentifier] { windows.map(ObjectIdentifier.init) }
+
+    /// A launch restores [01, 02, 03] with 01 selected and opens 02, already a
+    /// tab: 02 is selected, and 01 reaches the screen after that — a second
+    /// window under the group (macOS 27.2, 4 of 4). It is selected and 02
+    /// again, as a click on its tab and back would do: AppKit orders it out,
+    /// the group stays whole, and the opened document is the one shown.
+    func testATabRestoredOnScreenBesideItsGroupGoesBackBehindTheOpenedDocument() {
+        let first = FakeWindow(), opened = FakeWindow(), third = FakeWindow()
+        var selections: [NSWindow] = []
+        let strays = WindowTabbing.hideStrayTabs([first, opened, third], selected: opened,
+                                                 shown: { $0 === first || $0 === opened }) { selections.append($0) }
+        XCTAssertEqual(ids(strays), ids([first]))
+        XCTAssertEqual(ids(selections), ids([first, opened]), "the stray tab, then the opened document, shown last")
+    }
+
+    /// A group that shows only its selected tab is left alone, and so is one
+    /// whose selected tab is not on screen yet (its own order-in may be the
+    /// one still on the way).
+    func testAGroupShowingOnlyItsSelectedTabIsLeftAlone() {
+        let first = FakeWindow(), opened = FakeWindow(), third = FakeWindow()
+        var selections: [NSWindow] = []
+        let select: (NSWindow) -> Void = { selections.append($0) }
+        WindowTabbing.hideStrayTabs([first, opened, third], selected: opened, shown: { $0 === opened }, select: select)
+        WindowTabbing.hideStrayTabs([first, opened, third], selected: opened, shown: { $0 === first }, select: select)
+        WindowTabbing.hideStrayTabs([first, opened, third], selected: nil, shown: { _ in true }, select: select)
+        XCTAssertTrue(selections.isEmpty)
+    }
+
+    /// Restored groups are checked on the turn after each change of a
+    /// window's occlusion, only until the limit — opening an open document in
+    /// a running app stays AppKit's alone — and only when a restored window is
+    /// in a group.
+    func testRestoredGroupsAreCheckedForStrayTabsOnlyUntilTheLimit() {
+        let center = NotificationCenter()
+        let tab = FakeWindow()
+        tab.fakeTabs = [tab, FakeWindow()]
+        let nextTurn = NextTurn()
+        var limit: (() -> Void)?
+        var checks = 0
+        WindowTabbing.watchStrayTabsAfterRestoration(of: { [tab] }, center: center, later: nextTurn.schedule,
+                                                     atLimit: { limit = $0 }, hide: { _ in checks += 1 })
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        XCTAssertEqual(checks, 0, "not inside AppKit's occlusion update")
+        nextTurn.run()
+        XCTAssertEqual(checks, 1)
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        limit?()
+        nextTurn.run()
+        center.post(name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        nextTurn.run()
+        XCTAssertEqual(checks, 1, "nothing after the limit, not even a check already queued")
+
+        let alone = FakeWindow()
+        let quiet = NotificationCenter()
+        var watched = false
+        WindowTabbing.watchStrayTabsAfterRestoration(of: { [alone] }, center: quiet, later: { $0() },
+                                                     atLimit: { _ in watched = true }, hide: { _ in checks += 1 })
+        quiet.post(name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        XCTAssertFalse(watched, "no restored group, no watch")
+        XCTAssertEqual(checks, 1)
+        tab.fakeTabs = nil
+    }
+
+    /// The watch starts when AppKit has finished restoring windows, once.
+    func testTheEndOfTheRestoreStartsTheWatchForStrayTabs() {
+        let center = NotificationCenter()
+        var started: [NotificationCenter] = []
+        WindowTabbing.watchRestorationAtLaunch(center: center, windows: { [] }, watchStrays: { started.append($0) })
+        XCTAssertTrue(started.isEmpty)
+        center.post(name: NSApplication.didFinishRestoringWindowsNotification, object: nil)
+        center.post(name: NSApplication.didFinishRestoringWindowsNotification, object: nil)
+        XCTAssertEqual(started.count, 1)
+        XCTAssertTrue(started.first === center)
+    }
+
     /// A window controller that shows a document, without AppKit's document
     /// machinery (a real `NSDocument` reaches `NSDocumentController.shared`).
     private final class ShowingDocument: NSWindowController {
