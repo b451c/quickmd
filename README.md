@@ -30,9 +30,9 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 ## Features
 
 ### Blazing Fast
-- Opens in milliseconds—no loading screens
+- A typical README opens in milliseconds, with no loading screen
 - Native SwiftUI + AppKit app—lightweight, zero dependencies
-- Huge documents (10,000+ lines) open and scroll smoothly, Table of Contents and search jumps land exactly, and QuickMD keeps your place through zoom, theme changes, resizes and auto-reload
+- Huge documents (10,000+ lines) scroll smoothly, Table of Contents and search jumps land exactly, and QuickMD keeps your place through zoom, theme changes, resizes and auto-reload
 
 ### Fix It in Place
 - **Source Edit (`⌥⌘E`)** — switch the window to the raw Markdown at the line you are reading, fix it, `⌘S`, `Esc`, and you are back in the rendered view at the same place. Select a word first and it is already selected in the source
@@ -49,19 +49,20 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - **Open in External Editor (`⌘E`)** — for longer writing sessions: hands the file to your editor (auto-detected, configurable in Settings). VS Code, BBEdit, TextMate and Nova open at the line you are reading
 
 ### Complete Markdown Support
-- Headings (ATX `#` and setext; also inside list items, quotes and alerts, where they are listed in the Table of Contents), bold, italic, strikethrough, horizontal rules
+- Headings (ATX `#`, setext and HTML `<h1>`–`<h6>`; also inside list items, quotes and alerts, where they are listed in the Table of Contents), bold, italic, strikethrough, horizontal rules
 - Lists — nested, ordered, task lists (`- [ ]` / `- [x]`), definition lists (`Term` + `: definition`); code blocks and further paragraphs inside list items; lists, task items, code blocks and rules inside quotes and alerts
-- Tables with column alignment (headerless `| | |` tables too)
+- Tables with column alignment (headerless `| | |` tables too), also inside quotes and alerts
 - Code blocks (fenced, or indented by four spaces) with lightweight syntax highlighting for the language named after the fence (keywords, strings, comments, numbers, types; a block without one stays plain) and a copy button; a terminal session is copied as its commands, without prompts and output
 - **GitHub-flavored alerts** — `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]` as native callouts in GitHub's palette
 - **LaTeX math** — display (`$$...$$`) and inline (`$...$`) with TeX-quality rendering, also in tables, quotes, alerts, headings and footnotes; `align`, `cases`, colours and more, and a display formula too wide for the window breaks into lines
 - **Mermaid diagrams** — flowcharts, sequence, pie, class diagrams and more; click any diagram or image for a window-filling preview (diagrams with pinch-to-zoom)
 - **Inline SVG** — fenced ```svg blocks and `.svg` image links render natively (no web view), scale with the text and print as vectors
-- Images — local files, remote URLs, embedded `data:` images, reference-style `![alt][ref]`, and HTML `<img>` tags with `width` (the logo/screenshot idiom of GitHub READMEs, `<p align="center">` wrappers included); a line of badges is a row of pictures, and an image that is a link opens it
+- Images — local files, remote URLs, embedded `data:` images, reference-style `![alt][ref]`, and HTML `<img>` tags with `width` (the logo/screenshot idiom of GitHub READMEs); a line of badges is a row of pictures, and an image that is a link opens it
 - Links (inline, reference-style, autolinks), footnotes (`[^id]`, numbered as cited, linked both ways), nested blockquotes; `#heading` links jump within the document, using GitHub's heading ids
-- **Collapsible `<details>` sections**; HTML comments are hidden; `<br>` breaks the line
+- **HTML inside Markdown** — `<b>`, `<strong>`, `<i>`, `<em>`, `<code>`, `<kbd>` and `<a href>` are drawn like their Markdown twins, `<sub>` and `<sup>` as subscripts and superscripts (H₂O, x²); `align="center"`, `align="right"` and `<center>` line up paragraphs, pictures and headings; `<table>` is a table; collapsible `<details>` sections, `<br>` breaks the line, comments are hidden
 - YAML front matter as a table of its fields (title, tags, dates); anything more complex stays a code block
 - CommonMark soft breaks; Windows (CRLF) and legacy line endings; UTF-16 and Latin-1 files
+- **TextBundles** (`.textbundle`) open like Markdown files, with their pictures; Source Edit fixes their text in place
 
 ### Navigation & Search
 - Zoom the whole document (`⌘+` / `⌘-` / `⌘0`) — per window, everything scales; set the size every document opens at in Settings → Fonts
@@ -71,7 +72,7 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - **Fold sections** — point at a heading and the chevron beside it hides everything under it; View → Fold All Sections / Unfold All Sections (`⌥⇧⌘←` / `⌥⇧⌘→`)
 - **Back and Forward** (`⌘[` / `⌘]`) — after a jump from the Table of Contents, a heading link or a footnote, go back to where you were reading
 - A document reopens where you stopped reading
-- **Open Folder** (`⇧⌘O`) — the Documents sidebar lists the Markdown files of a folder, subfolders included, above your recent documents; a click opens the file in a tab
+- **Open Folder** (`⇧⌘O`) — the Documents sidebar lists the Markdown files and TextBundles of a folder, subfolders included, above your recent documents; a click opens the file in a tab
 - Reading mode (`⌘⇧R`) — hides both sidebars and the hover buttons and centres the text in a comfortable column (720 pt at 100 %, growing with zoom); `Esc` brings everything back
 - **Select across the whole document** — drag through paragraphs, headings, lists, quotes, code and tables (a word, a cell or a range of cells), it scrolls for you, Shift-click to extend, `⌘A` / `⌘C` to copy clean text (table cells as tab-separated values, math as LaTeX). Every copy shows how many characters and words were copied; optional auto-copy of selections in Settings → General
 - Copy entire document (`⌘⇧C`) or individual sections (hover heading → copy icon)
@@ -86,6 +87,10 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - Theme colours that could not be read on their background are adjusted just far enough to read, in built-in and custom themes
 - Settings panel (`⌘,`) with color and font previews
 - Dark mode follows the system, or pick a fixed theme; theme and fonts persist across restarts
+
+### In Your Language
+- The interface follows the language of your Mac: English, Polish or Simplified Chinese. System Settings → General → Language & Region → Applications sets a language for QuickMD alone
+- Corrections and new languages are welcome: see [Translations](#translations)
 
 ### Privacy Focused
 - No analytics, no tracking
@@ -212,8 +217,9 @@ Now all your Markdown files will open instantly with QuickMD!
 - One image loader and cache for local, remote and embedded images, on screen and in PDF
 - Per-block **vector PDF export** — selectable text, embedded fonts, formulas as vector drawings, Mermaid diagrams as images, an outline and working links, multi-page pagination
 - Source Edit writes the file in place (inode, permissions and extended attributes survive) and re-encodes exactly what it decoded; the unsaved-changes guard sits in front of the window's own delegate, so the system's document machinery is untouched
+- The interface is localized with String Catalogs (English keys, one lookup); the tests check every shipped language for missing texts and plural forms
 - The Mac App Store build runs in the App Sandbox (security-scoped bookmarks for the folders you allow or open); the GitHub and Homebrew build is Developer ID signed and notarized, not sandboxed
-- 2,800+ unit tests; GitHub Actions builds every flavor on each push to main and each pull request
+- 3,300+ unit tests; GitHub Actions builds every flavor on each push to main and each pull request
 
 ### Where Things Live
 
@@ -225,11 +231,13 @@ QuickMD/
 │   ├── Views/                                                       # block views, sidebars, settings, hover buttons
 │   ├── SourceEdit*, DocumentFile*, EditCloseGuard                   # Source Edit (session, editor, file format, close guard)
 │   ├── MarkdownExport, ImageLoader, FileWatchManager, ...           # PDF/print, images, auto-reload
+│   ├── L10n, Localizable.xcstrings, InfoPlist.xcstrings              # interface languages (String Catalogs)
 │   ├── SwiftMath/                                                   # vendored math rendering
 │   └── Resources/                                                   # bundled Mermaid.js + template, acknowledgements
 ├── AppIcon/                    # App icon sources (SVG)
 ├── QuickMDTests/               # Unit tests
 └── CHANGELOG.md                # Version history
+Translations/                   # Interface texts, one table per language
 docs/themes/                    # Custom theme schema + starter themes
 ```
 
@@ -317,7 +325,7 @@ This project is licensed under the **MIT License** - see the [LICENSE](LICENSE) 
 
 ## Privacy
 
-QuickMD respects your privacy. See our [Privacy Policy](PRIVACY.md) for details.
+QuickMD respects your privacy. See the [Privacy Policy](PRIVACY.md) for details.
 
 **TL;DR:** No data collection, no analytics, no tracking. Everything runs locally on your device.
 
