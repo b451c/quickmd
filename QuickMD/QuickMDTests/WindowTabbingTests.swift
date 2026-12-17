@@ -362,22 +362,26 @@ final class WindowTabbingTests: XCTestCase {
         other.fakeVisible = true
         let nextTurn = NextTurn()
         let screen = NextTurn()
+        let limit = NextTurn()
         var groupShown = false
         var sized: [CGFloat] = []
         for window in [new, other] {
             WindowConfigurator.joinAndSize(window, among: { [new, other, first, last] }, appKitTabs: true,
                                            in: defaults, later: nextTurn.schedule,
                                            shown: { $0 === first || $0 === last ? groupShown : true },
-                                           whenShown: screen.schedule) { sized.append($0.frame.width) }
+                                           whenShown: screen.schedule,
+                                           atLimit: limit.schedule) { sized.append($0.frame.width) }
         }
         nextTurn.run()
         XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty, "not while the group is off screen")
         XCTAssertTrue(new.addedTabs.isEmpty && other.addedTabs.isEmpty, "a waiting window is no host")
         XCTAssertTrue(sized.isEmpty)
         XCTAssertEqual(screen.pending, 2)
+        XCTAssertEqual(limit.pending, 2, "one limit per waiting window")
         screen.run()  // a change, the group still off screen
         XCTAssertTrue(last.addedTabs.isEmpty)
         XCTAssertEqual(screen.pending, 2, "still waiting")
+        XCTAssertEqual(limit.pending, 2, "one limit for the whole wait")
         groupShown = true
         screen.runFirst()
         XCTAssertTrue(last.addedTabs.count == 1 && last.addedTabs.first === new,
@@ -390,8 +394,53 @@ final class WindowTabbingTests: XCTestCase {
                       "the other one after the group's new last tab")
         XCTAssertEqual(sized, [600, 600], "sized once each, as tabs")
         XCTAssertEqual(screen.pending, 0)
+        limit.run()  // the limits of waits that are over
+        XCTAssertEqual(last.addedTabs.count + new.addedTabs.count, 2, "nothing merged twice")
+        XCTAssertEqual(sized, [600, 600], "nothing sized twice")
         drainMainQueue()
         for tab in [first, last, new] {
+            tab.fakeTabs = nil  // the tab lists hold the windows strongly
+        }
+    }
+
+    /// The wait for the group has one bound (`WindowTabbing.shownWaitLimit`):
+    /// where no occlusion change comes (a macOS that posts none there), the
+    /// new document joins the group at the limit, judged as before the wait
+    /// existed, instead of staying a window of its own until the next app
+    /// switch. One check for the whole wait; the occlusion check still
+    /// pending afterwards does nothing and holds nothing of the window's.
+    func testANewDocumentJoinsItsGroupAtTheLimitWhenTheGroupNeverShows() {
+        let (first, last, new) = groupOfTwoAndANewWindow()
+        let nextTurn = NextTurn()
+        let screen = NextTurn()
+        let limit = NextTurn()
+        final class Held {}
+        var held: Held? = Held()
+        weak var heldWeakly = held
+        var sized: [CGFloat] = []
+        WindowConfigurator.joinAndSize(new, among: { [new, first, last] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule, shown: { _ in false },
+                                       whenShown: screen.schedule, atLimit: limit.schedule) { [held] window in
+            _ = held
+            sized.append(window.frame.width)
+        }
+        held = nil
+        nextTurn.run()
+        XCTAssertTrue(last.addedTabs.isEmpty, "waits while the group is off screen")
+        XCTAssertEqual(limit.pending, 1)
+        screen.run()  // a change, the group still off screen
+        XCTAssertEqual(limit.pending, 1, "one check for the whole wait")
+        limit.run()
+        XCTAssertTrue(last.addedTabs.count == 1 && last.addedTabs.first === new,
+                      "joined at the limit, after the group's last tab")
+        XCTAssertEqual(sized, [600], "sized once, as a tab")
+        XCTAssertEqual(screen.pending, 1, "the occlusion check is still pending")
+        XCTAssertNil(heldWeakly, "and holds nothing of the window's")
+        screen.run()
+        XCTAssertEqual(last.addedTabs.count, 1, "nothing merged twice")
+        XCTAssertEqual(sized, [600], "nothing sized twice")
+        drainMainQueue()
+        for tab in [first, last] {
             tab.fakeTabs = nil  // the tab lists hold the windows strongly
         }
     }

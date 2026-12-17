@@ -66,10 +66,14 @@ struct WindowConfigurator: NSViewRepresentable {
     /// showing a tab that was no longer selected (measured on macOS 27.2,
     /// whenever AppKit did not tab that window itself). The merge waits
     /// until a window of that group is on screen (`WindowTabbing.isShown`),
-    /// checked again at every change of a window's occlusion.
+    /// checked again at every change of a window's occlusion, and at most
+    /// until `WindowTabbing.shownWaitLimit` has passed: then it is merged
+    /// as if the group showed, as before the wait existed. A macOS that
+    /// posts no occlusion change there would otherwise keep the document a
+    /// window of its own until the next change (an app switch).
     /// `windows` (the document windows, `WindowTabbing.hostCandidates`), `ordered` (AppKit's
-    /// front-to-back list), `appKitTabs`, `later`, `shown` and `whenShown`
-    /// are the tests' seams.
+    /// front-to-back list), `appKitTabs`, `later`, `shown`, `whenShown` and
+    /// `atLimit` are the tests' seams.
     static func joinAndSize(_ window: NSWindow,
                             among registered: @escaping () -> [NSWindow] = { WindowTabbing.hostCandidates },
                             frontToBack ordered: @escaping () -> [NSWindow] = { NSApplication.shared.orderedWindows },
@@ -78,6 +82,7 @@ struct WindowConfigurator: NSViewRepresentable {
                             later: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
                             shown: @escaping (NSWindow) -> Bool = WindowTabbing.isShown,
                             whenShown: @escaping (@escaping () -> Void) -> Void = WindowTabbing.atNextOcclusionChange,
+                            atLimit: @escaping (@escaping () -> Void) -> Void = WindowTabbing.afterShownWaitLimit,
                             sized: ((NSWindow) -> Void)?) {
         let windows = { WindowTabbing.frontToBack(registered(), ordered: ordered()) }
         let candidates = windows()
@@ -91,17 +96,21 @@ struct WindowConfigurator: NSViewRepresentable {
         waiting.add(window)
         later { [weak window] in
             guard let window else { return }
-            settle(window, among: windows, shown: shown, whenShown: whenShown, in: defaults, sized: sized)
+            settle(window, among: windows, shown: shown, whenShown: whenShown, atLimit: atLimit,
+                   in: defaults, sized: sized)
         }
     }
 
     /// The deferred step of `joinAndSize`: merges the window by hand if it
     /// is still not a tab, then sizes it — or, while the group it would join
     /// is not on screen, waits for the next change and comes back here.
+    /// `owed`: the wait already under way (nil: none yet).
     private static func settle(_ window: NSWindow,
                                among windows: @escaping () -> [NSWindow],
                                shown: @escaping (NSWindow) -> Bool,
                                whenShown: @escaping (@escaping () -> Void) -> Void,
+                               atLimit: @escaping (@escaping () -> Void) -> Void,
+                               owed: OwedSettle? = nil,
                                in defaults: UserDefaults,
                                sized: ((NSWindow) -> Void)?) {
         // A window still waiting (for its own turn or for its group) is no
@@ -115,10 +124,22 @@ struct WindowConfigurator: NSViewRepresentable {
         // it again. Sized as before; a closed window is no tab.
         let open = window.isVisible || window.isMiniaturized
         if open, let host = WindowTabbing.mergeHost(for: window, among: hosts, in: defaults), !shown(host) {
-            whenShown { [weak window] in
-                guard let window else { return }
-                settle(window, among: windows, shown: shown, whenShown: whenShown, in: defaults, sized: sized)
+            let wait = owed ?? OwedSettle()
+            if owed == nil {
+                // One check for the whole wait: judged without the screen.
+                atLimit { [weak window] in
+                    wait.settle = nil
+                    guard let window, waiting.contains(window) else { return }
+                    settle(window, among: windows, shown: { _ in true }, whenShown: whenShown, atLimit: atLimit,
+                           in: defaults, sized: sized)
+                }
             }
+            wait.settle = { [weak window] in
+                guard let window else { return }
+                settle(window, among: windows, shown: shown, whenShown: whenShown, atLimit: atLimit, owed: wait,
+                       in: defaults, sized: sized)
+            }
+            whenShown { wait.run() }
             return
         }
         waiting.remove(window)
@@ -129,6 +150,21 @@ struct WindowConfigurator: NSViewRepresentable {
     /// The windows `joinAndSize` left for the next turn, until their turn
     /// comes. Weak: a window closed meanwhile leaves nothing behind.
     private static let waiting = NSHashTable<NSWindow>.weakObjects()
+
+    /// The settle a window waiting for its group still owes (`settle`): the
+    /// next occlusion change runs it, the limit (`shownWaitLimit`) empties
+    /// it and settles itself. Emptied, it holds nothing of the window — not
+    /// its `sized` closure either — even in an occlusion observer that is
+    /// never called again.
+    private final class OwedSettle {
+        var settle: (() -> Void)?
+
+        func run() {
+            let owed = settle
+            settle = nil
+            owed?()
+        }
+    }
 
     /// A document window's first size, then `sized` — in the same turn as
     /// that size, before the window is seen at it (a window opened or
@@ -432,6 +468,18 @@ enum WindowTabbing {
     static func isShown(_ host: NSWindow) -> Bool {
         let onScreen = Set((NSWindow.windowNumbers(options: [.allSpaces]) ?? []).map(\.intValue))
         return (host.tabGroup?.windows ?? [host]).contains { onScreen.contains($0.windowNumber) }
+    }
+
+    /// How long a new document waits at most for the group it joins to come
+    /// on screen (`WindowConfigurator.joinAndSize`). Measured on macOS 27.2
+    /// (a restore at launch with a document opened with it): the group came
+    /// on screen 0.17–0.54 s after the document's window attached, in seven
+    /// launches; 3 s is well above that and still short for a reader.
+    static let shownWaitLimit: TimeInterval = 3
+
+    /// Runs `block` once, `shownWaitLimit` from now.
+    static func afterShownWaitLimit(_ block: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + shownWaitLimit, execute: block)
     }
 
     /// Runs `block` once, at the next change of any window's occlusion — when
