@@ -976,6 +976,28 @@ extension SearchTests {
         }
     }
 
+    /// #68 T2, what VoiceOver reads: a scripted paragraph's text view gives
+    /// its text without tags as its value (the characters drawn, "H2O",
+    /// "210"), the same string for any range, and reports no superscript
+    /// attribute (the window moves the script by its baseline only).
+    func testAScriptedParagraphReadsItsTextWithoutTags() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        let markdown = "Water is H<sub>2</sub>O, the 1<sup>st</sup> one and 2<sup>10</sup>."
+        let block = try XCTUnwrap(MarkdownBlockParser(theme: theme).parse(markdown).first)
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+        view.configureForSelfSizing()
+        view.installDocumentSelectionLayoutManager()
+        view.textStorage?.setAttributedString(try XCTUnwrap(viewString(of: block, theme: theme)))
+        view.layoutManager?.ensureLayout(for: view.textContainer!)
+        let value = try XCTUnwrap(view.accessibilityValue() as? String)
+        XCTAssertEqual(value, "Water is H2O, the 1st one and 210.")
+        let water = (value as NSString).range(of: "H2O")
+        XCTAssertEqual(view.accessibilityString(for: water), "H2O")
+        let spoken = try XCTUnwrap(view.accessibilityAttributedString(for: NSRange(location: 0, length: value.count)))
+        XCTAssertEqual(spoken.string, value)
+        XCTAssertNil(spoken.attribute(.accessibilitySuperscript, at: water.location + 1, effectiveRange: nil))
+    }
+
     func testTheMatchRectIsWhereTheFocusedHighlightIs() throws {
         let lines = (0..<120).map { $0 == 3 || $0 == 100 ? "row \($0) needle here" : "row \($0) filler text" }
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 10))
