@@ -698,17 +698,23 @@ struct MarkdownRenderer: Sendable {
         /// over a table, a `</div>` after one): no line, as on the page.
         case hidden(ids: [String])
         /// The first line of a paragraph that an HTML boundary parted from
-        /// the paragraph above (`<p>two</p>` under `<p>one</p>`, `two`
-        /// under it): a paragraph break before it, as between `one` and
-        /// `two` written with a blank line.
+        /// the paragraph above (`two` under `<p>one</p>`; a layout line's
+        /// own is `parted`): a paragraph break before it, as between `one`
+        /// and `two` written with a blank line.
         case breaksBefore
-        /// A layout line of blocks side by side (`<p>one</p><p>two</p>`,
-        /// `HTMLBlockSyntax.layoutEvents`), as `breaksBefore`, each block
-        /// before its last a paragraph of its own: `leading` their texts as
-        /// the page reads them, the line's first part. As the twin written
-        /// on two lines (`<p>one</p>⏎<p>two</p>`) is read, the two words
-        /// never run into one.
-        case parted(leading: [String])
+        /// A layout line with text (`QuotedHTMLShape.layoutText`), as
+        /// `breaksBefore`. Of blocks side by side (`<p>one</p><p>two</p>`,
+        /// `HTMLBlockSyntax.layoutEvents`), each block before its last a
+        /// paragraph of its own: `leading` their texts as the page reads
+        /// them, the line's first part. As the twin written on two lines
+        /// (`<p>one</p>⏎<p>two</p>`) is read, the two words never run into
+        /// one. The layout openers its last block starts with that nothing
+        /// closes are its layout, never its text, as on the page (#68 T9,
+        /// `withoutLoneOpeners`): `<center>Hello⏎world` is "Hello world".
+        /// `laterIds`: the ids of such openers on the layout lines read on
+        /// into its paragraph (K12), which the page reads as lines of their
+        /// own, each `id` at its line.
+        case parted(leading: [String], laterIds: [String])
         /// An opening wrapper line (`<div>`, `<p align="center">`) that the
         /// paragraph under it joins, so the closer below pairs with it (K12:
         /// a tag is markup only as half of a pair in its own text). It is no
@@ -859,6 +865,39 @@ struct MarkdownRenderer: Sendable {
         return spaced + rest
     }
 
+    /// `line`, a layout line's text no item owns, without the layout
+    /// openers its last block starts with (after `leading`, the blocks
+    /// before it, `QuotedHTMLShape.layoutText`) that nothing closes: not
+    /// in `line`, nor below it (`closedBelow`, asked once per name) — the
+    /// page's rule (#68 T9, `MarkdownBlockParser.withoutLoneLayoutOpeners`),
+    /// so `> <center>Hello⏎> world` reads "Hello world" as its twin.
+    /// `removed` is told each one. Its trailing white space stays (a hard
+    /// break); as written when a block is not where the page read it.
+    static func withoutLoneOpeners(_ line: String, leading: [String], closedBelow: (String) -> Bool,
+                                   removed: (HTMLTag) -> Void) -> String {
+        var rest = line.drop { $0 == " " || $0 == "\t" }
+        for block in leading {
+            guard rest.hasPrefix(block) else { return line }
+            rest = rest.dropFirst(block.count).drop { $0 == " " || $0 == "\t" }
+        }
+        guard rest.first == "<" else { return line }
+        var end = rest.endIndex
+        while end > rest.startIndex, rest[rest.index(before: end)] == " " || rest[rest.index(before: end)] == "\t" {
+            end = rest.index(before: end)
+        }
+        // Each name asked once (`<div><div>⏎…` over many lines).
+        var answers: [String: Bool] = [:]
+        let text = String(rest[..<end])
+        let shown = MarkdownBlockParser.withoutLoneLayoutOpeners(text, closedBelow: { name in
+            if let known = answers[name] { return known }
+            let found = closedBelow(name)
+            answers[name] = found
+            return found
+        }, removed: removed)
+        guard shown.utf8.count != text.utf8.count else { return line }
+        return String(line[..<rest.startIndex]) + shown + rest[end...]
+    }
+
     /// A line end a join pass joined over that may be inside a code span:
     /// the joined line it continues (`entry`), the UTF-8 offset in it where
     /// the line end stands (`offset`: the `hardBreakJoin` of a hard break,
@@ -996,6 +1035,36 @@ struct MarkdownRenderer: Sendable {
         // joined to it yet: the next line decides whether it leads a
         // paragraph or is hidden; `ids` its tags' (`QuotedHTMLLine`).
         var wrapperLead: (index: Int, ids: [String])?
+        // The last paragraph a layout line with text started (`parted`):
+        // a layout line read on into it gives it its lone openers' ids.
+        var partedParagraph: (index: Int, leading: [String], laterIds: [String])?
+        // A layout line read on into a paragraph (K12) is no line of its
+        // own as on the page: its paragraph runs on, and a closer in it
+        // pairs with the line's opener, so an opener with one on a line
+        // below before the next blank line stays (dropped, the closer
+        // would draw). Each name's last scan: from where, the closer it
+        // found or the blank line it stopped at — each line read once per
+        // name however many such lines ask (`<center>x` × n: no n²).
+        var closerScans: [String: (from: Int, closer: Int?, stop: Int)] = [:]
+        func closerAbove(blankLine name: String, from start: Int) -> Bool {
+            if let scan = closerScans[name], scan.from <= start {
+                if let closer = scan.closer {
+                    if closer >= start { return true }
+                } else if start <= scan.stop {
+                    return false
+                }
+            }
+            var next = start
+            while next < lines.count, !Self.isBlankLine(lines[next]) {
+                if MarkdownBlockParser.holdsClosingTag(name, in: lines[next]) {
+                    closerScans[name] = (start, next, next)
+                    return true
+                }
+                next += 1
+            }
+            closerScans[name] = (start, nil, next)
+            return false
+        }
         // The joined line of the paragraph a wrapper or a layout line led:
         // a closing wrapper under it joins it, so its tags pair there (K12)
         // as they did when the lines were one paragraph. `ledByLayoutText`:
@@ -1086,6 +1155,9 @@ struct MarkdownRenderer: Sendable {
             // a layout paragraph left open): the blocks before its last the
             // page parts it into (`spacingBlocks`).
             var asBeforeLeading: [String] = []
+            // A layout line no item owns read on into the paragraph above
+            // (K12): its lone openers go, as the page's (`withoutLoneOpeners`).
+            var layoutLineReadOn = false
             if readsHTML {
                 if let tag = rawTextTag {
                     if MarkdownBlockParser.closesRawText(line, tag: tag) { rawTextTag = nil }
@@ -1108,7 +1180,10 @@ struct MarkdownRenderer: Sendable {
                     // Inside the text a layout line opened and did not close
                     // (`<p>Hello⏎<h2>T</h2>⏎</p>`): read as before, so its
                     // tags keep their partners (K12) — parted, both showed.
-                    if case .layoutText(_, let leading)? = shape { asBeforeLeading = leading }
+                    if case .layoutText(_, let leading)? = shape {
+                        asBeforeLeading = leading
+                        layoutLineReadOn = true
+                    }
                     shape = nil
                 }
                 if let lead = wrapperLead {
@@ -1301,7 +1376,22 @@ struct MarkdownRenderer: Sendable {
             }
 
             let hardBreak = !endInCode && endsWithHardBreak(line)
-            let read = asBeforeLeading.isEmpty ? line : Self.spacingBlocks(line, leading: asBeforeLeading)
+            var read = asBeforeLeading.isEmpty ? line : Self.spacingBlocks(line, leading: asBeforeLeading)
+            // Not where a code span from the line above goes on: there it is
+            // code (the page's HTML block would have ended the paragraph).
+            if layoutLineReadOn, !codeLineEnds.contains(index - 1) {
+                var ids: [String] = []
+                // A later block's `id` is no target on the page either.
+                read = Self.withoutLoneOpeners(read, leading: asBeforeLeading,
+                                               closedBelow: { closerAbove(blankLine: $0, from: index + 1) }) {
+                    if asBeforeLeading.isEmpty, let id = HTMLBlockSyntax.layoutTag($0)?.id { ids.append(id) }
+                }
+                if !ids.isEmpty, var parted = partedParagraph, parted.index == joined[joined.count - 1].first {
+                    parted.laterIds += ids
+                    partedParagraph = parted
+                    htmlLine?(parted.index, .parted(leading: parted.leading, laterIds: parted.laterIds))
+                }
+            }
             var text = read
             while !endInCode, text.last == " " || text.last == "\t" { text.removeLast() }
             // The break is the backslash itself (the line ends in it, no white
@@ -1399,8 +1489,11 @@ struct MarkdownRenderer: Sendable {
                 joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
                 inPlainParagraph = true
                 // Parted from the paragraph above by an HTML boundary.
-                if layoutParagraphEndsAfter != nil || brokeAbove {
-                    htmlLine?(index, layoutLeading.isEmpty ? .breaksBefore : .parted(leading: layoutLeading))
+                if layoutParagraphEndsAfter != nil {
+                    partedParagraph = (index, layoutLeading, [])
+                    htmlLine?(index, .parted(leading: layoutLeading, laterIds: []))
+                } else if brokeAbove {
+                    htmlLine?(index, .breaksBefore)
                 }
             }
             inParagraph = !endsHTMLBlock
@@ -3521,7 +3614,7 @@ struct MarkdownRenderer: Sendable {
                 return
             case .breaksBefore:
                 if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
-            case .parted(let leading):
+            case .parted(let leading, let laterIds):
                 if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
                 // Each block before the last, as the page read it at the
                 // line's start: its paragraph and the break after it. The
@@ -3540,10 +3633,26 @@ struct MarkdownRenderer: Sendable {
                         result.append((.text(block), entry.first))
                         result.append((.blank, entry.first))
                     }
-                    bodyLine((String(rest), entry.first), under: previous, raw: raw, headingLines: headingLines,
-                             definitions: definitions, columns: &columns, into: &result)
-                    return
+                } else {
+                    rest = Substring(line)
                 }
+                // Its lone openers go, their ids standing for them as the
+                // page's layout events' do (a later block's `id` is no
+                // target there: `HTMLBlockSyntax.layoutEvents`).
+                let firstBlock = leading.isEmpty || !parted
+                var ids: [String] = []
+                // `rest` holds its whole paragraph; below it, the page's
+                // reach (`layoutCloserBelow`).
+                let shown = Self.withoutLoneOpeners(String(rest), leading: [], closedBelow: {
+                    MarkdownBlockParser.layoutCloserBelow($0, from: entry.first + 1, in: raw)
+                }) {
+                    if firstBlock, let id = HTMLBlockSyntax.layoutTag($0)?.id { ids.append(id) }
+                }
+                ids += laterIds
+                if !ids.isEmpty { anchors?(entry.first, ids) }
+                bodyLine((shown, entry.first), under: previous, raw: raw, headingLines: headingLines,
+                         definitions: definitions, columns: &columns, into: &result)
+                return
             case .wrapperLead(let ids):
                 if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
                 // The paragraph's drawn text: without the wrapper unless its

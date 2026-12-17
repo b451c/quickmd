@@ -1171,6 +1171,47 @@ final class HTMLAnchorTests: XCTestCase {
         XCTAssertEqual(parse("> <b></b>\n\ntext").map(\.anchorsAbove), [[]])
     }
 
+    /// The id of a layout opener nothing closes in a quote (`> <p
+    /// id="x">Hello⏎> world`) stays a target, on the paragraph the opener
+    /// laid out, as the page's (#68 T9): the opener is that paragraph's
+    /// layout, never its text. On a line read on into a paragraph left
+    /// open (K12) it is the paragraph's too (the page's own paragraph
+    /// there, one line of the quote's). A later block's id on a line of
+    /// blocks side by side is no target, as on the page.
+    func testALoneLayoutOpenersIdInAQuoteLandsOnItsParagraph() throws {
+        for (markdown, name, from, page) in [
+            ("> <p id=\"x\">Hello\n> world", "x", "Hello world", "<p id=\"x\">Hello\nworld"),
+            ("> text\n> <center id=\"c\">Hello\n> world", "c", "Hello world", "text\n<center id=\"c\">Hello\nworld"),
+            ("> [!NOTE]\n> <div id=\"n\"><center>Hello\n> world", "n", "Hello world",
+             "<div id=\"n\"><center>Hello\nworld"),
+            ("> <p id=\"a\">one\n> <p id=\"b\">two", "b", "one two", "<p id=\"a\">one\n<p id=\"b\">two"),
+        ] {
+            let blocks = parse(markdown)
+            guard case .anchor(let anchor) = target(name, in: blocks) else {
+                XCTFail(markdown)
+                continue
+            }
+            XCTAssertEqual(anchor.place, .inText, markdown)
+            let content: String
+            switch blocks[anchor.row].content {
+            case .blockquote(let body, _), .alert(_, let body): content = body
+            default:
+                XCTFail(markdown)
+                continue
+            }
+            let drawn = try NSAttributedString(renderer.renderQuotedBody(content), including: \.documentText)
+            XCTAssertFalse(drawn.string.contains("<"), markdown)
+            let location = try XCTUnwrap(InlineAnchorAttribute.location(of: name, in: drawn), markdown)
+            XCTAssertTrue((drawn.string as NSString).substring(from: location).hasPrefix(from), markdown)
+            XCTAssertEqual(HeadingAnchors.targets(of: blocks, renderer: renderer).anchors.map(\.name),
+                           HeadingAnchors.targets(of: parse(page), renderer: renderer).anchors.map(\.name), markdown)
+        }
+        for markdown in ["> <p>one</p><div id=\"d\">two\n> three", "<p>one</p><div id=\"d\">two\nthree"] {
+            XCTAssertEqual(HeadingAnchors.targets(of: parse(markdown), renderer: renderer).anchors.map(\.name), [],
+                           markdown)
+        }
+    }
+
     /// A quote's HTML heading keeps its id where the reader sees it: a link
     /// to `#qh` lands on the heading's line, as it did while the tags were
     /// the quote's text (the drawn heading carries the mark,

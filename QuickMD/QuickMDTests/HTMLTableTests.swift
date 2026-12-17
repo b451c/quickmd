@@ -184,6 +184,47 @@ final class HTMLTableTests: XCTestCase {
         XCTAssertEqual(texts("a<span></span>b"), ["ab"])
     }
 
+    /// An HTML table in a quote or an alert reads one paragraph per row,
+    /// its cells a space apart in reading order, and a cell on a line of
+    /// its own a paragraph of its own; no word is lost against the page,
+    /// which draws its own reading of the table (1.18, K45).
+    func testAQuotedHTMLTableReadsAParagraphPerRowAndLosesNoWord() {
+        let renderer = MarkdownRenderer(theme: theme)
+        /// The words a document draws, in order, from its text, its
+        /// quotes' and alerts' bodies, and its tables' cells.
+        func words(_ markdown: String) -> [String] {
+            parse(markdown).flatMap { block -> [String] in
+                let drawn: [String]
+                switch block.content {
+                case .text(let text): drawn = [String(text.characters)]
+                case .blockquote(let body, _), .alert(_, let body):
+                    drawn = [String(renderer.renderQuotedBody(body).characters)]
+                case .table(let headers, let rows, _, _):
+                    drawn = (headers + rows.flatMap { $0 }).map { String(renderer.renderInline($0).characters) }
+                default: drawn = []
+                }
+                return drawn.flatMap { $0.split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+            }
+        }
+        let cases: [(quoted: String, drawn: String)] = [
+            ("> <table>\n> <tr><td>a</td><td>b</td></tr>\n> <tr><td>c</td><td>d</td></tr>\n> </table>", "quote \"a b\n \nc d\""),
+            ("> [!NOTE]\n> <table>\n> <tr><td>a</td><td>b</td></tr>\n> <tr><td>c</td><td>d</td></tr>\n> </table>",
+             "alert \"a b\n \nc d\""),
+            ("> <table>\n> <tr><th>Name</th><th>Role</th></tr>\n> <tr><td>Ann Lee</td><td>lead dev</td></tr>\n> </table>",
+             "quote \"Name Role\n \nAnn Lee lead dev\""),
+            ("> <table>\n> <tr>\n> <td>one</td>\n> <td>two</td>\n> </tr>\n> </table>", "quote \"one\n \ntwo\""),
+            ("> <table>\n> <caption>Cap</caption>\n> <tr><td>a</td><td>b</td></tr>\n> </table>", "quote \"Cap\n \na b\""),
+        ]
+        for (quoted, drawn) in cases {
+            XCTAssertEqual(roles(quoted), [drawn], quoted.debugDescription)
+            let page = quoted.split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { $0 != "> [!NOTE]" }.map { $0.dropFirst(2) }.joined(separator: "\n")
+            XCTAssertEqual(words(quoted), words(page), quoted.debugDescription)
+        }
+        XCTAssertEqual(roles("> text\n> <table><tr><td>a</td><td>b *c*</td></tr></table>\n> more"),
+                       ["quote \"text\n \na b c\n \nmore\""])
+    }
+
     /// HTML lets `</td>` and `</tr>` be left out: the next cell or row ends
     /// the open one, so a cell's alignment never reaches the next cell or
     /// row. A row's alignment reaches its cells. The control: a `<div>`

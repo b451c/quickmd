@@ -841,6 +841,56 @@ extension HTMLLayoutTests {
         }
     }
 
+    /// A layout opener nothing closes (`<center>Hello⏎world`) is the
+    /// layout its line applied, never text, in a quote or an alert as on
+    /// the page (#68 T9, `MarkdownBlockParser.withoutLoneLayoutOpeners`):
+    /// the quote draws the words its twin draws, no tag. Until the merge
+    /// with T9 the page dropped it while the quote drew "<center>Hello
+    /// world". An opener something closes stays and draws nothing with its
+    /// partner; a line an item owns keeps it, as on the page.
+    func testALoneLayoutOpenerInAQuoteIsNoTextAsOnThePage() throws {
+        let rule = Self.ruleCharacters
+        let cases: [(quoted: String, quote: String, page: String, pageDrawn: [String])] = [
+            ("> <center>Hello\n> world\n> ---", "quote1 \"Hello world\n\(rule)\"",
+             "<center>Hello\nworld\n---", ["text \"Hello world\"", "text \"\(rule)\""]),
+            ("> <p align=\"center\">Hello\n> world\n> ===", "quote1 \"Hello world ===\"",
+             "<p align=\"center\">Hello\nworld\n===", ["text \"Hello world ===\""]),
+            ("> <div><center>Hello\n> world", "quote1 \"Hello world\"",
+             "<div><center>Hello\nworld", ["text \"Hello world\""]),
+            ("> <center>Hello <b>bold</b>\n> world", "quote1 \"Hello bold world\"",
+             "<center>Hello <b>bold</b>\nworld", ["text \"Hello bold world\""]),
+            ("> <p>one</p><center>Hello\n> world", "quote1 \"one\n \nHello world\"",
+             "<p>one</p><center>Hello\nworld", ["text \"one\"", "text \"Hello world\""]),
+            ("> text\n> <center>Hello\n> world", "quote1 \"text\n \nHello world\"",
+             "text\n<center>Hello\nworld", ["text \"text\"", "text \"Hello world\""]),
+            ("> [!NOTE]\n> <center>Hello\n> world", "alert.note \"Hello world\"",
+             "<center>Hello\nworld", ["text \"Hello world\""]),
+            ("> <center>Hello\n> world</center>", "quote1 \"Hello world\"",
+             "<center>Hello\nworld</center>", ["text \"Hello world\""]),
+            // A layout line read on into a paragraph left open (K12): the
+            // page's own paragraph, one line of the quote's; the same
+            // words, no tag — and a closer below in that paragraph keeps
+            // its opener (dropped, the closer would draw "</p>").
+            ("> <center>one\n> <center>two", "quote1 \"one two\"",
+             "<center>one\n<center>two", ["text \"one\"", "text \"two\""]),
+            ("> <div><p>one</p>\n> <div>two", "quote1 \"one two\"",
+             "<div><p>one</p>\n<div>two", ["text \"one\"", "text \"two\""]),
+            ("> <div>one\n> <p>two\n> </p>", "quote1 \"one two\"",
+             "<div>one\n<p>two\n</p>", ["text \"one\"", "text \"two\""]),
+        ]
+        for (quoted, quote, page, pageDrawn) in cases {
+            XCTAssertEqual(drawn(quoted), [quote], quoted.debugDescription)
+            XCTAssertEqual(drawn(page), pageDrawn, page.debugDescription)
+        }
+        // A hard break on the line stays one.
+        let broken = try XCTUnwrap(quotedBody("> <center>Hello  \n> world"))
+        XCTAssertEqual(MarkdownRenderer.quotedBodyLines(broken, definitions: .none),
+                       MarkdownRenderer.quotedBodyLines("Hello  \nworld", definitions: .none))
+        // An item's line keeps its tag, on the page and in the quote.
+        XCTAssertTrue(drawn("> - a\n>   <center>Hello").first?.contains("<center>Hello") == true)
+        XCTAssertTrue(drawn("- a\n  <center>Hello").contains { $0.contains("<center>Hello") })
+    }
+
     /// `<h1>`…`<h6>` on one line in a quote or an alert (the page's reader,
     /// `MarkdownBlockParser.htmlHeading`) is the heading its Markdown twin
     /// `> ## Title` is: the same look and height, a Contents entry, a link
@@ -1359,6 +1409,32 @@ extension HTMLLayoutTests {
             let cost = CostScaling.compare(small: 500, limit: 24) { count in
                 let markdown = make(count)
                 return { _ = parser.parse(markdown) }
+            }
+            XCTAssertLessThan(cost.ratio, 24, "\(name): \(cost)")
+        }
+    }
+
+    /// A quote's layout openers nothing closes cost linear time: a line
+    /// asks for a closer below once per name, and the lines read on into
+    /// one paragraph (K12) are read below once together
+    /// (`MarkdownRenderer.withoutLoneOpeners`), with or without a closer
+    /// at the end (CPU at n and 8n, `CostScaling`; never the clock).
+    func testAQuotesLoneLayoutOpenersAreReadInLinearTime() {
+        let parser = MarkdownBlockParser(theme: theme)
+        let renderer = renderer
+        let shapes: [(String, (Int) -> String)] = [
+            ("read on", { String(repeating: "> <center>x\n", count: $0) }),
+            ("read on, closed at the end", { String(repeating: "> <center>x\n", count: $0) + "> </center>" }),
+            ("three names", { String(repeating: "> <div><p><center>x\n", count: $0) }),
+        ]
+        for (name, make) in shapes {
+            let cost = CostScaling.compare(small: 250, limit: 24) { count in
+                let markdown = make(count)
+                return {
+                    for block in parser.parse(markdown) {
+                        if case .blockquote(let body, _) = block.content { _ = renderer.renderQuotedBody(body) }
+                    }
+                }
             }
             XCTAssertLessThan(cost.ratio, 24, "\(name): \(cost)")
         }
