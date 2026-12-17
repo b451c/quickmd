@@ -1528,21 +1528,30 @@ struct HTMLTag: Equatable {
 /// (4000 unclosed `<div>`s cost what 16 do per line).
 struct LayoutStack {
     static let depthLimit = 16
-    private var open: [(name: String, alignment: MarkdownBlock.Alignment)] = []
+    /// `cells`: for a `<tr>`, the cells opened in it so far (O28 review:
+    /// a row of pictures with captions starts at its row's FIRST cell).
+    private var open: [(name: String, alignment: MarkdownBlock.Alignment, cells: Int)] = []
     private var ignored: [String: Int] = [:]
 
     /// The alignment of what is appended now.
     var alignment: MarkdownBlock.Alignment { open.last?.alignment ?? .natural }
 
-    /// What is appended now stands in a table cell (`<td>`, `<th>`), the
-    /// innermost thing open: a picture row's first picture is in a cell of
-    /// its own (`MarkdownBlockParser.captionRow`).
-    var innermostIsCell: Bool { open.last.map { HTMLBlockSyntax.isCellTag($0.name) } ?? false }
+    /// A table row (`<tr>`) is the innermost thing open and no cell of it
+    /// has been opened yet: a row of pictures over their captions may start
+    /// here (`MarkdownBlockParser.picturesOverCaptions`), so it is tried
+    /// once per row, never from a later cell (O28 review: a row's
+    /// captions are all its cells, and a cell after a text cell is none).
+    var innermostIsFreshRow: Bool { open.last.map { $0.name == "tr" && $0.cells == 0 } ?? false }
 
-    /// A table row (`<tr>`) is the innermost thing open, no cell yet: a row
-    /// of pictures over their captions may start here
-    /// (`MarkdownBlockParser.picturesOverCaptions`).
-    var innermostIsRow: Bool { open.last?.name == "tr" }
+    /// What is appended now stands in a table cell (`<td>`, `<th>`), the
+    /// innermost thing open, and that cell is its row's FIRST: a picture
+    /// row whose first picture is in it spans the whole row, so the row
+    /// below may hold its captions (`MarkdownBlockParser.captionRow`).
+    var innermostIsRowsFirstCell: Bool {
+        guard open.count >= 2, let cell = open.last, HTMLBlockSyntax.isCellTag(cell.name) else { return false }
+        let row = open[open.count - 2]
+        return row.name == "tr" && row.cells == 1
+    }
 
     /// A `<p>` is open (always the innermost: every block start closes it):
     /// the block loop closes it at the next blank line.
@@ -1561,7 +1570,10 @@ struct LayoutStack {
             closeParagraph()
             closeImplied(by: tag.name)
             if open.count < Self.depthLimit {
-                open.append((tag.name, tag.alignment ?? alignment))
+                if HTMLBlockSyntax.isCellTag(tag.name), let row = open.indices.last, open[row].name == "tr" {
+                    open[row].cells += 1
+                }
+                open.append((tag.name, tag.alignment ?? alignment, 0))
             } else {
                 ignored[tag.name, default: 0] += 1
             }

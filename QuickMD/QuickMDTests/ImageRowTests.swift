@@ -825,6 +825,67 @@ final class PictureCaptionTests: XCTestCase {
         XCTAssertEqual(roles(rowOf + "<td>A</td>\n<td>B</td>\n</tr>\n</table>"), ["row a.png[A @C] b.png[B @C]"])
     }
 
+    /// rev-h11: a text row is the captions of the pictures ABOVE it only
+    /// when it is every cell of the row under them: labels written above
+    /// their pictures, row after row, stay the next pictures' labels; a
+    /// row led by a text cell pairs nothing; a list in a cell is no
+    /// caption. A title row over pictures with captions under them, and
+    /// captions under each of two picture rows, still fold.
+    func testLabelsAboveAndShiftedCellsAreNoCaptions() {
+        let a = Self.cell("a.png"), b = Self.cell("b.png"), c = Self.cell("c.png"), d = Self.cell("d.png")
+        let pictures = { (x: String, y: String) in "<tr>\n\(x)\n\(y)\n</tr>\n" }
+        let refused: [(String, [String])] = [
+            ("<table>\n<tr><th>Before</th><th>After</th></tr>\n" + pictures(a, b)
+             + "<tr><th>Zoomed</th><th>Zoomed too</th></tr>\n" + pictures(c, d) + "</table>",
+             ["text \"Before\"", "text \"After\"", "row a.png[-] b.png[-]", "text \"Zoomed\"",
+              "text \"Zoomed too\"", "row c.png[-] d.png[-]"]),
+            ("<table>\n<tr>\n<td>macOS</td>\n<td>Windows</td>\n</tr>\n" + pictures(a, b)
+             + "<tr>\n<td>Dark</td>\n<td>Dark too</td>\n</tr>\n" + pictures(c, d) + "</table>",
+             ["text \"macOS\"", "text \"Windows\"", "row a.png[-] b.png[-]", "text \"Dark\"",
+              "text \"Dark too\"", "row c.png[-] d.png[-]"]),
+            ("<table>\n<tr>\n<td>Label</td>\n\(a)\n\(b)\n</tr>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n</table>",
+             ["text \"Label\"", "row a.png[-] b.png[-]", "text \"A\"", "text \"B\""]),
+            ("<table>\n" + pictures(a, b) + "<tr>\n<td>\n\n- one\n- two\n\n</td>\n<td>B</td>\n</tr>\n</table>",
+             ["row a.png[-] b.png[-]", "list", "text \"B\""]),
+        ]
+        for (markdown, expected) in refused {
+            let got = roles(markdown)
+            XCTAssertEqual(got.count, expected.count, markdown)
+            for (role, want) in zip(got, expected) where want != "list" {
+                XCTAssertEqual(role, want, markdown)
+            }
+            XCTAssertFalse(parse(markdown).contains { block in
+                if case .imageRow(let images) = block.content { return images.contains { $0.caption != nil } }
+                return false
+            }, markdown)
+        }
+        // Controls: a title row over pictures with captions under them;
+        // captions under each of two picture rows.
+        XCTAssertEqual(roles("<table>\n<tr><th>Light</th><th>Dark</th></tr>\n" + pictures(a, b)
+                             + "<tr>\n<td>One</td>\n<td>Two</td>\n</tr>\n</table>"),
+                       ["text \"Light\"", "text \"Dark\"", "row a.png[One @C] b.png[Two @C]"])
+        XCTAssertEqual(roles("<table>\n" + pictures(a, b) + "<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n" + pictures(c, d)
+                             + "<tr>\n<td>C</td>\n<td>D</td>\n</tr>\n</table>"),
+                       ["row a.png[A @C] b.png[B @C]", "row c.png[C @C] d.png[D @C]"])
+    }
+
+    /// rev-h11: the one-cell form is tried once per row, at its first
+    /// cell: a long row of picture cells that does not end under them is
+    /// read once, not again from each of its cells.
+    func testALongRowThatIsNoCaptionedRowIsReadOnce() {
+        let cells = (0..<60).map { "<td><img src=\"p\($0).png\"><br>c\($0)</td>" }.joined(separator: "\n")
+        let row = "<tr>\n" + cells + "\n<td>text</td>\n</tr>"
+        let markdown = "<table>\n" + Array(repeating: row, count: 20).joined(separator: "\n") + "\n</table>"
+        let before = MarkdownBlockParser.captionLineReads.count
+        let blocks = parse(markdown)
+        XCTAssertLessThanOrEqual(MarkdownBlockParser.captionLineReads.count - before,
+                                 2 * markdown.split(separator: "\n").count)
+        XCTAssertFalse(blocks.contains { block in
+            if case .imageRow(let images) = block.content { return images.contains { $0.caption != nil } }
+            return false
+        })
+    }
+
     // MARK: A picture over its caption in every cell
 
     /// The README's other way to write it: every cell a picture, a `<br>`

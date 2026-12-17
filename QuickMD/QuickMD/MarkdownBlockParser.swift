@@ -1738,7 +1738,7 @@ struct MarkdownBlockParser: Sendable {
             // cell is — which the parse's last step folds under its picture
             // (`foldingCaptions`). Only where a row is open and no item
             // owns the line.
-            if layout.innermostIsRow, !nesting.lineIsRawText, nesting.contentColumn(owning: line) == 0,
+            if layout.innermostIsFreshRow, !nesting.lineIsRawText, nesting.contentColumn(owning: line) == 0,
                let cells = Self.picturesOverCaptions(at: i, in: lines), let last = cells.last {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
                 notePictured(i..<last.line + 1)
@@ -1908,12 +1908,18 @@ struct MarkdownBlockParser: Sendable {
                         // (the first in the cell open now, every other after
                         // a cell opener of its own), at the margin: its
                         // table's next row may be its captions (O28).
-                        if layout.innermostIsCell, !nesting.lineIsRawText, nesting.contentColumn(owning: line) == 0,
+                        if layout.innermostIsRowsFirstCell, !nesting.lineIsRawText, nesting.contentColumn(owning: line) == 0,
                            (1..<images.count).allSatisfy({ picture in
                                layoutTags.contains { $0.beforeImage == picture && !$0.tag.isClosing
                                    && HTMLBlockSyntax.isCellTag($0.tag.name) }
                            }),
-                           let captions = Self.captionRow(after: end, in: lines, pictures: images.count) {
+                           let captions = Self.captionRow(after: end, in: lines, pictures: images.count),
+                           // Labels written ABOVE their pictures, row after
+                           // row: the text row under these pictures is the
+                           // next pictures' labels (O28 review).
+                           !(Self.pictureRowFollows(captions.endLine, in: lines)
+                             && Self.labelRowAbove(start: i, in: lines,
+                                                   takenUntil: captionFolds.last.map { $0.endLine } ?? -1, lineMap: lineMap)) {
                             captionFolds.append(CaptionFold(row: blocks.count, cells: captions.cells.map { $0.map { lineMap[$0] } },
                                                             aligned: captions.aligned, endLine: lineMap[captions.endLine]))
                         }
@@ -5624,6 +5630,84 @@ struct MarkdownBlockParser: Sendable {
     /// row costs at most this many line reads more.
     static let captionRowLineLimit = 64
 
+    /// Whether the table row after a caption row (`captionRow`; `line` is
+    /// the line that ended it: its own last line closing it with `</tr>`,
+    /// or the next row's opener) holds a picture before any text: lines
+    /// of tags only, at most `captionRowLineLimit`, until the first one
+    /// with a picture (true) or with anything else (false). The ending
+    /// line itself may be the caption row's text.
+    static func pictureRowFollows(_ line: Int, in lines: [String]) -> Bool {
+        if lines[line].range(of: "</table", options: .caseInsensitive) != nil { return false }
+        var index = line
+        while index < lines.count, index < line + captionRowLineLimit {
+            defer { index += 1 }
+            if MarkdownRenderer.isBlankLine(lines[index]) { continue }
+            guard case .tags(let tags)? = HTMLImageSyntax.scan(lines[index].drop(while: { $0 == " " || $0 == "\t" })),
+                  !tags.lineBreakOnly else {
+                if index == line { continue }
+                return false
+            }
+            if !tags.images.isEmpty { return true }
+            if tags.layout.contains(where: { $0.tag.name == "table" }) { return false }
+        }
+        return false
+    }
+
+    /// Whether the row of the table right ABOVE the picture row starting
+    /// at `start` is a row of text that is not a caption row already
+    /// taken (`takenUntil`: the source line that ended the last caption
+    /// row read, -1 for none): labels written above their pictures
+    /// (`<tr><th>Before</th><th>After</th></tr>` then the pictures). When
+    /// pictures follow the text row under them too (`pictureRowFollows`),
+    /// that row is the NEXT pictures' labels, never captions (O28
+    /// review); a title row over one picture row with captions under it
+    /// keeps its captions. Read upwards from `start`, at most
+    /// `captionRowLineLimit` lines, over blank lines and cell / row /
+    /// section tags; false at the table's tag or a picture line.
+    static func labelRowAbove(start: Int, in lines: [String], takenUntil: Int, lineMap: [Int]) -> Bool {
+        var crossedRow = false
+        var index = start - 1
+        while index >= 0, index >= start - captionRowLineLimit {
+            defer { index -= 1 }
+            // At or above the last caption row read: nothing above is a label.
+            if lineMap[index] <= takenUntil { return false }
+            let line = lines[index]
+            if MarkdownRenderer.isBlankLine(line) { continue }
+            let first = line[...].drop(while: { $0 == " " || $0 == "\t" })
+            var events: [HTMLBlockSyntax.LayoutTag] = []
+            var holdsText = false
+            if let scanned = HTMLImageSyntax.scan(first) {
+                guard case .tags(let tags) = scanned else { return false }
+                if !tags.images.isEmpty { return false }
+                events = tags.layout.map(\.tag)
+            } else if let html = HTMLBlockSyntax.containerLine(in: lines, at: index), html.end == index + 1 {
+                for event in html.events {
+                    switch event {
+                    case .layout(let tag): events.append(tag)
+                    case .text: holdsText = true
+                    default: return false
+                    }
+                }
+            } else {
+                holdsText = true
+            }
+            // Upwards: a row tag is a row boundary crossed; the table's own
+            // opener ends the look (a section's tag does not: a `<thead>`
+            // row above the pictures is their labels too).
+            for tag in events.reversed() {
+                if tag.name == "table" { return false }
+                if tag.name == "tr" { crossedRow = true }
+            }
+            if holdsText {
+                // Text in the row above (or in this row before its first
+                // picture, which the caller already refuses): labels unless
+                // the last caption row read ends at or below it.
+                return crossedRow && lineMap[index] > takenUntil
+            }
+        }
+        return false
+    }
+
     /// The row of captions under a table row of pictures (1.18, O28): from
     /// `end`, where the row of `pictures` pictures ended, the lines of the
     /// SAME table's next row, one cell per picture, text only — the
@@ -5730,8 +5814,9 @@ struct MarkdownBlockParser: Sendable {
                 }
                 continue
             }
-            // Text with no tag to lead it: a cell's text on its own line.
-            guard text(first, at: index) else { return nil }
+            // Text with no tag to lead it: a cell's text on its own line —
+            // never a list (an item's marker is no caption's word).
+            guard !MarkdownRenderer.isListItem(String(first)), text(first, at: index) else { return nil }
         }
         return nil
     }

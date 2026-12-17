@@ -1372,6 +1372,32 @@ extension HTMLTableTests {
         }
     }
 
+    /// A long row of contributor cells that is no row of pictures over
+    /// captions (a text cell ends it) is read once: the one-cell form is
+    /// tried at the row's first cell only, never again from each of its
+    /// cells (rev-h11's M2, through the linked form this lane adds).
+    /// Control: the same rows without the text cell fold, every one.
+    func testALongRowOfContributorCellsThatIsNoRowIsReadOnce() {
+        let cells = (0..<60).map { n in
+            "<td align=\"center\"><a href=\"https://a.example/p\(n)\"><img src=\"p\(n).png\" width=\"100px;\" "
+                + "alt=\"P\(n)\"/><br /><sub><b>P\(n)</b></sub></a><br /><a href=\"#code-p\(n)\">💻</a></td>"
+        }.joined(separator: "\n")
+        func table(_ tail: String) -> String {
+            "<table>\n" + Array(repeating: "<tr>\n" + cells + tail + "\n</tr>", count: 20).joined(separator: "\n") + "\n</table>"
+        }
+        let markdown = table("\n<td>text</td>")
+        let before = MarkdownBlockParser.captionLineReads.count
+        let blocks = parse(markdown)
+        XCTAssertLessThanOrEqual(MarkdownBlockParser.captionLineReads.count - before,
+                                 2 * markdown.split(separator: "\n").count)
+        XCTAssertFalse(blocks.contains { block in
+            if case .imageRow(let images) = block.content { return images.contains { $0.caption != nil } }
+            return false
+        })
+        XCTAssertEqual(captionedRows(table("")).map { $0.filter { $0.caption != nil }.count },
+                       Array(repeating: 60, count: 20))
+    }
+
     /// A caption fits its column (`captionFits`): four lines of 16
     /// characters under a picture up to 120 pt wide (64 characters, tags
     /// and repeated spaces not counted), more under a wider one in
