@@ -64,6 +64,16 @@ extension AttributedString {
         self[range][AttributeScopes.AppKitAttributes.KernAttribute.self] = points
     }
 
+    /// A sub- or superscript's mark and its baseline offset (`ScriptRun`),
+    /// the offset in both scopes: the text views read AppKit's, print's
+    /// `Text` SwiftUI's. The font is the caller's (`setDualFont`).
+    mutating func setDualScript(_ run: ScriptRun) {
+        self[ScriptAttribute.self] = run
+        let offset = run.offset
+        self[AttributeScopes.SwiftUIAttributes.BaselineOffsetAttribute.self] = offset
+        self[AttributeScopes.AppKitAttributes.BaselineOffsetAttribute.self] = offset
+    }
+
     /// Set the foreground colour of `range` in both scopes (a nested task's
     /// box).
     mutating func setDualForeground(_ color: Color, in range: Range<AttributedString.Index>) {
@@ -2026,22 +2036,33 @@ struct MarkdownRenderer: Sendable {
     /// - off: everything in the bold body font at `size`, and in the text
     ///   colour when `recolors` (headings did, terms did not — before 1.15).
     /// Only attributes change, never the characters: ids, Contents and
-    /// search read the same text either way.
+    /// search read the same text either way. A sub- or superscript
+    /// (`ScriptAttribute`) stays one, measured in `size`: its smaller font
+    /// and its offset.
     private func boldLook(_ title: AttributedString, size: CGFloat, recolors: Bool) -> AttributedString {
         guard Self.emphasisKeepsContentLook else {
-            var attr = title
-            attr.setDualFont(size: size, bold: true, fonts: theme.fonts)
-            if recolors { attr.setDualForeground(theme.textColor) }
-            return attr
+            var result = AttributedString()
+            for run in title.runs {
+                var piece = AttributedString(title[run.range])
+                let script = run[ScriptAttribute.self]
+                piece.setDualFont(size: size * (script?.place.sizeFactor ?? 1), bold: true, fonts: theme.fonts)
+                if let script { piece.setDualScript(ScriptRun(place: script.place, base: size)) }
+                if recolors { piece.setDualForeground(theme.textColor) }
+                result.append(piece)
+            }
+            return result
         }
         var result = AttributedString()
         for run in title.runs {
             var piece = AttributedString(title[run.range])
             let isCode = run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
             let ratio: CGFloat = isCode ? 13.0 / 14.0 : run[FootnoteNumberAttribute.self] != nil ? 11.0 / 14.0 : 1
+            let script = run[ScriptAttribute.self]
             // A slant synthesized for a family without italics counts too.
             let italic = run[AttributeScopes.AppKitAttributes.FontAttribute.self].map(DocumentFonts.isItalic) ?? false
-            piece.setDualFont(size: size * ratio, bold: true, italic: italic, monospaced: isCode, fonts: theme.fonts)
+            piece.setDualFont(size: size * ratio * (script?.place.sizeFactor ?? 1), bold: true, italic: italic,
+                              monospaced: isCode, fonts: theme.fonts)
+            if let script { piece.setDualScript(ScriptRun(place: script.place, base: size)) }
             result.append(piece)
         }
         return result
@@ -2080,6 +2101,10 @@ struct MarkdownRenderer: Sendable {
                 piece[FormulaTextSizeAttribute.self] = size
                 // And the note's ink: the colour its text is given next.
                 piece[FormulaTextInkAttribute.self] = true
+            }
+            // A sub- or superscript's offset, measured in the note's size.
+            if let script = run[ScriptAttribute.self] {
+                piece.setDualScript(ScriptRun(place: script.place, base: script.base * ratio))
             }
             result.append(piece)
         }
@@ -4944,7 +4969,8 @@ struct MarkdownRenderer: Sendable {
         // Bytes the tag lexer looked at (`HTMLInlineTag.scan`): linear, no
         // scan reaches past the next `<`.
         var tagReach = 0
-        // Whether text stands before a `<sub>` / `<sup>` on its line.
+        // Whether text stands on a `<sub>` / `<sup>` pair's line, before
+        // or after it (a pair that is its whole line is plain text).
         var lineText = HTMLInlineTag.LineText(text)
 
         while let byte = remaining.utf8.first {
@@ -5053,19 +5079,20 @@ struct MarkdownRenderer: Sendable {
                     // text), and where it would hold the start of a formula
                     // (an `&#36;` delimiter in a value), the formula being
                     // decided first (constraint 23).
-                    // A `<sub>` / `<sup>` after text on its line is no
-                    // markup: drawn flat, `2<sup>10</sup>` would read "210"
-                    // (`HTMLInlineTag.LineText`); its closer then closes
-                    // nothing, so both stay as written, as in 1.17.
-                    let readAsWritten = !tag.isClosing && (tag.name == .sub || tag.name == .sup)
-                        && lineText.standsBefore(remaining.startIndex, in: text)
-                    if !escapesDisabled, tag.end <= plainLimit, tag.mayPair, !readAsWritten {
+                    // A `<sub>` / `<sup>` pair is a script unless it is its
+                    // whole line (`HTMLInlineTag.LineText`): the opener
+                    // notes whether text stands before it, the closer looks
+                    // after itself only when nothing did.
+                    let isScript = tag.meaning == .raised || tag.meaning == .lowered
+                    if !escapesDisabled, tag.end <= plainLimit, tag.mayPair {
                         if !tag.isClosing {
-                            parse.openTag(tag, at: remaining.startIndex)
+                            let textBefore = isScript && lineText.standsBefore(remaining.startIndex, in: text)
+                            parse.openTag(tag, at: remaining.startIndex, textBefore: textBefore)
                             remaining = rest
                             continue
                         }
-                        if parse.closeTag(tag, url: { anchorURL(text[$0]) }) {
+                        if parse.closeTag(tag, url: { anchorURL(text[$0]) },
+                                          textAfter: { lineText.standsAfter(rest.startIndex, in: text) }) {
                             remaining = rest
                             continue
                         }
@@ -5106,7 +5133,7 @@ struct MarkdownRenderer: Sendable {
         }
         let parsed = parse.finished(collapsingSpaces: !commentSpacesKept)
         #if DEBUG
-        if tagReach > 0 { Self.inlineTagWorkForTesting += tagReach + parsed.tagOperations }
+        if tagReach > 0 { Self.inlineTagWorkForTesting += tagReach + parsed.tagOperations + lineText.looked }
         #endif
         return parsed
     }
@@ -5312,6 +5339,8 @@ struct MarkdownRenderer: Sendable {
         private(set) var hasAnchorLinks = false
         /// The spans of the pairs with a look (`closeTag`).
         private(set) var tagSpans: [TagSpan] = []
+        /// A `<sub>` / `<sup>` pair is a script (`draw` then places them).
+        private(set) var hasScripts = false
         /// A pair was made: some nodes are `.hidden`.
         private var hasHiddenTags = false
         /// An opening tag waiting for its closer: its text node, and the
@@ -5322,6 +5351,9 @@ struct MarkdownRenderer: Sendable {
             let href: Range<String.Index>?
             var id: Range<String.Index>? = nil
             var name: Range<String.Index>? = nil
+            /// A `<sub>` / `<sup>` with text before it on its line: a
+            /// script whatever follows its closer.
+            var textBefore = false
         }
         /// A pair whose opener has an `id` (or an `<a>` a `name`): an HTML
         /// anchor at the opener's node, a target of `#id` links
@@ -5439,14 +5471,14 @@ struct MarkdownRenderer: Sendable {
         /// as a `*` waits on the delimiter stack. Nothing more: an opener no
         /// closer takes costs this node and this entry, stays text, and the
         /// stacks are dropped with the parse, never walked.
-        mutating func openTag(_ tag: HTMLInlineTag, at start: String.Index) {
+        mutating func openTag(_ tag: HTMLInlineTag, at start: String.Index, textBefore: Bool = false) {
             guard let stack = tag.name.stack else { return }
             append(.text(text[start..<tag.end]))
             if openTags.isEmpty {
                 openTags = Array(repeating: [], count: HTMLInlineTag.Name.stackCount)
             }
             openTags[stack].append(OpenTag(node: nodes.count - 1, href: tag.href, id: tag.id,
-                                           name: tag.name == .a ? tag.anchorName : nil))
+                                           name: tag.name == .a ? tag.anchorName : nil, textBefore: textBefore))
             #if DEBUG
             tagOperations += 1
             #endif
@@ -5460,7 +5492,12 @@ struct MarkdownRenderer: Sendable {
         /// nothing). False when no opener waits: the closer is text.
         /// Emphasis may cross a pair (cmark lets it cross raw HTML), so a
         /// pair needs no delimiter "stack bottom", unlike a Markdown link.
-        mutating func closeTag(_ tag: HTMLInlineTag, url: (Range<String.Index>) -> URL?) -> Bool {
+        /// A `<sub>` / `<sup>` pair is a script when text stands on its line
+        /// before it (its opener noted that) or after it (`textAfter`, asked
+        /// only then), else its content is plain text (`HTMLInlineTag
+        /// .Meaning.raised`).
+        mutating func closeTag(_ tag: HTMLInlineTag, url: (Range<String.Index>) -> URL?,
+                               textAfter: () -> Bool) -> Bool {
             guard let stack = tag.name.stack, !openTags.isEmpty, let opener = openTags[stack].popLast() else {
                 return false
             }
@@ -5482,6 +5519,11 @@ struct MarkdownRenderer: Sendable {
             switch tag.meaning {
             case .bold, .italic, .code, .kbd:
                 tagSpans.append(TagSpan(start: start, end: end, meaning: tag.meaning))
+            case .raised, .lowered:
+                if opener.textBefore || textAfter() {
+                    tagSpans.append(TagSpan(start: start, end: end, meaning: tag.meaning))
+                    hasScripts = true
+                }
             case .link:
                 if let href = opener.href {
                     links.append(LinkSpan(start: start, end: end, url: url(href), isAnchor: true))
@@ -5634,6 +5676,9 @@ struct MarkdownRenderer: Sendable {
         var link = -1
         /// Inside `<code>` or `<kbd>` (`HTMLInlineTag`): the code-span look.
         var code = false
+        /// Inside `<sup>` / `<sub>` pairs drawn as scripts: where they put
+        /// the node (`scriptPlaces`).
+        var script: ScriptPlace? = nil
     }
 
     /// The nodes as one AttributedString: consecutive text with one style is
@@ -5663,10 +5708,15 @@ struct MarkdownRenderer: Sendable {
                 case .bold: strong[span.start] += 1; strong[span.end] -= 1
                 case .italic: emphasis[span.start] += 1; emphasis[span.end] -= 1
                 case .code, .kbd: code[span.start] += 1; code[span.end] -= 1
-                case .link, .span, .lineBreak, .layout, .table: break
+                case .raised, .lowered, .link, .span, .lineBreak, .layout, .table: break
                 }
             }
         }
+        // `<sup>` / `<sub>` pairs drawn as scripts: each node's place.
+        let scripts = parse.hasScripts ? Self.scriptPlaces(parse.tagSpans, nodeCount: nodes.count) : []
+        #if DEBUG
+        if parse.hasScripts { Self.inlineTagWorkForTesting += nodes.count }
+        #endif
         // Markdown links never nest nor overlap one another; `<a>` links nest
         // only in one another (one stack per tag name: the inner pair closes
         // first). Where links cover the same node, the one that CLOSED first,
@@ -5719,7 +5769,8 @@ struct MarkdownRenderer: Sendable {
             depth.strike += strike[index]
             if !code.isEmpty { depth.code += code[index] }
             styles.append(InlineStyle(bold: depth.strong > 0, italic: depth.emphasis > 0,
-                                      strikethrough: depth.strike > 0, link: linkOf[index], code: depth.code > 0))
+                                      strikethrough: depth.strike > 0, link: linkOf[index], code: depth.code > 0,
+                                      script: scripts.isEmpty ? nil : scripts[index]))
         }
         // Whether a link sits INSIDE emphasis (only option A draws it in the
         // text colour, see `finish`): emphasis covers the node right before
@@ -5761,12 +5812,16 @@ struct MarkdownRenderer: Sendable {
             for email in emails + [decoded.endIndex..<decoded.endIndex] {
                 if start < email.lowerBound {
                     var attr = AttributedString(String(decoded[start..<email.lowerBound]))
-                    // Text inside `<code>` / `<kbd>`: the code span's look (`codeSpan`).
-                    attr.setDualFont(size: scaled(pendingStyle.code ? AtomFont.code.size : 14), bold: pendingStyle.bold,
-                                     italic: pendingStyle.italic, monospaced: pendingStyle.code, fonts: theme.fonts)
+                    // Text inside `<code>` / `<kbd>`: the code span's look
+                    // (`codeSpan`); inside `<sup>` / `<sub>`, smaller.
+                    let size = scaled(pendingStyle.code ? AtomFont.code.size : 14)
+                        * (pendingStyle.script?.sizeFactor ?? 1)
+                    attr.setDualFont(size: size, bold: pendingStyle.bold, italic: pendingStyle.italic,
+                                     monospaced: pendingStyle.code, fonts: theme.fonts)
                     attr.setDualForeground(theme.textColor)
                     if pendingStyle.code { attr.setDualBackground(theme.codeBackgroundColor) }
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
+                    place(&attr, .body, pendingStyle)
                     appendDrawn(attr)
                 }
                 if !email.isEmpty {
@@ -5774,6 +5829,7 @@ struct MarkdownRenderer: Sendable {
                     var attr = autolinkText(address, url: URL(string: "mailto:" + address))
                     restyle(&attr, .body, pendingStyle)
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
+                    place(&attr, .body, pendingStyle)
                     appendDrawn(attr)
                 }
                 start = email.upperBound
@@ -5807,6 +5863,7 @@ struct MarkdownRenderer: Sendable {
                 flushText()
                 restyle(&attr, font, style)
                 finish(&attr, style, parse.links, linkInEmphasis)
+                place(&attr, font, style)
                 appendDrawn(attr)
             case .hidden:
                 continue
@@ -5877,6 +5934,12 @@ struct MarkdownRenderer: Sendable {
         /// (`InlineParse.collapseSpacesAroundHiddenTags`).
         var breaksLine = false
 
+        /// Whether `<sup>` / `<sub>` around it make it a script (`place`):
+        /// the text-like atoms that take the code look do too; a formula
+        /// (typeset at its own size, on its own baseline), a footnote
+        /// number (already a superscript) and a line break keep their own.
+        var takesScriptLook: Bool { takesCodeLook }
+
         /// Escapes, autolinks, e-mail links: the body font.
         static let body = AtomFont(size: 14)
         /// `formulaAtom` (the body font until it is typeset).
@@ -5912,17 +5975,78 @@ struct MarkdownRenderer: Sendable {
     /// takes the code span's look: monospaced at the code size, on the chip.
     private func restyle(_ attr: inout AttributedString, _ font: AtomFont, _ style: InlineStyle) {
         let coded = style.code && font.takesCodeLook
-        guard style.bold || style.italic || coded else { return }
+        // Inside `<sup>` / `<sub>`: smaller (`place` moves it).
+        let factor = font.takesScriptLook ? style.script?.sizeFactor ?? 1 : 1
+        guard style.bold || style.italic || coded || factor != 1 else { return }
         guard Self.emphasisKeepsContentLook else {
-            attr.setDualFont(size: scaled(coded ? AtomFont.code.size : 14), bold: style.bold, italic: style.italic,
-                             monospaced: coded, fonts: theme.fonts)
+            attr.setDualFont(size: scaled(coded ? AtomFont.code.size : 14) * factor, bold: style.bold,
+                             italic: style.italic, monospaced: coded, fonts: theme.fonts)
             attr.setDualForeground(theme.textColor)
             if coded { attr.setDualBackground(theme.codeBackgroundColor) }
             return
         }
-        attr.setDualFont(size: scaled(coded ? AtomFont.code.size : font.size), bold: font.bold || style.bold,
+        attr.setDualFont(size: scaled(coded ? AtomFont.code.size : font.size) * factor, bold: font.bold || style.bold,
                          italic: font.italic || style.italic, monospaced: font.monospaced || coded, fonts: theme.fonts)
         if coded { attr.setDualBackground(theme.codeBackgroundColor) }
+    }
+
+    /// A piece inside `<sup>` / `<sub>` pairs drawn as scripts, already set
+    /// in its smaller font (`draw`, `restyle`): its mark and its baseline
+    /// offset (`ScriptRun`), measured in the body size the inline pass
+    /// sets; a heading's or a note's look measures it again in its own
+    /// size (`boldLook`, `footnoteLook`). An atom that keeps its own look
+    /// (`AtomFont.takesScriptLook`) gets neither.
+    private func place(_ attr: inout AttributedString, _ font: AtomFont, _ style: InlineStyle) {
+        guard let script = style.script, font.takesScriptLook else { return }
+        attr.setDualScript(ScriptRun(place: script, base: scaled(14)))
+    }
+
+    /// Where `<sup>` / `<sub>` pairs drawn as scripts put each node
+    /// (`ScriptPlace`): the first two of the script spans covering it, in
+    /// the order they start — the outer pair first; a third pair inside
+    /// two changes nothing (flat). The spans of one name nest or stand
+    /// apart (a closer takes its name's nearest opener), so the span of a
+    /// name at depth d is the one that started when its depth last rose to
+    /// d: one walk, constant work per node.
+    private static func scriptPlaces(_ spans: [TagSpan], nodeCount: Int) -> [ScriptPlace?] {
+        var change = (up: [Int](repeating: 0, count: nodeCount + 1), down: [Int](repeating: 0, count: nodeCount + 1))
+        for span in spans {
+            switch span.meaning {
+            case .raised: change.up[span.start] += 1; change.up[span.end] -= 1
+            case .lowered: change.down[span.start] += 1; change.down[span.end] -= 1
+            default: break
+            }
+        }
+        // Per name: its depth, and where its spans at depth 1 and 2 started.
+        var up = (depth: 0, first: 0, second: 0), down = (depth: 0, first: 0, second: 0)
+        func move(_ name: inout (depth: Int, first: Int, second: Int), by delta: Int, at node: Int) {
+            guard delta != 0 else { return }
+            name.depth += delta
+            if delta > 0, name.depth == 1 { name.first = node }
+            if delta > 0, name.depth == 2 { name.second = node }
+        }
+        var places = [ScriptPlace?](repeating: nil, count: nodeCount)
+        for node in 0..<nodeCount {
+            move(&up, by: change.up[node], at: node)
+            move(&down, by: change.down[node], at: node)
+            guard up.depth > 0 || down.depth > 0 else { continue }
+            // The two sorted lists of starts (at most two each), merged.
+            var ups = up.depth > 0 ? [up.first] : [], downs = down.depth > 0 ? [down.first] : []
+            if up.depth > 1 { ups.append(up.second) }
+            if down.depth > 1 { downs.append(down.second) }
+            var steps: [ScriptPlace.Step] = []
+            while steps.count < 2, !ups.isEmpty || !downs.isEmpty {
+                if let next = ups.first, downs.first.map({ next < $0 }) ?? true {
+                    steps.append(.sup)
+                    ups.removeFirst()
+                } else {
+                    steps.append(.sub)
+                    downs.removeFirst()
+                }
+            }
+            places[node] = ScriptPlace(steps[0], steps.count > 1 ? steps[1] : nil)
+        }
+        return places
     }
 
     /// Strikethrough and the link over a styled piece: link colour (unless

@@ -4434,6 +4434,29 @@ enum BlockTextConverter {
             }
         }
         for line in raised { string.addAttribute(.baselineOffset, value: line.offset, range: line.range) }
+        guard !raised.isEmpty else { return }
+        // A sub- or superscript on a raised line moves from the raised
+        // baseline: its own offset (`ScriptRun`) on top of the line's, never
+        // replaced by it. Script runs and raised lines both come in order:
+        // one walk over each.
+        var line = 0
+        string.enumerateAttribute(.script, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+            guard let script = value as? ScriptRun else { return }
+            while line < raised.count, NSMaxRange(raised[line].range) <= range.location { line += 1 }
+            guard line < raised.count else { return }
+            // The run's part on each raised line it crosses (a run never
+            // crosses a paragraph's end, so this is one part).
+            var start = range.location
+            var index = line
+            while index < raised.count, raised[index].range.location < NSMaxRange(range) {
+                let part = NSIntersectionRange(raised[index].range, NSRange(location: start, length: NSMaxRange(range) - start))
+                if part.length > 0 {
+                    string.addAttribute(.baselineOffset, value: raised[index].offset + Double(script.offset), range: part)
+                    start = NSMaxRange(part)
+                }
+                index += 1
+            }
+        }
     }
 
     /// The heading a formula stands in: its font, paragraph style and

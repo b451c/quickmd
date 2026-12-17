@@ -42,14 +42,17 @@ struct HTMLInlineTag {
         case kbd
         /// `<a>`: a link when it has an `href`, else nothing (an anchor).
         case link
-        /// `<span>`: nothing, its content as it is. `<sub>` and `<sup>`
-        /// too (#68 T9, D2), but only where no text stands before the
-        /// opener on its line (`LineText`): the all-contributors table's
-        /// `<sub><b>Name</b></sub>` reads "Name". After text they stay as
-        /// written, as in 1.17: drawn flat, `2<sup>10</sup>` would read
-        /// "210" and `H<sub>2</sub>O` "H2O" — a meaning the page never had.
-        /// Never raised or lowered (a look the owner has not been shown).
+        /// `<span>`: nothing, its content as it is.
         case span
+        /// `<sup>` / `<sub>` (#68 T2): the content smaller and raised /
+        /// lowered (`ScriptPlace`), so `2<sup>10</sup>` reads 2¹⁰ and
+        /// `H<sub>2</sub>O` H₂O. A pair that is its whole line — only white
+        /// space and tags of the vocabulary before the opener and after the
+        /// closer on that line (`LineText`) — draws its content as plain
+        /// text instead (K42): the all-contributors table's
+        /// `<sub><b>Name</b></sub>` under an avatar reads "Name", a line of
+        /// small raised print being no caption a reader wants.
+        case raised, lowered
         /// `<br>`, `</br>`: one line break (`MarkdownRenderer.lineBreak`).
         case lineBreak
         /// `<p>`, `<div>`, `<center>`, `<h1>`–`<h6>` met in text: a pair
@@ -87,7 +90,9 @@ struct HTMLInlineTag {
             case .code: return .code
             case .kbd: return .kbd
             case .a: return .link
-            case .span, .sub, .sup: return .span
+            case .span: return .span
+            case .sup: return .raised
+            case .sub: return .lowered
             case .br: return .lineBreak
             case .p, .div, .center, .h1, .h2, .h3, .h4, .h5, .h6, .hr: return .layout
             case .table, .thead, .tbody, .tfoot, .tr, .td, .th, .caption, .colgroup, .col: return .table
@@ -322,21 +327,30 @@ struct HTMLInlineTag {
 
 extension HTMLInlineTag {
 
-    /// Whether text stands before a place on its line, for a `<sub>` /
-    /// `<sup>` opener (`Meaning.span`): a pair after text stays as written
-    /// (`x<sup>2</sup>`, `2<sup>10</sup>`, `H<sub>2</sub>O`), a pair with
-    /// only white space and tags of the vocabulary before it on its line
-    /// draws its content (`<img …/><br /><sub><b>Name</b></sub>`). Anything
-    /// else is text: a character, an escape, a backtick, an entity, a `<`
+    /// Whether text stands on a place's line before it (a `<sub>` /
+    /// `<sup>` opener) or after it (the pair's closer): a pair with text on
+    /// its line on either side is a script (`x<sup>2</sup>`,
+    /// `2<sup>10</sup>`, `H<sub>2</sub>O`, `<sup>1</sup> Source`); a pair
+    /// that is its whole line draws its content as plain text (`<img …/>
+    /// <br /><sub><b>Name</b></sub>`, `Meaning.raised`). White space
+    /// and tags of the vocabulary are no text; anything else is: a
+    /// character, an escape, a backtick, an emphasis run, an entity, a `<`
     /// that is no tag of the vocabulary. A line ends at a `\n` of the text
-    /// (a `<br>` is a tag, so it ends none).
+    /// and at a line break tag (`<br>`): the lines a reader sees.
     ///
-    /// Asked at places in order (the inline pass walks forward): each byte
-    /// is looked at once more at most — linear, never a search back from
-    /// every opener (constraint 23).
+    /// Asked at places in order (the inline pass walks forward), each side
+    /// remembering how far it has looked: each byte is looked at once more
+    /// at most per side — linear, never a search from every tag
+    /// (constraint 23).
     struct LineText {
         private var checked: String.Index
         private var hasText = false
+        /// `standsAfter`'s last look: from where, up to where (the text, a
+        /// line's end or the end of the text), and what it found.
+        private var after: (from: String.Index, to: String.Index, found: Bool)?
+        /// Bytes looked at, the lexer's included: a work counter
+        /// (`MarkdownRenderer.inlineTagWorkForTesting`).
+        private(set) var looked = 0
 
         init(_ text: String) { checked = text.startIndex }
 
@@ -345,21 +359,55 @@ extension HTMLInlineTag {
             var i = checked
             while i < place {
                 let byte = bytes[i]
+                looked += 1
                 if byte == UInt8(ascii: "\n") {
                     hasText = false
-                } else if !hasText, byte != UInt8(ascii: " "), byte != UInt8(ascii: "\t") {
+                } else if byte == UInt8(ascii: "<"), let tag = HTMLInlineTag.scan(text[i..<place], reach: &looked) {
                     // A tag of the vocabulary draws no character; it is
-                    // skipped whole (lexed up to `place` at most).
-                    if byte == UInt8(ascii: "<"), let tag = HTMLInlineTag.scan(text[i..<place]) {
-                        i = tag.end
-                        continue
-                    }
+                    // skipped whole (lexed up to `place` at most); a line
+                    // break starts a line.
+                    if tag.meaning == .lineBreak { hasText = false }
+                    i = tag.end
+                    continue
+                } else if !hasText, byte != UInt8(ascii: " "), byte != UInt8(ascii: "\t") {
                     hasText = true
                 }
                 i = bytes.index(after: i)
             }
             if place > checked { checked = place }
             return hasText
+        }
+
+        /// Whether text stands after `place` on its line. Places come in
+        /// order: a place inside the stretch the last look crossed (white
+        /// space and tags only) has its answer.
+        mutating func standsAfter(_ place: String.Index, in text: String) -> Bool {
+            if let after, after.from <= place, place <= after.to { return after.found }
+            let bytes = text.utf8
+            var i = place
+            var found = false
+            scan: while i < bytes.endIndex {
+                let byte = bytes[i]
+                looked += 1
+                switch byte {
+                case UInt8(ascii: "\n"):
+                    break scan
+                case UInt8(ascii: " "), UInt8(ascii: "\t"):
+                    i = bytes.index(after: i)
+                case UInt8(ascii: "<"):
+                    guard let tag = HTMLInlineTag.scan(text[i...], reach: &looked) else {
+                        found = true
+                        break scan
+                    }
+                    if tag.meaning == .lineBreak { break scan }
+                    i = tag.end
+                default:
+                    found = true
+                    break scan
+                }
+            }
+            after = (place, i, found)
+            return found
         }
     }
 }

@@ -49,6 +49,9 @@ extension AttributeScopes {
         /// The run holding an HTML anchor (`InlineAnchorAttribute`, v1.18):
         /// where a link to its `id` / `name` lands.
         let inlineAnchor: InlineAnchorAttribute
+        /// A sub- or superscript's run (`ScriptAttribute`, v1.18): its place
+        /// and size, which the raise and the line rule read.
+        let script: ScriptAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
@@ -416,4 +419,95 @@ final class QuotedCodeBox: NSObject, @unchecked Sendable {
         let bottom = isBox(NSMaxRange(line)) ? 0 : box.verticalPadding
         return top == 0 && bottom == 0 ? nil : (top, bottom)
     }
+}
+
+// MARK: - Sub- and superscripts (1.18, #68 T2)
+
+/// Where `<sub>` / `<sup>` pairs put a piece of text: the steps from the
+/// text around the outer pair, outermost first — at most two
+/// (`MarkdownRenderer.draw`: a third pair inside two draws as the second
+/// does, flat). One step is the common case (`H<sub>2</sub>O`,
+/// `x<sup>2</sup>`, a note mark); two are `2<sup>2<sup>n</sup></sup>` or
+/// `x<sub>a<sup>b</sup></sub>`.
+///
+/// The look is a book's, not a browser's line box: the script is smaller
+/// and moved, and its line keeps the pitch of the lines around it
+/// (`TaskBoxLine`: a line holding a script is as tall as the same line
+/// without the move), so a paragraph with `x<sup>2</sup>` on its middle
+/// line keeps even lines. The numbers keep the script's ink inside its
+/// line box in Compact and Comfortable for the body faces measured (the
+/// board's README, `build/agents/t2-subsup/board`).
+struct ScriptPlace: Hashable, Sendable {
+
+    /// One pair: up (`<sup>`) or down (`<sub>`).
+    enum Step: Int8, Hashable, Sendable {
+        case sup = 1
+        case sub = -1
+    }
+
+    let first: Step
+    let second: Step?
+
+    init(_ first: Step, _ second: Step? = nil) {
+        self.first = first
+        self.second = second
+    }
+
+    /// The script's size ÷ the size of the text around its outer pair:
+    /// `stepSize` per step.
+    var sizeFactor: CGFloat { second == nil ? Self.stepSize : Self.stepSize * Self.stepSize }
+
+    /// How far the script's baseline moves from the baseline of the text
+    /// around its outer pair, set at `base` points: up positive. Whole
+    /// points, as Settings ▸ Spacing's raise (`BodyLeading`): AppKit draws a
+    /// link's underline on whole points, and a note mark is a link.
+    func offset(base: CGFloat) -> CGFloat {
+        var shift = Self.shift(first, depth: 1) * base
+        if let second { shift += Self.shift(second, depth: 2) * base * Self.stepSize }
+        return shift.rounded()
+    }
+
+    /// Each step's size ÷ the size of the text it stands in.
+    static let stepSize: CGFloat = 0.75
+
+    /// How far a step moves its text, in ems of the text it stands in:
+    /// up for a superscript, down for a subscript; a second step less, so
+    /// it stays inside the line as well.
+    static func shift(_ step: Step, depth: Int) -> CGFloat {
+        switch (step, depth) {
+        case (.sup, 1): return 0.36
+        case (.sub, 1): return -0.14
+        case (.sup, _): return 0.24
+        case (.sub, _): return -0.1
+        }
+    }
+}
+
+/// On the text of a sub- or superscript (`ScriptPlace`): set by the inline
+/// pass with the run's smaller font and its baseline offset (both scopes),
+/// and read wherever a run's look is derived again, so none of them loses
+/// the script: a heading's and a definition term's bold
+/// (`MarkdownRenderer.boldLook`), a note's size (`footnoteLook`),
+/// Settings ▸ Spacing's raise (`BlockTextConverter.raiseLines`, which adds
+/// to the script's own offset instead of replacing it) and the line rule
+/// (`TaskBoxLine`, which keeps the line's pitch).
+enum ScriptAttribute: AttributedStringKey {
+    typealias Value = ScriptRun
+    static let name = "qmdScript"
+}
+
+/// A script run's place and the size of the text around its outer pair:
+/// what its offset is measured in (the body's 14 pt × zoom, a heading's
+/// size, a note's 12 pt × zoom).
+struct ScriptRun: Hashable, Sendable {
+    let place: ScriptPlace
+    let base: CGFloat
+
+    /// The baseline offset the run carries (`ScriptPlace.offset`).
+    var offset: CGFloat { place.offset(base: base) }
+}
+
+extension NSAttributedString.Key {
+    /// `ScriptAttribute` in a text view's string.
+    static let script = NSAttributedString.Key(ScriptAttribute.name)
 }
