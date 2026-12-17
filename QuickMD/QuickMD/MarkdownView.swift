@@ -1491,7 +1491,7 @@ struct MarkdownView: View {
         // picture) is indistinguishable from the echo (the session commits
         // nothing for either), and skipping it left the old picture in the
         // side-by-side preview, in the rows under the editor, after Done and
-        // in other windows on the folder (rev-b5 finding 1). The echo costs
+        // in other windows on the folder. The echo costs
         // one `stat` per picture row and nothing else: a look never raises
         // the folder panel (`PictureViewTests.testALookAgainNeverAsksForFolderAccess`).
         NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)

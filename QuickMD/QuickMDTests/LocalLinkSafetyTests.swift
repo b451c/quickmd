@@ -219,7 +219,7 @@ final class LocalLinkSafetyTests: XCTestCase {
                        "Couldn\u{2019}t open \u{201C}ab.pdf\u{201D}")
     }
 
-    /// rev-b2 finding 6 and the lead's K16: what a link that passed the
+    /// K16: what a link that passed the
     /// existence and access steps opens, decided on the CHECKED target.
     /// A TextBundle opens (resolved) when it holds a text file by the rule,
     /// else a toast (`unopenable`); the rule's own text file at the top level

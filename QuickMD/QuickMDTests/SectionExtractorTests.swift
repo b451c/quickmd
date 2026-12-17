@@ -1134,7 +1134,7 @@ final class HTMLAnchorTests: XCTestCase {
     }
 
     /// A quote whose body draws nothing is no block (#68 F1), yet its
-    /// anchors stay targets (rev-h12 N6: `> <div id="x">` alone left `#x`
+    /// anchors stay targets (`> <div id="x">` alone left `#x`
     /// none): as the page's line that draws nothing, they stand before the
     /// block after it, the document's last block when none follows, and a
     /// link lands where it lands on the page twin. Each anchor counts once

@@ -162,8 +162,8 @@ final class SandboxAccessManager {
     /// (`explicit`) always; an automatic one (a picture loading) only while
     /// NO window edits. The panel is app-modal, so a picture of any document
     /// (a row another program added to the document of a second window)
-    /// took the keyboard from the window being edited (rev-b5 finding 3;
-    /// constraint 26: never while editing). Such a row shows its Grant card
+    /// took the keyboard from the window being edited
+    /// (constraint 26: never while editing). Such a row shows its Grant card
     /// and the reader's click asks. When the last session ends nothing asks
     /// by itself: a card stays until it is clicked, a grant covers it, or
     /// its row is created anew (scrolled far out and back, the window

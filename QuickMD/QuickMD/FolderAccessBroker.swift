@@ -218,7 +218,7 @@ final class FolderAccessBroker {
     /// extension of an opened package covers everything inside it (as for a
     /// TextEdit `.rtfd`), so such pictures load with no question at all.
     ///
-    /// The same holds for EVERY package, not only a TextBundle (rev-b2): a
+    /// The same holds for EVERY package, not only a TextBundle: a
     /// picture inside `Tool.app/Contents/Resources/` or an `.rtfd` asks for
     /// the folder that holds the app or the `.rtfd`, never a folder the
     /// panel would show greyed. `isPackage` is the system's answer for a
@@ -340,7 +340,7 @@ final class FolderAccessBroker {
     /// no folder a panel could grant helps), or the Grant card.
     enum PictureAccess: Equatable { case granted, plainError, grantCard }
 
-    /// Access FIRST, always (rev-b2 finding 4): a saved grant covering the
+    /// Access FIRST, always: a saved grant covering the
     /// picture is restored even where no panel could help (`folderToAsk`
     /// nil, a picture in a bundle the app already reads); deciding the card
     /// before asking skipped that restore. Only a refusal is then told apart:

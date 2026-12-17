@@ -498,14 +498,14 @@ final class HTMLTableTests: XCTestCase {
         XCTAssertEqual(texts("<table><tr><td><div align=\"center\">x</td></div></tr></table>\nafter"),
                        ["x", "after"])
         XCTAssertEqual(texts("<td>\n<tr>\n</table>\n<table>\ntext"), ["text"])
-        // rev-h45 M2's shape with a cell: the text after the pair is drawn.
+        // A wrapper pair's shape with a cell: the text after the pair is drawn.
         XCTAssertEqual(texts("<!-- c --> <td>x</td> tail"), ["x", "tail"])
         XCTAssertEqual(texts("text\n<!--\n--> <td align=\"center\">y</td> more text"), ["text", "y", "more text"])
         // The control.
         XCTAssertEqual(texts("`<td>first</td>` and <td>second</td>"), ["<td>first</td> and second"])
     }
 
-    /// rev-h45 M3's shape with a cell: the ordered items after an
+    /// The list's shape with a cell: the ordered items after an
     /// item-owned cell line stay items, numbered on. The control: a cell
     /// line at the margin after a blank line is not the item's — it ends
     /// the list, and the next list starts at its own number.
@@ -578,7 +578,7 @@ final class HTMLTableTests: XCTestCase {
     }
 }
 
-// MARK: - 5. Data tables (#68 T9b, the lead's K38)
+// MARK: - 5. Data tables (#68 T9b, K38)
 
 /// A text-only HTML table with a header row is the `.table` its Markdown
 /// twin gives (`MarkdownBlockParser.htmlDataTable`); every other table
@@ -810,7 +810,7 @@ extension HTMLTableTests {
 /// would draw wrong (one row, one column, links alone, empty) stays layout.
 extension HTMLTableTests {
 
-    /// The README shortcut list of board 2 (h8-tables), with inline
+    /// The README shortcut list of the board, with inline
     /// formatting in its cells.
     private static let shortcuts = """
         <table>
@@ -1508,7 +1508,7 @@ extension HTMLTableTests {
     /// A long row of contributor cells that is no row of pictures over
     /// captions (a text cell ends it) is read once: the one-cell form is
     /// tried at the row's first cell only, never again from each of its
-    /// cells (rev-h11's M2, through the linked form this lane adds).
+    /// cells (through the linked form this lane adds).
     /// Control: the same rows without the text cell fold, every one.
     func testALongRowOfContributorCellsThatIsNoRowIsReadOnce() {
         let cells = (0..<60).map { n in

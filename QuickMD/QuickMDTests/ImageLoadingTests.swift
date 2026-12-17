@@ -886,8 +886,8 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertFalse(ImageLoader.isBaseFolder(bundle.path, of: document), "a URL, never a string")
         XCTAssertFalse(ImageLoader.isBaseFolder(bundle, of: nil), "an untitled window looks at nothing")
 
-        // The window posts it on EVERY reload, reading or editing (rev-b5
-        // finding 1): once, at the top level of `reloadFromDisk`, before it
+        // The window posts it on EVERY reload, reading or editing:
+        // once, at the top level of `reloadFromDisk`, before it
         // branches on the Source Edit session, so both branches post, the
         // session's own save echo included. The echo may post: a look never
         // raises the folder panel (`PictureViewTests.
@@ -1161,7 +1161,7 @@ final class SVGMarkupRepairTests: XCTestCase {
 
     // MARK: The workflow badge
 
-    /// The defect as the lead found it in QuickMD's own README: only the feet
+    /// The defect as found in QuickMD's own README: only the feet
     /// of the letters at the top edge. Now the white text of both halves lies
     /// in the badge's middle band, through every decode path (fenced block,
     /// remote / `data:` bytes, the loader's sniffing), at the same size.

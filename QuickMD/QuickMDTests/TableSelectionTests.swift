@@ -563,8 +563,8 @@ final class TableSelectionTests: XCTestCase {
         XCTAssertEqual(found.line, "<tr><td>1</td><td>b</td></tr>\n")
     }
 
-    /// The LAST row of an HTML table ends at its `</table>` line (rev-join
-    /// F1): at the end of the document its cell is found, and a definition
+    /// The LAST row of an HTML table ends at its `</table>` line:
+    /// at the end of the document its cell is found, and a definition
     /// or a comment the parser takes out between the table and the next
     /// block is never searched (it holds the cell's text literally; the row
     /// holds it as an entity).

@@ -264,15 +264,14 @@ enum LocalLinkOpening {
     }
 
     /// Decided on the CHECKED target (`LocalLinkSafety.check`: symlinks and
-    /// aliases resolved, constraint 25), never on the name alone (rev-b2
-    /// finding 6):
+    /// aliases resolved, constraint 25), never on the name alone:
     /// - a TextBundle opens as the resolved bundle when it holds a text file
     ///   by THE rule (`TextBundle.textFileName(among:)`, one top-level
     ///   listing), else it is `unopenable`;
     /// - a Markdown file that IS the text file the rule picks at the top
     ///   level of a TextBundle (`../Y.textbundle/text.md`, the same file
     ///   by device and inode, so `TEXT.md` on a case-insensitive disk too)
-    ///   opens the BUNDLE (lead's decision K16): the document is the bundle,
+    ///   opens the BUNDLE (K16): the document is the bundle,
     ///   not its file. A deeper file or another one stays a file link;
     /// - any other Markdown file opens as written, as before.
     static func opening(for target: URL,

@@ -436,7 +436,7 @@ final class QuotedCodeBox: NSObject, @unchecked Sendable {
 /// without the move), so a paragraph with `x<sup>2</sup>` on its middle
 /// line keeps even lines. The numbers keep the script's ink inside its
 /// line box in Compact and Comfortable for the body faces measured (the
-/// board's README, `build/agents/t2-subsup/board`).
+/// board).
 struct ScriptPlace: Hashable, Sendable {
 
     /// One pair: up (`<sup>`) or down (`<sub>`).

@@ -239,7 +239,7 @@ enum ImageLoader {
         /// carries it, and a write would move it, so the stamp is trusted.
         /// Before, any date ahead counted as "written just now" for as long as
         /// it stayed ahead (for ever, for a wrong year): never served from the
-        /// cache, so 5 rows scrolled back in were 5 decodes (rev-b4).
+        /// cache, so 5 rows scrolled back in were 5 decodes.
         static let clockSkew: TimeInterval = 300
 
         /// A stamp taken at `takenAt` of a file dated `modified` (both Unix
@@ -279,7 +279,7 @@ enum ImageLoader {
     /// this a reload kept showing the old picture. The folder, not the text
     /// file: a reload that picked a bundle's text file again (`text.md` ->
     /// `text.markdown`) names the new file while the rows still hold the one
-    /// they were rendered with (rev-b3). Another window whose document shares
+    /// they were rendered with. Another window whose document shares
     /// the folder looks again too: one `stat` per picture.
     static let picturesMayHaveChanged = Notification.Name("QuickMD.ImageLoader.picturesMayHaveChanged")
 

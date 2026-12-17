@@ -575,7 +575,7 @@ final class PrintedLinksTests: XCTestCase {
         }
     }
 
-    /// rev-b2 finding 3: a TextBundle's text file is handed to the export,
+    /// A TextBundle's text file is handed to the export,
     /// the window knows the bundle as the document. A link to the bundle
     /// (`../X.textbundle#h`, its absolute path) jumps in the PDF as in the
     /// window; another bundle, another file of the bundle, or a text file the
@@ -2208,7 +2208,7 @@ extension PrintedLinksTests {
         func text(_ markdown: String) throws -> AttributedString {
             let block = try XCTUnwrap(MarkdownBlockParser(theme: theme).parse(markdown).first)
             guard case .text(let text) = block.content else {
-                // A failure, never a skip (review rev-h45 N1).
+                // A failure, never a skip (review N1).
                 XCTFail("not a paragraph: \(markdown)")
                 throw NotAParagraph()
             }

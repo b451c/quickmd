@@ -220,7 +220,7 @@ final class FolderAccessBrokerTests: XCTestCase {
         XCTAssertEqual(ask(URL(fileURLWithPath: "/Elsewhere/b.png"), nil, unreadable), "/Elsewhere")
     }
 
-    /// rev-b2 finding 4: a picture asks for access FIRST, so a saved grant
+    /// A picture asks for access FIRST, so a saved grant
     /// covering a picture inside a bundle the app reads (`folderToAsk` nil)
     /// is restored; deciding the card before asking skipped it. Refused:
     /// the plain error where no panel helps, else the card.
@@ -262,7 +262,7 @@ final class FolderAccessBrokerTests: XCTestCase {
         XCTAssertFalse(view.contains("folderToAsk("), "the view decides nothing before asking")
     }
 
-    /// rev-b2 finding 5: never a folder inside ANY package, not only a
+    /// Never a folder inside ANY package, not only a
     /// TextBundle. On a real tree the system answers (`.isPackageKey`): an
     /// `.app` and an `.rtfd` are packages on every Mac; a folder whose name
     /// only has a dot is not. The lift goes to the folder holding the
@@ -641,8 +641,8 @@ final class FolderAccessBrokerTests: XCTestCase {
         XCTAssertFalse(registry.isEditing(nil))
     }
 
-    /// "Never while editing" is app-wide for automatic requests (rev-b5
-    /// finding 3): the registry answers for ANY window too, and ends by the
+    /// "Never while editing" is app-wide for automatic requests:
+    /// the registry answers for ANY window too, and ends by the
     /// token like the per-document answer (a rename while editing leaves
     /// nothing behind that would silence every picture).
     func testSourceEditRegistryAnswersForAnyWindow() {

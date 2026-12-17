@@ -122,7 +122,7 @@ enum PrintedLinks {
     /// FILE (the disk side of `DocumentLocation`), the window knows the
     /// bundle as the document's identity: with this a link to the bundle
     /// (`../X.textbundle#h` from its text, `X.textbundle#h` by its path)
-    /// jumps in the PDF as it does in the window (rev-b2 finding 3). One
+    /// jumps in the PDF as it does in the window. One
     /// difference stays, by what the export is handed: a `text.md` opened on
     /// its own from inside a bundle counts the bundle as itself here, while
     /// the window opens the bundle.

@@ -825,7 +825,7 @@ final class PictureCaptionTests: XCTestCase {
         XCTAssertEqual(roles(rowOf + "<td>A</td>\n<td>B</td>\n</tr>\n</table>"), ["row a.png[A @C] b.png[B @C]"])
     }
 
-    /// rev-h11: a text row is the captions of the pictures ABOVE it only
+    /// A text row is the captions of the pictures ABOVE it only
     /// when it is every cell of the row under them: labels written above
     /// their pictures, row after row, stay the next pictures' labels; a
     /// row led by a text cell pairs nothing; a list in a cell is no
@@ -869,7 +869,7 @@ final class PictureCaptionTests: XCTestCase {
                        ["row a.png[A @C] b.png[B @C]", "row c.png[C @C] d.png[D @C]"])
     }
 
-    /// rev-h11: the one-cell form is tried once per row, at its first
+    /// The one-cell form is tried once per row, at its first
     /// cell: a long row of picture cells that does not end under them is
     /// read once, not again from each of its cells.
     func testALongRowThatIsNoCaptionedRowIsReadOnce() {
@@ -1349,8 +1349,8 @@ extension PictureCaptionTests {
     /// ⌘G from a caption's match to the next caption's in the same row: the
     /// row's root view was replaced in this turn and its captions take the
     /// new focus at its next layout; until then the first caption still
-    /// holds the old one. The place is read after that layout (rev-join
-    /// F4): the second caption's match, never the previous match's.
+    /// holds the old one. The place is read after that layout:
+    /// the second caption's match, never the previous match's.
     @MainActor func testCaptionMatchIsReadAfterTheRowsPendingLayout() throws {
         let row = PendingFocusRowView(frame: NSRect(x: 0, y: 0, width: 300, height: 900))
         func caption(_ text: String, y: CGFloat, focused: Int?) -> CaptionTextView {

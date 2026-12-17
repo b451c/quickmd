@@ -514,7 +514,7 @@ final class FolderListingTests: XCTestCase {
 
     /// A bundle's listing is a directory read like a folder's: it counts
     /// against `maxFolders` (reads below the root), cut in display order,
-    /// and the result says it was cut (rev-b3 finding 4).
+    /// and the result says it was cut.
     func testABundleListingCountsAsAFolderRead() throws {
         try make("A.textbundle/text.md", "B.textbundle/text.md", "C.textbundle/text.md")
         let capped = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 2))
@@ -535,7 +535,7 @@ final class FolderListingTests: XCTestCase {
 
     /// The cap is inclusive and "truncated" means something was left
     /// unread: a root holding EXACTLY `maxFolders` bundles (or folders)
-    /// lists them all, complete; one more is cut and says so (rev-b4: the
+    /// lists them all, complete; one more is cut and says so (the
     /// root's own read took one of the reads, so the last bundle was left
     /// out and the listing read "truncated").
     func testARootHoldingExactlyTheCapListsItWhole() throws {

@@ -337,8 +337,8 @@ final class InterfaceStringsTests: XCTestCase {
         XCTAssertEqual(String(format: format, locale: Locale(identifier: "en"), "120%"), "Reset zoom to 120% (\u{2318}0)")
     }
 
-    /// The four three-dot texts are the system's ellipsis now (the lead's
-    /// decision): the new keys are in the catalog, the old ones gone.
+    /// The four three-dot texts are the system's ellipsis now:
+    /// the new keys are in the catalog, the old ones gone.
     func testTheThreeDotTextsBecameAnEllipsis() throws {
         let strings = try Self.catalogStrings()
         for word in ["Find", "Search", "Loading", "Processing"] {

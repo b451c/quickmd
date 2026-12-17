@@ -287,7 +287,7 @@ struct PictureView: View {
     /// view's state when a cell shows another picture under the same block id
     /// (`image-N` after a block was inserted above), and a look started for
     /// the old picture used to land in the new one — its picture and its
-    /// height under the other picture's caption (rev-b3 finding 1).
+    /// height under the other picture's caption.
     struct LoadRequest: Equatable {
         enum Kind: Equatable {
             /// `loadImage()`: the first load, or again after a folder grant.
@@ -391,8 +391,7 @@ struct PictureView: View {
         // not yet answered is never replaced by a look (the click would be
         // lost: the look never asks, so a declined folder stayed unasked);
         // the look waits for the click's run instead (its retry may have
-        // read the picture before the reload), never dropped (rev-b5
-        // finding 2).
+        // read the picture before the reload), never dropped.
         .onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged)) { note in
             guard ImageLoader.isBaseFolder(note.object, of: documentURL),
                   case .file? = source, accessDeniedURL == nil else { return }
@@ -834,7 +833,7 @@ struct PictureView: View {
     /// card and only the reader's click asks. Why: a look is caused by a
     /// reload, also another window's (its Source Edit save, any document in
     /// the same folder), and an app-modal panel there took the keyboard in
-    /// the middle of that window's edit (rev-b4 finding 3, constraint 26).
+    /// the middle of that window's edit (constraint 26).
     /// A row waiting on its Grant card stays as it is: the grant reloads it
     /// (`folderAccessGranted`). `requestedAt`: when the reload asked (rows
     /// that heard it together share one decode).

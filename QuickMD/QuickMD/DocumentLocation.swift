@@ -160,7 +160,7 @@ extension TextBundle {
     /// `lstat` (`attributesOfItem` does not follow links): a symbolic link is
     /// not a regular file, as for FileWrapper. Only candidates are stat'ed:
     /// a bundle with 20 000 pictures beside its text took 1.6 s when every
-    /// entry was (rev-b3), and the scan, the watcher, a link click and the
+    /// entry was, and the scan, the watcher, a link click and the
     /// PDF's links all list bundles. Nothing is read and nothing below the
     /// top level is listed: `assets/` is one entry. Nil when the folder
     /// cannot be listed.

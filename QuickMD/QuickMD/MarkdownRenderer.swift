@@ -3782,7 +3782,7 @@ struct MarkdownRenderer: Sendable {
         // Each NAME is looked for once: the names are only the layout ones
         // (`HTMLBlockSyntax.layoutTags`, a handful), so a lead of a thousand
         // `<div>`s scans the rest a few times, never its tags times its
-        // length (rev-h12: `> ` + `<div>` x 4000 over 4000 lines took 8 s
+        // length (`> ` + `<div>` x 4000 over 4000 lines took 8 s
         // to open).
         var asked = Set<String>()
         return tags.layout.contains { asked.insert($0.tag.name).inserted && closes($0.tag.name) } ? line : String(rest)
@@ -5179,8 +5179,8 @@ struct MarkdownRenderer: Sendable {
     /// (`> <a id="x"></a>`, `> <div id="x">⏎> </div>` read as a pair). The
     /// parser gives them to the block after the quote (`anchorPositions`), as
     /// the page gives the `id` of a line that draws nothing (`<div id="x">`
-    /// alone): a link to `#x` keeps a target while the document has a block
-    /// (rev-h12 N6). Asked only of such a body, rare and short.
+    /// alone): a link to `#x` keeps a target while the document has a block.
+    /// Asked only of such a body, rare and short.
     func anchorsOfQuotedBodyDrawingNothing(_ content: String) -> [String] {
         guard HTMLAnchors.mayHoldAnchor(content) else { return [] }
         var names: [String] = []

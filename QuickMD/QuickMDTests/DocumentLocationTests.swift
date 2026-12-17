@@ -307,7 +307,7 @@ final class DocumentLocationTests: XCTestCase {
         XCTAssertTrue(source.contains("CrossDocumentAnchors.shared.request(fragment, for: document)"))
         XCTAssertTrue(source.contains("DocumentOpener.open(document)"))
         XCTAssertFalse(source.contains("DocumentOpener.open(finalURL)"), "never the unchecked bundle")
-        // Leaving Source Edit hands the file back to the watch (rev-b2 finding 1).
+        // Leaving Source Edit hands the file back to the watch.
         XCTAssertTrue(source.contains("if !active { fileWatcher?.ownershipEnded() }"))
     }
 
@@ -355,7 +355,7 @@ final class DocumentLocationTests: XCTestCase {
 
     /// Only the names the rule could pick are stat'ed: a bundle with many
     /// files beside its text costs one listing and a stat per candidate
-    /// (rev-b3: 20 000 entries took 1.6 s when each was stat'ed). Counted in
+    /// (20 000 entries took 1.6 s when each was stat'ed). Counted in
     /// stats made, never the clock (constraint 28).
     func testOnlyTextFileCandidatesAreStated() throws {
         let bundle = try makeBundle("Many.textbundle", text: "# M\n")
@@ -498,7 +498,7 @@ final class DocumentLocationTests: XCTestCase {
         XCTAssertEqual(recorder.watch.location?.textFileName, "text.md")
     }
 
-    /// rev-b2 finding 1, the reviewer's sequence: Source Edit owns the text
+    /// Source Edit owns the text
     /// file, another app renames it (the banner, nothing picked), Source Edit
     /// ends: the file is picked again AT ONCE (read, so the banner goes), and
     /// a later write to the new name is seen. No wait for "nothing happens":

@@ -341,7 +341,7 @@ final class DocumentFileWriterTests: XCTestCase {
 
     /// The messages as written before 1.18, byte for byte, for a plain file
     /// (written out here, not derived from the code under test); a
-    /// TextBundle's text file names both (#73, the lead's K14): the reader
+    /// TextBundle's text file names both (#73, K14): the reader
     /// opened the bundle, the permission to change is the inner file's.
     func testTheMessagesNameATextBundlesTextFileAndItsBundle() {
         typealias E = DocumentFileWriter.WriteError

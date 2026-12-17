@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 
 /// A picture's asynchronous results land only in the picture they were
-/// started for (rev-b3 finding 1). `PictureView` hosted for real, in an
+/// started for. `PictureView` hosted for real, in an
 /// `NSHostingView` of an offscreen window; the cell is "reused" by giving
 /// the host another root view, as the table does when a block inserted above
 /// shifts the rows: `image-N` keeps its block id, so the view keeps its
@@ -110,7 +110,7 @@ final class PictureViewTests: XCTestCase {
 
     /// A reload that picked a bundle's text file again (`text.md` ->
     /// `text.markdown`) names the bundle, not the new text file, so the rows
-    /// rendered from `text.md` look again (rev-b3 finding 5).
+    /// rendered from `text.md` look again.
     @MainActor
     func testALookAgainAfterARepickReachesTheRows() throws {
         let bundle = dir.appendingPathComponent("X.textbundle")
@@ -139,8 +139,8 @@ final class PictureViewTests: XCTestCase {
     /// read the old bytes (100×400) and is held after its decode; A is
     /// replaced by another file (20×80) and the window reloads; the look
     /// joins the running load, which then ends: the row shows the new
-    /// picture at its height. With the request's moment at 0 (rev-b4's
-    /// control) every running load was taken, and the row kept the old
+    /// picture at its height. With the request's moment at 0
+    /// (the control) every running load was taken, and the row kept the old
     /// picture at 400 pt instead of 80. The old hold point (before the read)
     /// cannot show it: the held load then reads the new bytes itself.
     @MainActor
@@ -173,8 +173,8 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(read.arrivals, 2, "control: the look decoded the new file itself")
     }
 
-    /// A reload while Source Edit owns the file posts as well (rev-b5
-    /// finding 1; the post is pinned on the sources in
+    /// A reload while Source Edit owns the file posts as well
+    /// (the post is pinned on the sources in
     /// `ImageLoadingTests.testTheLookAgainDecision`), addressed by the edited
     /// document's folder, and the rows it is for look with "now": a row of
     /// the side-by-side preview (it renders the buffer with the edited
@@ -228,7 +228,7 @@ final class PictureViewTests: XCTestCase {
 
     // MARK: - Folder access (sandboxed, through `folderAccessForTesting`)
 
-    /// A look again NEVER asks for folder access (rev-b4 finding 3): another
+    /// A look again NEVER asks for folder access: another
     /// window's reload (its Source Edit save) made this row look again; its
     /// picture was missing when the row opened and exists now, but may not
     /// be read, and nothing in the folder was asked this session. The look
@@ -266,8 +266,8 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(ends.last?.grantCardFile?.lastPathComponent, "p.png", "declined: the card again")
     }
 
-    /// A Grant click and a reload in the same run-loop turn (rev-b4
-    /// finding 4): the look never replaces the click's request, so the
+    /// A Grant click and a reload in the same run-loop turn:
+    /// the look never replaces the click's request, so the
     /// click asks — even for the folder declined before. Before: the look
     /// took its place and the click was lost.
     @MainActor
@@ -300,7 +300,7 @@ final class PictureViewTests: XCTestCase {
     }
 
     /// A look heard while a Grant click is answered is deferred to the end
-    /// of the click's run, never dropped (rev-b5 finding 2). The panel
+    /// of the click's run, never dropped. The panel
     /// grants; the click's retry has read the old picture (100×400, held
     /// after its decode); another program replaces it (20×80) and the window
     /// reloads; the hold opens: the click's run shows what it read, then the
@@ -392,7 +392,7 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(height(host), Self.shownHeight(20, 80), accuracy: 0.5)
     }
 
-    /// The guard never sticks (rev-b5 P2): the click's run is cancelled
+    /// The guard never sticks: the click's run is cancelled
     /// (the row left the window while its load was held), the row comes
     /// back with the picture readable meanwhile and shows it, and a later
     /// reload's look still reaches it.
@@ -428,7 +428,7 @@ final class PictureViewTests: XCTestCase {
         XCTAssertEqual(ends.value.last?.shown?.size, NSSize(width: 20, height: 80), "the later look shows the new picture")
     }
 
-    // MARK: - Never while ANY window edits (constraint 26, rev-b5 finding 3)
+    // MARK: - Never while ANY window edits (constraint 26)
 
     /// Two documents in one folder, a Source Edit session open on the first;
     /// another program added `![](p.png)` to the second, whose window shows

@@ -56,7 +56,7 @@ final class HTMLLayoutTests: XCTestCase {
 
     // MARK: - A paragraph that draws nothing (#68 F1)
 
-    /// rev-h1's F1 shapes: paragraphs of empty pairs only, on one line or two.
+    /// Paragraphs of empty pairs only, on one line or two.
     private static let emptyPairShapes: [[String]] = [
         ["<span></span>"], ["<b></b>"], ["<em> </em>"], ["<kbd></kbd>"], ["<code></code>"], ["<h1></h1>"],
         ["<b> </b> <i></i>"], ["<b>  </b>", "<i></i>"],
@@ -704,8 +704,8 @@ extension HTMLLayoutTests {
 
     /// Paragraph blocks in a quote or an alert — `<p>` lines, `<div>` and
     /// `<center>` blocks, a `<p>` line after text — are separate paragraphs,
-    /// each drawn as its Markdown twin with a blank quoted line between
-    /// (rev-all N1). Until 1.18 the tags were hidden but their break was
+    /// each drawn as its Markdown twin with a blank quoted line between.
+    /// Until 1.18 the tags were hidden but their break was
     /// lost: "one two", one sentence. An `align` in a quote is not applied
     /// (as before, NOT covered by #68): the twin is natural.
     func testParagraphBlocksInAQuoteAreSeparateParagraphs() throws {
@@ -894,7 +894,7 @@ extension HTMLLayoutTests {
     /// `<h1>`…`<h6>` on one line in a quote or an alert (the page's reader,
     /// `MarkdownBlockParser.htmlHeading`) is the heading its Markdown twin
     /// `> ## Title` is: the same look and height, a Contents entry, a link
-    /// id, its place in fold sections and section copy (rev-all N2). Until
+    /// id, its place in fold sections and section copy. Until
     /// 1.18 it drew "Title text" on one line, no heading.
     func testAnHTMLHeadingInAQuoteIsItsMarkdownTwin() throws {
         for level in 1...6 {
@@ -948,7 +948,7 @@ extension HTMLLayoutTests {
 
     /// A line that is only `<hr>` in a quote or an alert is the quoted rule
     /// its twin is (`> ---`; after text `> ***`, as `---` under text is an
-    /// underline) (rev-all N3). Until 1.18 it stayed the text "<hr>".
+    /// underline). Until 1.18 it stayed the text "<hr>".
     func testAnHRLineInAQuoteIsItsRule() throws {
         let pairs: [(String, String)] = [
             ("> <hr>", "> ---"),
@@ -965,8 +965,8 @@ extension HTMLLayoutTests {
     }
 
     /// Wrapper lines around a quoted table (`<div align="center">` …
-    /// `</div>`) are hidden, the table drawn as its twin without them
-    /// (rev-all N3); a wrapper around text the same. Until 1.18 both tags
+    /// `</div>`) are hidden, the table drawn as its twin without them;
+    /// a wrapper around text the same. Until 1.18 both tags
     /// stayed as raw text above and below the table.
     func testAWrapperAroundAQuotedTableIsHidden() throws {
         let table = "> | a | b |\n> |---|---|\n> | 1 | 2 |"
@@ -1055,7 +1055,7 @@ extension HTMLLayoutTests {
 
     /// A wrapper lead of many layout tags over a long paragraph that
     /// closes none of them costs the paragraph once per tag NAME, not its
-    /// tags times its length (`withoutLoneLead`, rev-h12: `> ` + `<div>`
+    /// tags times its length (`withoutLoneLead`: `> ` + `<div>`
     /// x 4000 over 4000 lines took 8 s to open). CPU at n and 8n
     /// (`CostScaling`); the drawn text shows the lead is still dropped.
     func testAWrapperLeadOfManyTagsCostsTheParagraphOnce() {
@@ -1591,7 +1591,7 @@ extension HTMLLayoutTests {
                               documentURL: URL, alignment: MarkdownBlock.Alignment? = nil) throws -> some View {
         guard case .image(let url, let alt, let htmlWidth, let link) = block.content else {
             // A failure, never a skip: a parse that stops making the picture
-            // is the regression these tests are for (review rev-h45 N1).
+            // is the regression these tests are for (review N1).
             XCTFail("not a picture: \(block.content)")
             throw UnexpectedBlock(expected: "a picture")
         }
@@ -1829,7 +1829,7 @@ extension HTMLLayoutTests {
     }
 }
 
-// MARK: - After the review (rev-h3l: F1-F5, N1-N5, C1)
+// MARK: - After the review (F1-F5, N1-N5, C1)
 
 /// The review's documents as pins by ROLE: kinds, the characters drawn,
 /// stamps, containers, Contents — never fonts or colours.
@@ -1839,7 +1839,7 @@ extension HTMLLayoutTests {
 
     /// A line led by a layout tag that holds `<details>` / `<summary>` opens
     /// the container as a `<details>` line does, inside the layout tag's
-    /// alignment (the lead's order K30): the caption of
+    /// alignment (K30): the caption of
     /// `<div align="center"><details>…<summary>T` is "T", its body centred;
     /// `<details><div align="center"><summary>Title` has the default
     /// caption and "Title" is a centred body row; an unclosed one hides what
@@ -2115,7 +2115,7 @@ extension HTMLLayoutTests {
     }
 }
 
-// MARK: - After the second review (rev-h45: M1-M4)
+// MARK: - After the second review (M1-M4)
 
 extension HTMLLayoutTests {
 
