@@ -194,7 +194,15 @@ struct WindowConfigurator: NSViewRepresentable {
         // scene setup has finished; apply() is a no-op when the size
         // already matches, so this never causes a visible double-jump.
         DispatchQueue.main.async {
-            WindowSizeMemory.apply(to: window, in: defaults)
+            // Restored after all: its view attached before AppKit had
+            // finished restoring windows (`watchRestorationAtLaunch`), and
+            // the frame restoration set since stays, as above. The
+            // remembered size is by now the last restored window's
+            // (measured on macOS 27.2: two windows left at 700 and 900 both
+            // came back at 900).
+            if !WindowTabbing.wasRestored(window) {
+                WindowSizeMemory.apply(to: window, in: defaults)
+            }
             sized?(window)
         }
     }
@@ -391,8 +399,10 @@ enum WindowTabbing {
     /// document opened at the same launch gets its window after it; the
     /// notification comes at every launch, also with nothing to restore
     /// (then before `didFinishLaunching`, before any document window). The
-    /// views of restored windows attach before or after it — the ones
-    /// before it were tabs of a restored group in every run, `.tab` anyway.
+    /// views of restored windows attach before or after it — tabs of a
+    /// restored group (`.tab` anyway) and windows of their own too (the
+    /// first one restored in every run): `sizeOnAttach` asks again on the
+    /// next turn.
     /// Call before the first window exists (`QuickMDApp.init`). `center` and
     /// `windows` are the tests' seams.
     static func watchRestorationAtLaunch(center: NotificationCenter = .default,
@@ -733,7 +743,7 @@ enum WindowSizeMemory {
 
     // MARK: Side by side's growth across a relaunch
 
-    /// ⌘Q closes no window, and AppKit saves a window's frame for state
+    /// At ⌘Q nothing of ours can: AppKit saves a window's frame for state
     /// restoration before any quit hook could give the growth back
     /// (measured, macOS 27.2: a frame set in `applicationShouldTerminate` or
     /// `applicationWillTerminate` never reached the saved state, and side by

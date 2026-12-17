@@ -499,6 +499,30 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertEqual(sized, [640, 450], "each sized once")
     }
 
+    /// A window restoration brought back whose view attached BEFORE AppKit
+    /// said it had finished restoring (not yet noted at the attach) keeps
+    /// the frame restoration gave it too: the second `apply` runs after the
+    /// note, and the remembered size is by then the last restored window's
+    /// (measured on macOS 27.2: two windows left at 700 and 900 both came
+    /// back at 900).
+    func testARestoredWindowNotedAfterItsViewAttachedKeepsItsRestoredFrame() {
+        defaults.set(450.0, forKey: "lastWindowFrameWidth")
+        defaults.set(400.0, forKey: "lastWindowFrameHeight")
+        let window = FakeWindow(width: 800, height: 400)
+        window.fakeVisible = true
+        var sized: [CGFloat] = []
+        WindowConfigurator.sizeOnAttach(window, merged: false, in: defaults) { sized.append($0.frame.width) }
+        XCTAssertEqual(window.frame.width, 450, "not known as restored yet: the remembered size first")
+        // Restoration sets the frame the reader left, another restored
+        // window is remembered, then AppKit says it has finished.
+        window.setFrame(NSRect(x: 0, y: 0, width: 700, height: 480), display: false)
+        defaults.set(900.0, forKey: "lastWindowFrameWidth")
+        WindowTabbing.noteRestored([window])
+        drainMainQueue()
+        XCTAssertEqual(window.frame.width, 700, "the frame restoration gave it")
+        XCTAssertEqual(sized, [700], "sized once")
+    }
+
     /// The windows that exist when AppKit says it has finished restoring are
     /// the restored ones; later windows (a document opened at the same
     /// launch) are not, and the note is taken once.
