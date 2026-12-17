@@ -732,6 +732,10 @@ struct MarkdownRenderer: Sendable {
     }
 
     #if DEBUG
+    /// Tag-led lines of a body the join tested for a raw-text opener and
+    /// an owning item, per thread: none in a body no line of which may be
+    /// an HTML block line (`mayLeadHTMLBlock`).
+    static let quotedHTMLLineTestsForTesting = MarkdownBlockParser.ThreadCounter()
     /// Lines of a body `quotedHTMLShape` handed to the page's lexers
     /// (`containerLine`, `HTMLImageSyntax.scan`), per thread: none for a
     /// line led by any other tag (`<br>`, `<span>`).
@@ -907,8 +911,12 @@ struct MarkdownRenderer: Sendable {
         // or the parser's, `fencesAreBlocks`; never a footnote's text): its
         // HTML lines no item owns are read as the page reads them
         // (`QuotedHTMLShape`, v1.18 K40) — each a paragraph boundary, a
-        // heading or a rule, never more text of the paragraph above.
+        // heading or a rule, never more text of the paragraph above. A body
+        // none of whose lines may be one (`mayLeadHTMLBlock`: `<br>`,
+        // `<span>` lines) reads nothing, so its lines pay no raw-text and
+        // item tests.
         let readsHTML = quoteBody && (fencesAreBlocks || headingLine != nil)
+            && lines.contains(where: Self.mayLeadHTMLBlock)
         // Inside a raw-text HTML block (`<pre>` up to `</pre>`): no tag is
         // read there, as on the page (`ListNesting.lineIsRawText`).
         var rawTextTag: String?
@@ -1012,6 +1020,9 @@ struct MarkdownRenderer: Sendable {
                     if MarkdownBlockParser.closesRawText(line, tag: tag) { rawTextTag = nil }
                 } else if kind == .paragraph, !(quoteBody && fences.opens[index]), standIns?[index] != true,
                           Self.leadsWithTag(line) {
+                    #if DEBUG
+                    quotedHTMLLineTestsForTesting.add()
+                    #endif
                     if let tag = MarkdownBlockParser.rawTextOpener(line) {
                         rawTextTag = tag
                     } else if nesting.contentColumn(owning: line) == 0 {
@@ -1337,6 +1348,15 @@ struct MarkdownRenderer: Sendable {
         if let lead = wrapperLead { htmlLine?(lead, .hidden) }
 
         return joined
+    }
+
+    /// Whether `line` may be a line `quotedHTMLShape` reads: `<` within
+    /// three columns (`leadsWithTag`), then a heading tag or a container,
+    /// layout or `<hr>` name — the page's own tests, a few bytes and one
+    /// lookup, never a lexer.
+    private static func mayLeadHTMLBlock(_ line: String) -> Bool {
+        leadsWithTag(line) && (MarkdownBlockParser.leadsWithHeadingTag(line)
+            || HTMLBlockSyntax.leadsWithContainerOrLayoutName(line.drop(while: { $0 == " " || $0 == "\t" })))
     }
 
     /// Whether `line` starts with `<` within three columns (spaces and tabs

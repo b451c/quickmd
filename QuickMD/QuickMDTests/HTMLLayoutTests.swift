@@ -837,15 +837,26 @@ extension HTMLLayoutTests {
     }
 
     /// A quote whose lines start with other tags (`<br>`, `<span>`, `<b>`)
-    /// costs no lexing of its lines: the page's name test turns them away
-    /// (`quotedHTMLLexingsForTesting`); each layout line is lexed once.
+    /// costs no lexing of its lines and no per-line HTML test: the page's
+    /// name test turns the body away (`quotedHTMLLineTestsForTesting`) and
+    /// each of its lines (`quotedHTMLLexingsForTesting`); each layout line
+    /// is lexed once.
     func testOtherTagLinesInAQuoteCostNoLexing() {
         #if DEBUG
         let others = (0..<50).map { "<br>\ntext \($0)\n<span>x</span> y\n<b>z</b> w" }.joined(separator: "\n")
         let before = MarkdownRenderer.quotedHTMLLexingsForTesting.count
+        let testsBefore = MarkdownRenderer.quotedHTMLLineTestsForTesting.count
         let lines = MarkdownRenderer.quotedBodyLines(others, definitions: .none)
         XCTAssertEqual(MarkdownRenderer.quotedHTMLLexingsForTesting.count - before, 0)
+        XCTAssertEqual(MarkdownRenderer.quotedHTMLLineTestsForTesting.count - testsBefore, 0)
         XCTAssertEqual(lines.count, 1, "one paragraph, as before")
+        // One `<p>` line among them: the body is read, each other tag line
+        // tested once and turned away by the name test, never lexed.
+        let mixedBefore = MarkdownRenderer.quotedHTMLLexingsForTesting.count
+        let mixedTestsBefore = MarkdownRenderer.quotedHTMLLineTestsForTesting.count
+        _ = MarkdownRenderer.quotedBodyLines("<p>a</p>\n" + others, definitions: .none)
+        XCTAssertEqual(MarkdownRenderer.quotedHTMLLexingsForTesting.count - mixedBefore, 1)
+        XCTAssertEqual(MarkdownRenderer.quotedHTMLLineTestsForTesting.count - mixedTestsBefore, 151)
         let layout = (0..<50).map { "<div>\ntext \($0)\n</div>" }.joined(separator: "\n")
         let layoutBefore = MarkdownRenderer.quotedHTMLLexingsForTesting.count
         _ = MarkdownRenderer.quotedBodyLines(layout, definitions: .none)
