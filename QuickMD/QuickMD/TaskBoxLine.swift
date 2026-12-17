@@ -85,15 +85,15 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
     /// `applyRule(to:)`).
     static func needsRule(_ string: NSAttributedString) -> Bool {
         let whole = NSRange(location: 0, length: string.length)
+        guard whole.length > 0 else { return false }
+        // One lookup per mark, no block per run: a string without the mark is
+        // one run of "none" from its start to its end. (Every string of the
+        // document is asked: three walks with a block per run cost a plain
+        // 20 000-paragraph document 0.5 % of its opening.)
         return marks.contains { key in
-            var found = false
-            string.enumerateAttribute(key, in: whole, options: .longestEffectiveRangeNotRequired) { value, _, stop in
-                if value != nil {
-                    found = true
-                    stop.pointee = true
-                }
-            }
-            return found
+            var none = NSRange(location: 0, length: 0)
+            return string.attribute(key, at: 0, longestEffectiveRange: &none, in: whole) != nil
+                || NSMaxRange(none) < whole.length
         }
     }
 
