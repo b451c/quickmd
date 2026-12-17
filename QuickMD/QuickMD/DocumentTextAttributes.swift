@@ -448,6 +448,9 @@ struct ScriptPlace: Hashable, Sendable {
     let first: Step
     let second: Step?
 
+    /// The step next to the text: the way it reads (`ScriptPlainText`, RTF).
+    var innermost: Step { second ?? first }
+
     init(_ first: Step, _ second: Step? = nil) {
         self.first = first
         self.second = second
@@ -510,6 +513,11 @@ struct ScriptRun: Hashable, Sendable {
 extension NSAttributedString.Key {
     /// `ScriptAttribute` in a text view's string.
     static let script = NSAttributedString.Key(ScriptAttribute.name)
+    /// On a copied script's characters whose whole run has Unicode forms
+    /// (`ScriptPlainText.cut`): the innermost step's raw value, so plain
+    /// text writes them in their forms. A copy's own key: never in a
+    /// window's text, gone before the RTF (`DocumentCopyBuilder.build`).
+    static let scriptForm = NSAttributedString.Key("qmdScriptForm")
 }
 
 /// A sub- or superscript as plain text (#68 T2, the owner's rule of
@@ -540,7 +548,7 @@ enum ScriptPlainText {
     /// innermost step (`2<sup>2<sup>n</sup></sup>`: ²ⁿ); nil when one of its
     /// characters has none (the run stays bare).
     static func forms(of units: [unichar], at place: ScriptPlace) -> [unichar]? {
-        let table = (place.second ?? place.first) == .sup ? superscripts : subscripts
+        let table = place.innermost == .sup ? superscripts : subscripts
         var forms: [unichar] = []
         forms.reserveCapacity(units.count)
         for unit in units {
@@ -552,6 +560,82 @@ enum ScriptPlainText {
 
     private static func table(_ bases: String, _ forms: String) -> [unichar: unichar] {
         Dictionary(uniqueKeysWithValues: zip(bases.utf16, forms.utf16))
+    }
+
+    // MARK: Copy
+
+    /// Whether `text` holds a script: one lookup (a text without one is
+    /// one run of none from its start to its end), so a plain document's
+    /// copy pays nothing more.
+    static func holdsScripts(_ text: NSAttributedString) -> Bool {
+        let whole = NSRange(location: 0, length: text.length)
+        guard whole.length > 0 else { return false }
+        var none = NSRange(location: 0, length: 0)
+        return text.attribute(.script, at: 0, longestEffectiveRange: &none, in: whole) != nil
+            || NSMaxRange(none) < whole.length
+    }
+
+    /// `range` of the window's `text` as a copy takes it: each script
+    /// character marked `.scriptForm` when its WHOLE run in `text` has forms
+    /// (`forms`), so a selection of part of a run writes it as the whole
+    /// run writes (the "1" of 2<sup>10</sup> is ¹, the "s" of 1<sup>st</sup>
+    /// stays "s"). One walk over the scripts' runs.
+    static func cut(_ text: NSAttributedString, _ range: NSRange) -> NSAttributedString {
+        let part = text.attributedSubstring(from: range)
+        guard holdsScripts(part) else { return part }
+        let marked = NSMutableAttributedString(attributedString: part)
+        let units = text.string as NSString
+        let whole = NSRange(location: 0, length: text.length)
+        var index = range.location
+        while index < NSMaxRange(range) {
+            var run = NSRange(location: index, length: 1)
+            let script = text.attribute(.script, at: index, longestEffectiveRange: &run, in: whole) as? ScriptRun
+            index = max(NSMaxRange(run), index + 1)
+            guard let script else { continue }
+            var characters = [unichar](repeating: 0, count: run.length)
+            units.getCharacters(&characters, range: run)
+            guard forms(of: characters, at: script.place) != nil else { continue }
+            let covered = NSIntersectionRange(run, range)
+            marked.addAttribute(.scriptForm, value: Int(script.place.innermost.rawValue),
+                                range: NSRange(location: covered.location - range.location, length: covered.length))
+        }
+        return marked
+    }
+
+    /// `text`'s characters with every one marked `.scriptForm` written in
+    /// its form: what plain text carries. The same length, unit for unit.
+    static func written(_ text: NSAttributedString) -> NSString {
+        let string = text.string as NSString
+        var marks: [(range: NSRange, step: Int)] = []
+        text.enumerateAttribute(.scriptForm, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if let step = value as? Int { marks.append((range, step)) }
+        }
+        guard !marks.isEmpty else { return string }
+        let result = NSMutableString(string: string)
+        for mark in marks {
+            let table = mark.step == Int(ScriptPlace.Step.sup.rawValue) ? superscripts : subscripts
+            for index in mark.range.location..<NSMaxRange(mark.range) {
+                guard var form = table[string.character(at: index)] else { continue }
+                result.replaceCharacters(in: NSRange(location: index, length: 1),
+                                         with: String(utf16CodeUnits: &form, count: 1))
+            }
+        }
+        return result
+    }
+
+    /// `text` (`attributed` converted in the AppKit scope only, as a
+    /// picture's caption is copied) with `attributed`'s scripts on it.
+    static func carryingScripts(of attributed: AttributedString, into text: NSAttributedString) -> NSAttributedString {
+        let scripts = attributed.runs.compactMap { run -> (NSRange, ScriptRun)? in
+            guard let script = run[ScriptAttribute.self] else { return nil }
+            return (NSRange(run.range, in: attributed), script)
+        }
+        guard !scripts.isEmpty else { return text }
+        let result = NSMutableAttributedString(attributedString: text)
+        for (range, script) in scripts where NSMaxRange(range) <= result.length {
+            result.addAttribute(.script, value: script, range: range)
+        }
+        return result
     }
 }
 

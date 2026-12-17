@@ -281,6 +281,125 @@ final class DocumentSelectionTests: XCTestCase {
         XCTAssertEqual(output.plain, output.rtf.string)
     }
 
+    // MARK: - Copy builder: sub- and superscripts (#68 T2)
+
+    /// The owner's rule of 2026-12-17: plain text writes a script in
+    /// Unicode's forms when its WHOLE run has them (H₂O, 2¹⁰, 10⁻³, 2²ⁿ),
+    /// otherwise its bare text ("1st", "xij"); part of a run is written as
+    /// the whole one is. RTF carries the base characters as real scripts
+    /// (`\super`, `\sub`) in their smaller font, without the window's
+    /// move and without the copy's own keys. A code span stays its text.
+    func testScriptsCopyInTheirFormsOrBareAndAsRealScriptsInRTF() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        let markdown = "Water is H<sub>2</sub>O, the 1<sup>st</sup> one, 2<sup>10</sup>, 10<sup>-3</sup>, "
+            + "x<sub>ij</sub>, 2<sup>2<sup>n</sup></sup>, 3<sup>2x</sup> and `H<sub>2</sub>O`."
+        let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+        let string = try XCTUnwrap(blocks.first.flatMap { block -> NSAttributedString? in
+            guard case .text(let attributed) = block.content else { return nil }
+            return BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
+                                                             fontScale: 1, math: .none)
+        })
+        func copy(_ selected: String? = nil, occurrence: Int = 0) -> DocumentCopyOutput {
+            var range = NSRange(location: 0, length: string.length)
+            if let selected {
+                let text = string.string as NSString
+                range = text.range(of: selected)
+                for _ in 0..<occurrence {
+                    range = text.range(of: selected, options: [], range: NSRange(location: NSMaxRange(range),
+                                                                                 length: text.length - NSMaxRange(range)))
+                }
+            }
+            let selection = DocumentSelection(anchor: SelectionPoint(row: 0, offset: range.location),
+                                              focus: SelectionPoint(row: 0, offset: NSMaxRange(range)))
+            return DocumentCopyBuilder.build(parts: SelectionRows.parts(of: selection, blocks: blocks,
+                                                                        text: { _ in string }, table: { _ in nil }))
+        }
+        let whole = copy()
+        XCTAssertEqual(whole.plain, "Water is H₂O, the 1st one, 2¹⁰, 10⁻³, xij, 2²ⁿ, 32x and H<sub>2</sub>O.")
+        XCTAssertEqual(whole.rtf.string, "Water is H2O, the 1st one, 210, 10-3, xij, 22n, 32x and H<sub>2</sub>O.")
+        XCTAssertEqual(copy("H2O").plain, "H₂O")
+        XCTAssertEqual(copy("210").plain, "2¹⁰")
+        XCTAssertEqual(copy("21").plain, "2¹", "part of a run as the whole run")
+        XCTAssertEqual(copy("1st").plain, "1st")
+        XCTAssertEqual(copy("32").plain, "32", "part of a bare run stays bare")
+
+        let rtf = whole.rtf
+        let text = rtf.string as NSString
+        let body = try XCTUnwrap(rtf.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        let places: [(String, Int, Int)] = [("H2O", 1, -1), ("1st", 1, 1), ("1st", 2, 1), ("210", 1, 1),
+                                            ("10-3", 2, 1), ("xij", 1, -1), ("22n", 2, 1)]
+        for (word, offset, level) in places {
+            let index = text.range(of: word).location + offset
+            XCTAssertEqual(rtf.attribute(.superscript, at: index, effectiveRange: nil) as? Int, level, "\(word) \(offset)")
+            let font = try XCTUnwrap(rtf.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+            XCTAssertLessThan(font.pointSize, body.pointSize, word)
+        }
+        XCTAssertNil(rtf.attribute(.superscript, at: text.range(of: "H2O").location, effectiveRange: nil))
+        let span = text.range(of: "H<sub>2</sub>O")
+        XCTAssertNil(rtf.attribute(.superscript, at: span.location + 6, effectiveRange: nil), "a code span's text")
+        rtf.enumerateAttributes(in: NSRange(location: 0, length: rtf.length)) { attributes, range, _ in
+            for key in [NSAttributedString.Key.script, .scriptForm, .baselineOffset] {
+                XCTAssertNil(attributes[key], "\(key.rawValue) at \(range)")
+            }
+        }
+        let data = try rtf.data(from: NSRange(location: 0, length: rtf.length),
+                                documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        let source = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(source.contains("\\super") && source.contains("\\sub"), "RTF's own scripts")
+    }
+
+    /// Copy section copies the section's source, tags and all; a code
+    /// block copies its text verbatim (no script in it is ever drawn).
+    func testCopySectionAndCodeBlocksCopyScriptsAsWritten() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        let markdown = "## H<sub>2</sub>O\n\nWater is H<sub>2</sub>O.\n\n```\nx<sup>2</sup>\n```\n\n## Next\n\ntext"
+        let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+        let entry = try XCTUnwrap(ToCEntry.entries(of: blocks).first)
+        XCTAssertEqual(SectionExtractor.extractSection(from: markdown, entry: entry, blocks: blocks),
+                       "## H<sub>2</sub>O\n\nWater is H<sub>2</sub>O.\n\n```\nx<sup>2</sup>\n```")
+        let row = try XCTUnwrap(blocks.firstIndex { if case .codeBlock = $0.content { return true }; return false })
+        let code = NSAttributedString(string: "x<sup>2</sup>")
+        let selection = DocumentSelection(anchor: SelectionPoint(row: row, offset: 0),
+                                          focus: SelectionPoint(row: row, offset: code.length))
+        let parts = SelectionRows.parts(of: selection, blocks: blocks, text: { _ in code }, table: { _ in nil })
+        XCTAssertEqual(DocumentCopyBuilder.build(parts: parts).plain, "x<sup>2</sup>")
+    }
+
+    /// A table's cells copy their scripts as plain text writes them (whole
+    /// table as TSV, several cells, one cell), and a picture's caption of a
+    /// layout table too.
+    func testScriptsInTableCellsAndCaptionsCopyInTheirForms() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        var table: TableText?
+        for block in MarkdownBlockParser(theme: theme).parse("| F | V |\n|---|---|\n| H<sub>2</sub>O | 2<sup>10</sup> |\n") {
+            if case .table(let headers, let rows, let alignments, let style) = block.content {
+                table = TableTextBuilder.build(headers: headers, rows: rows, alignments: alignments, style: style,
+                                               theme: theme, fontScale: 1)
+            }
+        }
+        let built = try XCTUnwrap(table)
+        func copied(_ range: NSRange) -> String? {
+            SelectionRows.tablePiece(built, covered: range).map { DocumentCopyBuilder.build([$0]).plain }
+        }
+        let text = built.string.string as NSString
+        XCTAssertEqual(copied(NSRange(location: 0, length: text.length)), "F\tV\nH₂O\t2¹⁰")
+        let water = text.range(of: "H2O")
+        XCTAssertEqual(copied(NSRange(location: water.location, length: text.length - water.location)), "H₂O\t2¹⁰")
+        XCTAssertEqual(copied(water), "H₂O")
+
+        let cell = "    <td align=\"center\"><img src=\"a.png\" width=\"64\" alt=\"\"/><br />"
+        let captions = "<table>\n  <tr>\n" + cell + "H<sub>2</sub>O and x<sup>2</sup></td>\n" + cell
+            + "the 1<sup>st</sup> one</td>\n  </tr>\n</table>"
+        let blocks = MarkdownBlockParser(theme: theme).parse(captions)
+        guard case .imageRow(let images)? = blocks.first?.content else { return XCTFail("a row of pictures") }
+        XCTAssertEqual(images.compactMap(\.caption).count, 2)
+        let whole = DocumentSelection(anchor: SelectionPoint(row: 0, offset: 0), focus: SelectionPoint(row: 0, offset: 1))
+        let pieces = SelectionRows.pieces(of: whole, blocks: blocks, text: { _ in nil }, table: { _ in nil })
+        let output = DocumentCopyBuilder.build(pieces)
+        XCTAssertEqual(output.plain, "H₂O and x²\n\nthe 1st one")
+        XCTAssertEqual(output.rtf.attribute(.superscript, at: 1, effectiveRange: nil) as? Int, -1)
+    }
+
     // MARK: - Selection over opaque text backgrounds (inline code chips)
 
     /// Paints the document selection exactly as `SelfSizingTextView` does
