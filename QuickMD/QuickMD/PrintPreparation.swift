@@ -473,10 +473,13 @@ enum DiagramPictures {
 
     /// What the window says after a Print or an Export in which `count`
     /// diagrams printed as their source only for lack of time; nil for none.
+    /// One whole sentence per command, varying by plural on the count (the
+    /// English "one" says "1 diagram … drawing it"); the number grouped by
+    /// the locale, as every count the app shows.
     static func outOfTimeMessage(count: Int, exported: Bool) -> String? {
         guard count > 0 else { return nil }
-        let diagrams = count == 1 ? "1 diagram" : "\(count) diagrams"
-        return "\(diagrams) \(exported ? "exported" : "printed") as code: drawing \(count == 1 ? "it" : "them") took too long"
+        return exported ? L10n.tr("\(count) diagrams exported as code: drawing them took too long")
+                        : L10n.tr("\(count) diagrams printed as code: drawing them took too long")
     }
 
     /// How long that message stays: longer than a "Copied" toast, it is a
@@ -590,7 +593,8 @@ struct PrintsInPreparation {
 @MainActor
 final class WaitingToast {
     /// Read by the window's toast (a View helper: nonisolated on older SDKs).
-    nonisolated static let text = "Preparing diagrams\u{2026}"
+    /// Looked up once per process.
+    nonisolated static let text = L10n.tr("Preparing diagrams\u{2026}")
     nonisolated static let delay: TimeInterval = 0.4
 
     private let setShown: (Bool) -> Void

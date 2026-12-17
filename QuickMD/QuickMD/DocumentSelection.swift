@@ -1434,7 +1434,9 @@ enum SelectionPiece {
 /// RTF keeps U+2028, the break inside its paragraph as drawn. Every
 /// other character is the same in both, except the characters plain text
 /// writes after a break in an item or a definition (`plainText`): the way
-/// to the item's text that RTF's paragraph style gives the line.
+/// to the item's text that RTF's paragraph style gives the line; and a
+/// sub- or superscript plain text writes in Unicode's forms (H₂O, x²,
+/// `ScriptPlainText`) where RTF raises or lowers its characters.
 struct DocumentCopyOutput {
     /// What `.string` carries.
     let plain: String
@@ -1487,6 +1489,17 @@ enum DocumentCopyBuilder {
         result.removeAttribute(.qmdDisplayMathSource, range: full)
         result.removeAttribute(.qmdInlineMathDelimiter, range: full)
         result.removeAttribute(.quotedCode, range: full)
+        // A quote's tables (v1.18): what the view draws them by.
+        result.removeAttribute(.quotedTable, range: full)
+        result.removeAttribute(.quotedTableCellEnd, range: full)
+        result.removeAttribute(.holdsQuotedTables, range: full)
+        // Sub- and superscripts (#68 T2) as RTF's own (`\super`, `\sub`),
+        // in their smaller font, as WebKit copies `<sup>`: the app pasted
+        // into places them; the window's move goes with the line spacing.
+        result.enumerateAttribute(.script, in: full) { value, range, _ in
+            guard let script = value as? ScriptRun else { return }
+            result.addAttribute(.superscript, value: script.place.innermost == .sup ? 1 : -1, range: range)
+        }
         removeLineSpacing(from: result)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)
@@ -1499,7 +1512,11 @@ enum DocumentCopyBuilder {
         // inside its paragraph, as drawn.
         let plain = plainText(of: result)
         // The stand-ins are gone: `full` is longer than the text now.
-        result.removeAttribute(.copiedLineLead, range: NSRange(location: 0, length: result.length))
+        let rest = NSRange(location: 0, length: result.length)
+        result.removeAttribute(.copiedLineLead, range: rest)
+        result.removeAttribute(.script, range: rest)
+        result.removeAttribute(.scriptForm, range: rest)
+        result.removeAttribute(.titleScriptRoom, range: rest)
         return DocumentCopyOutput(plain: plain, rtf: result)
     }
 
@@ -1542,8 +1559,10 @@ enum DocumentCopyBuilder {
     /// then a new paragraph that started with those characters). A line the break
     /// leaves empty (another break, the end) gets none: an empty line is
     /// copied empty (`emptyWhitespaceLines`). One pass over the breaks.
+    /// A script whose whole run has Unicode forms is written in them
+    /// (`ScriptPlainText.written`; H₂O, x², the owner's rule of 2026-12-17).
     private static func plainText(of text: NSAttributedString) -> String {
-        let string = text.string as NSString
+        let string = ScriptPlainText.written(text)
         let breakUnit = (MarkdownRenderer.lineBreak as NSString).character(at: 0)
         var plain = ""
         var copied = 0
@@ -1750,12 +1769,15 @@ enum DocumentCopyBuilder {
     /// line of a quote's fenced block (`QuotedCodeAttribute`, 1.17): its
     /// white space is code, copied as written, as a code block's is
     /// (`SelectionPiece.code`); the space an empty last line of the block is
-    /// drawn as is a line of space (`holdEmptyLines`).
+    /// drawn as is a line of space (`holdEmptyLines`). Nor a band of a
+    /// quote's table (v1.18, `.quotedTable`) whose cells are empty: its tabs
+    /// are its empty fields, as a table row copies them.
     private static func emptyWhitespaceLines(_ text: NSMutableAttributedString) {
         guard let whitespaceLine else { return }
         let matches = whitespaceLine.matches(in: text.string, range: NSRange(location: 0, length: text.length))
         for match in matches.reversed() {
             if text.attribute(.quotedCode, at: match.range.location, effectiveRange: nil) != nil { continue }
+            if text.attribute(.quotedTable, at: match.range.location, effectiveRange: nil) != nil { continue }
             text.replaceCharacters(in: match.range, with: "")
         }
     }
@@ -1784,7 +1806,8 @@ enum DocumentCopyBuilder {
     /// Three or more consecutive line breaks become two: a renderer chunk
     /// separates paragraphs with an extra blank line that is spacing, not text.
     /// Not inside a quote's fenced block (`QuotedCodeAttribute`, 1.17): its
-    /// blank lines are content, as in a code block (`SelectionPiece.code`).
+    /// blank lines are content, as in a code block (`SelectionPiece.code`);
+    /// nor inside a quote's table (v1.18): its empty cells of one column.
     private static func collapseBlankLineRuns(_ text: NSMutableAttributedString) {
         guard let blankLineRun else { return }
         let matches = blankLineRun.matches(in: text.string, range: NSRange(location: 0, length: text.length))
@@ -1792,6 +1815,11 @@ enum DocumentCopyBuilder {
             var inCode = false
             text.enumerateAttribute(.quotedCode, in: match.range) { value, _, stop in
                 if value != nil { inCode = true; stop.pointee = true }
+            }
+            if !inCode {
+                text.enumerateAttribute(.quotedTable, in: match.range) { value, _, stop in
+                    if value != nil { inCode = true; stop.pointee = true }
+                }
             }
             if inCode { continue }
             text.replaceCharacters(in: NSRange(location: match.range.location + 2,
@@ -1833,21 +1861,15 @@ enum DocumentClipboard {
     /// Characters are `Character`s (what a reader counts: "é" is one, an emoji
     /// is one), words are whitespace-separated tokens. "1 character" is
     /// singular; the word count is left out below 2, where it says nothing
-    /// the character count did not. Numbers use the locale's grouping.
-    static func summary(for plain: String, locale: Locale = .current) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = locale
-        func format(_ value: Int) -> String {
-            formatter.string(from: NSNumber(value: value)) ?? String(value)
-        }
+    /// the character count did not. ONE key per case, each varying by plural
+    /// on its counts (the English "one" of the first: "Copied 1 character").
+    /// `locale` groups the numbers with its region's format; the plural rule
+    /// stays the tables' language's (`L10n.lookupLocale(for:)`).
+    static func summary(for plain: String, locale: Locale = L10n.locale) -> String {
         let characters = plain.count
-        var text = "Copied \(format(characters)) " + (characters == 1 ? "character" : "characters")
         let words = plain.split(whereSeparator: { $0.isWhitespace }).count
-        if words >= 2 {
-            text += " \u{00B7} \(format(words)) words"
-        }
-        return text
+        guard words >= 2 else { return L10n.tr("Copied \(characters) characters", locale: locale) }
+        return L10n.tr("Copied \(characters) characters \u{00B7} \(words) words", locale: locale)
     }
 }
 

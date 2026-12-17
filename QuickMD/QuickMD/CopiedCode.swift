@@ -65,14 +65,13 @@ enum CopiedCode {
     }
 
     /// The toast after the button copied `commands` commands without their
-    /// prompts: "Copied command", "Copied 3 commands" (numbers grouped as in
-    /// `DocumentClipboard.summary`).
-    static func toast(commands: Int, locale: Locale = .current) -> String {
-        guard commands != 1 else { return "Copied command" }
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.locale = locale
-        return "Copied \(formatter.string(from: NSNumber(value: commands)) ?? String(commands)) commands"
+    /// prompts: "Copied command", "Copied 3 commands", "Copied 1,234
+    /// commands". ONE plural key: the catalog's English "one" form has no
+    /// number. `locale` groups the number (as `DocumentClipboard.summary`
+    /// does) with its region's format; the plural rule stays the tables'
+    /// language's whatever is passed (`L10n.lookupLocale(for:)`).
+    static func toast(commands: Int, locale: Locale = L10n.locale) -> String {
+        L10n.tr("Copied \(commands) commands", locale: locale)
     }
 
     /// What follows the prompt when `line` is a prompt line (spaces, then

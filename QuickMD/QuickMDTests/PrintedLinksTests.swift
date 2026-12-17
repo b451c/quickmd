@@ -148,6 +148,33 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(found[2].jump?.y ?? 0, startBookmark.point.y, accuracy: 0.01, "#top: the first block's top")
     }
 
+    /// #68 T2: a link inside a sub- or superscript (a note mark, a source)
+    /// is annotated over its own raised or lowered word, in a paragraph that
+    /// prints line by line; the jump lands on its heading, the web link
+    /// opens.
+    func testALinkInAScriptIsAnnotatedOverItsWord() async throws {
+        let pdf = try await export("""
+            # Start
+
+            Read the note<sup>[alpha](#notes)</sup> and the source<sub>[beta](https://example.com/s)</sub> here.
+
+            ## Notes
+
+            Done.
+            """)
+        let found = links(in: pdf)
+        XCTAssertEqual(found.count, 2, "two links: \(found.map(\.words))")
+        guard found.count == 2 else { return }
+        XCTAssertNotNil(found[0].jump, "alpha jumps to its heading")
+        XCTAssertNil(found[0].url)
+        XCTAssertEqual(found[1].url?.absoluteString, "https://example.com/s")
+        for (link, word) in zip(found, ["alpha", "beta"]) {
+            let place = try XCTUnwrap(places(of: word, in: pdf).first, word)
+            XCTAssertTrue(covers(link, place), "\(word): the link is over its word (\(link.rect), \(place.rect))")
+            XCTAssertLessThan(link.rect.width, place.rect.width * 1.5, "\(word): over its word only")
+        }
+    }
+
     // MARK: - Over its own words
 
     /// The same link text twice, and also as plain text before them: each
@@ -546,6 +573,67 @@ final class PrintedLinksTests: XCTestCase {
         for word in ["file:", "/Launch", "/GoToR", "Calculator", "run.sh", "notes.md", "guide.md", "/usr/bin"] {
             XCTAssertFalse(raw.contains(word), "the PDF names no file: \(word)")
         }
+    }
+
+    /// A TextBundle's text file is handed to the export,
+    /// the window knows the bundle as the document. A link to the bundle
+    /// (`../X.textbundle#h`, its absolute path) jumps in the PDF as in the
+    /// window; another bundle, another file of the bundle, or a text file the
+    /// rule does not pick (so the document is no bundle's text) does not.
+    func testALinkToTheOwnTextBundleJumpsInThePDF() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PrintedLinksTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let bundle = folder.appendingPathComponent("Moje notatki.textbundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle.appendingPathComponent("assets"),
+                                                withIntermediateDirectories: true)
+        let text = bundle.appendingPathComponent("text.md")
+        try Data("# x\n".utf8).write(to: text)
+        try Data("# y\n".utf8).write(to: bundle.appendingPathComponent("text.markdown"))
+        let bundlePath = bundle.standardizedFileURL.path
+        XCTAssertEqual(PrintedLinks.bundlePath(ofTextFileAt: text), bundlePath)
+        XCTAssertNil(PrintedLinks.bundlePath(ofTextFileAt: bundle.appendingPathComponent("text.markdown")),
+                     "not the rule's pick (md comes first): no bundle's text")
+        XCTAssertNil(PrintedLinks.bundlePath(ofTextFileAt: folder.appendingPathComponent("doc.md")))
+        XCTAssertNil(PrintedLinks.bundlePath(ofTextFileAt: nil))
+        let path = text.standardizedFileURL.path
+        func fragment(_ link: String) -> String? {
+            PrintedLinks.sameDocumentFragment(of: URL(string: link)!, documentPath: path, bundlePath: bundlePath)
+        }
+        XCTAssertEqual(fragment("../Moje%20notatki.textbundle#h"), "h")
+        XCTAssertEqual(fragment("../Moje%20notatki.textbundle/#h"), "h")
+        XCTAssertEqual(fragment("file://" + bundlePath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)! + "#h"),
+                       "h", "by its path")
+        XCTAssertEqual(fragment("text.md#h"), "h")
+        XCTAssertNil(fragment("../Other.textbundle#h"))
+        XCTAssertNil(fragment("text.markdown#h"))
+        XCTAssertNil(fragment("Moje%20notatki.textbundle#h"), "relative to the bundle's own folder, as the window")
+        XCTAssertNil(PrintedLinks.sameDocumentFragment(of: URL(string: "../Moje%20notatki.textbundle#h")!,
+                                                       documentPath: path), "control: without the bundle path")
+
+        let filler = (1...50).map { "Filler line \($0)." }.joined(separator: "\n\n")
+        let markdown = """
+            # Start
+
+            [bundle](../Moje%20notatki.textbundle#the-end), [other](../Other.textbundle#the-end) and \
+            [sibling](text.markdown#the-end).
+
+            \(filler)
+
+            ## The end
+
+            Done.
+            """
+        let document = await PrintPreparation.prepare(documentText: markdown, options: exportOptions()) { _ in
+            DiagramPictures.Collected()
+        }
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document, documentURL: text))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.words), ["bundle"])
+        let end = try line(of: "The end", in: pdf)
+        XCTAssertEqual(found.first?.jump?.page, end.page, "jumps to The end")
+        XCTAssertNil(found.first?.url)
     }
 
     // MARK: - A long table's pages
@@ -1940,5 +2028,265 @@ final class PrintedLinksTests: XCTestCase {
                                                    withTemplate: "(X)") ?? text
         }
         return text.data(using: .isoLatin1) ?? Data()
+    }
+}
+
+// MARK: - Aligned on paper (#68 T6)
+
+/// Print draws at a layout container's stamp what the window draws so:
+/// text paragraphs, headings, pictures (their captions too) and rows of
+/// pictures, centred on the printed column or at its right edge; a link's
+/// rect lies over the text or the picture where it prints. Pins by role:
+/// where PDFKit finds the words and the generator the pictures.
+extension PrintedLinksTests {
+
+    /// The printed column's edges on the first page: `PrintableMath.columnWidth`
+    /// between the page's equal margins.
+    private func printedColumn(_ pdf: PDFDocument) throws -> (minX: CGFloat, midX: CGFloat, maxX: CGFloat) {
+        let width = try XCTUnwrap(pdf.page(at: 0)).bounds(for: .mediaBox).width
+        let margin = (width - PrintableMath.columnWidth) / 2
+        return (margin, width / 2, width - margin)
+    }
+
+    /// The whole printed line `word` is on (its first occurrence): every
+    /// character PDFKit reads on that line.
+    private func wholeLine(of word: String, in pdf: PDFDocument) throws -> CGRect {
+        let place = try XCTUnwrap(places(of: word, in: pdf).first, word)
+        let page = try XCTUnwrap(pdf.page(at: place.page))
+        let line = try XCTUnwrap(page.selectionForLine(at: CGPoint(x: place.rect.midX, y: place.rect.midY)), word)
+        return line.bounds(for: page)
+    }
+
+    /// Centred and right-aligned headings and paragraphs — a wrapped one,
+    /// and its short line after a hard break — print centred on the column or ending at
+    /// its edge, as the window draws them; a one-line link's rect lies over
+    /// its words where they print. Without a container: at the column's
+    /// leading edge, as always.
+    func testAlignedTextAndItsLinksPrintAtTheirSide() async throws {
+        let wrap = "long enough to wrap onto a second line on the printed page, so that each of its lines shows where print puts it in the column, ending here"
+        let pdf = try await export("""
+            <div align="center">
+
+            ## Centred heading
+
+            Centred paragraph \(wrap)  
+            short cend.
+
+            [centred link](https://example.com/c)
+
+            </div>
+
+            <div align="right">
+
+            ## Right heading
+
+            Right paragraph \(wrap)  
+            short rend.
+
+            [right link](https://example.com/r)
+
+            </div>
+
+            ## Natural heading
+
+            Natural paragraph \(wrap)  
+            short nend.
+
+            [natural link](https://example.com/n)
+            """)
+        let column = try printedColumn(pdf)
+        let centredHeading = try line(of: "Centred heading", in: pdf).rect
+        XCTAssertEqual(centredHeading.midX, column.midX, accuracy: 1.5)
+        XCTAssertEqual(try line(of: "Right heading", in: pdf).rect.maxX, column.maxX, accuracy: 1.5)
+        XCTAssertEqual(try line(of: "Natural heading", in: pdf).rect.minX, column.minX, accuracy: 1.5)
+        for (start, end, side) in [("Centred paragraph", "cend.", "C"), ("Right paragraph", "rend.", "R"),
+                                   ("Natural paragraph", "nend.", "N")] {
+            let first = try line(of: start, in: pdf).rect
+            // Its last line ends with the paragraph: no trailing space.
+            let last = try wholeLine(of: end, in: pdf)
+            XCTAssertGreaterThan(first.minY, last.maxY - 1, "\(side): wraps")
+            let lastWord = try XCTUnwrap(places(of: end, in: pdf).first).rect
+            XCTAssertEqual(last.maxX, lastWord.maxX, accuracy: 0.5, "\(side): the line ends with its last word")
+            switch side {
+            case "C":
+                // Its first line fills the column; its short last line is
+                // centred: as much room before it as after its last word.
+                XCTAssertEqual(lastWord.maxX - column.midX, column.midX - last.minX, accuracy: 2, side)
+                XCTAssertGreaterThan(last.minX, column.minX + 40, side)
+            case "R":
+                XCTAssertEqual(lastWord.maxX, column.maxX, accuracy: 1.5, side)
+                XCTAssertGreaterThan(last.minX, column.minX + 40, side)
+            default:
+                XCTAssertEqual(first.minX, column.minX, accuracy: 1.5, side)
+                XCTAssertEqual(last.minX, column.minX, accuracy: 1.5, side)
+            }
+        }
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.words), ["centred link", "right link", "natural link"])
+        XCTAssertEqual(found.map(\.url?.absoluteString), ["https://example.com/c", "https://example.com/r",
+                                                          "https://example.com/n"])
+        for (link, word) in zip(found, ["centred", "right", "natural"]) {
+            XCTAssertTrue(covers(link, try XCTUnwrap(places(of: word + " link", in: pdf).first)), word)
+        }
+        XCTAssertEqual(found[0].rect.midX, column.midX, accuracy: 1.5)
+        XCTAssertEqual(found[1].rect.maxX, column.maxX, accuracy: 1.5)
+        XCTAssertEqual(found[2].rect.minX, column.minX, accuracy: 1.5)
+    }
+
+    /// A centred linked badge, a centred picture with its caption, a
+    /// centred row of pictures (linked ones among them), a right-aligned
+    /// picture and a natural one print at their side of the column; each
+    /// link's rect is its picture's printed frame, the picture's teal under it.
+    func testAlignedPicturesRowsAndTheirLinksPrintAtTheirSide() async throws {
+        let folder = try pictureFolder()
+        let markdown = """
+            <div align="center">
+
+            [![badge](pic.png)](https://example.com/badge)
+
+            ![lone caption](pic.png)
+
+            [![one](pic.png)](https://example.com/one) ![two](pic.png) [![three](pic.png)](https://example.com/three)
+
+            </div>
+
+            <div align="right">
+
+            ![right caption](pic.png)
+
+            </div>
+
+            ![natural caption](pic.png)
+            """
+        let document = await PrintPreparation.prepare(documentText: markdown, options: exportOptions()) { _ in
+            DiagramPictures.Collected()
+        }
+        let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(
+            document, documentURL: folder.appendingPathComponent("doc.md")))
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        let column = try printedColumn(pdf)
+        let frames = try pictures(data)
+        XCTAssertEqual(frames.count, 7, "every picture prints, on the first page")
+        guard frames.count == 7 else { return }
+        let (badge, lone, one, two, three, right, natural) = (frames[0], frames[1], frames[2], frames[3], frames[4],
+                                                             frames[5], frames[6])
+        XCTAssertEqual(badge.midX, column.midX, accuracy: 0.5, "the badge")
+        XCTAssertEqual(lone.midX, column.midX, accuracy: 0.5, "the picture")
+        XCTAssertEqual(one.minY, three.minY, accuracy: 0.5, "one row")
+        XCTAssertLessThan(one.maxX, two.minX)
+        XCTAssertLessThan(two.maxX, three.minX)
+        XCTAssertEqual((one.minX + three.maxX) / 2, column.midX, accuracy: 0.5, "the row")
+        XCTAssertEqual(right.maxX, column.maxX, accuracy: 0.5, "the right picture")
+        XCTAssertEqual(natural.minX, column.minX, accuracy: 0.5, "the natural picture")
+        // The captions under them, at the same side.
+        XCTAssertEqual(try line(of: "lone caption", in: pdf).rect.midX, column.midX, accuracy: 1.5)
+        XCTAssertEqual(try line(of: "right caption", in: pdf).rect.maxX, column.maxX, accuracy: 1.5)
+        XCTAssertEqual(try line(of: "natural caption", in: pdf).rect.minX, column.minX, accuracy: 1.5)
+        // Each link over its picture as it prints.
+        let found = links(in: pdf)
+        XCTAssertEqual(found.map(\.url?.absoluteString), ["https://example.com/badge", "https://example.com/one",
+                                                          "https://example.com/three"])
+        for (link, frame) in zip(found, [badge, one, three]) {
+            let label = link.url?.absoluteString ?? "?"
+            XCTAssertEqual(link.rect.minX, frame.minX, accuracy: 0.5, label)
+            XCTAssertEqual(link.rect.minY, frame.minY, accuracy: 0.5, label)
+            XCTAssertEqual(link.rect.width, frame.width, accuracy: 0.5, label)
+            XCTAssertEqual(link.rect.height, frame.height, accuracy: 0.5, label)
+            let page = try XCTUnwrap(pdf.page(at: link.page))
+            XCTAssertEqual(try colour(page, at: CGPoint(x: link.rect.midX, y: link.rect.midY)), "teal", label)
+        }
+    }
+
+    /// The printed pieces of an aligned paragraph: ONE piece lined up as
+    /// the window draws it, a blank line and a hard break inside it; its
+    /// measured string (the rhythm's ink) is the natural paragraph's, as an
+    /// alignment moves no line; a paragraph without a stamp prints its one
+    /// `Text`, as before.
+    func testAnAlignedParagraphIsOnePrintedPieceAndMeasuresAsANaturalOne() throws {
+        struct NotAParagraph: Error {}
+        let theme = MarkdownTheme.cached(for: .light)
+        func text(_ markdown: String) throws -> AttributedString {
+            let block = try XCTUnwrap(MarkdownBlockParser(theme: theme).parse(markdown).first)
+            guard case .text(let text) = block.content else {
+                // A failure, never a skip (review N1).
+                XCTFail("not a paragraph: \(markdown)")
+                throw NotAParagraph()
+            }
+            return text
+        }
+        let body = "First line with a hard break  \nits second line"
+        let natural = try text(body)
+        XCTAssertNil(PrintedText.pieces(of: natural))
+        for (tag, alignment) in [("center", MarkdownBlock.Alignment.center), ("right", .right)] {
+            let aligned = try text("<p align=\"\(tag)\">\n\(body)\n</p>")
+            let pieces = try XCTUnwrap(PrintedText.pieces(of: aligned), tag)
+            XCTAssertEqual(pieces.count, 1, tag)
+            guard case .aligned(let lines, let side) = pieces.first else { return XCTFail("\(tag): \(pieces)") }
+            XCTAssertEqual(side, alignment, tag)
+            XCTAssertEqual(String(lines.characters), String(PrintedText.naturalLines(aligned).characters), tag)
+            XCTAssertTrue(PrintedText.measured(aligned).isEqual(to: PrintedText.measured(natural)), tag)
+        }
+    }
+}
+
+// MARK: - HTML tables as layout (#68 T9)
+
+extension PrintedLinksTests {
+
+    /// The README's grid — a centred table of picture cells and caption
+    /// cells — prints as the window draws it: each row of pictures one row
+    /// centred on the column (the linked one with its link over it), each
+    /// caption under its own picture (1.18, O28), both on one line, no
+    /// table tag printed. The control: the same table without its
+    /// `<div align="center">` prints at the column's leading edge.
+    func testAnHTMLTableOfPicturesPrintsItsRowsAndCaptionsAsDrawn() async throws {
+        let folder = try pictureFolder()
+        let table = """
+            <table>
+            <tr>
+            <td><img src="pic.png" alt="one"></td>
+            <td><a href="https://example.com/two"><img src="pic.png" alt="two"></a></td>
+            </tr>
+            <tr>
+            <td align="center"><em>First caption</em></td>
+            <td align="center"><em>Second caption</em></td>
+            </tr>
+            </table>
+            """
+        for centred in [true, false] {
+            let markdown = centred ? "<div align=\"center\">\n\(table)\n</div>" : table
+            let document = await PrintPreparation.prepare(documentText: markdown, options: exportOptions()) { _ in
+                DiagramPictures.Collected()
+            }
+            let data = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(
+                document, documentURL: folder.appendingPathComponent("doc.md")))
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            let column = try printedColumn(pdf)
+            let frames = try pictures(data)
+            XCTAssertEqual(frames.count, 2, "both pictures print")
+            guard frames.count == 2 else { return }
+            XCTAssertEqual(frames[0].minY, frames[1].minY, accuracy: 0.5, "one row")
+            XCTAssertLessThan(frames[0].maxX, frames[1].minX)
+            let text = pdf.string ?? ""
+            XCTAssertFalse(text.contains("<"), "no tag prints: \(text)")
+            XCTAssertTrue(text.contains("First caption") && text.contains("Second caption"), "both print: \(text)")
+            let first = try line(of: "First caption", in: pdf).rect
+            let second = try line(of: "Second caption", in: pdf).rect
+            XCTAssertEqual(first.midY, second.midY, accuracy: 0.5, "the captions on one line: \(text)")
+            XCTAssertLessThan(first.maxY, frames[0].minY, "under the pictures (PDF y grows upwards)")
+            XCTAssertEqual(first.midX, frames[0].midX, accuracy: 1.5, "each centred under its own picture")
+            XCTAssertEqual(second.midX, frames[1].midX, accuracy: 1.5)
+            if centred {
+                XCTAssertEqual((frames[0].minX + frames[1].maxX) / 2, column.midX, accuracy: 0.5, "the row")
+            } else {
+                XCTAssertEqual(frames[0].minX, column.minX, accuracy: 0.5, "the row at the leading edge")
+            }
+            let found = links(in: pdf)
+            XCTAssertEqual(found.map(\.url?.absoluteString), ["https://example.com/two"])
+            if let link = found.first {
+                XCTAssertEqual(link.rect.minX, frames[1].minX, accuracy: 0.5)
+                XCTAssertEqual(link.rect.width, frames[1].width, accuracy: 0.5)
+            }
+        }
     }
 }

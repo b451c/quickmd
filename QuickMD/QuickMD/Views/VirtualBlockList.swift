@@ -1236,6 +1236,10 @@ struct VirtualBlockList: NSViewRepresentable {
                 } else if line == nil, case .heading(let index) = aim, row < blocks.count {
                     // A quote's heading: the share of its body before it.
                     noteShare = QuotedHeadings.of(blocks[row]).first { $0.index == index }?.share
+                } else if line == nil, case .anchor(let name) = aim, row < blocks.count,
+                          case .text(let text) = blocks[row].content {
+                    // An HTML anchor in a text row: the share of its text before it.
+                    noteShare = HTMLAnchors.share(of: name, in: text)
                 }
                 var landing = aim.contentTop(rowRect: tableView.rect(ofRow: row), spacingAbove: table.spacing(row),
                                              visibleHeight: contentHeight, line: line, noteShare: noteShare)
@@ -1292,13 +1296,19 @@ struct VirtualBlockList: NSViewRepresentable {
 
         /// The focused match's middle (document y) in `row`, from its text view
         /// — nil when the row is not the focused block or its view is not on
-        /// display.
+        /// display. A row of pictures with captions registers no text view:
+        /// the caption that holds the match says where it is
+        /// (`RowCaptionMatch`, 1.18).
         private func focusedMatchMidY(row: Int) -> CGFloat? {
             guard let tableView, row < blocks.count, !searchText.isEmpty,
-                  let occurrence = focusedOccInBlock, focusedBlockId == blocks[row].id,
-                  let textView = selection.displayedTextView(for: blocks[row].id, in: tableView),
-                  let rect = textView.searchMatchRect(term: searchText, occurrence: occurrence) else { return nil }
-            return textView.convert(rect, to: tableView).midY
+                  let occurrence = focusedOccInBlock, focusedBlockId == blocks[row].id else { return nil }
+            if let textView = selection.displayedTextView(for: blocks[row].id, in: tableView) {
+                guard let rect = textView.searchMatchRect(term: searchText, occurrence: occurrence) else { return nil }
+                return textView.convert(rect, to: tableView).midY
+            }
+            guard case .imageRow = blocks[row].content,
+                  let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) else { return nil }
+            return RowCaptionMatch.midY(in: cell, term: searchText, to: tableView)
         }
 
         /// The line a footnote link aims at in `row` (v1.17), in the
@@ -1317,6 +1327,14 @@ struct VirtualBlockList: NSViewRepresentable {
             case .heading(let number):
                 // Its text, not the air above it (`QuotedHeadings.landingLine`).
                 guard let start = QuotedHeadings.start(of: number, in: storage),
+                      let line = QuotedHeadings.landingLine(at: start, in: layoutManager, storage: storage)
+                else { return nil }
+                let origin = textView.textContainerOrigin
+                return textView.convert(line.offsetBy(dx: origin.x, dy: origin.y), to: tableView)
+            case .anchor(let name):
+                // An HTML anchor's line, without the air above it, as a
+                // quoted heading's (v1.18, `InlineAnchorAttribute`).
+                guard let start = InlineAnchorAttribute.location(of: name, in: storage),
                       let line = QuotedHeadings.landingLine(at: start, in: layoutManager, storage: storage)
                 else { return nil }
                 let origin = textView.textContainerOrigin
@@ -2691,10 +2709,11 @@ final class SelectionController: NSObject {
         }
         // Explicit target: validation then asks the table (Copy is enabled iff
         // the selection is non-empty), whatever else is first responder.
-        let copy = NSMenuItem(title: "Copy", action: #selector(BlockTableView.copy(_:)), keyEquivalent: "")
+        let copy = NSMenuItem(title: L10n.tr("Copy"), action: #selector(BlockTableView.copy(_:)), keyEquivalent: "")
         copy.target = tableView
         menu.addItem(copy)
-        let all = NSMenuItem(title: "Select All", action: #selector(BlockTableView.selectAll(_:)), keyEquivalent: "")
+        let all = NSMenuItem(title: L10n.tr("Select All"), action: #selector(BlockTableView.selectAll(_:)),
+                             keyEquivalent: "")
         all.target = tableView
         menu.addItem(all)
         return menu
@@ -2722,8 +2741,7 @@ final class SelectionController: NSObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 64,
               !text.unicodeScalars.contains(where: { $0 == "\u{FFFC}" }) else { return nil }
-        let item = NSMenuItem(title: "Look Up \u{201C}\(text)\u{201D}",
-                              action: #selector(lookUp(_:)), keyEquivalent: "")
+        let item = NSMenuItem(title: DocumentMenuText.lookUp(text), action: #selector(lookUp(_:)), keyEquivalent: "")
         item.target = self
         item.representedObject = LookUpRequest(textView: textView, range: word)
         return item
@@ -2852,10 +2870,13 @@ final class SelectionController: NSObject {
         // Double-click = word, triple-click = paragraph, in that row — in a
         // table the cell (one paragraph per cell, TS-D7). The character is
         // checked against the hook's answer (`start`), so a click in a cell's
-        // padding is about that cell, not TextKit's nearest glyph.
+        // padding is about that cell, not TextKit's nearest glyph. A table
+        // of a quote's body (v1.18) is a table there.
         guard let textView = start.textView, let local = start.pointInTextView,
-              let index = textView.multiClickCharacterIndex(at: local, insertion: start.point.offset,
-                                                            inTableCell: textView is TableTextView) else { return nil }
+              let index = textView.multiClickCharacterIndex(
+                at: local, insertion: start.point.offset,
+                inTableCell: textView is TableTextView || textView.quotedTableCharacterIndex(at: local) != nil)
+        else { return nil }
         let range = textView.selectionRange(forProposedRange: NSRange(location: index, length: 0),
                                             granularity: granularity)
         return (SelectionPoint(row: row, offset: range.location), SelectionPoint(row: row, offset: NSMaxRange(range)))
@@ -3057,13 +3078,34 @@ final class SelectionController: NSObject {
         // pointer opens through the text view's delegate, i.e. the same
         // `clickedOnLink` → `onLink` → `handleLinkActivation` path as before
         // (including the confirmation for non-web schemes).
+        // A picture's caption in a row (O28) is part of an atomic row: the
+        // text view under the pointer that follows this document
+        // (`followingTextView`).
         if !dragged, clickCount == 1, !isExtending,
            let release = hit(atWindowPoint: event.locationInWindow),
-           let textView = release.textView, let local = release.pointInTextView,
+           let textView = release.textView
+                ?? (release.isAtomic ? followingTextView(atWindowPoint: event.locationInWindow) : nil),
+           case let local = release.pointInTextView ?? textView.convert(event.locationInWindow, from: nil),
            let index = textView.selectionGlyphCharacterIndex(at: local, requireInside: true),
            let link = textView.textStorage?.attribute(.link, at: index, effectiveRange: nil) {
             textView.clicked(onLink: link, at: index)
         }
+    }
+
+    /// The text view under `windowPoint` that follows this controller
+    /// without being registered for a row (`SelfSizingTextView
+    /// .followSelection`: a picture's caption in a row, 1.18 O28), found
+    /// through the table's own hit test — nil anywhere else.
+    private func followingTextView(atWindowPoint windowPoint: NSPoint) -> SelfSizingTextView? {
+        guard let tableView, let superview = tableView.superview else { return nil }
+        var view = tableView.hitTest(superview.convert(windowPoint, from: nil))
+        while let current = view, current !== tableView {
+            if let textView = current as? SelfSizingTextView {
+                return textView.selectionController === self && textView.selectionBlockId == nil ? textView : nil
+            }
+            view = current.superview
+        }
+        return nil
     }
 
     /// Points per periodic tick when autoscrolling from a screen-edge zone,

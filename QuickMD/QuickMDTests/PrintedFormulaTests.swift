@@ -610,7 +610,7 @@ final class PrintedFormulaTests: XCTestCase {
     /// (a placeholder is ink to the line cuts), never lost at a page end,
     /// never twice.
     func testFormulasOnLinesAtAPageCutPrintOnceEachWhole() async throws {
-        let count = 90
+        let count = 150
         let sentences = (1...count).map { "Line \($0) holds $\\dfrac{a_{\($0 % 10)}}{\\dfrac{b}{c}}$ in it." }
         let data = try await export(sentences.joined(separator: " "), options())
         let printed = try pages(data)
@@ -1679,6 +1679,7 @@ final class PrintedFormulaTests: XCTestCase {
         var checked = 0
         var compared = 0
         var lineHighBoxes = 0
+        var unreadable: Set<String> = []
         for family in families {
             let options = ExportOptions.standard(fonts: DocumentFonts(body: family))
             for latex in [#"\binom{n}{k}"#, #"\sum_i"#] {
@@ -1692,6 +1693,23 @@ final class PrintedFormulaTests: XCTestCase {
                 let formula = try XCTUnwrap(placeholders(page).first, label)
                 let string = (text.string ?? "") as NSString
                 let below = string.range(of: "below")
+                // A symbol face whose glyphs PDFKit reads back as private-use
+                // characters (Webdings, printed line by line for its formula
+                // since 1.18: its page's text is "A link here and" and
+                // U+F077 U+F06F ...) has no "below" in the page's text: its
+                // next line is not found, not looked at. Only that face is
+                // skipped: a page whose text holds no private-use character
+                // and still lacks the next line's words lost or split them,
+                // which is a failure, never a skip.
+                guard below.location != NSNotFound else {
+                    let pageText = string as String
+                    if pageText.unicodeScalars.contains(where: { (0xE000...0xF8FF).contains($0.value) }) {
+                        unreadable.insert(family)
+                    } else {
+                        XCTFail("\(label): the next line's words are not in the page's text: \(pageText.debugDescription)")
+                    }
+                    continue
+                }
                 let word: [CGRect] = (below.location..<NSMaxRange(below)).map { text.characterBounds(at: $0) }
                     .filter { !$0.isEmpty }
                 // The next line's ink is placed by PDFKit's character boxes, which must be the glyphs' own
@@ -1770,12 +1788,14 @@ final class PrintedFormulaTests: XCTestCase {
                 checked += 1
             }
         }
+        let skipped = "\(unreadable.count) faces skipped, their text read back as private-use characters"
+            + (unreadable.isEmpty ? "" : ": " + unreadable.sorted().joined(separator: ", "))
         guard checked > 0 else {
-            throw XCTSkip(lineHighBoxes > 0
+            throw XCTSkip((lineHighBoxes > 0
                 ? "PDFKit's character boxes are a line high on this system (\(lineHighBoxes) pages): they do not place the next line's ink"
-                : "no installed face sets the next line close under a linked formula")
+                : "no installed face sets the next line close under a linked formula") + " (\(skipped))")
         }
-        XCTAssertGreaterThan(compared, 0, "a page compared with its unlinked twin")
+        XCTAssertGreaterThan(compared, 0, "a page compared with its unlinked twin (\(checked) checked; \(skipped))")
     }
 
     /// A printed formula's look does not depend on where it falls on the
@@ -2059,18 +2079,26 @@ final class PrintedFormulaTests: XCTestCase {
                                                     background: options.palette.formulaPage),
                                       "\(label): the formula's ink")
                     // Box by box, in the box's own columns: a line cut short of a
-                    // glyph is clear of it, however low it runs beside it.
+                    // glyph is clear of it, however low it runs beside it. Only
+                    // the box's columns are PDFKit's; its top is the next line's
+                    // own ink there, in its colour (macOS 15 makes the boxes a
+                    // line high, 1.5 pt above the glyphs).
+                    var compared = 0
                     for box in boxes {
                         let minX = max(formula.minX - 1, box.minX), maxX = min(formula.maxX + 1, box.maxX)
                         guard maxX > minX else { continue }
                         let columns = CGRect(x: minX, y: bottom, width: maxX - minX, height: formula.maxY + 2 - bottom)
                         guard let ink = try inkExtent(on: page, in: columns, colour: linked ? link : plain,
-                                                      background: options.palette.formulaPage) else { continue }
-                        XCTAssertGreaterThanOrEqual(ink.bottom, box.maxY,
+                                                      background: options.palette.formulaPage),
+                              let glyph = try inkExtent(on: page, in: columns, colour: linked ? plain : link,
+                                                        background: options.palette.formulaPage) else { continue }
+                        compared += 1
+                        XCTAssertGreaterThanOrEqual(ink.bottom, glyph.top,
                                                     "\(label): the formula's ink over x \(minX)..<\(maxX) ends at y "
-                                                    + "\(ink.bottom), the next line's glyph box there reaches y \(box.maxY)",
-                                                    file: file, line: line)
+                                                    + "\(ink.bottom), the next line's ink there reaches y \(glyph.top) "
+                                                    + "(its box \(box))", file: file, line: line)
                     }
+                    XCTAssertGreaterThan(compared, 0, "\(label): a glyph of the next line under the formula's ink")
                 }
             }
         }
@@ -2099,6 +2127,20 @@ final class PrintedFormulaTests: XCTestCase {
             }
         guard !faces.isEmpty else { throw XCTSkip("no installed face prints a formula paragraph line by line") }
         try await assertTallStackStaysBelowThePreviousLine(faces: faces, quoted: false)
+    }
+
+    /// The system face prints a formula paragraph line by line too (1.18),
+    /// so the same holds there, in a paragraph and in a quote: the tall
+    /// formulas stay above the next line, the superscript stack below the
+    /// previous one. (One `Text` gave such a line h + d + 3 pt, room for
+    /// any picture; the line path gives the window's line grown only by
+    /// what the drawn picture needs.)
+    func testATallFormulaInTheSystemFaceStaysOffTheLinesAroundIt() async throws {
+        let system = [("the system face", DocumentFonts.system)]
+        for quoted in [false, true] {
+            try await assertTallFormulasStayAboveTheNextLine(faces: system, quoted: quoted)
+            try await assertTallStackStaysBelowThePreviousLine(faces: system, quoted: quoted)
+        }
     }
 
     /// A superscript stack that only rises, well above a line's ascent.
@@ -2872,6 +2914,167 @@ final class PrintedFormulaTests: XCTestCase {
         XCTAssertEqual(count(#"PrintedFormula\.display\("#, in: code), 1, "every display formula a placeholder")
         XCTAssertEqual(count(#"MathFormula\.(render|rendered)\("#, in: code), 0, "no formula picture in print")
     }
+
+    // MARK: - A paragraph's linked formulas read it once (1.18)
+
+    /// `markdown`'s first block, a paragraph, as the renderer gives it.
+    private func paragraphText(_ markdown: String) throws -> AttributedString {
+        let options = ExportOptions.standard(fonts: .system)
+        let block = try XCTUnwrap(MarkdownBlockParser(theme: options.theme, fontScale: 1).parse(markdown).first)
+        guard case .text(let attributed) = block.content else {
+            XCTFail("not a paragraph: \(markdown)")
+            throw CancellationError()
+        }
+        return attributed
+    }
+
+    /// One paragraph of `count` linked formulas, each its own link.
+    private func linkedFormulas(_ count: Int) -> String {
+        (0..<count).map { "[$x_{\($0)}$](https://example.com/\($0))" }.joined(separator: " ") + "\n"
+    }
+
+    /// What the page reads of a paragraph for its linked formulas' underlines
+    /// grows with the paragraph, never with the paragraph times its formulas:
+    /// four times the formulas, about four times the characters and scalars
+    /// read (each formula walked the rest of its paragraph, all the text
+    /// before it and the paragraph for its first strong character until
+    /// 1.18: sixteen times; 2,000 linked formulas in one paragraph took 21 s
+    /// of a 22 s export). `readingSteps` holds that first-strong scan too
+    /// (here it finds none and reads every scalar outside the formulas):
+    /// that scan made once per formula again fails this test.
+    func testALinkedFormulaReadsItsParagraphOnceNotOncePerFormula() throws {
+        let palette = options().palette
+        func steps(_ count: Int) throws -> (following: Int, reading: Int) {
+            let paragraph = PrintedText.naturalLines(try paragraphText(linkedFormulas(count)))
+            PrintedFormula.work.reset()
+            _ = PrintableMath.text(from: paragraph, palette: palette, column: PrintableMath.columnWidth)
+            return (PrintedFormula.work.followingSteps.count, PrintedFormula.work.readingSteps.count)
+        }
+        let small = try steps(40), large = try steps(160)
+        XCTAssertGreaterThan(small.following, 0, "the paragraph's characters are read")
+        XCTAssertGreaterThan(small.reading, 0, "the paragraph's scalars are read")
+        XCTAssertLessThan(Double(large.following) / Double(small.following), 6,
+                          "characters read for what follows: \(small.following) -> \(large.following)")
+        XCTAssertLessThan(Double(large.reading) / Double(small.reading), 6,
+                          "scalars read for the words' direction: \(small.reading) -> \(large.reading)")
+    }
+
+    /// Every linked formula's reading of its paragraph is the walks' own
+    /// (1.17's, written out here): what follows it to its paragraph's end,
+    /// a hard break after it, and the direction of it and of the words and
+    /// runs on each side — in left-to-right and right-to-left text, with
+    /// digits, combining marks, hard breaks, formulas side by side and words
+    /// in the link — read once per paragraph or alone.
+    func testEveryLinkedFormulaReadsItsParagraphAsTheWalksDid() throws {
+        let palette = options().palette
+        let paragraphs = [
+            "a [$x$](https://e.com/1) b [$y$](https://e.com/2) c",
+            "[$x_1$](https://e.com/1) [$x_2$](https://e.com/2)[$x_3$](https://e.com/3)",
+            "שלום [$x^2$](https://e.com/1) עוד [$y$](https://e.com/2) end",
+            "שלום [$x^2$١٢](https://e.com/1) עוד.",
+            "- שלום [$x^2$ hello](https://e.com/1) עוד.",
+            "טקסט [$y^2$ שלום](https://e.com/1) עוד [$z$](https://e.com/2)",
+            "line one [$a$](https://e.com/1)\\\nline two [$b$](https://e.com/2) more\\\n[$c$](https://e.com/3)",
+            "שָׁלוֹם [$x$](https://e.com/1) é́ [$y$](https://e.com/2) 12 [$z$](https://e.com/3) ٣",
+            "[see $x$ here](https://e.com/1) and [$y$ there](https://e.com/2), then $w$ and [$v$](https://e.com/3)",
+            "مرحبا [$x$](https://e.com/1)",
+            "[$x$](https://e.com/1) 🙂 [$y$](https://e.com/2) \u{200E} [$z$](https://e.com/3) \u{2067}abc\u{2069}",
+        ]
+        var checked = 0
+        for markdown in paragraphs {
+            let text = try paragraphText(markdown + "\n")
+            let shared = PrintedFormula.LinkUnderline.Surroundings(text)
+            var index = text.startIndex
+            for piece in InlineMathSegmenter.pieces(of: text) {
+                guard let end = text.characters.index(index, offsetBy: piece.length, limitedBy: text.endIndex) else {
+                    break
+                }
+                defer { index = end }
+                guard case .math = piece.segment, let run = text[index..<end].runs.first, run.link != nil else {
+                    continue
+                }
+                let expected = try XCTUnwrap(Walked(run: run, in: text, from: index, to: end), markdown)
+                for surroundings in [shared, nil] {
+                    let link = try XCTUnwrap(PrintedFormula.LinkUnderline(run: run, in: text, from: index, to: end,
+                                                                          palette: palette,
+                                                                          surroundings: surroundings), markdown)
+                    let got = Walked(breakFollows: link.breakFollows, charactersFollowing: link.charactersFollowing,
+                                     reading: PrintedFormula.LinkUnderline.Reading(
+                                        formula: link.rightToLeft, before: link.wordsBeforeRightToLeft,
+                                        after: link.wordsAfterRightToLeft, runBefore: link.runBeforeRightToLeft,
+                                        runAfter: link.runAfterRightToLeft))
+                    XCTAssertEqual(got, expected, "\(markdown), formula \(checked)")
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 2 * 24, "every paragraph's linked formulas were asked, shared and alone")
+    }
+
+    /// 1.17's walks, per formula (`LinkUnderline.init` and `reading`): the
+    /// reference the one pass per paragraph is held to.
+    private struct Walked: Equatable {
+        var breakFollows: Bool
+        var charactersFollowing: Int
+        var reading: PrintedFormula.LinkUnderline.Reading
+
+        init(breakFollows: Bool, charactersFollowing: Int, reading: PrintedFormula.LinkUnderline.Reading) {
+            self.breakFollows = breakFollows
+            self.charactersFollowing = charactersFollowing
+            self.reading = reading
+        }
+
+        init?(run: AttributedString.Runs.Run, in text: AttributedString, from start: AttributedString.Index,
+              to end: AttributedString.Index) {
+            var breaks = false, follows = 0
+            for character in text.characters[end...] {
+                if character == "\n" || character == "\r\n" || character == "\u{2029}" { break }
+                if character == "\u{2028}" { breaks = true; break }
+                if !character.isWhitespace && character != "\u{FFFC}" { follows += 1 }
+            }
+            let embedded = run[TextDirectionAttribute.self] != nil
+            let base = embedded
+                || PrintedText.firstStrongIsRightToLeft(text[text.startIndex..<text.endIndex],
+                                                        skipping: PrintedText.isFormula) == true
+            func strong(_ scalar: Unicode.Scalar) -> Bool? {
+                if PrintedText.isStrongRightToLeft(scalar) { return true }
+                if scalar.value == 0x200E || PrintedText.isLeftToRightLetter(scalar) { return false }
+                return nil
+            }
+            let lineBreak = Unicode.Scalar(0x2028)!
+            var before: Bool?
+            var touchingBefore: Bool?
+            for run in text[text.startIndex..<start].runs where !PrintedText.isFormula(run) {
+                for scalar in text[run.range].unicodeScalars {
+                    if scalar == lineBreak { before = nil; touchingBefore = nil; continue }
+                    if PrintedFormula.LinkUnderline.isCombiningMark(scalar) { continue }
+                    let found = strong(scalar)
+                    touchingBefore = found ?? (PrintedFormula.LinkUnderline.isDigit(scalar) ? false : nil)
+                    if let found { before = found }
+                }
+            }
+            var after: Bool?
+            var touchingAfter: Bool?
+            var first = true
+            search: for run in text[end..<text.endIndex].runs where !PrintedText.isFormula(run) {
+                for scalar in text[run.range].unicodeScalars {
+                    if scalar == lineBreak { break search }
+                    let found = strong(scalar)
+                    if first {
+                        touchingAfter = found ?? (PrintedFormula.LinkUnderline.isDigit(scalar) ? false : nil)
+                        first = false
+                    }
+                    if let found { after = found; break search }
+                }
+            }
+            let left = before ?? base, right = after ?? base
+            self.init(breakFollows: breaks, charactersFollowing: follows,
+                      reading: PrintedFormula.LinkUnderline.Reading(
+                        formula: left == right ? left : base, before: left, after: right,
+                        runBefore: touchingBefore ?? (before == false ? false : base),
+                        runAfter: touchingAfter ?? (after == false ? false : base)))
+        }
+    }
 }
 
 private extension PDFDocument {
@@ -3172,5 +3375,74 @@ enum PDFObjects {
         var format = CGPDFDataFormat.raw
         guard let data = CGPDFStreamCopyData(form, &format) as Data?, !data.isEmpty else { return [] }
         return [1]
+    }
+}
+
+// MARK: - Formulas in an aligned paragraph (#68 T6)
+
+extension PrintedFormulaTests {
+
+    /// A centred and a right-aligned paragraph with two inline formulas
+    /// each print every formula as its own outlines on its placeholder (the
+    /// position check of `testEveryFormulaPrintsAsOutlinesOnItsPlaceholder`),
+    /// and the placeholders stand among the line's words where the line is
+    /// lined up: the centred line centred on the column, the right one
+    /// ending at its edge, each formula between the words around it.
+    func testFormulasInAnAlignedParagraphPrintOnTheirPlaceholders() async throws {
+        let first = #"E = mc^2"#, second = #"\frac{a_1}{b_2}"#
+        let markdown = """
+            <div align="center">
+
+            Ctop $\(first)$ cmid $\(second)$ cend.
+
+            </div>
+
+            <div align="right">
+
+            Rtop $\(first)$ rmid $\(second)$ rend.
+
+            </div>
+            """
+        let options = options()
+        let data = try await export(markdown, options)
+        let page = try XCTUnwrap(try pages(data).first)
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        var found = placeholders(page)
+        XCTAssertEqual(found.count, 4, "two formulas on each line")
+        var printed: [(String, MathFormula.Typeset, CGRect)] = []
+        for latex in [first, second, first, second] {
+            let typeset = try inline(latex)
+            guard let rect = take(typeset.size, from: &found) else {
+                XCTFail("\(latex): no placeholder of its size")
+                continue
+            }
+            printed.append((latex, typeset, rect))
+        }
+        for (latex, typeset, rect) in printed {
+            let own = try ownDrawing(typeset, in: rect)
+            XCTAssertGreaterThan(ink(own), 40, "\(latex): draws")
+            XCTAssertLessThan(differing(try raster(page, rect), own), 0.02, "\(latex): its own outlines, in place")
+        }
+        guard printed.count == 4 else { return }
+        func word(_ text: String) throws -> CGRect {
+            let selection = try XCTUnwrap(pdf.findString(text, withOptions: []).first, text)
+            return selection.bounds(for: try XCTUnwrap(selection.pages.first))
+        }
+        let width = try XCTUnwrap(pdf.page(at: 0)).bounds(for: .mediaBox).width
+        let margin = (width - PrintableMath.columnWidth) / 2
+        for (index, words) in [["Ctop", "cmid", "cend."], ["Rtop", "rmid", "rend."]].enumerated() {
+            let (top, mid, end) = (try word(words[0]), try word(words[1]), try word(words[2]))
+            let (a, b) = (printed[2 * index].2, printed[2 * index + 1].2)
+            XCTAssertLessThan(top.maxX, a.minX, words[0])
+            XCTAssertLessThan(a.maxX, mid.minX, words[1])
+            XCTAssertLessThan(mid.maxX, b.minX, words[1])
+            XCTAssertLessThan(b.maxX, end.minX, words[2])
+            XCTAssertEqual(a.midY, top.midY, accuracy: 8, "\(words[0]): on its line")
+            if index == 0 {
+                XCTAssertEqual((top.minX + end.maxX) / 2, width / 2, accuracy: 1.5, "centred on the column")
+            } else {
+                XCTAssertEqual(end.maxX, width - margin, accuracy: 1.5, "at the column's right edge")
+            }
+        }
     }
 }

@@ -922,6 +922,126 @@ extension SearchTests {
     /// Where the list centres a match: the rect of the occurrence the
     /// highlight paints orange, in the text view's coordinates (its container
     /// inset included).
+    /// #68 T2: a word with a sub- or superscript is ONE match and ONE word
+    /// (the window's text holds no tags): Find counts "H2O" once and paints
+    /// it whole, a double-click on any of its characters selects all of it,
+    /// and the match stands on its line as the plain word does — the
+    /// painted band and the scroll target where "H2O" written plain has them.
+    func testAScriptedWordIsOneMatchAndOneWord() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        func view(_ markdown: String) throws -> (NSTextView, MarkdownBlock) {
+            let block = try XCTUnwrap(MarkdownBlockParser(theme: theme).parse(markdown).first)
+            let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+            view.configureForSelfSizing()
+            view.installDocumentSelectionLayoutManager()
+            view.textStorage?.setAttributedString(try XCTUnwrap(viewString(of: block, theme: theme)))
+            view.layoutManager?.ensureLayout(for: view.textContainer!)
+            return (view, block)
+        }
+        func band(_ range: NSRange, in view: NSTextView) -> [NSRect] {
+            var count = 0
+            guard let rects = view.layoutManager?.rectArray(forCharacterRange: range,
+                                                            withinSelectedCharacterRange: NSRange(location: NSNotFound,
+                                                                                                  length: 0),
+                                                            in: view.textContainer!, rectCount: &count) else { return [] }
+            return (0..<count).map { rects[$0] }
+        }
+        let (scripted, block) = try view("Water is H<sub>2</sub>O, the 1<sup>st</sup> one, and y<sub>i<sub>j</sub></sub> here.")
+        let (plain, _) = try view("Water is H2O, the 1st one, and yij here.")
+        XCTAssertEqual(scripted.string, plain.string)
+        let string = scripted.string as NSString
+        for word in ["H2O", "1st", "yij"] {
+            for term in [word, word.lowercased()] {
+                let counted = DocumentSearch.computeMatches(in: [block], term: term, converted: [:], theme: theme,
+                                                            fontScale: 1)
+                XCTAssertEqual(counted.matchBlockIds.count, 1, term)
+            }
+            let range = string.range(of: word)
+            XCTAssertEqual(searchMatchRanges(in: try XCTUnwrap(scripted.textStorage), term: word), [range], word)
+            applyNSSearchHighlight(in: scripted, term: word, focusedOccurrence: 0)
+            XCTAssertEqual(highlights(in: scripted).map(\.range), [range], word)
+            for offset in 0..<range.length {
+                let picked = scripted.selectionRange(forProposedRange: NSRange(location: range.location + offset, length: 0),
+                                                     granularity: .selectByWord)
+                XCTAssertEqual(picked, range, "\(word): a double-click at \(offset)")
+            }
+            let wanted = band(range, in: plain)
+            let painted = band(range, in: scripted)
+            XCTAssertEqual(painted.map(\.minY), wanted.map(\.minY), word)
+            XCTAssertEqual(painted.map(\.height), wanted.map(\.height), word)
+            let target = try XCTUnwrap(scripted.searchMatchRect(term: word, occurrence: 0))
+            let plainTarget = try XCTUnwrap(plain.searchMatchRect(term: word, occurrence: 0))
+            XCTAssertEqual(target.minY, plainTarget.minY, accuracy: 0.5, word)
+            XCTAssertEqual(target.height, plainTarget.height, accuracy: 0.5, word)
+        }
+    }
+
+    /// A script whose ink needs room above its text's top
+    /// (`TaskBoxLine.scriptInkAbove`, 1.18) moves the first line down and
+    /// leaves its box alone: a word's band on that line (a Find match's, a
+    /// selection's) is the plain line's height, one room lower, as the room
+    /// below leaves the last line's band alone (`scriptInkBelow`). Both
+    /// looks, 100 and 200 %. Control: in Compact the scripted text is taller
+    /// than the plain one (the room is there; Comfortable's line may hold
+    /// the accent already).
+    func testAScriptsRoomAboveKeepsTheFirstLinesBand() throws {
+        var checked = 0
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+            for zoom in [CGFloat(1), 2] {
+                func laidOut(_ markdown: String) throws -> (band: NSRect, height: CGFloat) {
+                    let block = try XCTUnwrap(MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown).first)
+                    let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+                    view.configureForSelfSizing()
+                    view.installDocumentSelectionLayoutManager()
+                    view.textStorage?.setAttributedString(try XCTUnwrap(viewString(of: block, theme: theme,
+                                                                                    fontScale: zoom)))
+                    let (layoutManager, container) = (try XCTUnwrap(view.layoutManager), try XCTUnwrap(view.textContainer))
+                    layoutManager.ensureLayout(for: container)
+                    let word = (view.string as NSString).range(of: "word")
+                    var count = 0
+                    let rects = layoutManager.rectArray(forCharacterRange: word,
+                                                        withinSelectedCharacterRange: NSRange(location: NSNotFound,
+                                                                                              length: 0),
+                                                        in: container, rectCount: &count)
+                    let band = try XCTUnwrap(count == 1 ? rects?[0] : nil, "one band")
+                    return (band, TableTextBuilder.textHeight(layoutManager: layoutManager, container: container))
+                }
+                let label = "\(spacing) @\(zoom)"
+                let scripted = try laidOut("x<sup>(Á)</sup> word and `code` here.")
+                let plain = try laidOut("x(Á) word and `code` here.")
+                let room = scripted.height - plain.height
+                if spacing == .compact { XCTAssertGreaterThan(room, 0, "\(label): the room above is there") }
+                XCTAssertEqual(scripted.band.height, plain.band.height, "\(label): the band is the line's")
+                XCTAssertEqual(scripted.band.minY, plain.band.minY + room, "\(label): one room lower")
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 4)
+    }
+
+    /// #68 T2, what VoiceOver reads: a scripted paragraph's text view gives
+    /// its text without tags as its value (the characters drawn, "H2O",
+    /// "210"), the same string for any range, and reports no superscript
+    /// attribute (the window moves the script by its baseline only).
+    func testAScriptedParagraphReadsItsTextWithoutTags() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        let markdown = "Water is H<sub>2</sub>O, the 1<sup>st</sup> one and 2<sup>10</sup>."
+        let block = try XCTUnwrap(MarkdownBlockParser(theme: theme).parse(markdown).first)
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+        view.configureForSelfSizing()
+        view.installDocumentSelectionLayoutManager()
+        view.textStorage?.setAttributedString(try XCTUnwrap(viewString(of: block, theme: theme)))
+        view.layoutManager?.ensureLayout(for: view.textContainer!)
+        let value = try XCTUnwrap(view.accessibilityValue() as? String)
+        XCTAssertEqual(value, "Water is H2O, the 1st one and 210.")
+        let water = (value as NSString).range(of: "H2O")
+        XCTAssertEqual(view.accessibilityString(for: water), "H2O")
+        let spoken = try XCTUnwrap(view.accessibilityAttributedString(for: NSRange(location: 0, length: value.count)))
+        XCTAssertEqual(spoken.string, value)
+        XCTAssertNil(spoken.attribute(.accessibilitySuperscript, at: water.location + 1, effectiveRange: nil))
+    }
+
     func testTheMatchRectIsWhereTheFocusedHighlightIs() throws {
         let lines = (0..<120).map { $0 == 3 || $0 == 100 ? "row \($0) needle here" : "row \($0) filler text" }
         let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 10))

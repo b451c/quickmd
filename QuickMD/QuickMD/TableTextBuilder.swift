@@ -71,6 +71,16 @@ struct TableTextLayout: Equatable {
         }
         return nil
     }
+
+    /// The same cells `offset` characters further on: a table inside a
+    /// longer string (a quote's or an alert's body, v1.18) whose first cell
+    /// starts at `offset`.
+    func shifted(by offset: Int) -> TableTextLayout {
+        guard offset != 0 else { return self }
+        return TableTextLayout(columnCount: columnCount, showsHeader: showsHeader, cellRanges: cellRanges.map { band in
+            band.map { NSRange(location: $0.location + offset, length: $0.length) }
+        })
+    }
 }
 
 /// A table block's string plus its layout, built once by `TableTextBuilder`.
@@ -137,7 +147,8 @@ struct TableText {
 /// rect change; TextKit still decides the row heights and the vertical layout,
 /// and the measurer lays out the same subclass, so parity is unaffected.
 ///
-/// `fixedFirstColumnWidth` (a `.properties` table's key column): column 0 gets
+/// `fixedFirstColumnWidth` (a `.properties` table's key column, a
+/// `.headerlessGrid`'s first column): column 0 gets
 /// that many whole points, capped at `Metrics.keyColumnMaxFraction` of the
 /// width, and the other columns tile the rest exactly as above. The value is a
 /// property of the table object INSIDE the string, so the view and the
@@ -147,14 +158,65 @@ struct TableText {
 final class FullWidthTextTable: NSTextTable {
     /// Column 0's natural width (whole points), or nil for equal columns.
     var fixedFirstColumnWidth: CGFloat?
+    /// Where the columns start inside the text's width: 0 for a table row
+    /// (the whole width), the owning list item's text x for a table in a
+    /// quote's body that an item of the body owns (v1.18). The columns tile
+    /// the rest, as they tile the whole width otherwise. A property of the
+    /// table object inside the string, as `fixedFirstColumnWidth` is, so the
+    /// view and the measurer agree (an outer `NSTextBlock` around the cells
+    /// would do it in TextKit's own terms, but TextKit 1 lays a table inside
+    /// another block out as one cell per line: measured).
+    var leadingInset: CGFloat = 0
 
     override func rect(for block: NSTextTableBlock, layoutAt startingPoint: NSPoint, in rect: NSRect,
                        textContainer: NSTextContainer, characterRange charRange: NSRange) -> NSRect {
         var layoutRect = super.rect(for: block, layoutAt: startingPoint, in: rect,
                                     textContainer: textContainer, characterRange: charRange)
+        let (area, x, width) = column(of: block, in: rect)
+        let leading = block.width(for: .margin, edge: .minX) + block.width(for: .border, edge: .minX)
+            + block.width(for: .padding, edge: .minX)
+        let trailing = block.width(for: .margin, edge: .maxX) + block.width(for: .border, edge: .maxX)
+            + block.width(for: .padding, edge: .maxX)
+        // The text's rect stays inside its column — and so inside the
+        // table's area — however narrow the column: one narrower than its
+        // paddings (more columns than the width holds, v1.18 F1) gets the
+        // 1 pt floor at its trailing edge, not past it. A rect past the
+        // area's edge is one TextKit 1 never fits a line into: in a quote's
+        // body (a table after a line of text) it laid the cell out again
+        // and again without end. A column at least its leading inset plus
+        // 1 pt wide (13 pt) is laid out exactly as before.
+        let textWidth = BlockLayout.clampedWidth(width - leading - trailing)
+        layoutRect.origin.x = max(area.minX, min(x + leading, x + width - textWidth))
+        layoutRect.size.width = textWidth
+        return layoutRect
+    }
+
+    /// A cell's bounds are its column (v1.18 F1): TextKit grows the text's
+    /// rect by the paddings and borders, which for a column narrower than
+    /// them reached into the next column and past the table's edge — where
+    /// the rules, the header band and a quoted table's ground and outline
+    /// were drawn. Any other cell's bounds are its column already and are
+    /// left exactly as TextKit gives them.
+    override func boundsRect(for block: NSTextTableBlock, contentRect: NSRect, in rect: NSRect,
+                             textContainer: NSTextContainer, characterRange charRange: NSRange) -> NSRect {
+        var bounds = super.boundsRect(for: block, contentRect: contentRect, in: rect,
+                                      textContainer: textContainer, characterRange: charRange)
+        let (_, x, width) = column(of: block, in: rect)
+        if bounds.minX < x - 0.001 || bounds.maxX > x + width + 0.001 {
+            bounds.origin.x = x
+            bounds.size.width = width
+        }
+        return bounds
+    }
+
+    /// The columns' area in `rect` (after `leadingInset`) and `block`'s
+    /// column in it: its x and width.
+    private func column(of block: NSTextTableBlock, in rect: NSRect) -> (area: NSRect, x: CGFloat, width: CGFloat) {
         let columns = max(1, numberOfColumns)
         let column = min(max(0, block.startingColumn), columns - 1)
-        let whole = floor(rect.width)
+        let inset = min(max(0, leadingInset), rect.width)
+        let area = NSRect(x: rect.minX + inset, y: rect.minY, width: rect.width - inset, height: rect.height)
+        let whole = floor(area.width)
         // A fixed first column is taken off the front; the remaining columns
         // share what is left (equal whole points, remainder to the first).
         let fixed = columns > 1 ? fixedFirstColumnWidth.map {
@@ -163,7 +225,7 @@ final class FullWidthTextTable: NSTextTable {
         var x: CGFloat
         var width: CGFloat
         if let fixed, column == 0 {
-            x = rect.minX
+            x = area.minX
             width = fixed
         } else {
             let leadingFixed = fixed ?? 0
@@ -172,17 +234,11 @@ final class FullWidthTextTable: NSTextTable {
             let available = whole - leadingFixed
             let base = floor(available / CGFloat(shared))
             let remainder = Int(available - base * CGFloat(shared))
-            x = rect.minX + leadingFixed + base * CGFloat(index) + CGFloat(min(index, remainder))
+            x = area.minX + leadingFixed + base * CGFloat(index) + CGFloat(min(index, remainder))
             width = base + (index < remainder ? 1 : 0)
         }
-        if column == columns - 1 { width += rect.width - whole }
-        let leading = block.width(for: .margin, edge: .minX) + block.width(for: .border, edge: .minX)
-            + block.width(for: .padding, edge: .minX)
-        let trailing = block.width(for: .margin, edge: .maxX) + block.width(for: .border, edge: .maxX)
-            + block.width(for: .padding, edge: .maxX)
-        layoutRect.origin.x = x + leading
-        layoutRect.size.width = BlockLayout.clampedWidth(width - leading - trailing)
-        return layoutRect
+        if column == columns - 1 { width += area.width - whole }
+        return (area, x, width)
     }
 }
 
@@ -229,8 +285,15 @@ enum TableTextBuilder {
     /// main thread — the off-main measurer defers a table that `needsMath`
     /// (`measureMathRows` builds it). The default draws formulas as their
     /// italic source (tests, and tables without `$`, never consult it).
+    ///
+    /// `inset` and `airAbove` (a table in a quote's or an alert's body,
+    /// v1.18, `BlockTextConverter.splicingQuotedTables`): where its columns
+    /// start (`FullWidthTextTable.leadingInset`) and the air between it and
+    /// the body's line above it, the table's top margin — layout, so the
+    /// view and the measurer lay it out alike. A table row passes neither.
     static func build(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle,
-                      theme: MarkdownTheme, fontScale: CGFloat, math: MathRendering = .none) -> TableText {
+                      theme: MarkdownTheme, fontScale: CGFloat, math: MathRendering = .none,
+                      inset: CGFloat = 0, airAbove: CGFloat = 0) -> TableText {
         let renderer = MarkdownRenderer(theme: theme, fontScale: fontScale)
         let (columnCount, showsHeader, bands) = grid(headers: headers, rows: rows, alignments: alignments)
         // Rendered once: the key column's width is measured on these very cells.
@@ -248,9 +311,13 @@ enum TableTextBuilder {
         table.layoutAlgorithm = .fixedLayoutAlgorithm
         table.collapsesBorders = false
         table.hidesEmptyCells = false
-        if style == .properties, columnCount > 1 {
+        // A front-matter table's key column, a headerless grid's first
+        // column (O29): as wide as its widest cell, capped at layout time.
+        if style.fitsFirstColumn, columnCount > 1 {
             table.fixedFirstColumnWidth = keyColumnWidth(textWidth: naturalWidth(of: renderedBands.map { $0[0] }))
         }
+        if inset > 0 { table.leadingInset = inset }
+        if airAbove > 0 { table.setWidth(airAbove, type: .absoluteValueType, for: .margin, edge: .minY) }
 
         let border = NSColor(theme.borderColor)
         let headerBackground = NSColor(theme.headerBackgroundColor)
@@ -376,12 +443,21 @@ enum TableTextBuilder {
     /// table to the main actor. Only cells with a `$` are rendered.
     static func needsMath(headers: [String], rows: [[String]], style: TableStyle,
                           renderer: MarkdownRenderer) -> Bool {
-        guard style == .grid else { return false }
+        guard style.hasGridCells else { return false }
         func cellNeedsMath(_ cell: String) -> Bool {
             // A formula needs a `$` or a `&#…;` dollar: other cells cost nothing.
             (cell.contains("$") || cell.contains("&#")) && BlockTextConverter.needsMath(renderer.renderInline(cell))
         }
         return headers.contains(where: cellNeedsMath) || rows.contains { $0.contains(where: cellNeedsMath) }
+    }
+
+    /// Every cell's markdown in the order `build` lays the cells out (the
+    /// header band only when it shows, then the rows; every band padded to
+    /// the column count with empty cells): what a quote's stand-in line for
+    /// the table holds, one cell per line (`MarkdownRenderer.quotedTable`).
+    static func shownCells(headers: [String], rows: [[String]], alignments: [TextAlignment]) -> [String] {
+        let (columnCount, _, bands) = grid(headers: headers, rows: rows, alignments: alignments)
+        return bands.flatMap { band in (0..<columnCount).map { $0 < band.count ? band[$0] : "" } }
     }
 
     /// The bands the string is made of: the header band only when it shows
@@ -545,6 +621,19 @@ enum TableTextBuilder {
         return naturalWidth(of: cells) + 2 * horizontalPadding + 1
     }
 
+    /// A printed `.headerlessGrid`'s first column (O29, `PrintableTableView`):
+    /// its widest cell as print draws it (`printableCell`), plus the printed
+    /// cell's paddings and 1 pt, as `printableKeyColumnWidth` measures a key.
+    /// The 40 % cap is `PrintedGrid.cellTextWidths`', where the width is known.
+    static func printableFirstColumnWidth(cells: [String], renderer: MarkdownRenderer,
+                                          horizontalPadding: CGFloat) -> CGFloat {
+        let shown = cells.map { cell -> NSAttributedString in
+            (try? NSAttributedString(printableCell(cell, isHeader: false, renderer: renderer), including: \.appKit))
+                ?? NSAttributedString(string: cell)
+        }
+        return naturalWidth(of: shown) + 2 * horizontalPadding + 1
+    }
+
     /// The table's height in a laid-out container — the view's
     /// (`TableTextView.layoutHeight`) and the measurer's (`height(of:width:)`).
     ///
@@ -558,15 +647,41 @@ enum TableTextBuilder {
         guard let storage = layoutManager.textStorage, storage.length > 0 else { return 0 }
         layoutManager.ensureLayout(for: container)
         let extra = layoutManager.extraLineFragmentRect
-        return ceil(extra.isEmpty ? layoutManager.usedRect(for: container).height : extra.minY)
+        // The used rect's bottom: a script's room above the first line moves it down (`TaskBoxLine.scriptInkAbove`).
+        return ceil(extra.isEmpty ? layoutManager.usedRect(for: container).maxY : extra.minY)
+    }
+
+    /// The height of a TEXT row's laid-out string (a paragraph, a quote's
+    /// or an alert's body): `ceil(usedRect)`, a script's foot below the last
+    /// line included (`TaskBoxLine.scriptInkBelow`, 1.18) — or, when the string ends
+    /// inside a table of a quote's body (v1.18: its last cell's "\n" is the
+    /// string's last character, `QuotedTableBox`), `tableHeight`, as a table
+    /// row is measured, so the extra line fragment below the table is not
+    /// counted. ONE function for the text view (`SelfSizingTextView
+    /// .layoutHeight`) and the measurer (`BlockHeightMeasurer.exactHeight`,
+    /// `textInk`): one attribute lookup decides.
+    static func textHeight(layoutManager: NSLayoutManager, container: NSTextContainer) -> CGFloat {
+        if let storage = layoutManager.textStorage, storage.length > 0,
+           storage.attribute(.quotedTable, at: storage.length - 1, effectiveRange: nil) != nil {
+            return tableHeight(layoutManager: layoutManager, container: container)
+        }
+        // A script's foot below the last line is the text's too (`TaskBoxLine.scriptInkBelow`).
+        // The used rect's bottom, not its height: a script's room above the
+        // first line moves that line down from the text's top (`TaskBoxLine.scriptInkAbove`).
+        return ceil(layoutManager.usedRect(for: container).maxY
+                    + TaskBoxLine.scriptInkBelow(layoutManager: layoutManager, container: container))
     }
 
     /// Height of `string` laid out at `width` by a standalone TextKit 1 stack,
     /// configured as `BlockHeightMeasurer.exactHeight` is (and as
     /// `SelfSizingTextView`'s measuring stack is), measured with `tableHeight`.
+    /// The document's line rule too (`TaskBoxLine`): `TableTextView` lays its
+    /// cells out with it, and a cell's sub- or superscript (1.18) keeps the
+    /// line's pitch there; measured without it, the row came out 1 pt taller.
     static func height(of string: NSAttributedString, width: CGFloat) -> CGFloat {
         let storage = NSTextStorage(attributedString: string)
         let layoutManager = NSLayoutManager()
+        layoutManager.delegate = TaskBoxLine.rule(for: string)
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -751,17 +866,35 @@ extension NSTextView {
     /// describe the installed string; while it does not (no table yet), only
     /// the text is drawn.
     func drawTable(in dirtyRect: NSRect, background: NSColor, layout: TableTextLayout?, ruleColor: NSColor,
-                   drawText: () -> Void) {
+                   drawText: (NSRect) -> Void) {
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(roundedRect: bounds, xRadius: BlockLayout.Table.cornerRadius,
                      yRadius: BlockLayout.Table.cornerRadius).addClip()
         background.setFill()
         dirtyRect.fill()
-        drawText()
+        drawText(layout.map { headerWhole(in: dirtyRect, of: [$0]) } ?? dirtyRect)
         if let layout, layout.length == (textStorage?.length ?? 0) {
             paintTableRules(layout: layout, color: ruleColor, in: dirtyRect)
         }
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// `dirtyRect`, with the whole header band of every table of `layouts`
+    /// it meets: what to ask the text to draw. A header cell's ground is
+    /// AppKit's (`NSTextBlock.backgroundColor`), and AppKit paints it only
+    /// for a rect that holds one of that cell's LINES. A scroll that uncovers
+    /// the table draws it strip by strip, and a strip inside the cell's
+    /// padding holds none: it stayed without the ground, a bare band above or
+    /// below the header's text until the next whole draw. The context stays
+    /// clipped to the dirty part, so nothing is painted twice.
+    func headerWhole(in dirtyRect: NSRect, of layouts: [TableTextLayout]) -> NSRect {
+        layouts.reduce(dirtyRect) { rect, layout in
+            guard layout.showsHeader else { return rect }
+            let header = (0..<layout.columnCount)
+                .compactMap { tableCellBounds(band: 0, column: $0, layout: layout) }
+                .reduce(NSRect.null) { $0.union($1) }
+            return header.intersects(dirtyRect) ? rect.union(header) : rect
+        }
     }
 
     /// The insertion index for `point` (view coordinates), confined to the cell
@@ -815,6 +948,210 @@ extension NSTextView {
         // with the end of the string for the right end of a last-band cell's
         // last line (once in 36 probes), so keep the answer in the cell.
         return min(max(characterIndexForInsertion(at: clamped), range.location), NSMaxRange(range))
+    }
+}
+
+// MARK: - Tables in a quote's or an alert's body (v1.18, list item 16)
+
+/// What a table in a quote's or an alert's body is built from, on its
+/// stand-in line (`QuotedTableSourceAttribute`, `MarkdownRenderer
+/// .quotedTable`): its cells as the page's table branch reads them, where its
+/// columns start (`leading`: the owning list item's text x, 0 at the body's
+/// margin), the air between it and the body's lines above and below it
+/// (`BlockLayout.QuotedCode.air` at the zoom, as a code box in a quote has;
+/// 0 at the body's edge, where the quote's padding is), and whether a cell
+/// holds a formula (`needsMath`: the off-main measurer defers the body to
+/// the main actor, as for any formula). One object per table, so two
+/// tables are two runs.
+final class QuotedTableSource: NSObject, @unchecked Sendable {
+    let headers: [String]
+    let rows: [[String]]
+    let alignments: [TextAlignment]
+    let leading: CGFloat
+    let airAbove: CGFloat
+    let airBelow: CGFloat
+    let needsMath: Bool
+
+    init(headers: [String], rows: [[String]], alignments: [TextAlignment], leading: CGFloat,
+         airAbove: CGFloat, airBelow: CGFloat, needsMath: Bool) {
+        self.headers = headers
+        self.rows = rows
+        self.alignments = alignments
+        self.leading = leading
+        self.airAbove = airAbove
+        self.airBelow = airBelow
+        self.needsMath = needsMath
+    }
+}
+
+/// A table in a quote's or an alert's body once it stands in the body's
+/// string (`.quotedTable`, `BlockTextConverter.splicingQuotedTables`): its
+/// cells where they are in THAT string (`layout`, the table's own layout
+/// shifted), and the colours of what a table row's view adds to its text —
+/// the table's background inside its rounded rect, the rules between the
+/// cells and the outline (`TableTextBlockView`, `drawTable`): the same
+/// colours from the same theme (`theme.backgroundColor`, `TableText
+/// .ruleColor`), drawn by the body's own text view (`drawQuotedTables`).
+final class QuotedTableBox: NSObject, @unchecked Sendable {
+    let layout: TableTextLayout
+    let ruleColor: NSColor
+    let background: NSColor
+
+    init(layout: TableTextLayout, ruleColor: NSColor, background: NSColor) {
+        self.layout = layout
+        self.ruleColor = ruleColor
+        self.background = background
+    }
+}
+
+extension NSAttributedString.Key {
+    /// On the first character of a string that holds a quoted table
+    /// (`BlockTextConverter.splicingQuotedTables`): one lookup tells a text
+    /// view whether it has tables to draw (`quotedTables`), so a text row
+    /// without one — nearly all of them — never scans its string per draw.
+    static let holdsQuotedTables = NSAttributedString.Key("qmdHoldsQuotedTables")
+}
+
+#if DEBUG
+extension TableTextBuilder {
+    /// Unit tests only: the quoted tables `quotedTables` read the rects of —
+    /// a draw or a click near one table of many reads that one, not all.
+    static let quotedTableRectReads = PrintedLayout.Count()
+}
+#endif
+
+extension NSTextView {
+    /// The tables of a quote's or an alert's body this text view shows
+    /// (`QuotedTableBox`), each with its rect in view coordinates: from its
+    /// first band's top to its last band's bottom, from its first column's
+    /// left to its last column's right — the cells' bounds (padding and
+    /// borders), the table's top margin (its air) not. Empty, after one
+    /// lookup, for a string without one (`holdsQuotedTables`).
+    ///
+    /// `around` (a dirty rect, a point's empty rect): only the tables laid
+    /// out across its height — every one that meets it, perhaps one or two more —
+    /// read from the characters laid out there, so a draw or a click in a
+    /// body of many tables reads the few it touches, not all of them. The
+    /// height is widened by what of a cell no line covers (its padding and
+    /// borders, `reach`): a strip on a table's outline still finds the
+    /// table. Asked anew each time, nothing kept: the rects follow the
+    /// layout as it is.
+    func quotedTables(around rect: NSRect? = nil) -> [(box: QuotedTableBox, rect: NSRect)] {
+        guard let storage = textStorage, storage.length > 0,
+              storage.attribute(.holdsQuotedTables, at: 0, effectiveRange: nil) != nil else { return [] }
+        var range = NSRange(location: 0, length: storage.length)
+        if let rect, let layoutManager, let textContainer {
+            let reach = max(BlockLayout.Table.headerCellVerticalPadding, BlockLayout.Table.cellVerticalPadding)
+                + max(BlockLayout.Table.separatorHeight, BlockLayout.Table.dividerWidth) + 1
+            let band = NSRect(x: 0, y: rect.minY - textContainerOrigin.y - reach,
+                              width: max(textContainer.size.width, bounds.width), height: rect.height + 2 * reach)
+            let glyphs = layoutManager.glyphRange(forBoundingRect: band, in: textContainer)
+            // TextKit looks through the lines in reading order: above the one
+            // line of a band's first cell, centred beside a taller cell, it
+            // finds nothing, or only what stands before the band. One
+            // character more on either side reaches into that band.
+            let near = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            let start = max(0, near.location - 1), end = min(storage.length, NSMaxRange(near) + 1)
+            range = NSRange(location: start, length: end - start)
+            guard range.length > 0 else { return [] }
+        }
+        var tables: [(box: QuotedTableBox, rect: NSRect)] = []
+        storage.enumerateAttribute(.quotedTable, in: range,
+                                   options: .longestEffectiveRangeNotRequired) { value, _, _ in
+            guard let box = value as? QuotedTableBox, tables.last?.box !== box else { return }
+            #if DEBUG
+            TableTextBuilder.quotedTableRectReads.record()
+            #endif
+            let layout = box.layout
+            guard layout.bandCount > 0, layout.columnCount > 0,
+                  let first = tableCellBounds(band: 0, column: 0, layout: layout),
+                  let topRight = tableCellBounds(band: 0, column: layout.columnCount - 1, layout: layout),
+                  let last = tableCellBounds(band: layout.bandCount - 1, column: 0, layout: layout) else { return }
+            let lastBand = (0..<layout.columnCount).compactMap {
+                tableCellBounds(band: layout.bandCount - 1, column: $0, layout: layout)
+            }
+            let bottom = lastBand.map(\.maxY).max() ?? last.maxY
+            let top = (0..<layout.columnCount).compactMap { tableCellBounds(band: 0, column: $0, layout: layout) }
+                .map(\.minY).min() ?? first.minY
+            tables.append((box, NSRect(x: first.minX, y: top, width: topRight.maxX - first.minX, height: bottom - top)))
+        }
+        return tables
+    }
+
+    /// Paints the background of each quoted table meeting `dirtyRect`
+    /// inside its rounded rect (`BlockLayout.Table.cornerRadius`), as a
+    /// table row's view paints its own (`drawTable`). Call from
+    /// `drawBackground(in:)` BEFORE the selection is drawn: the selection,
+    /// the header band and the text go over it, as in a table row.
+    func drawQuotedTableGrounds(_ tables: [(box: QuotedTableBox, rect: NSRect)], in dirtyRect: NSRect) {
+        for table in tables where table.rect.intersects(dirtyRect) {
+            table.box.background.setFill()
+            NSBezierPath(roundedRect: onDevicePixels(table.rect), xRadius: BlockLayout.Table.cornerRadius,
+                         yRadius: BlockLayout.Table.cornerRadius).fill()
+        }
+    }
+
+    /// A quoted table's rect on the device pixels of the context drawn
+    /// into (`TableTextBuilder.pixelAligned`, the rules' grid): its rows
+    /// sit at fractional heights in the body, and a 1 pt outline there
+    /// would smear over two pixel rows on a 1x screen.
+    private func onDevicePixels(_ rect: NSRect) -> NSRect {
+        guard let context = NSGraphicsContext.current?.cgContext else { return rect }
+        return TableTextBuilder.pixelAligned(rect, in: context)
+    }
+
+    /// The whole of a document text view's `draw` when its string holds
+    /// quoted tables (`quotedTables`; without one: `drawText` alone). As a
+    /// table row draws (`drawTable`): the text (`drawText`, the view's
+    /// `super.draw`: grounds and selection, header band, search highlights,
+    /// glyphs) clipped so nothing reaches past a table's rounded corners —
+    /// the rest of the body is not clipped —, then each table's rules on
+    /// top (`paintTableRules`, the table row's own pass, on the table's
+    /// layout in this string), then its 1 pt outline, inside its rect
+    /// (a table row's stroke lies half outside its view, where this view
+    /// would clip it) — grounds, clip and outline on device pixels.
+    func drawQuotedTables(in dirtyRect: NSRect, drawText: (NSRect) -> Void) {
+        let tables = quotedTables(around: dirtyRect).filter { $0.rect.intersects(dirtyRect) }
+            .map { (box: $0.box, rect: onDevicePixels($0.rect)) }
+        guard !tables.isEmpty else {
+            drawText(dirtyRect)
+            return
+        }
+        let radius = BlockLayout.Table.cornerRadius
+        NSGraphicsContext.saveGraphicsState()
+        let clip = NSBezierPath(rect: bounds.union(dirtyRect))
+        for table in tables {
+            // Even-odd: the table's corners outside its rounded rect are
+            // the only area left out.
+            clip.append(NSBezierPath(rect: table.rect))
+            clip.append(NSBezierPath(roundedRect: table.rect, xRadius: radius, yRadius: radius))
+        }
+        clip.windingRule = .evenOdd
+        clip.addClip()
+        drawText(headerWhole(in: dirtyRect, of: tables.map(\.box.layout)))
+        NSGraphicsContext.restoreGraphicsState()
+        let width = BlockLayout.Table.borderWidth
+        for table in tables {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: table.rect, xRadius: radius, yRadius: radius).addClip()
+            paintTableRules(layout: table.box.layout, color: table.box.ruleColor, in: dirtyRect)
+            NSGraphicsContext.restoreGraphicsState()
+            let outline = NSBezierPath(roundedRect: table.rect.insetBy(dx: width / 2, dy: width / 2),
+                                       xRadius: max(0, radius - width / 2), yRadius: max(0, radius - width / 2))
+            outline.lineWidth = width
+            table.box.ruleColor.setStroke()
+            outline.stroke()
+        }
+    }
+
+    /// The selection's hit-test inside a quoted table: for a point in a
+    /// table's rect, the insertion index confined to the cell under it
+    /// (`characterIndex(confinedToCellAt:)`, a table row's answer); nil
+    /// elsewhere (the text's own answer stands).
+    func quotedTableCharacterIndex(at point: NSPoint) -> Int? {
+        guard let table = quotedTables(around: NSRect(origin: point, size: .zero))
+            .first(where: { $0.rect.contains(point) }) else { return nil }
+        return characterIndex(confinedToCellAt: point, layout: table.box.layout)
     }
 }
 

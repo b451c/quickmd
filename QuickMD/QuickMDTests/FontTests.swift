@@ -327,6 +327,349 @@ final class FontTests: XCTestCase {
         return false
     }
 
+    // MARK: - Scripts keep the paragraph's pitch
+
+    /// #68 T2: a line holding scripts (`<sup>`, `<sub>`, two steps deep,
+    /// code in a script) is exactly as tall as the paragraph's plain lines,
+    /// with the baseline in the same place, as a well-set book keeps its
+    /// pitch: in a paragraph broken by hand with the scripts on its middle
+    /// line, on a line they start and on a line they end (where the line's
+    /// first or last glyph is a script: `NSLayoutManager.lineBaseline`), in
+    /// both Spacing looks, with the system font, a serif
+    /// and a CJK family at 50 % and at every zoom step, with every other
+    /// shipped family at 100 %. In Comfortable a script's place adds to the
+    /// line's raise (`raiseLines`), never replaces it.
+    func testAScriptLineKeepsTheParagraphsPitch() throws {
+        var cases: [(String?, CGFloat)] = []
+        for family in Self.installedShippedFamilies {
+            let everyStep = family == nil || family == Self.body || family == "Hiragino Sans"
+            cases += (everyStep ? [0.5] + MarkdownZoom.steps : [1]).map { (family, CGFloat($0)) }
+        }
+        let markdown = ["Plain words on the first line", "Plain words on the second line",
+                        "E = mc<sup>2</sup>, H<sub>2</sub>O, 2<sup>2<sup>n</sup></sup>, x<sub>i<sub>j</sub></sub>, T<sup>`c`</sup>",
+                        "<sup>*</sup> A line a script starts", "A line a script ends<sup>2</sup>",
+                        "<sub>i</sub> and a lowered end x<sub>j</sub>",
+                        "Plain words on the seventh line", "Plain words on the eighth line"].joined(separator: "  \n")
+        var failures: [String] = []
+        for (family, scale) in cases {
+            for spacing in [BodySpacing.compact, .comfortable] {
+                let lines = lineBoxes(documentView(markdown, theme: theme(body: family).withSpacing(spacing),
+                                                   fontScale: scale, width: 600 * scale))
+                if lines.count != 8 || lines.contains(where: { !$0.matches(lines[0]) }) {
+                    failures.append("\(label(family)) @\(scale) \(spacing): \(lines)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(cases.count, MarkdownZoom.steps.count, "the system font at least")
+        XCTAssertEqual(failures, [], "\(failures.count) failures in \(cases.count * 2) cases")
+
+        let theme = theme(body: nil).withSpacing(.comfortable)
+        let attributed = MarkdownRenderer(theme: theme, fontScale: 1).render("x<sup>2</sup>")
+        let text = BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
+                                                             fontScale: 1, math: Self.noMath)
+        let raise = try XCTUnwrap((text.attribute(.baselineOffset, at: 0, effectiveRange: nil) as? NSNumber)?.doubleValue)
+        XCTAssertGreaterThan(raise, 0, "Comfortable raises the line")
+        XCTAssertEqual((text.attribute(.baselineOffset, at: 1, effectiveRange: nil) as? NSNumber)?.doubleValue, raise + 5)
+    }
+
+    /// A paragraph whose first or last glyph is a script keeps the gaps
+    /// around it (the rhythm reads its first and last baselines,
+    /// `BlockHeightMeasurer.textInk`): the same as with a plain glyph there,
+    /// in both Spacing looks. (Before `lineBaseline`, a raised first glyph
+    /// moved the next heading 5 pt down and its own line with it.)
+    func testAScriptAtAParagraphsEdgeMovesNoGap() {
+        func gaps(_ middle: String, _ spacing: BodySpacing) -> [CGFloat] {
+            let theme = theme(body: nil).withSpacing(spacing)
+            let blocks = MarkdownBlockParser(theme: theme).parse("Text above.\n\n" + middle + "\n\n### Braces\n\nText below.")
+            let table = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600,
+                                                    math: Self.noMath).table
+            return blocks.indices.map { table.spacing($0) } + blocks.indices.map { table.rowHeight($0) }
+        }
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let plain = gaps("A note that x, then 2.", spacing)
+            XCTAssertEqual(gaps("<sup>*</sup> note that x, then 2<sup>10</sup>", spacing), plain, "\(spacing) raised")
+            XCTAssertEqual(gaps("<sub>A</sub> note that x, then H<sub>2</sub>", spacing), plain, "\(spacing) lowered")
+        }
+    }
+
+    /// A table cell with a script keeps its row's height: the measurer's
+    /// table stack (`TableTextBuilder.height`) lays the cells out with the
+    /// line rule as `TableTextView` does (the micromatch README's
+    /// "`(pattern)` <sup>*</sup>" cell measured 1 pt taller than drawn).
+    func testATableCellWithAScriptKeepsItsRowHeight() {
+        func heights(_ cell: String, _ spacing: BodySpacing) -> [CGFloat] {
+            let theme = theme(body: nil).withSpacing(spacing)
+            let blocks = MarkdownBlockParser(theme: theme)
+                .parse("| pattern | regex |\n| --- | --- |\n| `@(pattern)` | " + cell + " |\n| x | y |")
+            return [600, 900, 1400].map { width in
+                let table = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                        math: Self.noMath).table
+                return blocks.indices.reduce(0) { $0 + table.rowHeight($1) }
+            }
+        }
+        for spacing in [BodySpacing.compact, .comfortable] {
+            XCTAssertEqual(heights("`(pattern)` <sup>*</sup>", spacing), heights("`(pattern)` *", spacing), "\(spacing)")
+            XCTAssertEqual(heights("<sub>i</sub> and H<sub>2</sub>", spacing), heights("i and H2", spacing), "\(spacing)")
+        }
+    }
+
+    /// Every other kind the window draws text in keeps its rows' heights
+    /// with scripts (#68 T2): a quote, an alert, footnote definitions, a
+    /// `<details>` summary, a quoted table, an HTML table, a captioned
+    /// picture of a layout table, a heading of two lines, a list item — row
+    /// by row and gap by gap the same as with the plain text, in both
+    /// Spacing looks and at three widths.
+    func testEveryKindWithAScriptKeepsItsRowHeights() {
+        func rows(_ a: String, _ b: String, _ spacing: BodySpacing) -> [CGFloat] {
+            let markdown = [
+                "> A quote with \(a) in it", "> [!NOTE]\n> An alert with \(b) in it",
+                "<details>\n<summary>A summary with \(a)</summary>\n\nInside.\n\n</details>",
+                "> | Formula | Value |\n> |---|---|\n> | \(a) | \(b) |",
+                "<table><tr><th>F</th><th>V</th></tr><tr><td>\(a)</td><td>\(b)</td></tr></table>",
+                "<table><tr><td align=\"center\"><img src=\"none.png\" width=\"64\" alt=\"\"/><br />\(a)</td></tr></table>",
+                "## A heading with \(a)<br>and \(b)", "- An item with \(a)\n- An item with \(b)",
+                "Text with a note[^n].", "[^n]: A note with \(a) and \(b) in it.",
+            ].joined(separator: "\n\n")
+            let theme = theme(body: nil).withSpacing(spacing)
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            return [600, 900, 1400].flatMap { width -> [CGFloat] in
+                let table = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                        math: Self.noMath).table
+                return blocks.indices.flatMap { [table.spacing($0), table.rowHeight($0)] }
+            }
+        }
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let plain = rows("H2O and x2", "the 1st one", spacing)
+            XCTAssertGreaterThan(plain.count, 30, "every kind is a row")
+            XCTAssertEqual(rows("H<sub>2</sub>O and x<sup>2</sup>", "the 1<sup>st</sup> one", spacing), plain,
+                           "\(spacing)")
+        }
+    }
+
+    // MARK: - A script's ink stays inside its text
+
+    /// A sub- or superscript at a text's edge keeps its ink inside the text
+    /// view, which is as tall as the measurer says (`TaskBoxLine.scriptInkAbove`,
+    /// `scriptInkBelow`, 1.18): a subscript's g, j and brackets, two steps deep, on a block's
+    /// last line, a superscript's accent and brackets on its first, in every
+    /// kind the window draws text in, both Spacing looks, at 100 and 200 %:
+    /// the text's glyphs drawn unclipped on a 1× and a 2× bitmap leave no
+    /// ink above the view's top or below its bottom. (In Compact a
+    /// paragraph's x<sub>j</sub> lost the foot of its j at the row's edge.)
+    /// The control is the same strings laid out without the room (print's
+    /// rule, `TaskBoxLine.printRule`): in Compact every one has ink past its
+    /// height, and is that much shorter than the window's. Plain words carry
+    /// no descender or accent, so only a script's ink is counted; no pixel of
+    /// a face is pinned, only "none" against "some".
+    func testAScriptsInkAtATextsEdgeStaysInsideItsText() throws {
+        let content = "x<sup>(Á)</sup> Å<sup>Ż</sup> note a<sub>g</sub> x<sub>j</sub> c<sub>(x)</sub> n<sub>x<sub>gj</sub></sub>"
+        let kinds: [(name: String, markdown: String)] = [
+            ("paragraph", content), ("quote", "> " + content), ("alert", "> [!NOTE]\n> " + content),
+            ("item", "- " + content), ("ordered", "1. " + content), ("task", "- [ ] " + content),
+            ("summary", "<details open><summary>" + content + "</summary>\n\nInside.\n\n</details>"),
+            ("h1", "# " + content), ("h2", "## " + content), ("h3", "### " + content),
+            ("footnote", "A note[^n].\n\n[^n]: " + content), ("definition", "Term\n: " + content),
+            ("centred", "<p align=\"center\">" + content + "</p>"),
+        ]
+        let width: CGFloat = 700
+        var failures: [String] = []
+        var checked = 0
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let theme = theme(body: nil).withSpacing(spacing)
+            for zoom in [CGFloat(1), 2] {
+                for kind in kinds {
+                    // The parser sets a text kind's fonts: at the zoom, as the window's does.
+                    let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(kind.markdown)
+                    let converted = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                                contentWidth: width, math: Self.noMath).converted
+                    let strings = blocks.compactMap { converted[$0.id] }.filter(Self.holdsScript)
+                    if strings.isEmpty { failures.append("\(kind.name): no text with a script") }
+                    for ns in strings {
+                        checked += 1
+                        let label = "\(kind.name) \(spacing) @\(zoom)"
+                        let view = documentView(text: ns, width: width)
+                        let (layoutManager, container) = (view.layoutManager!, view.textContainer!)
+                        let height = TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
+                        if height != BlockHeightMeasurer.exactHeight(text: ns, width: width) {
+                            failures.append("\(label): drawn \(height), measured otherwise")
+                        }
+                        for scale in [CGFloat(1), 2] {
+                            let outside = try inkOutside(layoutManager, container, height: height, width: width,
+                                                         scale: scale)
+                            if outside.count > 0 { failures.append("\(label) \(scale)x: \(outside) past the view") }
+                        }
+                        guard spacing == .compact else { continue }
+                        // The control: the same string with print's rule.
+                        let storage = NSTextStorage(attributedString: ns)
+                        let printed = NSLayoutManager()
+                        printed.delegate = TaskBoxLine.printRule(for: ns)
+                        let printedContainer = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+                        printedContainer.lineFragmentPadding = 0
+                        printed.addTextContainer(printedContainer)
+                        storage.addLayoutManager(printed)
+                        printed.ensureLayout(for: printedContainer)
+                        let printedHeight = TableTextBuilder.textHeight(layoutManager: printed,
+                                                                        container: printedContainer)
+                        if printedHeight >= height { failures.append("\(label): no room added (\(height))") }
+                        for scale in [CGFloat(1), 2] {
+                            let outside = try withExtendedLifetime(storage) {
+                                try inkOutside(printed, printedContainer, height: printedHeight, width: width,
+                                               scale: scale)
+                            }
+                            if outside.count == 0 { failures.append("\(label) \(scale)x: the control lost no ink") }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(checked, kinds.count * 4, "every kind, both looks, both zooms")
+        XCTAssertEqual(failures, [], "\(failures.count) failures in \(checked) texts")
+    }
+
+    private static func holdsScript(_ string: NSAttributedString) -> Bool {
+        var found = false
+        string.enumerateAttribute(.script, in: NSRange(location: 0, length: string.length)) { value, _, stop in
+            if value != nil { found = true; stop.pointee = true }
+        }
+        return found
+    }
+
+    /// Ink outside a text `height` tall: what a view that tall clips.
+    private struct InkOutside: CustomStringConvertible {
+        /// Pixels of ink (alpha over a quarter) above the top and below the bottom.
+        var above = 0, below = 0
+        /// The strongest of them (0 … 255).
+        var alpha = 0
+
+        var count: Int { above + below }
+        var description: String { "\(above) px above, \(below) below, alpha up to \(alpha)" }
+    }
+
+    /// The ink `layoutManager`'s glyphs, drawn unclipped `scale`× on a
+    /// transparent bitmap `width` wide, leave above the text's top or below
+    /// `height`.
+    private func inkOutside(_ layoutManager: NSLayoutManager, _ container: NSTextContainer, height: CGFloat,
+                            width: CGFloat, scale: CGFloat) throws -> InkOutside {
+        let margin: CGFloat = 16
+        let size = NSSize(width: width, height: height + 2 * margin)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(width * scale), pixelsHigh: Int(size.height * scale),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = size
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
+        context.setShouldSmoothFonts(false)
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        layoutManager.drawGlyphs(forGlyphRange: layoutManager.glyphRange(for: container),
+                                 at: NSPoint(x: 0, y: margin))
+        NSGraphicsContext.restoreGraphicsState()
+        let pixels = try XCTUnwrap(bitmap.bitmapData)
+        let top = Int(margin * scale), bottom = Int((margin + height) * scale)
+        var outside = InkOutside()
+        for y in 0..<bitmap.pixelsHigh where y < top || y >= bottom {
+            for x in 0..<bitmap.pixelsWide where pixels[y * bitmap.bytesPerRow + x * 4 + 3] > 64 {
+                if y < top { outside.above += 1 } else { outside.below += 1 }
+                outside.alpha = max(outside.alpha, Int(pixels[y * bitmap.bytesPerRow + x * 4 + 3]))
+            }
+        }
+        return outside
+    }
+
+    /// A heading's copy button and fold chevron sit on the title's first
+    /// baseline, read from its fonts (`titleFirstBaseline(of:headerFont:shown:)`).
+    /// A superscript whose ink reaches above the title moves that line down
+    /// (`TaskBoxLine.scriptInkAbove`); the baseline read follows it, so the
+    /// button stays on the line. Control: the fonts alone (the read without
+    /// the script's room) are higher than the laid-out line in an H1 and H2.
+    func testAHeadingsFirstBaselineFollowsAScriptsRoom() {
+        let theme = MarkdownTheme.cached(for: .light)
+        var checked = 0
+        for scale in [1.0, 2.0] as [CGFloat] {
+            let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
+            for level in 1...6 {
+                let attributed = renderer.renderHeader("x<sup>(Á)</sup> Title", level: level)
+                let ns = BlockTextConverter.headingTitle(attributed, level: level, renderer: renderer, math: .none)
+                XCTAssertTrue(Self.holdsScript(ns), "H\(level): the title holds its superscript")
+                let storage = NSTextStorage(attributedString: ns)
+                let layoutManager = NSLayoutManager()
+                layoutManager.delegate = TaskBoxLine.rule(for: ns)
+                storage.addLayoutManager(layoutManager)
+                let container = NSTextContainer(size: NSSize(width: 2000, height: CGFloat.greatestFiniteMagnitude))
+                container.lineFragmentPadding = 0
+                layoutManager.addTextContainer(container)
+                layoutManager.ensureLayout(for: container)
+                // The baseline of the line's plain text (a script glyph's own
+                // location is moved by its offset).
+                let text = layoutManager.glyphIndexForCharacter(at: (ns.string as NSString).range(of: "Title").location)
+                let fragment = layoutManager.lineFragmentRect(forGlyphAt: text, effectiveRange: nil)
+                let laidOut = fragment.minY + layoutManager.location(forGlyphAt: text).y
+                let headerFont = renderer.headerAppKitFont(level: level)
+                let computed = BlockLayout.Heading.titleFirstBaseline(of: attributed, headerFont: headerFont,
+                                                                      shown: { ns })
+                XCTAssertEqual(computed, laidOut, accuracy: 0.01, "H\(level) @\(scale)")
+                if level <= 2 {
+                    XCTAssertGreaterThan(laidOut, BlockLayout.Heading.titleFirstBaseline(of: attributed,
+                                                                                         headerFont: headerFont),
+                                         "H\(level) @\(scale): the superscript's ink moves the line down")
+                }
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 12)
+    }
+
+    /// The same when the title wraps and its superscript is on a LATER line
+    /// (`TitleScriptRoomAttribute`): the first line takes the whole title's
+    /// room, so the laid-out first baseline is still the one the copy button,
+    /// the fold chevron and the title's inset read. Control: the same string
+    /// without the mark lays its first line out higher (its own line holds
+    /// no script), by the room the button would be off.
+    func testAWrappedHeadingsFirstBaselineFollowsALaterLinesScript() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        var checked = 0
+        for scale in [1.0, 2.0] as [CGFloat] {
+            let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
+            for level in 1...6 {
+                let attributed = renderer.renderHeader(
+                    "A heading long enough to wrap onto its second line, ending in x<sup>(Á)</sup>", level: level)
+                let ns = BlockTextConverter.headingTitle(attributed, level: level, renderer: renderer, math: .none)
+                let plain = NSMutableAttributedString(attributedString: ns)
+                plain.removeAttribute(.titleScriptRoom, range: NSRange(location: 0, length: plain.length))
+                func firstLine(_ string: NSAttributedString) -> (baseline: CGFloat, holdsScript: Bool, lines: Int) {
+                    let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 260 * scale, height: 10))
+                    view.configureForSelfSizing()
+                    view.textStorage?.setAttributedString(string)
+                    let (layoutManager, container) = (view.layoutManager!, view.textContainer!)
+                    layoutManager.ensureLayout(for: container)
+                    var first = NSRange()
+                    let fragment = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &first)
+                    var lines = 0
+                    layoutManager.enumerateLineFragments(
+                        forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) { _, _, _, _, _ in
+                        lines += 1
+                    }
+                    let characters = layoutManager.characterRange(forGlyphRange: first, actualGlyphRange: nil)
+                    return (fragment.minY + layoutManager.lineBaseline(atGlyph: 0),
+                            TaskBoxLine.holdsScript(string, line: characters), lines)
+                }
+                let marked = firstLine(ns)
+                let label = "H\(level) @\(scale)"
+                XCTAssertGreaterThan(marked.lines, 1, "\(label): the title wraps")
+                XCTAssertFalse(marked.holdsScript, "\(label): the superscript is on a later line")
+                let computed = BlockLayout.Heading.titleFirstBaseline(of: attributed,
+                                                                      headerFont: renderer.headerAppKitFont(level: level),
+                                                                      shown: { ns })
+                XCTAssertEqual(marked.baseline, computed, accuracy: 0.01, "\(label): the button's baseline")
+                XCTAssertLessThan(firstLine(plain).baseline, computed - 0.5, "\(label): without the mark it is higher")
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 12)
+    }
+
     // MARK: - Task boxes keep the plain item's line
 
     private static let boxes: [Character] = ["☐", "☑"]
@@ -378,7 +721,7 @@ final class FontTests: XCTestCase {
         var lines: [LineBox] = []
         layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) {
             rect, _, _, glyphs, _ in
-            lines.append(LineBox(height: rect.height, baseline: layoutManager.location(forGlyphAt: glyphs.location).y))
+            lines.append(LineBox(height: rect.height, baseline: layoutManager.lineBaseline(atGlyph: glyphs.location)))
         }
         return lines
     }

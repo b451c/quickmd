@@ -398,7 +398,7 @@ final class SideBySideTests: XCTestCase {
         host.session = session
         host.rendered = try String(contentsOf: url, encoding: .utf8)
         session.environment = SourceEditSession.Environment(
-            documentURL: url,
+            location: DocumentLocation(documentURL: url),
             window: { [weak window] in window },
             renderedText: { [weak host] in host?.rendered },
             commitText: { [weak host] text in
@@ -797,6 +797,66 @@ final class SideBySideTests: XCTestCase {
         XCTAssertNil(state.didExitFullScreen(group: [tabA], size: wide), "still side by side: still grown")
         XCTAssertTrue(state.isGrown(group: [tabA]))
         XCTAssertEqual(state.didLeave(window: tabA, remaining: [tabA], size: wide, isFullScreen: false), 800)
+    }
+
+    /// List item 77: every attempt of a give-back asks what is still owed;
+    /// asking forgets nothing.
+    func testWhatIsOwedIsAskedAtEveryAttempt() {
+        var state = SideBySideGrowthState()
+        state.didGrow(window: tabA, group: [tabA], from: narrow, to: wide)
+        XCTAssertNil(state.owedWidth(group: [tabA], size: wide), "still side by side")
+        XCTAssertEqual(state.didLeave(window: tabA, remaining: [tabA], size: wide, isFullScreen: false), 800)
+        XCTAssertEqual(state.owedWidth(group: [tabA], size: wide), 800)
+        XCTAssertEqual(state.owedWidth(group: [tabA], size: wide), 800, "asking forgets nothing")
+        state.didShowWithoutGrowing(window: tabA, group: [tabA])
+        XCTAssertNil(state.owedWidth(group: [tabA], size: wide), "side by side showed again")
+        XCTAssertEqual(state.didLeave(window: tabA, remaining: [tabA], size: wide, isFullScreen: false), 800)
+        state.waitForFullScreenExit(group: [tabA])
+        XCTAssertNil(state.owedWidth(group: [tabA], size: wide), "waits for the exit from full screen")
+        XCTAssertEqual(state.didExitFullScreen(group: [tabA], size: wide), 800)
+        XCTAssertEqual(state.owedWidth(group: [tabA], size: wide), 800)
+        state.didGiveBack(group: [tabA])
+        XCTAssertNil(state.owedWidth(group: [tabA], size: wide), "given back")
+        XCTAssertTrue(state.entries.isEmpty)
+    }
+
+    func testAResizeByHandWhileTheGiveBackWaitsEndsIt() {
+        var state = SideBySideGrowthState()
+        state.didGrow(window: tabA, group: [tabA, tabB], from: narrow, to: wide)
+        XCTAssertEqual(state.didLeave(window: tabA, remaining: [tabA, tabB], size: wide, isFullScreen: false), 800)
+        XCTAssertEqual(state.owedWidth(group: [tabB], size: wide), 800, "owed to the group, whichever tab is shown")
+        XCTAssertNil(state.owedWidth(group: [tabA, tabB], size: NSSize(width: 1000, height: 600)))
+        XCTAssertTrue(state.entries.isEmpty, "the reader's size stands")
+    }
+
+    /// Grown 800 → 926 beside Documents: until SwiftUI's next update the
+    /// window's minimum is still side by side's (926). The viewer's floor
+    /// (626), or one raised by Contents shown meanwhile (847), is given
+    /// back to.
+    func testOnlySideBySidesOwnMinimumHoldsTheGiveBack() {
+        XCTAssertTrue(SideBySideGrowthState.minimumForbidsGiveBack(width: 800, currentWidth: 926, minimumWidth: 926))
+        XCTAssertFalse(SideBySideGrowthState.minimumForbidsGiveBack(width: 800, currentWidth: 926, minimumWidth: 626))
+        XCTAssertFalse(SideBySideGrowthState.minimumForbidsGiveBack(width: 800, currentWidth: 926, minimumWidth: 847))
+        XCTAssertFalse(SideBySideGrowthState.minimumForbidsGiveBack(width: 926, currentWidth: 926, minimumWidth: 926),
+                       "nothing owed below the width")
+    }
+
+    /// Review F1: side by side's minimum read when it was left holds the
+    /// give-back while the window still has it, also below the grown width
+    /// (Documents dragged to 160 meanwhile: 866); the viewer's does not.
+    func testSideBySidesMinimumReadAtTheLeaveHoldsTheGiveBack() {
+        func forbids(_ minimum: CGFloat, held: CGFloat?) -> Bool {
+            SideBySideGrowthState.minimumForbidsGiveBack(width: 800, currentWidth: 926, minimumWidth: minimum,
+                                                         sideBySideMinimum: held)
+        }
+        XCTAssertTrue(forbids(866, held: 866), "still side by side's")
+        XCTAssertFalse(forbids(566, held: 866), "the viewer's floor")
+        XCTAssertFalse(forbids(866, held: nil), "a close or the exit from full screen: nothing was read")
+        XCTAssertFalse(forbids(790, held: 790), "side by side's below the width owed: nothing to wait for")
+        XCTAssertTrue(forbids(926, held: 866), "at the current width it forbids anyway")
+        XCTAssertFalse(SideBySideGrowthState.minimumForbidsGiveBack(width: 926, currentWidth: 926, minimumWidth: 926,
+                                                                    sideBySideMinimum: 926),
+                       "nothing owed below the width")
     }
 
     func testTheRestoredFrameStaysOnTheScreen() {

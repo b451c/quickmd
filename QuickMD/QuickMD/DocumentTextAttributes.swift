@@ -39,9 +39,23 @@ extension AttributeScopes {
         /// A heading of a quote's or an alert's body (1.17,
         /// `QuotedHeadingAttribute`): its place among the body's headings.
         let quotedHeading: QuotedHeadingAttribute
+        /// The stand-in line of a table in a quote's or an alert's body
+        /// (`QuotedTableSourceAttribute`, v1.18): the converter puts the
+        /// table there.
+        let quotedTableSource: QuotedTableSourceAttribute
         /// A hanging paragraph's text that runs right to left inside its
         /// left-to-right paragraph (`TextDirectionAttribute`, 1.17).
         let textDirection: TextDirectionAttribute
+        /// The run holding an HTML anchor (`InlineAnchorAttribute`, v1.18):
+        /// where a link to its `id` / `name` lands.
+        let inlineAnchor: InlineAnchorAttribute
+        /// A sub- or superscript's run (`ScriptAttribute`, v1.18): its place
+        /// and size, which the raise and the line rule read.
+        let script: ScriptAttribute
+        /// A heading row's whole title holding a script
+        /// (`TitleScriptRoomAttribute`, 1.18): its first line takes the
+        /// room of all its scripts.
+        let titleScriptRoom: TitleScriptRoomAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
@@ -246,6 +260,32 @@ enum QuotedCodeAttribute: AttributedStringKey {
     static let name = "qmdQuotedCode"
 }
 
+/// On every character of the stand-in line of a table in a quote's or an
+/// alert's body (`MarkdownRenderer.quotedTable`, v1.18): what the table is
+/// built from. The converter replaces the line by the table — the page's
+/// own string (`TableTextBuilder.build`) — at the end of every conversion
+/// of a body (`BlockTextConverter.splicingQuotedTables`), so the view, the
+/// measurer, search and copy read one string.
+enum QuotedTableSourceAttribute: AttributedStringKey {
+    typealias Value = QuotedTableSource
+    static let name = "qmdQuotedTableSource"
+}
+
+extension NSAttributedString.Key {
+    /// `QuotedTableSourceAttribute` in a converted string, before the
+    /// table took its place.
+    static let quotedTableSource = NSAttributedString.Key(QuotedTableSourceAttribute.name)
+    /// On every character of a table in a quote's or an alert's body once
+    /// it took its stand-in's place (`BlockTextConverter
+    /// .splicingQuotedTables`): its `QuotedTableBox` — what the text view
+    /// draws around and between the cells (`drawQuotedTables`).
+    static let quotedTable = NSAttributedString.Key("qmdQuotedTable")
+    /// On a quoted table's cell's "\n" when another cell follows it in its
+    /// band: copy writes a tab there (`SelectionRows.quotedTablesAsText`),
+    /// as a table's copy separates its cells.
+    static let quotedTableCellEnd = NSAttributedString.Key("qmdQuotedTableCellEnd")
+}
+
 extension NSAttributedString.Key {
     /// `QuotedCodeAttribute` in a text view's string.
     static let quotedCode = NSAttributedString.Key(QuotedCodeAttribute.name)
@@ -260,6 +300,76 @@ extension NSAttributedString.Key {
 enum QuotedHeadingAttribute: AttributedStringKey {
     typealias Value = Int
     static let name = "qmdQuotedHeading"
+}
+
+extension NSAttributedString.Key {
+    /// `InlineAnchorAttribute` in a text view's string.
+    static let qmdInlineAnchor = NSAttributedString.Key(InlineAnchorAttribute.name)
+}
+
+/// Where the HTML anchors of a drawn text stand (v1.18, #68): `<a id="x">`,
+/// `<a name="x">` and the `id` of any tag pair the inline pass makes
+/// (`MarkdownRenderer.inlineAnchorNames`) — the targets of `#x` links
+/// (`HTMLAnchors`, `FootnoteAim.anchor`). Set by the inline pass on the
+/// WHOLE run (characters of one look) that holds the anchor's position, so
+/// it adds no run boundary: nothing laid out, drawn, copied or searched
+/// changes. The value lists each anchor of the run as its offset from the
+/// run's start (UTF-16) and its names; a run is marked once with all of
+/// its anchors. Draws and lays out nothing; print and PDF never read it.
+enum InlineAnchorAttribute: AttributedStringKey {
+    typealias Value = String
+    static let name = "qmdInlineAnchor"
+
+    /// Between two anchors of a run, and between an anchor's offset and
+    /// each of its names, in the value.
+    private static let entrySeparator: Unicode.Scalar = "\u{1E}"
+    private static let fieldSeparator: Unicode.Scalar = "\u{1F}"
+
+    /// Whether `value` can be an anchor's name here: not empty, and none of
+    /// the value's two separators (no HTML author writes those).
+    static func isName(_ value: String) -> Bool {
+        !value.isEmpty && !value.unicodeScalars.contains { $0 == entrySeparator || $0 == fieldSeparator }
+    }
+
+    /// The value of a run holding `entries` (offsets from the run's start).
+    static func value(_ entries: [(offset: Int, names: [String])]) -> String {
+        entries.map { entry in
+            ([String(entry.offset)] + entry.names).joined(separator: String(Character(fieldSeparator)))
+        }.joined(separator: String(Character(entrySeparator)))
+    }
+
+    /// The anchors a run's `value` holds.
+    static func entries(_ value: String) -> [(offset: Int, names: [String])] {
+        value.unicodeScalars.split(separator: entrySeparator).compactMap { entry in
+            let fields = entry.split(separator: fieldSeparator, omittingEmptySubsequences: false)
+            guard let first = fields.first, let offset = Int(String(String.UnicodeScalarView(first))) else {
+                return nil
+            }
+            return (offset, fields.dropFirst().map { String(String.UnicodeScalarView($0)) })
+        }
+    }
+
+    /// Where the first anchor named `name` stands in `text` (a text view's
+    /// string, or a block's converted with `\.documentText`): the index of
+    /// its character, the run's last one when it stands after it. Nil when
+    /// no anchor of `text` has that name.
+    static func location(of name: String, in text: NSAttributedString) -> Int? {
+        var found: Int?
+        text.enumerateAttribute(.qmdInlineAnchor, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            guard let value = value as? String,
+                  let entry = entries(value).first(where: { $0.names.contains(name) }) else { return }
+            found = range.location + min(max(entry.offset, 0), max(range.length - 1, 0))
+            stop.pointee = true
+        }
+        return found
+    }
+
+    /// The names of every anchor of `text`, in order.
+    static func names(in text: AttributedString) -> [String] {
+        text.runs[InlineAnchorAttribute.self].flatMap { value, _ in
+            value.map { entries($0).flatMap(\.names) } ?? []
+        }
+    }
 }
 
 /// How a quoted fenced block's box looks and where it stands, all at the
@@ -312,5 +422,260 @@ final class QuotedCodeBox: NSObject, @unchecked Sendable {
         let top = isBox(line.location - 1) ? 0 : box.verticalPadding
         let bottom = isBox(NSMaxRange(line)) ? 0 : box.verticalPadding
         return top == 0 && bottom == 0 ? nil : (top, bottom)
+    }
+}
+
+// MARK: - Sub- and superscripts (1.18, #68 T2)
+
+/// Where `<sub>` / `<sup>` pairs put a piece of text: the steps from the
+/// text around the outer pair, outermost first — at most two
+/// (`MarkdownRenderer.draw`: a third pair inside two draws as the second
+/// does, flat). One step is the common case (`H<sub>2</sub>O`,
+/// `x<sup>2</sup>`, a note mark); two are `2<sup>2<sup>n</sup></sup>` or
+/// `x<sub>a<sup>b</sup></sub>`.
+///
+/// The look is a book's, not a browser's line box: the script is smaller
+/// and moved, and its line keeps the pitch of the lines around it
+/// (`TaskBoxLine`: a line holding a script is as tall as the same line
+/// without the move), so a paragraph with `x<sup>2</sup>` on its middle
+/// line keeps even lines. The numbers keep the script's ink inside its
+/// line box in Compact and Comfortable for the body faces measured (the
+/// board).
+struct ScriptPlace: Hashable, Sendable {
+
+    /// One pair: up (`<sup>`) or down (`<sub>`).
+    enum Step: Int8, Hashable, Sendable {
+        case sup = 1
+        case sub = -1
+    }
+
+    let first: Step
+    let second: Step?
+
+    /// The step next to the text: the way it reads (`ScriptPlainText`, RTF).
+    var innermost: Step { second ?? first }
+
+    init(_ first: Step, _ second: Step? = nil) {
+        self.first = first
+        self.second = second
+    }
+
+    /// The script's size ÷ the size of the text around its outer pair:
+    /// `stepSize` per step.
+    var sizeFactor: CGFloat { second == nil ? Self.stepSize : Self.stepSize * Self.stepSize }
+
+    /// How far the script's baseline moves from the baseline of the text
+    /// around its outer pair, set at `base` points: up positive. Whole
+    /// points, as Settings ▸ Spacing's raise (`BodyLeading`): AppKit draws a
+    /// link's underline on whole points, and a note mark is a link.
+    func offset(base: CGFloat) -> CGFloat {
+        var shift = Self.shift(first, depth: 1) * base
+        if let second { shift += Self.shift(second, depth: 2) * base * Self.stepSize }
+        return shift.rounded()
+    }
+
+    /// Each step's size ÷ the size of the text it stands in.
+    static let stepSize: CGFloat = 0.75
+
+    /// How far a step moves its text, in ems of the text it stands in:
+    /// up for a superscript, down for a subscript; a second step less, so
+    /// it stays inside the line as well.
+    static func shift(_ step: Step, depth: Int) -> CGFloat {
+        switch (step, depth) {
+        case (.sup, 1): return 0.36
+        case (.sub, 1): return -0.14
+        case (.sup, _): return 0.24
+        case (.sub, _): return -0.1
+        }
+    }
+}
+
+/// On the text of a sub- or superscript (`ScriptPlace`): set by the inline
+/// pass with the run's smaller font and its baseline offset (both scopes),
+/// and read wherever a run's look is derived again, so none of them loses
+/// the script: a heading's and a definition term's bold
+/// (`MarkdownRenderer.boldLook`), a note's size (`footnoteLook`),
+/// Settings ▸ Spacing's raise (`BlockTextConverter.raiseLines`, which adds
+/// to the script's own offset instead of replacing it) and the line rule
+/// (`TaskBoxLine`, which keeps the line's pitch).
+enum ScriptAttribute: AttributedStringKey {
+    typealias Value = ScriptRun
+    static let name = "qmdScript"
+}
+
+/// A script run's place and the size of the text around its outer pair:
+/// what its offset is measured in (the body's 14 pt × zoom, a heading's
+/// size, a note's 12 pt × zoom).
+struct ScriptRun: Hashable, Sendable {
+    let place: ScriptPlace
+    let base: CGFloat
+
+    /// The baseline offset the run carries (`ScriptPlace.offset`).
+    var offset: CGFloat { place.offset(base: base) }
+}
+
+/// On the whole of a heading row's title that holds a sub- or superscript
+/// (`BlockTextConverter.scriptRoomTitle`, 1.18): the line rule gives the
+/// title's FIRST line the room every script in the title needs above it
+/// (`TaskBoxLine.wholeTextScriptRoom`), not only its own line's — the room
+/// the copy button, the fold chevron and the title's inset read from the
+/// whole title, width-independent
+/// (`BlockLayout.Heading.titleFirstBaseline(of:headerFont:shown:)`). A
+/// script on a later line of a wrapped title leaves them on its first line.
+enum TitleScriptRoomAttribute: AttributedStringKey {
+    typealias Value = Bool
+    static let name = "qmdTitleScriptRoom"
+}
+
+extension NSAttributedString.Key {
+    /// `ScriptAttribute` in a text view's string.
+    static let script = NSAttributedString.Key(ScriptAttribute.name)
+    /// `TitleScriptRoomAttribute` in a text view's string.
+    static let titleScriptRoom = NSAttributedString.Key(TitleScriptRoomAttribute.name)
+    /// On a copied script's characters whose whole run has Unicode forms
+    /// (`ScriptPlainText.cut`): the innermost step's raw value, so plain
+    /// text writes them in their forms. A copy's own key: never in a
+    /// window's text, gone before the RTF (`DocumentCopyBuilder.build`).
+    static let scriptForm = NSAttributedString.Key("qmdScriptForm")
+}
+
+/// A sub- or superscript as plain text (#68 T2, the owner's rule of
+/// 2026-12-17): a run is written in Unicode's superscript / subscript
+/// characters when EVERY one of its characters has one (H₂O, x², 10⁻³),
+/// otherwise as its bare text ("1st", x_ab "xab"), as a browser copies.
+/// The run is a whole script run of the window's text, so part of a run
+/// is written the way the whole one is. Every form is ONE UTF-16 unit for
+/// one, so a written text's offsets are its source's.
+enum ScriptPlainText {
+    /// Unicode's superscript forms: the digits, `+ - − = ( )`, `i` and `n`.
+    static let superscripts = table("0123456789+-\u{2212}=()in", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁱⁿ")
+    /// Unicode's subscript forms: the digits, `+ - − = ( )` and the letters
+    /// `a e o x h k l m n p s t i r u v j` (an index, x_ij, is the commonest
+    /// subscript there is).
+    static let subscripts = table("0123456789+-\u{2212}=()aeoxhklmnpstiruvj",
+                                  "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜᵢᵣᵤᵥⱼ")
+
+    /// Each form's character (`-` for ⁻ and ₋): what Source Edit's jump
+    /// reads a written script as (`SourceEditSupport.sourceRange`).
+    static let bases: [unichar: unichar] = {
+        var bases: [unichar: unichar] = [:]
+        for table in [superscripts, subscripts] {
+            for (base, form) in table where base != 0x2212 { bases[form] = base }
+        }
+        return bases
+    }()
+
+    /// The run `units` of a script at `place`, written in the forms of its
+    /// innermost step (`2<sup>2<sup>n</sup></sup>`: ²ⁿ); nil when one of its
+    /// characters has none (the run stays bare).
+    static func forms(of units: [unichar], at place: ScriptPlace) -> [unichar]? {
+        let table = place.innermost == .sup ? superscripts : subscripts
+        var forms: [unichar] = []
+        forms.reserveCapacity(units.count)
+        for unit in units {
+            guard let form = table[unit] else { return nil }
+            forms.append(form)
+        }
+        return forms
+    }
+
+    private static func table(_ bases: String, _ forms: String) -> [unichar: unichar] {
+        Dictionary(uniqueKeysWithValues: zip(bases.utf16, forms.utf16))
+    }
+
+    // MARK: Copy
+
+    /// Whether `text` holds a script: one lookup (a text without one is
+    /// one run of none from its start to its end), so a plain document's
+    /// copy pays nothing more.
+    static func holdsScripts(_ text: NSAttributedString) -> Bool {
+        let whole = NSRange(location: 0, length: text.length)
+        guard whole.length > 0 else { return false }
+        var none = NSRange(location: 0, length: 0)
+        return text.attribute(.script, at: 0, longestEffectiveRange: &none, in: whole) != nil
+            || NSMaxRange(none) < whole.length
+    }
+
+    /// `range` of the window's `text` as a copy takes it: each script
+    /// character marked `.scriptForm` when its WHOLE run in `text` has forms
+    /// (`forms`), so a selection of part of a run writes it as the whole
+    /// run writes (the "1" of 2<sup>10</sup> is ¹, the "s" of 1<sup>st</sup>
+    /// stays "s"). One walk over the scripts' runs.
+    static func cut(_ text: NSAttributedString, _ range: NSRange) -> NSAttributedString {
+        let part = text.attributedSubstring(from: range)
+        guard holdsScripts(part) else { return part }
+        let marked = NSMutableAttributedString(attributedString: part)
+        let units = text.string as NSString
+        let whole = NSRange(location: 0, length: text.length)
+        var index = range.location
+        while index < NSMaxRange(range) {
+            var run = NSRange(location: index, length: 1)
+            let script = text.attribute(.script, at: index, longestEffectiveRange: &run, in: whole) as? ScriptRun
+            index = max(NSMaxRange(run), index + 1)
+            guard let script else { continue }
+            var characters = [unichar](repeating: 0, count: run.length)
+            units.getCharacters(&characters, range: run)
+            guard forms(of: characters, at: script.place) != nil else { continue }
+            let covered = NSIntersectionRange(run, range)
+            marked.addAttribute(.scriptForm, value: Int(script.place.innermost.rawValue),
+                                range: NSRange(location: covered.location - range.location, length: covered.length))
+        }
+        return marked
+    }
+
+    /// `text`'s characters with every one marked `.scriptForm` written in
+    /// its form: what plain text carries. The same length, unit for unit.
+    static func written(_ text: NSAttributedString) -> NSString {
+        let string = text.string as NSString
+        var marks: [(range: NSRange, step: Int)] = []
+        text.enumerateAttribute(.scriptForm, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if let step = value as? Int { marks.append((range, step)) }
+        }
+        guard !marks.isEmpty else { return string }
+        let result = NSMutableString(string: string)
+        for mark in marks {
+            let table = mark.step == Int(ScriptPlace.Step.sup.rawValue) ? superscripts : subscripts
+            for index in mark.range.location..<NSMaxRange(mark.range) {
+                guard var form = table[string.character(at: index)] else { continue }
+                result.replaceCharacters(in: NSRange(location: index, length: 1),
+                                         with: String(utf16CodeUnits: &form, count: 1))
+            }
+        }
+        return result
+    }
+
+    /// `text` (`attributed` converted in the AppKit scope only, as a
+    /// picture's caption is copied) with `attributed`'s scripts on it.
+    static func carryingScripts(of attributed: AttributedString, into text: NSAttributedString) -> NSAttributedString {
+        let scripts = attributed.runs.compactMap { run -> (NSRange, ScriptRun)? in
+            guard let script = run[ScriptAttribute.self] else { return nil }
+            return (NSRange(run.range, in: attributed), script)
+        }
+        guard !scripts.isEmpty else { return text }
+        let result = NSMutableAttributedString(attributedString: text)
+        for (range, script) in scripts where NSMaxRange(range) <= result.length {
+            result.addAttribute(.script, value: script, range: range)
+        }
+        return result
+    }
+}
+
+extension NSLayoutManager {
+    /// The baseline of the line `glyph` stands on, from its line fragment's
+    /// top. A glyph's location is on that baseline, moved by the glyph's
+    /// `baselineOffset`; a sub- or superscript's own move (`ScriptRun`) is
+    /// taken off, so a line that starts or ends with a script reads the
+    /// line's baseline, not the script's. Settings ▸ Spacing's raise stays
+    /// in it: it moves the whole line's text. Every reader of "the line's
+    /// baseline" through a glyph asks this (the line rule's probes, a
+    /// text's ink for the rhythm, heading lines, print).
+    func lineBaseline(atGlyph glyph: Int) -> CGFloat {
+        let y = location(forGlyphAt: glyph).y
+        guard let storage = textStorage else { return y }
+        let character = characterIndexForGlyph(at: glyph)
+        guard character < storage.length,
+              let script = storage.attribute(.script, at: character, effectiveRange: nil) as? ScriptRun
+        else { return y }
+        return y + script.offset
     }
 }

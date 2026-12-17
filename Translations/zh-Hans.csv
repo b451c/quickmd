@@ -1,0 +1,298 @@
+No,English,简体中文,Where it appears,Key
+1,“%@” can’t be edited safely: saving would change parts of the file you did not edit.,无法安全编辑“%@”：保存会更改文件中你未编辑的部分。,Source Edit cannot start: the file's text would not survive a save unchanged (an encoding or bytes the editor cannot keep). %@ is the file's name; put your language's quotation marks around it.,“%@” can’t be edited safely: saving would change parts of the file you did not edit.
+2,“%@” could not be read.,未能读取“%@”。,Source Edit cannot start: the file could not be read. %@ is the file's name; put your language's quotation marks around it.,“%@” could not be read.
+3,“%@” could not be saved: the file did not contain the saved text when read back.,未能保存“%@”：重新读取时，文件内容与保存的文本不符。,Source Edit save failed: reading the file back after the save gave other text. %@ is the file's name; put your language's quotation marks around it.,“%@” could not be saved: the file did not contain the saved text when read back.
+4,“%@” could not be saved.,未能保存“%@”。,Source Edit save failed (title of the alert). %@ is the file's name; put your language's quotation marks around it.,“%@” could not be saved.
+5,“%@” has been changed by another application.,“%@”已被其他应用程序更改。,Alert title when Source Edit saves over a file another app changed meanwhile. %@ is the file's name; put your language's quotation marks around it.,“%@” has been changed by another application.
+6,“%1$@” in “%2$@” can’t be edited safely: saving would change parts of the file you did not edit.,无法安全编辑“%2$@”中的“%1$@”：保存会更改文件中你未编辑的部分。,"As ""“%@” can’t be edited safely…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” can’t be edited safely: saving would change parts of the file you did not edit.
+7,“%1$@” in “%2$@” could not be read.,未能读取“%2$@”中的“%1$@”。,"As ""“%@” could not be read."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” could not be read.
+8,“%1$@” in “%2$@” could not be saved: the file did not contain the saved text when read back.,未能保存“%2$@”中的“%1$@”：重新读取时，文件内容与保存的文本不符。,"As ""“%@” could not be saved: the file did not contain…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” could not be saved: the file did not contain the saved text when read back.
+9,“%1$@” in “%2$@” could not be saved.,未能保存“%2$@”中的“%1$@”。,"As ""“%@” could not be saved."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” could not be saved.
+10,“%1$@” in “%2$@” has been changed by another application.,“%2$@”中的“%1$@”已被其他应用程序更改。,"As ""“%@” has been changed by another application."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” has been changed by another application.
+11,“%1$@” in “%2$@” is not a regular file and cannot be saved in place.,“%2$@”中的“%1$@”不是常规文件，无法在原位置保存。,"As ""“%@” is not a regular file…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” is not a regular file and cannot be saved in place.
+12,“%1$@” in “%2$@” is read-only.,“%2$@”中的“%1$@”为只读文件。,"As ""“%@” is read-only."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” is read-only.
+13,“%1$@” in “%2$@” is too large to edit here (the limit is 2 MB).,“%2$@”中的“%1$@”太大，无法在此编辑（上限为2 MB）。,"As ""“%@” is too large to edit here…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” is too large to edit here (the limit is 2 MB).
+14,“%1$@” in “%2$@” no longer exists.,“%2$@”中的“%1$@”已不存在。,"As ""“%@” no longer exists."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” no longer exists.
+15,"“%1$@” in “%2$@” uses %3$@, which cannot store some of the characters you typed.",“%2$@”中的“%1$@”使用%3$@编码，无法保存你输入的部分字符。,"As ""“%@” uses %@, which cannot store…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's (put your language's quotation marks around it), the third the encoding's name (keep it).","“%@” in “%@” uses %@, which cannot store some of the characters you typed."
+16,“%@” is not a regular file and cannot be saved in place.,“%@”不是常规文件，无法在原位置保存。,"Source Edit save failed: the path is no plain file (a folder, a device). %@ is the file's name; put your language's quotation marks around it.",“%@” is not a regular file and cannot be saved in place.
+17,“%@” is read-only.,“%@”为只读文件。,Source Edit cannot start or save: the file may not be written. %@ is the file's name; put your language's quotation marks around it.,“%@” is read-only.
+18,“%@” is too large to edit here (the limit is 2 MB).,“%@”太大，无法在此编辑（上限为2 MB）。,Source Edit cannot start: the file is over the editor's size limit. %@ is the file's name; put your language's quotation marks around it.,“%@” is too large to edit here (the limit is 2 MB).
+19,“%@” is too large to list,“%@”太大，无法列出,Alert after File ▸ Open Folder… stopped at a limit with nothing to open: %@ is the folder's name; put your language's quotation marks around it.,“%@” is too large to list
+20,“%@” no longer exists.,“%@”已不存在。,Source Edit cannot start or save: the file was deleted or moved. %@ is the file's name; put your language's quotation marks around it.,“%@” no longer exists.
+21,"“%1$@” uses %2$@, which cannot store some of the characters you typed.",“%@”使用%@编码，无法保存你输入的部分字符。,"Alert title when the file's text encoding cannot hold what was typed: the first %@ is the file's name (put your language's quotation marks around it), the second the encoding's name (UTF-16, ISO Latin 1; keep it).","“%@” uses %@, which cannot store some of the characters you typed."
+22,[Image: %@],[图像：%@],"Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it: the picture is not drawn there, only this word in square brackets with %@, its description (alt text) from the document, as the author wrote it (keep the brackets and the colon or your language's own). Use the same word for a picture as in ""Image"".",[Image: %@]
+23,[Image],[图像],"Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it that has no description: the picture is not drawn there, only this word in square brackets (keep the brackets). Use the same word for a picture as in ""Image"".",[Image]
+24,%@ (not installed),%@（未安装）,"Settings ▸ Fonts, a row of the font menu: %@ is a font family the settings still name but this Mac no longer has.",%@ (not installed)
+25,%lld diagrams exported as code: drawing them took too long,%lld个图表已导出为代码：绘制耗时过长,"(for other numbers) Toast after Export as PDF when some diagrams were exported as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram exported as code: drawing it took too long"").",%lld diagrams exported as code: drawing them took too long [other]
+26,%lld diagrams printed as code: drawing them took too long,%lld个图表已打印为代码：绘制耗时过长,"(for other numbers) Toast after Print when some diagrams were printed as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram printed as code: drawing it took too long"").",%lld diagrams printed as code: drawing them took too long [other]
+27,⌘E opens the document at the line you are reading (%@).,按⌘E会在你正在阅读的那一行打开文稿（适用于%@）。,"Settings ▸ Editor, small print: %@ is a list of editor names (keep them).",⌘E opens the document at the line you are reading (%@).
+28,0 results,无结果,"Search bar, in place of the match counter when nothing matches.",0 results
+29,Acknowledgements,致谢,Help menu item: opens the notices of the components that ship inside QuickMD.,Acknowledgements
+30,Actual Size,实际大小,View menu item (⌘0): zooms the document back to the default size.,Actual Size
+31,All Headings,全部标题,"Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list every heading.",All Headings
+32,Already editing the source.,已在编辑源码。,Source Edit cannot start: the document is already being edited.,Already editing the source.
+33,Also in the sidebar's context menu.,边栏的关联菜单中也有此选项。,"Settings ▸ General ▸ Contents Sidebar, small print under the Show menu: the same choice is in the Contents sidebar's right-click menu.",Also in the sidebar's context menu.
+34,"Applies to the document, print and PDF export — the app's own controls keep the system font. A custom theme can override these with bodyFontFamily / codeFontFamily in its JSON.",适用于文稿、打印和导出PDF；应用程序自身的控件仍使用系统字体。自定义主题可以在其JSON中用bodyFontFamily / codeFontFamily覆盖这些设置。,"Settings ▸ Fonts, small print under the Code section. bodyFontFamily / codeFontFamily are field names in a theme's JSON file: keep them.","Applies to the document, print and PDF export — the app's own controls keep the system font. A custom theme can override these with bodyFontFamily / codeFontFamily in its JSON."
+35,Auto,自动,Settings ▸ Themes: the name of the built-in theme that follows the system's Light / Dark appearance (a theme name in a list).,Auto
+36,Back,返回,"Go menu item (⌘[): back to the previous place in the document, as in a browser.",Back
+37,Back to reference,返回引用处,Spoken by VoiceOver for the arrow after a footnote that jumps back to where it is cited.,Back to reference
+38,Bigger,放大,View menu item (⌘+): zooms the document in.,Bigger
+39,Body text,正文,"Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of the document's body text.",Body text
+40,Built-in,内置,Settings ▸ Themes: title of the section listing the themes that come with QuickMD.,Built-in
+41,Can’t load “%@”,无法加载“%@”,In a picture's place when the folder that holds it may not be read: %@ is the picture's file name; put your language's quotation marks around it.,Can’t load “%@”
+42,Can’t load “%@” — click to grant folder access,无法加载“%@”，点按以允许访问文件夹,Tooltip over a picture the app may not read: %@ is its file name (put your language's quotation marks around it); a click asks for access to its folder.,Can’t load “%@” — click to grant folder access
+43,Can’t read this folder,无法读取此文件夹,"Sidebar, under an open folder QuickMD cannot read (no permission, or it is gone).",Can’t read this folder
+44,Cancel,取消,"Button that closes an alert without doing what it asks: the close guard (""Do you want to save…""), the first-use editor chooser, the confirmations before a link opens a program or another app, and Source Edit's save-conflict and encoding alerts.",Cancel
+45,"Change its permissions in the Finder, or save a copy.",请在“访达”中更改它的权限，或保存副本。,"Source Edit save failed, the advice under the message: the file is read-only.","Change its permissions in the Finder, or save a copy."
+46,Check for Updates…,检查更新…,Help menu item (GitHub build): asks GitHub whether a newer version exists.,Check for Updates…
+47,Choose a location to save the PDF,选取PDF的保存位置,Message of the save panel of File ▸ Export as PDF…,Choose a location to save the PDF
+48,Choose one or more QuickMD theme JSON files to import.,选取要导入的一个或多个QuickMD主题JSON文件。,Message at the top of the file chooser of Settings ▸ Themes ▸ Import Theme….,Choose one or more QuickMD theme JSON files to import.
+49,Choose the application ⌘E should open documents in.,选取按⌘E时用来打开文稿的应用程序。,"Message at the top of the app chooser (Settings ▸ Editor ▸ Other…, or Other… in the first-use alert).",Choose the application ⌘E should open documents in.
+50,Choose Your External Editor,选取外部编辑器,Title of the alert shown the first time ⌘E (Open in External Editor) is used.,Choose Your External Editor
+51,Clear list,清除列表,"Sidebar, Recent section: tooltip and spoken label of the trash button that empties the list of recent documents.",Clear list
+52,Clear Menu,清除菜单,"File ▸ Open Recent, last item: empties the list (keep the system's own wording in your language).",Clear Menu
+53,Click to enlarge diagram,点按以放大图表,Tooltip over a Mermaid diagram in the document.,Click to enlarge diagram
+54,Click to enlarge image,点按以放大图像,Tooltip over a picture or an SVG image in the document.,Click to enlarge image
+55,Close,关闭,File menu item (⌘W): closes the document's tab or window.,Close
+56,Close Folder,关闭文件夹,Sidebar: tooltip and spoken label of the x button that takes the open folder out of the sidebar.,Close Folder
+57,Close search (Esc),关闭搜索(Esc),Search bar: tooltip of the x button.,Close search (Esc)
+58,Close Tab,关闭标签页,Banner over a document whose file is gone: closes the tab.,Close Tab
+59,Code,代码,"Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of code.",Code
+60,Collapse,折叠,Tooltip of the disclosure triangle of a folding block (a <details> block): folds it.,Collapse
+61,Collapse section,折叠章节,Spoken hint and tooltip of the chevron beside a heading whose section is open: pressing it folds (hides) the section.,Collapse section
+62,collapsed,已折叠,"Spoken value of a fold chevron or a <details> disclosure: the section is folded (a state; lowercase, as it is read after the name).",collapsed
+63,Comfortable,宽松,"Settings ▸ Fonts ▸ Spacing: one of two segments, the roomier line spacing (the other is Compact).",Comfortable
+64,Compact,紧凑,"Settings ▸ Fonts ▸ Spacing: one of two segments, the tighter line spacing (the other is Comfortable).",Compact
+65,Contents,目录,Title of the Contents sidebar (the document's table of contents).,Contents
+66,Contents Sidebar,目录边栏,Settings ▸ General: section title (the Contents sidebar's settings).,Contents Sidebar
+67,Copied %lld characters,已拷贝%lld个字符,(for other numbers) Toast after a copy of selected text: how many characters were copied (fewer than two words). One key that varies by plural on %lld.,Copied %lld characters [other]
+68,Copied %#@characters@ · %#@words@,已拷贝%#@characters@ · %#@words@,"Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words
+69,%arg characters,%arg个字符,"(for other numbers) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [characters.other]
+70,%arg words,%arg个词,"(for other numbers) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [words.other]
+71,Copied %lld commands,已拷贝%lld条命令,"(for other numbers) Toast after a copy of a code block of shell commands: how many commands were copied (the prompts left out). One key that varies by plural on %lld; the English ""one"" form leaves the number out.",Copied %lld commands [other]
+72,Copy,拷贝,Document's context menu (right-click in the text): copies the selected text.,Copy
+73,Copy code,拷贝代码,Tooltip and spoken label of the copy button on a code block.,Copy code
+74,Copy Markdown,拷贝Markdown,Edit menu item (⇧⌘C): copies the whole document's Markdown source.,Copy Markdown
+75,Copy saved,已保存副本,Toast after Source Edit's Save a Copy.,Copy saved
+76,Copy section,拷贝章节,Tooltip of the copy button beside a heading and on a row of the Contents sidebar: copies that section's Markdown.,Copy section
+77,Copy selected text automatically,自动拷贝所选文本,Settings ▸ General ▸ Selection: checkbox.,Copy selected text automatically
+78,Copy source,拷贝源码,Document's top-right pill (its text shows on hover) and its tooltip: copies the whole Markdown source.,Copy source
+79,Couldn’t find “%@”,找不到“%@”,Toast or alert when a link to a local file points to nothing. %@ is the file's name; put your language's quotation marks around it.,Couldn’t find “%@”
+80,Couldn’t open “%@”,未能打开“%@”,Toast or alert when a link to a local file cannot open. %@ is the file's name; put your language's quotation marks around it.,Couldn’t open “%@”
+81,Couldn’t open “%@” without folder access,没有文件夹访问权限，未能打开“%@”,Toast or alert when a link to a local file cannot open: the folder may not be read. %@ is the file's name; put your language's quotation marks around it.,Couldn’t open “%@” without folder access
+82,Couldn't read the file,未能读取文件,Toast after View ▸ Reload when the file could not be read.,Couldn't read the file
+83,Custom,自定义,Settings ▸ Themes: title of the section listing the reader's own themes.,Custom
+84,Custom theme,自定义主题,Settings ▸ Themes: spoken label of the list of custom themes (hidden on screen).,Custom theme
+85,Default zoom,默认缩放,Settings ▸ Fonts: label of the menu that picks the size documents open at (percentages).,Default zoom
+86,Discard Changes,放弃更改,File menu item while editing the source: throws away the unsaved edits.,Discard Changes
+87,Do you want to save the changes you made to “%1$@” in “%2$@”?,你要保存对“%2$@”中的文稿“%1$@”所做的更改吗？,"As ""Do you want to save the changes you made to “%@”?"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",Do you want to save the changes you made to “%@” in “%@”?
+88,Do you want to save the changes you made to “%@”?,你要保存对文稿“%@”所做的更改吗？,Alert when a window with unsaved Source Edit changes closes (as the system asks in other apps). %@ is the file's name; put your language's quotation marks around it.,Do you want to save the changes you made to “%@”?
+89,Documents,文稿,Title of the document sidebar (recent documents and the open folder).,Documents
+90,Documents already open stay as they are. Takes full effect after restarting QuickMD.,已打开的文稿保持不变。重新启动QuickMD后完全生效。,"Settings ▸ General ▸ Windows, small print under the checkbox.",Documents already open stay as they are. Takes full effect after restarting QuickMD.
+91,Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact.,文稿以此大小打开。⌘+和⌘−缩放单个窗口；⌘0恢复到此大小。“宽松”会增大行与列表项之间的间距。打印和导出PDF始终使用100%和“紧凑”。,"Settings ▸ Fonts, small print under Default zoom and Spacing. ""Comfortable"" and ""Compact"" are the two Spacing segments: use the same words as there.",Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact.
+92,Don’t Save,不保存,"Button of the alert ""Do you want to save the changes…"": closes without saving (as the system writes it in other apps).",Don’t Save
+93,Done,完成,"Button that ends a mode: the Done pill of Source Edit (finish editing), and the button that closes an enlarged diagram or picture.",Done
+94,Done Editing,完成编辑,"File menu item while editing the source (⌥⌘E): leaves Source Edit (the other state of ""Edit Source"").",Done Editing
+95,Done editing (Esc),完成编辑(Esc),Tooltip of the Done pill in Source Edit.,Done editing (Esc)
+96,Edit,编辑,Document's top-right pill (its text shows on hover): edit the Markdown source in place (verb).,Edit
+97,Edit Side by Side,并排编辑,"File menu item (⌥⇧⌘E): edits the Markdown source with the rendered document beside it (the other state of ""Editor Only"").",Edit Side by Side
+98,Edit Source,编辑源码,"File menu item (⌥⌘E): edit the Markdown source in place (the other state of ""Done Editing"").",Edit Source
+99,Edit source (⌥⌘E) · Option-click to edit side by side (⌥⇧⌘E),编辑源码(⌥⌘E) · 按住Option键点按以并排编辑(⌥⇧⌘E),Tooltip of the Edit pill.,Edit source (⌥⌘E) · Option-click to edit side by side (⌥⇧⌘E)
+100,Editor,编辑器,Settings tab title: the external editor's settings.,Editor
+101,Editor Only,仅编辑器,"Source Edit pill and File menu item: turns side by side off, only the source editor shows (the other state of ""Side by Side"" / ""Edit Side by Side"").",Editor Only
+102,"embedded %1$@ image, %2$@",嵌入的%@图像，%@,"Inside ""Embedded image could not be shown (…)"": the first %@ is the picture's type as its data names it (PNG, SVG), the second its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.","embedded %@ image, %@"
+103,Embedded image could not be shown,未能显示嵌入的图像,In the place of a picture embedded in the document (a data: address) that could not be shown.,Embedded image could not be shown
+104,Embedded image could not be shown (%@),未能显示嵌入的图像（%@）,"In the place of a picture embedded in the document that could not be shown: %@ is what it is, e.g. ""embedded PNG image, 3 KB"".",Embedded image could not be shown (%@)
+105,Embedded image too large (%@),嵌入的图像太大（%@）,"In the place of a picture embedded in the document that is too large to show: %@ is what it is, e.g. ""embedded PNG image, 30 MB"".",Embedded image too large (%@)
+106,"embedded image, %@",嵌入的图像，%@,"Inside ""Embedded image could not be shown (…)"" when the picture's type is not known: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.","embedded image, %@"
+107,"embedded non-image data, %@",嵌入的非图像数据，%@,"Inside ""Embedded image could not be shown (…)"" when the embedded data is no picture: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.","embedded non-image data, %@"
+108,Enlarge diagram,放大图表,Spoken label of a Mermaid diagram in the document (pressing it enlarges it).,Enlarge diagram
+109,Enlarge image,放大图像,"Tooltip of a picture's enlarge button, and the spoken label of a picture without a description: opens it enlarged.",Enlarge image
+110,Enlarge image: %@,放大图像：%@,Spoken label (VoiceOver) of a picture: opens it enlarged. %@ is its description (alt text) from the document.,Enlarge image: %@
+111,Enlarge SVG image,放大SVG图像,Spoken label of an SVG image in the document (pressing it enlarges it). SVG is a format's name.,Enlarge SVG image
+112,Exit Reading Mode,退出阅读模式,"View menu item (⇧⌘R) while Reading Mode is on (the other state of ""Reading Mode"").",Exit Reading Mode
+113,Expand,展开,Tooltip of the disclosure triangle of a folding block (a <details> block): unfolds it.,Expand
+114,Expand section,展开章节,Spoken hint and tooltip of the chevron beside a heading whose section is folded: pressing it shows the section again.,Expand section
+115,expanded,已展开,"Spoken value of a fold chevron or a <details> disclosure: the section is open (a state; lowercase, as it is read after the name).",expanded
+116,Export as PDF,导出为PDF,Title of the save panel of File ▸ Export as PDF…,Export as PDF
+117,Export as PDF…,导出为PDF…,File menu item: exports the document as a PDF file.,Export as PDF…
+118,Export Error,导出错误,Title of the alert when Export as PDF failed.,Export Error
+119,External editor,外部编辑器,Settings ▸ Editor: label of the menu that picks the app ⌘E opens documents in.,External editor
+120,Failed to create PDF for printing,未能创建用于打印的PDF,Alert of File ▸ Print… when the pages could not be made.,Failed to create PDF for printing
+121,Failed to create print operation,未能开始打印,Alert of File ▸ Print… when the system's print job could not start.,Failed to create print operation
+122,Failed to generate PDF,未能生成PDF,Alert of Export as PDF when the PDF could not be made.,Failed to generate PDF
+123,Failed to render document for printing,未能准备文稿以进行打印,Alert of File ▸ Print… when the document could not be laid out for print.,Failed to render document for printing
+124,Failed to save PDF: %@,未能保存PDF：%@,Alert of Export as PDF when the file could not be written: %@ is the system's reason.,Failed to save PDF: %@
+125,File can’t be read at %@,无法读取位于%@的文件,Banner over a document whose file can no longer be read: %@ is the file's path.,File can’t be read at %@
+126,File can’t be read at this location,无法在此位置读取文件,"Banner over a document whose file can no longer be read, when its path is unknown.",File can’t be read at this location
+127,File no longer exists at %@,位于%@的文件已不存在,Banner over a document whose file was deleted or moved: %@ is the file's path.,File no longer exists at %@
+128,File no longer exists at this location,此位置已不存在该文件,"Banner over a document whose file was deleted or moved, when its path is unknown.",File no longer exists at this location
+129,Find…,查找…,Edit menu item (⌘F): search the document.,Find…
+130,Fit diagram to window,缩放图表至窗口大小,Tooltip of a button in the enlarged diagram view.,Fit diagram to window
+131,Fold All Sections,折叠所有章节,View menu item: folds (hides) the sections under their headings.,Fold All Sections
+132,"font not installed, using the system font instead: %@",未安装字体，已改用系统字体：%@,"Settings ▸ Themes, after a theme file's name: %@ is a list of missing fonts, each ""field “family”"" (the field names stay English).","font not installed, using the system font instead: %@"
+133,Fonts,字体,Settings tab title.,Fonts
+134,Footnote %@,脚注%@,Spoken by VoiceOver for a footnote reference in the text: %@ is the footnote's number.,Footnote %@
+135,Forward,前进,"Go menu item (⌘]): forward again after Back, as in a browser.",Forward
+136,General,通用,Settings tab title.,General
+137,Go,前往,"Title of the Go menu in the menu bar (Back, Forward), as in the Finder.",Go
+138,Grant Access,允许访问,Button of the folder chooser that asks for access to the document's folder (App Store build).,Grant Access
+139,Grant Folder Access,允许访问文件夹,Button in a picture's place when the folder that holds it may not be read: asks for access to that folder.,Grant Folder Access
+140,Grant Folder Access…,允许访问文件夹…,Context menu of a picture the app may not read: asks for access to its folder.,Grant Folder Access…
+141,Hide recent documents,隐藏最近使用的文稿,Sidebar: spoken label of the button that hides the document sidebar.,Hide recent documents
+142,Hide recent documents (⇧⌘D),隐藏最近使用的文稿(⇧⌘D),Sidebar: tooltip of the button that hides the document sidebar.,Hide recent documents (⇧⌘D)
+143,Hide table of contents,隐藏目录,Contents sidebar: spoken label of the button that hides it.,Hide table of contents
+144,Hide table of contents (⇧⌘T),隐藏目录(⇧⌘T),Contents sidebar: tooltip of the button that hides it.,Hide table of contents (⇧⌘T)
+145,Image,图像,"A picture without a description: the label of its chip in a row of pictures, and the title of the window that shows it enlarged.",Image
+146,Image: %@,图像：%@,"In a picture's place when it cannot be shown: %@ is its description (alt text) from the document, or its address.",Image: %@
+147,Import,导入,Button of the file chooser of Settings ▸ Themes ▸ Import Theme… (verb).,Import
+148,Import failed: %@,导入失败：%@,"Settings ▸ Themes, under the theme list: %@ says why a theme file could not be imported (our sentence or the system's).",Import failed: %@
+149,Import Theme…,导入主题…,Settings ▸ Themes: button that opens a file chooser for theme files.,Import Theme…
+150,invalid hex color (expected 6 or 8 hex digits) in: %@,十六进制颜色无效（应为6或8位十六进制数字），位于：%@,"Settings ▸ Themes, after a theme file's name: %@ lists the theme's JSON fields with a bad colour (textColor, linkColor, …; they stay English).",invalid hex color (expected 6 or 8 hex digits) in: %@
+151,Keep My Version,保留我的版本,"Button of the Source Edit banner ""This file changed on disk…"": keeps the text in the editor.",Keep My Version
+152,Large Tip,大额打赏,Tip Jar (App Store build): the name of the largest of three tips.,Large Tip
+153,Link,链接,Spoken label (VoiceOver) of a picture without a description that is a link.,Link
+154,Link: %@,链接：%@,Spoken label (VoiceOver) of a picture that is a link: %@ is its description (alt text) from the document.,Link: %@
+155,", ",、,"Between two names in a list inside a sentence (editor names, theme field names, font names).",list.separator
+156,Load Disk Version,加载磁盘上的版本,"Button of the alert ""… has been changed by another application"" and of the Source Edit banner ""This file changed on disk…"": shows the file as it is on disk (Undo brings the edits back).",Load Disk Version
+157,Loading…,正在加载…,Tip Jar (App Store build): shown while the tips are fetched from the App Store.,Loading…
+158,Look Up “%@”,查询“%@”,Document's context menu: looks up the word under the pointer in the dictionary. %@ is that word from the document; put your language's quotation marks around it.,Look Up “%@”
+159,Medium Tip,中额打赏,Tip Jar (App Store build): the name of the middle tip.,Medium Tip
+160,Mermaid Diagram,Mermaid图表,Title of the enlarged diagram view. Mermaid is the diagram language's name: keep it.,Mermaid Diagram
+161,Next match,下一个匹配项,Search bar: tooltip of the down-arrow button.,Next match
+162,No document content to export,没有可导出的文稿内容,Alert of Export as PDF when the document is empty.,No document content to export
+163,No documents opened yet,尚未打开任何文稿,"Sidebar, Recent section, when the list is empty.",No documents opened yet
+164,No headings up to H%lld,没有H1至H%lld级的标题,"Contents sidebar, when the chosen depth hides every heading: %lld is a heading level, 2 to 4 (H2 = a second-level heading).",No headings up to H%lld
+165,No Markdown files,没有Markdown文件,"Sidebar, under an open folder that holds no Markdown file.",No Markdown files
+166,No Markdown files in “%@”,“%@”中没有Markdown文件,Alert after File ▸ Open Folder… found nothing to open: %@ is the folder's name; put your language's quotation marks around it.,No Markdown files in “%@”
+167,OK,好,"Button that acknowledges an alert with one message: Export and Print errors, File ▸ Open Folder… and opening failures, and the alert after a failed save in Source Edit.",OK
+168,Open,打开,"Button that goes ahead and opens (verb): the folder chooser of File ▸ Open Folder…, and the confirmations before a link opens a program or another app.",Open
+169,Open “%@:” link?,要打开“%@:”链接吗？,"Title of the alert before a link opens another app (mailto:, a custom scheme): %@ is the scheme (mailto); put your language's quotation marks around it, keep the colon.",Open “%@:” link?
+170,Open “%@”?,要打开“%@”吗？,Title of the alert before a link opens a program or a script on this Mac: %@ is the file's name; put your language's quotation marks around it.,Open “%@”?
+171,Open documents in separate windows,在单独的窗口中打开文稿,Settings ▸ General ▸ Windows: checkbox (windows instead of tabs).,Open documents in separate windows
+172,Open Folder…,打开文件夹…,File menu item (⇧⌘O): choose a folder whose Markdown files the sidebar lists.,Open Folder…
+173,Open in External Editor,在外部编辑器中打开,File menu item (⌘E): opens the document in another app.,Open in External Editor
+174,Open in External Editor (⌘E),在外部编辑器中打开(⌘E),Settings ▸ Editor: section title.,Open in External Editor (⌘E)
+175,Open Recent,打开最近使用,"File menu: the system's Open Recent submenu, written back when the system leaves it blank (keep the system's own wording in your language).",Open Recent
+176,Open Themes Folder,打开主题文件夹,Settings ▸ Themes: button that shows the custom themes folder in the Finder.,Open Themes Folder
+177,Opened in %@,已在“%@”中打开,Toast after ⌘E: %@ is the app's name.,Opened in %@
+178,Opened in %1$@ at line %2$@,已在“%@”中打开第%@行,"Toast after ⌘E: the first %@ is the app's name, the second the line number the app was sent to (digits).",Opened in %@ at line %@
+179,%1$@ — %2$@,%@ — %@,"File ▸ Open Recent: an entry whose file name another entry shares, as the system menu writes it. The first %@ is the file's name, the second its folder's name.",openRecent.sharedName
+180,Other…,其他…,"Last item of the editor menu in the first-use alert, and a Settings ▸ Editor button: choose another app.",Other…
+181,Page numbers,页码,Export as PDF's options under the save panel: a check box that prints page numbers.,Page numbers
+182,Parsing…,正在读取…,In the document's place while a large document is being read.,Parsing…
+183,Paste,粘贴,"Edit ▸ Undo / Redo in the source editor names the step: ""Undo Paste"" (the system adds Undo / Redo).",Paste
+184,Preparing diagrams…,正在准备图表…,Toast while Print or Export as PDF draws the document's diagrams.,Preparing diagrams…
+185,Previous match,上一个匹配项,Search bar: tooltip of the up-arrow button.,Previous match
+186,Print Error,打印错误,Title of the alert when Print failed.,Print Error
+187,Print…,打印…,File menu item (⌘P): prints the document.,Print…
+188,Processing…,正在处理…,Tip Jar (App Store build): shown while a purchase is in progress.,Processing…
+189,QuickMD Help,QuickMD帮助,Help menu item: opens QuickMD's page on GitHub.,QuickMD Help
+190,"QuickMD is free and always will be. If you find it useful, consider leaving a tip!",QuickMD永久免费。如果你觉得它有用，不妨打赏一下！,Tip Jar (App Store build): the sentence under the title.,"QuickMD is free and always will be. If you find it useful, consider leaving a tip!"
+191,QuickMD needs access to this folder to display local images and open linked files. This is a one-time prompt per folder.,QuickMD需要访问此文件夹，才能显示本地图像和打开链接的文件。每个文件夹只会询问一次。,Message of the folder chooser that asks for access to the document's folder (App Store build).,QuickMD needs access to this folder to display local images and open linked files. This is a one-time prompt per folder.
+192,"QuickMD will open documents in this app when you press ⌘E.
+You can change it anytime in Settings → Editor.","按下⌘E时，QuickMD会在此应用程序中打开文稿。
+你可以随时在“设置”→“编辑器”中更改。","Text of the first-use ""Choose Your External Editor"" alert, two lines; ""Settings → Editor"" names the Settings tab: use the same words as there.","QuickMD will open documents in this app when you press ⌘E.
+You can change it anytime in Settings → Editor."
+193,Reading Mode,阅读模式,View menu item (⇧⌘R): a narrower column without distractions; also the toast when it turns on while Source Edit owns Esc.,Reading Mode
+194,Reading Mode (Esc to exit),阅读模式（按Esc退出）,Toast when Reading Mode turns on: Esc turns it off again.,Reading Mode (Esc to exit)
+195,Recent,最近使用,Sidebar: title of the recent documents section.,Recent
+196,Recent Documents,最近使用的文稿,View menu item (⇧⌘D): shows or hides the document sidebar.,Recent Documents
+197,Reload,重新加载,Re-read from disk (verb): View menu item (⌘R) and the document's top-right pill re-read the document; the Settings ▸ Themes button re-reads the themes folder.,Reload
+198,Reload from disk (⌘R),从磁盘重新加载(⌘R),Tooltip of the Reload pill.,Reload from disk (⌘R)
+199,Reloaded,已重新加载,Toast after View ▸ Reload: the document was read again and changed.,Reloaded
+200,Reloaded · no changes,已重新加载 · 无更改,Toast after View ▸ Reload: the document was read again and nothing had changed.,Reloaded · no changes
+201,Remove from list,从列表中移除,"Sidebar, Recent section: tooltip and spoken label of the x on a recent document.",Remove from list
+202,Rendering…,正在排版…,In the document's place while a large document is being laid out.,Rendering…
+203,Reset zoom,还原缩放,"Document's top-right pill (it shows the zoom percentage, this text on hover): back to the default zoom.",Reset zoom
+204,Reset zoom to %@ (⌘0),将缩放还原为%@(⌘0),"Tooltip of the zoom pill: %@ is the default zoom as a percentage (""100%"").",Reset zoom to %@ (⌘0)
+205,Save,保存,"Saves the edited source (verb): File menu item (⌘S), the Source Edit pill, and the button of the alert ""Do you want to save the changes…"".",Save
+206,Save (⌘S),保存(⌘S),Tooltip of the Save pill.,Save (⌘S)
+207,Save a Copy,保存副本,Title of the save panel of Source Edit's Save a Copy.,Save a Copy
+208,Save a copy to keep your changes.,请保存副本以保留你的更改。,"Source Edit save failed, the advice under the message: the file is gone, a copy keeps the edits.",Save a copy to keep your changes.
+209,Save a Copy…,保存副本…,Button of the alert after a failed save in Source Edit: saves the edited text to another file.,Save a Copy…
+210,Save Anyway,仍要保存,"Button of the alert ""… has been changed by another application"": saves the edited text over the other version.",Save Anyway
+211,Save Anyway replaces the other version with yours. Load Disk Version shows the file as it is on disk; Undo brings your text back.,“仍要保存”会用你的版本替换另一个版本。“加载磁盘上的版本”会显示文件在磁盘上的当前内容；“撤销”可恢复你的文本。,"Text of the alert ""… has been changed by another application"": what its buttons do (Save Anyway and Load Disk Version are the buttons' names: write them as you translate those keys).",Save Anyway replaces the other version with yours. Load Disk Version shows the file as it is on disk; Undo brings your text back.
+212,Save as UTF-8,保存为UTF-8,"Button of the alert ""… uses …, which cannot store some of the characters you typed"": saves the file as UTF-8 (keep UTF-8).",Save as UTF-8
+213,Saved,已保存,Toast after a save in Source Edit.,Saved
+214,Saved · line endings unified to %@,已保存 · 换行符已统一为%@,"Toast after a save in Source Edit that made all line endings the same: %@ is their name (LF, CRLF or CR; keep it).",Saved · line endings unified to %@
+215,Saving as UTF-8 keeps every character you typed.,保存为UTF-8会保留你输入的每个字符。,"Text of the alert ""… uses …, which cannot store some of the characters you typed"".",Saving as UTF-8 keeps every character you typed.
+216,Search…,搜索…,Placeholder of the search field.,Search…
+217,Section,章节,Spoken name of a heading's fold chevron when the heading has no text (noun: a section of the document).,Section
+218,Select,选择,Button of the app chooser (Settings ▸ Editor ▸ Other…): takes the selected app.,Select
+219,Select All,全选,Document's context menu (right-click in the text): selects the whole document.,Select All
+220,Selected text is copied to the clipboard as soon as you finish selecting. Off by default because it replaces whatever you copied in another app.,选择完成后，所选文本会立即拷贝到剪贴板。默认关闭，因为它会替换你在其他应用程序中拷贝的内容。,"Settings ▸ General ▸ Selection, small print under the checkbox.",Selected text is copied to the clipboard as soon as you finish selecting. Off by default because it replaces whatever you copied in another app.
+221,Selection,所选内容,Settings ▸ General: section title.,Selection
+222,Show,显示,"Settings ▸ General ▸ Contents Sidebar: label of the menu that picks which heading levels the sidebar lists (All Headings, Up to H2, …).",Show
+223,Show All Headings,显示全部标题,Contents sidebar: link button shown when the chosen depth hides every heading.,Show All Headings
+224,Show Headings,显示标题,Contents sidebar's right-click menu: submenu that picks which heading levels are listed.,Show Headings
+225,Show recent documents (⇧⌘D),显示最近使用的文稿(⇧⌘D),Tooltip of the document's top-left sidebar button: shows the sidebar with recent documents.,Show recent documents (⇧⌘D)
+226,Show the editor only (⌥⇧⌘E),仅显示编辑器(⌥⇧⌘E),Tooltip of the Editor Only pill.,Show the editor only (⌥⇧⌘E)
+227,Show the rendered document beside the editor (⌥⇧⌘E),在编辑器旁显示文稿预览(⌥⇧⌘E),Tooltip of the Side by Side pill.,Show the rendered document beside the editor (⌥⇧⌘E)
+228,Showing the first %lld files,仅显示前%lld个文件,"(for other numbers) Sidebar, under a folder too large to list in full: %lld is the number of files listed (a plural).",Showing the first %lld files [other]
+229,Side by Side,并排,Source Edit pill (and the Edit pill while Option is held): shows the rendered document beside the source editor.,Side by Side
+230,Size and spacing,大小和间距,Settings ▸ Fonts: section title.,Size and spacing
+231,Small Tip,小额打赏,Tip Jar (App Store build): the name of the smallest of three tips.,Small Tip
+232,Smaller,缩小,View menu item (⌘−): zooms the document out.,Smaller
+233,Spacing,间距,Settings ▸ Fonts: label of the Compact / Comfortable choice (line spacing).,Spacing
+234,Support,支持,Document's top-right pill (GitHub build) and its spoken label: opens a menu of ways to support the developer.,Support
+235,Support QuickMD,支持QuickMD,"Title line of the Tip Jar window, and the tooltip of the Tip Jar pill (App Store build).",Support QuickMD
+236,Support QuickMD ☕,支持QuickMD ☕,Help menu submenu with the donation links (GitHub build).,Support QuickMD ☕
+237,Support QuickMD development,支持QuickMD的开发,Tooltip of the Support pill (GitHub build).,Support QuickMD development
+238,SVG could not be decoded,未能解码SVG图像,Shown in place of an SVG image that cannot be drawn. SVG is a format's name.,SVG could not be decoded
+239,System (San Francisco),系统字体(San Francisco),"Settings ▸ Fonts ▸ Body text: first row of the font menu, the system font (San Francisco is its name).",System (San Francisco)
+240,System (SF Mono),系统字体(SF Mono),"Settings ▸ Fonts ▸ Code: first row of the font menu, the system's monospaced font (SF Mono is its name).",System (SF Mono)
+241,System Default,系统默认,"Settings ▸ Editor: first row of the editor menu, the app the system opens Markdown files with.",System Default
+242,Table of Contents,目录,View menu item (⇧⌘T): shows or hides the Contents sidebar.,Table of Contents
+243,Thank you for your support!,感谢你的支持！,Tip Jar (App Store build): shown after a tip was bought.,Thank you for your support!
+244,The copy could not be saved: %@,未能保存副本：%@,Toast when Source Edit's Save a Copy failed: %@ is the system's reason.,The copy could not be saved: %@
+245,The file was not changed. Your edits are still in the editor.,文件未被更改。你的编辑内容仍在编辑器中。,"Source Edit save failed, the advice under the message: nothing was written.",The file was not changed. Your edits are still in the editor.
+246,"The file's previous content could not be restored, so it may be damaged. Your edits are still in the editor — save a copy.",未能恢复文件之前的内容，文件可能已损坏。你的编辑内容仍在编辑器中，请保存副本。,"Source Edit save failed, the advice under the message: the write failed and the old text could not be put back.","The file's previous content could not be restored, so it may be damaged. Your edits are still in the editor — save a copy."
+247,The file's previous content was restored. Your edits are still in the editor.,已恢复文件之前的内容。你的编辑内容仍在编辑器中。,"Source Edit save failed, the advice under the message: the write failed and the old text was put back.",The file's previous content was restored. Your edits are still in the editor.
+248,The quick brown fox jumps over the lazy dog — 0123456789,敏捷的棕色狐狸跳过了懒狗 · The quick brown fox — 0123456789,"Settings ▸ Fonts: a sample line set in the chosen body font; any short line that shows your language's letters, and the digits, will do.",The quick brown fox jumps over the lazy dog — 0123456789
+249,Theme,主题,Settings ▸ Themes: spoken label of the list of built-in themes (hidden on screen).,Theme
+250,theme name “%@” collides with a built-in theme — rename it,主题名称“%@”与内置主题重名，请重新命名,"Settings ▸ Themes, after a theme file's name: %@ is the name of a built-in theme (keep it); put your language's quotation marks around it.",theme name “%@” collides with a built-in theme — rename it
+251,%1$@: %2$@,%@：%@,"Settings ▸ Themes, one line per faulty theme file under the theme list: the first %@ is the file's name, the second what is wrong with it (our sentence or the system's).",theme.fileProblem
+252,%1$@ “%2$@”,%@ “%@”,"Settings ▸ Themes, one item of a theme file's list of missing fonts: the first %@ is the theme's JSON field (bodyFontFamily or codeFontFamily, keep it), the second the font family it names; put your language's quotation marks around it.",theme.missingFont
+253,Themes,主题,Settings tab title.,Themes
+254,This document has no file to edit.,此文稿没有可编辑的文件。,Source Edit cannot start: the document was not opened from a file.,This document has no file to edit.
+255,This file changed on disk while you were editing.,编辑期间，此文件在磁盘上发生了更改。,Banner in Source Edit: another app changed the file meanwhile.,This file changed on disk while you were editing.
+256,This folder is too large to list,此文件夹太大，无法列出,"Sidebar, under an open folder whose listing stopped at a limit before any Markdown file was found.",This folder is too large to list
+257,This link opens a program or script on your Mac.,此链接会打开你Mac上的程序或脚本。,"Text of the alert ""Open “…”?"" before a link opens a program or a script.",This link opens a program or script on your Mac.
+258,"This link opens a program or script on your Mac.
+“%1$@” points to “%2$@”.","此链接会打开你Mac上的程序或脚本。
+“%@”指向“%@”。","Text of the alert ""Open “…”?"" when the link is an alias or symbolic link: the first %@ is the link's name, the second the program it points to; put your language's quotation marks around it. Keep the line break.","This link opens a program or script on your Mac.
+“%@” points to “%@”."
+259,"This link opens another application:
+%@","此链接会打开另一个应用程序：
+%@","Text of the alert ""Open “…:” link?"": %@ is the link's address on the next line. Keep the line break.","This link opens another application:
+%@"
+260,Tip Jar,打赏,"Title of the Tip Jar window, and the document's pill that opens it (App Store build).",Tip Jar
+261,Tip Jar 💝,打赏 💝,Help menu item that opens the Tip Jar (App Store build).,Tip Jar 💝
+262,Tip: enable auto-save in your editor and QuickMD becomes a live preview — it reloads automatically whenever the file changes on disk.,提示：在编辑器中启用自动保存后，QuickMD就成了实时预览，只要磁盘上的文件有更改，它就会自动重新加载。,"Settings ▸ Editor, small print.",Tip: enable auto-save in your editor and QuickMD becomes a live preview — it reloads automatically whenever the file changes on disk.
+263,Tips are one-time purchases. Thank you!,打赏为一次性购买。谢谢！,Tip Jar (App Store build): small print at the bottom.,Tips are one-time purchases. Thank you!
+264,Try Again,重试,Tip Jar (App Store build): button after the tips could not be loaded.,Try Again
+265,Unable to load tip options,无法加载打赏选项,Tip Jar (App Store build): shown when the App Store did not answer.,Unable to load tip options
+266,Unfold All Sections,展开所有章节,View menu item: shows every folded section again.,Unfold All Sections
+267,Untitled,未命名,The name Source Edit uses for a document without a file name.,Untitled
+268,Up to H2,H1至H2,"Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 and 2 (keep H2).",Up to H2
+269,Up to H3,H1至H3,"Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 3 (keep H3).",Up to H3
+270,Up to H4,H1至H4,"Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 4 (keep H4).",Up to H4
+271,Update Available — v%@,有可用更新 — v%@,"Help menu item (GitHub build): %@ is the newer version's number (""1.19""); choosing it opens the download page.",Update Available — v%@
+272,Update check failed — try again later,未能检查更新，请稍后再试,"Help menu item, greyed out for 3 seconds after Check for Updates… could not reach GitHub (GitHub build).",Update check failed — try again later
+273,Use the current theme (%@),使用当前主题(%@),Export as PDF's options under the save panel: a check box that exports in the window's theme instead of the light print look. %@ is that theme's name as Settings ▸ Themes shows it.,Use the current theme (%@)
+274,Use This Editor,使用此编辑器,"Default button of the ""Choose Your External Editor"" alert.",Use This Editor
+275,Verification failed: %@,验证失败：%@,Tip Jar (App Store build): %@ is the App Store's own reason why a purchase could not be verified.,Verification failed: %@
+276,Visit qmd.app,访问qmd.app,Help menu item and an item of the Support pill's menu (GitHub build): opens the website qmd.app (keep the address).,Visit qmd.app
+277,Window too narrow for side by side,窗口太窄，无法并排显示,Toast when side by side is asked for in a window too narrow for two columns.,Window too narrow for side by side
+278,Windows,窗口,Settings ▸ General: section title (document windows and tabs).,Windows
+279,You're up to date (v%@),已是最新版本(v%@),"Help menu item, greyed out for 3 seconds after Check for Updates… (GitHub build): %@ is this app's version number (""1.18"").",You're up to date (v%@)
+280,Your changes will be lost if you don’t save them.,如果不保存，你更改的内容将会丢失。,"Text of the alert ""Do you want to save the changes…"" (as the system writes it in other apps).",Your changes will be lost if you don’t save them.
+281,Zoom %lld%%,缩放%lld%%,"Toast after a zoom change: the new zoom as a percentage (%lld is the number, 125 for 125%; %% is the percent sign: keep it or write your language's own).",Zoom %lld%%
+282,Zoom diagram,放大图表,Tooltip of the enlarge button over a Mermaid diagram.,Zoom diagram
+283,Zoom in,放大,Tooltip of a button in the enlarged diagram view.,Zoom in
+284,Zoom out,缩小,Tooltip of a button in the enlarged diagram view.,Zoom out
+285,%lld%%,%lld%%,"A zoom as a percentage: the zoom pill's text, the items of Settings ▸ Fonts ▸ Default zoom and the zoom inside the pill's tooltip. %lld is the number (125 for 125%).",zoom.percent
+286,Markdown Document,Markdown文稿,"Document type name (CFBundleTypeName and UTTypeDescription of .md files): Finder's Kind column, Get Info.",Markdown Document
+287,Copyright © 2026 Bartosz Sroczyński. All rights reserved.,Copyright © 2026 Bartosz Sroczyński. All rights reserved.,The copyright line in the About window. Keep the holder's name as it is.,NSHumanReadableCopyright
+288,Plain Text,纯文本,Document type name (CFBundleTypeName of plain text files QuickMD opens).,Plain Text

@@ -167,6 +167,20 @@ struct RowImage: Sendable, Equatable {
     let separator: Separator
     /// HTML `<img width>` (nil for Markdown images) — `ImageWidth`.
     var width: ImageWidth? = nil
+    /// The words a README's table writes under this picture (1.18, O28):
+    /// nil for every row but a table row of pictures whose own table gives
+    /// it captions (`MarkdownBlockParser.captionRow`). Drawn under the
+    /// picture, wrapped to its column (`BlockLayout.ImageRow.columnWidth`).
+    var caption: Caption? = nil
+
+    /// A picture's caption: inline Markdown, rendered by the parse as the
+    /// paragraph its cell drew before (fonts, links, notes), lined up as its
+    /// cell's `align` says — centred where nothing says otherwise.
+    struct Caption: Sendable, Equatable {
+        /// The rendered text, its paragraph style already at `alignment`.
+        let text: AttributedString
+        let alignment: MarkdownBlock.Alignment
+    }
 }
 
 // MARK: - Table Style
@@ -174,12 +188,26 @@ struct RowImage: Sendable, Equatable {
 /// How a `.table` block is drawn. Every Markdown table is `.grid`; YAML front
 /// matter that `FrontMatter` can read is a `.properties` table — two columns,
 /// key | value, no header band, keys literal and in the secondary text colour
-/// with a column only as wide as the widest key (capped at 40 %). One block
-/// kind for both, so selection, copy, search and the `.exact` measurement are
-/// the table pipeline's, not a parallel one.
+/// with a column only as wide as the widest key (capped at 40 %). A
+/// text-only HTML table without a header row is a `.headerlessGrid` (#68,
+/// the owner's O29): the front-matter table's look — no header band, the
+/// first column as wide as its widest cell (the same 40 % cap) — with grid
+/// cells (inline Markdown and formulas, no key colour), any column count.
+/// One block kind for all three, so selection, copy, search and the
+/// `.exact` measurement are the table pipeline's, not a parallel one.
 enum TableStyle: Sendable, Equatable {
     case grid
     case properties
+    case headerlessGrid
+
+    /// Whether the cells are inline Markdown with formulas, as a Markdown
+    /// table's (`.grid`, `.headerlessGrid`); a front-matter table's are its
+    /// literal keys and YAML values.
+    var hasGridCells: Bool { self != .properties }
+
+    /// Whether the first column is as wide as its widest cell (capped at
+    /// `BlockLayout.Table.keyColumnMaxFraction`), not an equal share.
+    var fitsFirstColumn: Bool { self != .grid }
 }
 
 // MARK: - Content Block Types
@@ -285,13 +313,46 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// What a quoted heading's `sourceLine` is read from
     /// (`QuotedHeadings.of`; constraint 15: parser-assigned, never
     /// re-derived). Set for every quote and alert the parser
-    /// builds; nil for every other block.
+    /// builds. An HTML table's (#68): the source line each of its rows
+    /// starts on, its header row first when it has one, then the line after
+    /// its `</table>` — its rows are no line each, as a Markdown table's are
+    /// (`SelectionRows.sourceLines(ofBand:in:block:)`). nil for every other
+    /// block.
     let bodySourceLines: [Int]?
+    /// How the HTML layout containers around this block line it up
+    /// (`<p align="center">`, `<div align="right">`, `<center>`; #68 T3):
+    /// the innermost container's `align`, inherited from the one around it
+    /// when it has none. Set by the parser alone, for EVERY block inside
+    /// such a container (`MarkdownBlockParser`'s layout stack), `.natural`
+    /// outside any — every block of a document without layout tags. Stored,
+    /// like `id`: views and print read it per row. What draws it today: a
+    /// text row's plain paragraphs (their paragraph style,
+    /// `MarkdownRenderer.aligned`); lists, code, tables, quotes, alerts,
+    /// formulas and diagrams carry it and are never drawn centred, pictures
+    /// and headings read it later (their look comes with its own board).
+    let alignment: Alignment
+    /// The names of the HTML anchors that stand right before this block and
+    /// draw nothing of their own (v1.18, #68): a line `<a id="top"></a>`,
+    /// whose row the parser leaves out (`removingRowsThatDrawNothing`), and
+    /// an HTML heading's own `id` (`<h2 id="x">`, on the first block it
+    /// makes). A link to one lands at this block's top, as on a heading
+    /// (`HTMLAnchors`). Set by the parser alone; empty for every other
+    /// block. Anchors inside drawn text are marks in it instead
+    /// (`InlineAnchorAttribute`). Not part of any place (constraint 33).
+    let anchorsAbove: [String]
+
+    /// The ways a layout container lines its content up. `left`, `justify`
+    /// and any other `align` value read as `.natural` (the text's own side:
+    /// right for right-to-left text).
+    enum Alignment: Sendable, Equatable {
+        case natural, center, right
+    }
 
     init(id: String, content: BlockContent, sourceLine: Int, joinsPrevious: Bool = false,
          isFrontMatter: Bool = false, substitutesFormula: Bool = false, listIndent: CGFloat = 0,
          container: Int? = nil, opensContainer: HTMLContainer? = nil, isFootnoteList: Bool = false,
-         itemHeading: MarkdownRenderer.ItemHeadingRow? = nil, bodySourceLines: [Int]? = nil) {
+         itemHeading: MarkdownRenderer.ItemHeadingRow? = nil, bodySourceLines: [Int]? = nil,
+         alignment: Alignment = .natural, anchorsAbove: [String] = []) {
         self.id = id
         self.content = content
         self.sourceLine = sourceLine
@@ -304,6 +365,8 @@ struct MarkdownBlock: Identifiable, Sendable {
         self.isFootnoteList = isFootnoteList
         self.itemHeading = itemHeading
         self.bodySourceLines = bodySourceLines
+        self.alignment = alignment
+        self.anchorsAbove = anchorsAbove
     }
 
     /// This block drawn under a list item whose text starts `indent` points in.
@@ -311,7 +374,8 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: indent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment,
+                      anchorsAbove: anchorsAbove)
     }
 
     /// This block as a list item's heading row, its marker laid out as
@@ -320,7 +384,8 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: row, bodySourceLines: bodySourceLines)
+                      itemHeading: row, bodySourceLines: bodySourceLines, alignment: alignment,
+                      anchorsAbove: anchorsAbove)
     }
 
     /// This row as the header of `container` (the same container, now
@@ -329,7 +394,8 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: self.container, opensContainer: container, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment,
+                      anchorsAbove: anchorsAbove)
     }
 
     /// This block inside the container `id` (its innermost one).
@@ -337,7 +403,39 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: self.id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: id, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment,
+                      anchorsAbove: anchorsAbove)
+    }
+
+    /// This row continuing the row before it or not (`joinsPrevious`): a
+    /// long paragraph's later row after its first was left out for drawing
+    /// nothing (`MarkdownBlockParser.removingRowsThatDrawNothing`).
+    func joiningPrevious(_ joins: Bool) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joins,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment,
+                      anchorsAbove: anchorsAbove)
+    }
+
+    /// This block lined up as `alignment` (the layout containers around
+    /// it, `MarkdownBlockParser.stamping`).
+    func aligned(_ alignment: Alignment) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment,
+                      anchorsAbove: anchorsAbove)
+    }
+
+    /// This block with the HTML anchors `names` right before it
+    /// (`anchorsAbove`, replaced).
+    func withAnchorsAbove(_ names: [String]) -> MarkdownBlock {
+        MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
+                      isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
+                      container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment,
+                      anchorsAbove: names)
     }
 
     /// This block with another content, everything else kept — a formula
@@ -348,7 +446,8 @@ struct MarkdownBlock: Identifiable, Sendable {
         MarkdownBlock(id: id, content: content, sourceLine: sourceLine, joinsPrevious: joinsPrevious,
                       isFrontMatter: isFrontMatter, substitutesFormula: substitutesFormula, listIndent: listIndent,
                       container: container, opensContainer: opensContainer, isFootnoteList: isFootnoteList,
-                      itemHeading: itemHeading, bodySourceLines: bodySourceLines)
+                      itemHeading: itemHeading, bodySourceLines: bodySourceLines, alignment: alignment,
+                      anchorsAbove: anchorsAbove)
     }
 
     /// The level of the document section this block opens — what a folded
@@ -460,10 +559,11 @@ struct MarkdownBlock: Identifiable, Sendable {
         return MarkdownBlock(id: text.id, content: text.content, sourceLine: sourceLine, isFootnoteList: true)
     }
     static func table(index: Int, headers: [String], rows: [[String]], alignments: [TextAlignment],
-                      style: TableStyle, sourceLine: Int, isFrontMatter: Bool = false) -> MarkdownBlock {
+                      style: TableStyle, sourceLine: Int, isFrontMatter: Bool = false,
+                      bodySourceLines: [Int]? = nil) -> MarkdownBlock {
         MarkdownBlock(id: "table-\(index)",
                       content: .table(headers: headers, rows: rows, alignments: alignments, style: style),
-                      sourceLine: sourceLine, isFrontMatter: isFrontMatter)
+                      sourceLine: sourceLine, isFrontMatter: isFrontMatter, bodySourceLines: bodySourceLines)
     }
     static func codeBlock(index: Int, code: String, language: String, sourceLine: Int,
                           isFrontMatter: Bool = false) -> MarkdownBlock {

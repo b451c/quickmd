@@ -33,6 +33,10 @@ final class InlineSyntaxTests: XCTestCase {
                 key += "C"
             }
             if run[AttributeScopes.AppKitAttributes.StrikethroughStyleAttribute.self] != nil { key += "S" }
+            // A script's steps, outermost first: `^` raised (`<sup>`), `_` lowered (`<sub>`).
+            if let place = run[ScriptAttribute.self]?.place {
+                for step in [place.first] + (place.second.map { [$0] } ?? []) { key += step == .sup ? "^" : "_" }
+            }
             if let link = run.link { key += "<\(link.absoluteString)>" }
             let text = String(attributed[run.range].characters)
             if let last = segments.last, last.key == key {

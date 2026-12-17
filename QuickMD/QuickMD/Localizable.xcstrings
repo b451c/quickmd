@@ -1,0 +1,5362 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "" : {
+      "comment" : "(not translated) Empty text: a pill that shows only a symbol, and an empty first piece a printed paragraph is built on.",
+      "shouldTranslate" : false
+    },
+    "“%@” can’t be edited safely: saving would change parts of the file you did not edit." : {
+      "comment" : "Source Edit cannot start: the file's text would not survive a save unchanged (an encoding or bytes the editor cannot keep). %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można bezpiecznie edytować pliku „%@”: zachowanie zmieniłoby fragmenty pliku, których nie edytowano."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法安全编辑“%@”：保存会更改文件中你未编辑的部分。"
+          }
+        }
+      }
+    },
+    "“%@” could not be read." : {
+      "comment" : "Source Edit cannot start: the file could not be read. %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można odczytać pliku „%@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能读取“%@”。"
+          }
+        }
+      }
+    },
+    "“%@” could not be saved: the file did not contain the saved text when read back." : {
+      "comment" : "Source Edit save failed: reading the file back after the save gave other text. %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można zachować pliku „%@”: po ponownym odczycie plik nie zawierał zachowanego tekstu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存“%@”：重新读取时，文件内容与保存的文本不符。"
+          }
+        }
+      }
+    },
+    "“%@” could not be saved." : {
+      "comment" : "Source Edit save failed (title of the alert). %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można zachować pliku „%@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存“%@”。"
+          }
+        }
+      }
+    },
+    "“%@” has been changed by another application." : {
+      "comment" : "Alert title when Source Edit saves over a file another app changed meanwhile. %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik „%@” został zmieniony przez inną aplikację."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”已被其他应用程序更改。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” can’t be edited safely: saving would change parts of the file you did not edit." : {
+      "comment" : "As \"“%@” can’t be edited safely…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” can’t be edited safely: saving would change parts of the file you did not edit."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można bezpiecznie edytować pliku „%1$@” w pakiecie „%2$@”: zachowanie zmieniłoby fragmenty pliku, których nie edytowano."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法安全编辑“%2$@”中的“%1$@”：保存会更改文件中你未编辑的部分。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” could not be read." : {
+      "comment" : "As \"“%@” could not be read.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” could not be read."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można odczytać pliku „%1$@” w pakiecie „%2$@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能读取“%2$@”中的“%1$@”。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” could not be saved: the file did not contain the saved text when read back." : {
+      "comment" : "As \"“%@” could not be saved: the file did not contain…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” could not be saved: the file did not contain the saved text when read back."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można zachować pliku „%1$@” w pakiecie „%2$@”: po ponownym odczycie plik nie zawierał zachowanego tekstu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存“%2$@”中的“%1$@”：重新读取时，文件内容与保存的文本不符。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” could not be saved." : {
+      "comment" : "As \"“%@” could not be saved.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” could not be saved."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można zachować pliku „%1$@” w pakiecie „%2$@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存“%2$@”中的“%1$@”。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” has been changed by another application." : {
+      "comment" : "As \"“%@” has been changed by another application.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” has been changed by another application."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik „%1$@” w pakiecie „%2$@” został zmieniony przez inną aplikację."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”已被其他应用程序更改。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” is not a regular file and cannot be saved in place." : {
+      "comment" : "As \"“%@” is not a regular file…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” is not a regular file and cannot be saved in place."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%1$@” w pakiecie „%2$@” nie jest zwykłym plikiem, więc nie można go zachować w tym samym miejscu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”不是常规文件，无法在原位置保存。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” is read-only." : {
+      "comment" : "As \"“%@” is read-only.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” is read-only."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik „%1$@” w pakiecie „%2$@” jest tylko do odczytu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”为只读文件。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” is too large to edit here (the limit is 2 MB)." : {
+      "comment" : "As \"“%@” is too large to edit here…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” is too large to edit here (the limit is 2 MB)."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik „%1$@” w pakiecie „%2$@” jest za duży, by go tu edytować (limit to 2 MB)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”太大，无法在此编辑（上限为2 MB）。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” no longer exists." : {
+      "comment" : "As \"“%@” no longer exists.\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” no longer exists."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik „%1$@” w pakiecie „%2$@” już nie istnieje."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”已不存在。"
+          }
+        }
+      }
+    },
+    "“%@” in “%@” uses %@, which cannot store some of the characters you typed." : {
+      "comment" : "As \"“%@” uses %@, which cannot store…\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's (put your language's quotation marks around it), the third the encoding's name (keep it).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” in “%2$@” uses %3$@, which cannot store some of the characters you typed."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kodowanie %3$@ pliku „%1$@” w pakiecie „%2$@” nie pozwala zachować niektórych wpisanych znaków."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”使用%3$@编码，无法保存你输入的部分字符。"
+          }
+        }
+      }
+    },
+    "“%@” is not a regular file and cannot be saved in place." : {
+      "comment" : "Source Edit save failed: the path is no plain file (a folder, a device). %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@” nie jest zwykłym plikiem, więc nie można go zachować w tym samym miejscu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”不是常规文件，无法在原位置保存。"
+          }
+        }
+      }
+    },
+    "“%@” is read-only." : {
+      "comment" : "Source Edit cannot start or save: the file may not be written. %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik „%@” jest tylko do odczytu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”为只读文件。"
+          }
+        }
+      }
+    },
+    "“%@” is too large to edit here (the limit is 2 MB)." : {
+      "comment" : "Source Edit cannot start: the file is over the editor's size limit. %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik „%@” jest za duży, by go tu edytować (limit to 2 MB)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”太大，无法在此编辑（上限为2 MB）。"
+          }
+        }
+      }
+    },
+    "“%@” is too large to list" : {
+      "comment" : "Alert after File ▸ Open Folder… stopped at a limit with nothing to open: %@ is the folder's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Folder „%@” jest za duży, by go wyświetlić"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”太大，无法列出"
+          }
+        }
+      }
+    },
+    "“%@” no longer exists." : {
+      "comment" : "Source Edit cannot start or save: the file was deleted or moved. %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik „%@” już nie istnieje."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”已不存在。"
+          }
+        }
+      }
+    },
+    "“%@” uses %@, which cannot store some of the characters you typed." : {
+      "comment" : "Alert title when the file's text encoding cannot hold what was typed: the first %@ is the file's name (put your language's quotation marks around it), the second the encoding's name (UTF-16, ISO Latin 1; keep it).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” uses %2$@, which cannot store some of the characters you typed."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kodowanie %2$@ pliku „%1$@” nie pozwala zachować niektórych wpisanych znaków."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”使用%@编码，无法保存你输入的部分字符。"
+          }
+        }
+      }
+    },
+    "[Image: %@]" : {
+      "comment" : "Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it: the picture is not drawn there, only this word in square brackets with %@, its description (alt text) from the document, as the author wrote it (keep the brackets and the colon or your language's own). Use the same word for a picture as in \"Image\".",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[Obrazek: %@]"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[图像：%@]"
+          }
+        }
+      }
+    },
+    "[Image]" : {
+      "comment" : "Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it that has no description: the picture is not drawn there, only this word in square brackets (keep the brackets). Use the same word for a picture as in \"Image\".",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[Obrazek]"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[图像]"
+          }
+        }
+      }
+    },
+    "%@ (not installed)" : {
+      "comment" : "Settings ▸ Fonts, a row of the font menu: %@ is a font family the settings still name but this Mac no longer has.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (niezainstalowana)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（未安装）"
+          }
+        }
+      }
+    },
+    "%lld diagrams exported as code: drawing them took too long" : {
+      "comment" : "Toast after Export as PDF when some diagrams were exported as their source text because drawing them took too long. One key that varies by plural on %lld (English \"one\": \"1 diagram exported as code: drawing it took too long\").",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagram exported as code: drawing it took too long"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagrams exported as code: drawing them took too long"
+                }
+              }
+            }
+          }
+        },
+        "pl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Wyeksportowano %lld diagramy jako kod: rysowanie trwało za długo"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Wyeksportowano %lld diagramów jako kod: rysowanie trwało za długo"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Wyeksportowano diagram jako kod: rysowanie trwało za długo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Wyeksportowano %lld diagramu jako kod: rysowanie trwało za długo"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld个图表已导出为代码：绘制耗时过长"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld diagrams printed as code: drawing them took too long" : {
+      "comment" : "Toast after Print when some diagrams were printed as their source text because drawing them took too long. One key that varies by plural on %lld (English \"one\": \"1 diagram printed as code: drawing it took too long\").",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagram printed as code: drawing it took too long"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagrams printed as code: drawing them took too long"
+                }
+              }
+            }
+          }
+        },
+        "pl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Wydrukowano %lld diagramy jako kod: rysowanie trwało za długo"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Wydrukowano %lld diagramów jako kod: rysowanie trwało za długo"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Wydrukowano diagram jako kod: rysowanie trwało za długo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Wydrukowano %lld diagramu jako kod: rysowanie trwało za długo"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld个图表已打印为代码：绘制耗时过长"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld/%lld" : {
+      "comment" : "(not translated) Search bar: the current match and the number of matches (\"3/12\"); numbers only.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld/%2$lld"
+          }
+        }
+      },
+      "shouldTranslate" : false
+    },
+    "⌘E opens the document at the line you are reading (%@)." : {
+      "comment" : "Settings ▸ Editor, small print: %@ is a list of editor names (keep them).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "⌘E otwiera dokument w wierszu, który czytasz (%@)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按⌘E会在你正在阅读的那一行打开文稿（适用于%@）。"
+          }
+        }
+      }
+    },
+    "☕" : {
+      "comment" : "(not translated) An emoji: the Support pill's icon (GitHub build).",
+      "shouldTranslate" : false
+    },
+    "0 results" : {
+      "comment" : "Search bar, in place of the match counter when nothing matches.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "0 wyników"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无结果"
+          }
+        }
+      }
+    },
+    "Acknowledgements" : {
+      "comment" : "Help menu item: opens the notices of the components that ship inside QuickMD.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Podziękowania"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "致谢"
+          }
+        }
+      }
+    },
+    "Actual Size" : {
+      "comment" : "View menu item (⌘0): zooms the document back to the default size.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wielkość rzeczywista"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实际大小"
+          }
+        }
+      }
+    },
+    "All Headings" : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list every heading.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wszystkie nagłówki"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部标题"
+          }
+        }
+      }
+    },
+    "Already editing the source." : {
+      "comment" : "Source Edit cannot start: the document is already being edited.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Źródło jest już edytowane."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在编辑源码。"
+          }
+        }
+      }
+    },
+    "Also in the sidebar's context menu." : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, small print under the Show menu: the same choice is in the Contents sidebar's right-click menu.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Także w menu kontekstowym paska bocznego."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "边栏的关联菜单中也有此选项。"
+          }
+        }
+      }
+    },
+    "Applies to the document, print and PDF export — the app's own controls keep the system font. A custom theme can override these with bodyFontFamily / codeFontFamily in its JSON." : {
+      "comment" : "Settings ▸ Fonts, small print under the Code section. bodyFontFamily / codeFontFamily are field names in a theme's JSON file: keep them.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dotyczy dokumentu, druku i eksportu do PDF — elementy sterujące aplikacji zachowują czcionkę systemową. Własny motyw może to zmienić polami bodyFontFamily / codeFontFamily w swoim pliku JSON."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适用于文稿、打印和导出PDF；应用程序自身的控件仍使用系统字体。自定义主题可以在其JSON中用bodyFontFamily / codeFontFamily覆盖这些设置。"
+          }
+        }
+      }
+    },
+    "Auto" : {
+      "comment" : "Settings ▸ Themes: the name of the built-in theme that follows the system's Light / Dark appearance (a theme name in a list).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatyczny"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动"
+          }
+        }
+      }
+    },
+    "Back" : {
+      "comment" : "Go menu item (⌘[): back to the previous place in the document, as in a browser.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wróć"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "返回"
+          }
+        }
+      }
+    },
+    "Back to reference" : {
+      "comment" : "Spoken by VoiceOver for the arrow after a footnote that jumps back to where it is cited.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wróć do odsyłacza"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "返回引用处"
+          }
+        }
+      }
+    },
+    "Bigger" : {
+      "comment" : "View menu item (⌘+): zooms the document in.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Powiększ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大"
+          }
+        }
+      }
+    },
+    "Body text" : {
+      "comment" : "Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of the document's body text.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tekst główny"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正文"
+          }
+        }
+      }
+    },
+    "Built-in" : {
+      "comment" : "Settings ▸ Themes: title of the section listing the themes that come with QuickMD.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wbudowane"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内置"
+          }
+        }
+      }
+    },
+    "Buy Me a Coffee" : {
+      "comment" : "(not translated) A donation service's name: Help ▸ Support QuickMD ☕ submenu item and the Support pill's menu (GitHub build).",
+      "shouldTranslate" : false
+    },
+    "Can’t load “%@”" : {
+      "comment" : "In a picture's place when the folder that holds it may not be read: %@ is the picture's file name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można wczytać „%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载“%@”"
+          }
+        }
+      }
+    },
+    "Can’t load “%@” — click to grant folder access" : {
+      "comment" : "Tooltip over a picture the app may not read: %@ is its file name (put your language's quotation marks around it); a click asks for access to its folder.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można wczytać „%@” — kliknij, aby pozwolić na dostęp do folderu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载“%@”，点按以允许访问文件夹"
+          }
+        }
+      }
+    },
+    "Can’t read this folder" : {
+      "comment" : "Sidebar, under an open folder QuickMD cannot read (no permission, or it is gone).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można odczytać tego folderu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取此文件夹"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+      "comment" : "Button that closes an alert without doing what it asks: the close guard (\"Do you want to save…\"), the first-use editor chooser, the confirmations before a link opens a program or another app, and Source Edit's save-conflict and encoding alerts.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anuluj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消"
+          }
+        }
+      }
+    },
+    "Change its permissions in the Finder, or save a copy." : {
+      "comment" : "Source Edit save failed, the advice under the message: the file is read-only.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zmień jego uprawnienia w Finderze albo zachowaj kopię."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“访达”中更改它的权限，或保存副本。"
+          }
+        }
+      }
+    },
+    "Check for Updates…" : {
+      "comment" : "Help menu item (GitHub build): asks GitHub whether a newer version exists.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprawdź dostępność uaktualnień…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查更新…"
+          }
+        }
+      }
+    },
+    "Choose a location to save the PDF" : {
+      "comment" : "Message of the save panel of File ▸ Export as PDF…",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wybierz, gdzie zachować plik PDF"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选取PDF的保存位置"
+          }
+        }
+      }
+    },
+    "Choose one or more QuickMD theme JSON files to import." : {
+      "comment" : "Message at the top of the file chooser of Settings ▸ Themes ▸ Import Theme….",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wybierz pliki JSON z motywami QuickMD do zaimportowania."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选取要导入的一个或多个QuickMD主题JSON文件。"
+          }
+        }
+      }
+    },
+    "Choose the application ⌘E should open documents in." : {
+      "comment" : "Message at the top of the app chooser (Settings ▸ Editor ▸ Other…, or Other… in the first-use alert).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wybierz aplikację, w której ⌘E ma otwierać dokumenty."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选取按⌘E时用来打开文稿的应用程序。"
+          }
+        }
+      }
+    },
+    "Choose Your External Editor" : {
+      "comment" : "Title of the alert shown the first time ⌘E (Open in External Editor) is used.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wybierz zewnętrzny edytor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选取外部编辑器"
+          }
+        }
+      }
+    },
+    "Clear list" : {
+      "comment" : "Sidebar, Recent section: tooltip and spoken label of the trash button that empties the list of recent documents.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wyczyść listę"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除列表"
+          }
+        }
+      }
+    },
+    "Clear Menu" : {
+      "comment" : "File ▸ Open Recent, last item: empties the list (keep the system's own wording in your language).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wyczyść menu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除菜单"
+          }
+        }
+      }
+    },
+    "Click to enlarge diagram" : {
+      "comment" : "Tooltip over a Mermaid diagram in the document.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kliknij, aby powiększyć diagram"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点按以放大图表"
+          }
+        }
+      }
+    },
+    "Click to enlarge image" : {
+      "comment" : "Tooltip over a picture or an SVG image in the document.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kliknij, aby powiększyć obrazek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点按以放大图像"
+          }
+        }
+      }
+    },
+    "Close" : {
+      "comment" : "File menu item (⌘W): closes the document's tab or window.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamknij"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
+        }
+      }
+    },
+    "Close Folder" : {
+      "comment" : "Sidebar: tooltip and spoken label of the x button that takes the open folder out of the sidebar.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamknij folder"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭文件夹"
+          }
+        }
+      }
+    },
+    "Close search (Esc)" : {
+      "comment" : "Search bar: tooltip of the x button.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamknij wyszukiwanie (Esc)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭搜索(Esc)"
+          }
+        }
+      }
+    },
+    "Close Tab" : {
+      "comment" : "Banner over a document whose file is gone: closes the tab.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zamknij kartę"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭标签页"
+          }
+        }
+      }
+    },
+    "Code" : {
+      "comment" : "Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of code.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kod"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代码"
+          }
+        }
+      }
+    },
+    "Collapse" : {
+      "comment" : "Tooltip of the disclosure triangle of a folding block (a <details> block): folds it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwiń"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "折叠"
+          }
+        }
+      }
+    },
+    "Collapse section" : {
+      "comment" : "Spoken hint and tooltip of the chevron beside a heading whose section is open: pressing it folds (hides) the section.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwiń sekcję"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "折叠章节"
+          }
+        }
+      }
+    },
+    "collapsed" : {
+      "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is folded (a state; lowercase, as it is read after the name).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "zwinięte"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已折叠"
+          }
+        }
+      }
+    },
+    "Comfortable" : {
+      "comment" : "Settings ▸ Fonts ▸ Spacing: one of two segments, the roomier line spacing (the other is Compact).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swobodne"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "宽松"
+          }
+        }
+      }
+    },
+    "Compact" : {
+      "comment" : "Settings ▸ Fonts ▸ Spacing: one of two segments, the tighter line spacing (the other is Comfortable).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwarte"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧凑"
+          }
+        }
+      }
+    },
+    "Contents" : {
+      "comment" : "Title of the Contents sidebar (the document's table of contents).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spis treści"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录"
+          }
+        }
+      }
+    },
+    "Contents Sidebar" : {
+      "comment" : "Settings ▸ General: section title (the Contents sidebar's settings).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spis treści"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录边栏"
+          }
+        }
+      }
+    },
+    "Copied %lld characters" : {
+      "comment" : "Toast after a copy of selected text: how many characters were copied (fewer than two words). One key that varies by plural on %lld.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copied %lld character"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copied %lld characters"
+                }
+              }
+            }
+          }
+        },
+        "pl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skopiowano %lld znaki"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skopiowano %lld znaków"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skopiowano %lld znak"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skopiowano %lld znaku"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "已拷贝%lld个字符"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Copied %lld characters · %lld words" : {
+      "comment" : "Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied %#@characters@ · %#@words@"
+          },
+          "substitutions" : {
+            "characters" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg character"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg characters"
+                    }
+                  }
+                }
+              }
+            },
+            "words" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg word"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg words"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skopiowano %#@characters@ · %#@words@"
+          },
+          "substitutions" : {
+            "characters" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "few" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg znaki"
+                    }
+                  },
+                  "many" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg znaków"
+                    }
+                  },
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg znak"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg znaku"
+                    }
+                  }
+                }
+              }
+            },
+            "words" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "few" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg słowa"
+                    }
+                  },
+                  "many" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg słów"
+                    }
+                  },
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg słowo"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg słowa"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拷贝%#@characters@ · %#@words@"
+          },
+          "substitutions" : {
+            "characters" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg个字符"
+                    }
+                  }
+                }
+              }
+            },
+            "words" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg个词"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Copied %lld commands" : {
+      "comment" : "Toast after a copy of a code block of shell commands: how many commands were copied (the prompts left out). One key that varies by plural on %lld; the English \"one\" form leaves the number out.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copied command"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Copied %lld commands"
+                }
+              }
+            }
+          }
+        },
+        "pl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skopiowano %lld polecenia"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skopiowano %lld poleceń"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skopiowano polecenie"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Skopiowano %lld polecenia"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "已拷贝%lld条命令"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Copy" : {
+      "comment" : "Document's context menu (right-click in the text): copies the selected text.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopiuj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝"
+          }
+        }
+      }
+    },
+    "Copy code" : {
+      "comment" : "Tooltip and spoken label of the copy button on a code block.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopiuj kod"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝代码"
+          }
+        }
+      }
+    },
+    "Copy Markdown" : {
+      "comment" : "Edit menu item (⇧⌘C): copies the whole document's Markdown source.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopiuj Markdown"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝Markdown"
+          }
+        }
+      }
+    },
+    "Copy saved" : {
+      "comment" : "Toast after Source Edit's Save a Copy.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowano kopię"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存副本"
+          }
+        }
+      }
+    },
+    "Copy section" : {
+      "comment" : "Tooltip of the copy button beside a heading and on a row of the Contents sidebar: copies that section's Markdown.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopiuj sekcję"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝章节"
+          }
+        }
+      }
+    },
+    "Copy selected text automatically" : {
+      "comment" : "Settings ▸ General ▸ Selection: checkbox.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatycznie kopiuj zaznaczony tekst"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动拷贝所选文本"
+          }
+        }
+      }
+    },
+    "Copy source" : {
+      "comment" : "Document's top-right pill (its text shows on hover) and its tooltip: copies the whole Markdown source.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopiuj źródło"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝源码"
+          }
+        }
+      }
+    },
+    "Couldn’t find “%@”" : {
+      "comment" : "Toast or alert when a link to a local file points to nothing. %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można znaleźć „%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到“%@”"
+          }
+        }
+      }
+    },
+    "Couldn’t open “%@”" : {
+      "comment" : "Toast or alert when a link to a local file cannot open. %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można otworzyć „%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能打开“%@”"
+          }
+        }
+      }
+    },
+    "Couldn’t open “%@” without folder access" : {
+      "comment" : "Toast or alert when a link to a local file cannot open: the folder may not be read. %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można otworzyć „%@” bez dostępu do folderu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有文件夹访问权限，未能打开“%@”"
+          }
+        }
+      }
+    },
+    "Couldn't read the file" : {
+      "comment" : "Toast after View ▸ Reload when the file could not be read.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można odczytać pliku"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能读取文件"
+          }
+        }
+      }
+    },
+    "Custom" : {
+      "comment" : "Settings ▸ Themes: title of the section listing the reader's own themes.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Własne"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义"
+          }
+        }
+      }
+    },
+    "Custom theme" : {
+      "comment" : "Settings ▸ Themes: spoken label of the list of custom themes (hidden on screen).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Własny motyw"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义主题"
+          }
+        }
+      }
+    },
+    "Default zoom" : {
+      "comment" : "Settings ▸ Fonts: label of the menu that picks the size documents open at (percentages).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Domyślne powiększenie"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认缩放"
+          }
+        }
+      }
+    },
+    "Discard Changes" : {
+      "comment" : "File menu item while editing the source: throws away the unsaved edits.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odrzuć zmiany"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃更改"
+          }
+        }
+      }
+    },
+    "Do you want to save the changes you made to “%@” in “%@”?" : {
+      "comment" : "As \"Do you want to save the changes you made to “%@”?\" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Do you want to save the changes you made to “%1$@” in “%2$@”?"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Czy chcesz zachować zmiany dokonane w dokumencie „%1$@” w pakiecie „%2$@”?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你要保存对“%2$@”中的文稿“%1$@”所做的更改吗？"
+          }
+        }
+      }
+    },
+    "Do you want to save the changes you made to “%@”?" : {
+      "comment" : "Alert when a window with unsaved Source Edit changes closes (as the system asks in other apps). %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Czy chcesz zachować zmiany dokonane w dokumencie „%@”?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你要保存对文稿“%@”所做的更改吗？"
+          }
+        }
+      }
+    },
+    "Documents" : {
+      "comment" : "Title of the document sidebar (recent documents and the open folder).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dokumenty"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文稿"
+          }
+        }
+      }
+    },
+    "Documents already open stay as they are. Takes full effect after restarting QuickMD." : {
+      "comment" : "Settings ▸ General ▸ Windows, small print under the checkbox.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Już otwarte dokumenty pozostają bez zmian. Pełny efekt po ponownym uruchomieniu QuickMD."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已打开的文稿保持不变。重新启动QuickMD后完全生效。"
+          }
+        }
+      }
+    },
+    "Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact." : {
+      "comment" : "Settings ▸ Fonts, small print under Default zoom and Spacing. \"Comfortable\" and \"Compact\" are the two Spacing segments: use the same words as there.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dokumenty otwierają się w tej wielkości. ⌘+ i ⌘− zmieniają powiększenie jednego okna; ⌘0 przywraca tę wielkość. „Swobodne” dodaje miejsca między wierszami i punktami list. Druk i eksport do PDF zawsze używają 100% i odstępów „Zwarte”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文稿以此大小打开。⌘+和⌘−缩放单个窗口；⌘0恢复到此大小。“宽松”会增大行与列表项之间的间距。打印和导出PDF始终使用100%和“紧凑”。"
+          }
+        }
+      }
+    },
+    "Don’t Save" : {
+      "comment" : "Button of the alert \"Do you want to save the changes…\": closes without saving (as the system writes it in other apps).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie zachowuj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不保存"
+          }
+        }
+      }
+    },
+    "Done" : {
+      "comment" : "Button that ends a mode: the Done pill of Source Edit (finish editing), and the button that closes an enlarged diagram or picture.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gotowe"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成"
+          }
+        }
+      }
+    },
+    "Done Editing" : {
+      "comment" : "File menu item while editing the source (⌥⌘E): leaves Source Edit (the other state of \"Edit Source\").",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zakończ edycję"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成编辑"
+          }
+        }
+      }
+    },
+    "Done editing (Esc)" : {
+      "comment" : "Tooltip of the Done pill in Source Edit.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zakończ edycję (Esc)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成编辑(Esc)"
+          }
+        }
+      }
+    },
+    "Edit" : {
+      "comment" : "Document's top-right pill (its text shows on hover): edit the Markdown source in place (verb).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edytuj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑"
+          }
+        }
+      }
+    },
+    "Edit Side by Side" : {
+      "comment" : "File menu item (⌥⇧⌘E): edits the Markdown source with the rendered document beside it (the other state of \"Editor Only\").",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edytuj z podglądem"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "并排编辑"
+          }
+        }
+      }
+    },
+    "Edit Source" : {
+      "comment" : "File menu item (⌥⌘E): edit the Markdown source in place (the other state of \"Done Editing\").",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edytuj źródło"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑源码"
+          }
+        }
+      }
+    },
+    "Edit source (⌥⌘E) · Option-click to edit side by side (⌥⇧⌘E)" : {
+      "comment" : "Tooltip of the Edit pill.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edytuj źródło (⌥⌘E) · kliknij z klawiszem Option, aby edytować z podglądem (⌥⇧⌘E)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑源码(⌥⌘E) · 按住Option键点按以并排编辑(⌥⇧⌘E)"
+          }
+        }
+      }
+    },
+    "Editor" : {
+      "comment" : "Settings tab title: the external editor's settings.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edytor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑器"
+          }
+        }
+      }
+    },
+    "Editor Only" : {
+      "comment" : "Source Edit pill and File menu item: turns side by side off, only the source editor shows (the other state of \"Side by Side\" / \"Edit Side by Side\").",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tylko edytor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅编辑器"
+          }
+        }
+      }
+    },
+    "embedded %@ image, %@" : {
+      "comment" : "Inside \"Embedded image could not be shown (…)\": the first %@ is the picture's type as its data names it (PNG, SVG), the second its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "embedded %1$@ image, %2$@"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "osadzony obrazek %1$@, %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的%@图像，%@"
+          }
+        }
+      }
+    },
+    "Embedded image could not be shown" : {
+      "comment" : "In the place of a picture embedded in the document (a data: address) that could not be shown.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można pokazać osadzonego obrazka"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能显示嵌入的图像"
+          }
+        }
+      }
+    },
+    "Embedded image could not be shown (%@)" : {
+      "comment" : "In the place of a picture embedded in the document that could not be shown: %@ is what it is, e.g. \"embedded PNG image, 3 KB\".",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można pokazać osadzonego obrazka (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能显示嵌入的图像（%@）"
+          }
+        }
+      }
+    },
+    "Embedded image too large (%@)" : {
+      "comment" : "In the place of a picture embedded in the document that is too large to show: %@ is what it is, e.g. \"embedded PNG image, 30 MB\".",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Osadzony obrazek jest za duży (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的图像太大（%@）"
+          }
+        }
+      }
+    },
+    "embedded image, %@" : {
+      "comment" : "Inside \"Embedded image could not be shown (…)\" when the picture's type is not known: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "osadzony obrazek, %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的图像，%@"
+          }
+        }
+      }
+    },
+    "embedded non-image data, %@" : {
+      "comment" : "Inside \"Embedded image could not be shown (…)\" when the embedded data is no picture: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "osadzone dane niebędące obrazkiem, %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的非图像数据，%@"
+          }
+        }
+      }
+    },
+    "Enlarge diagram" : {
+      "comment" : "Spoken label of a Mermaid diagram in the document (pressing it enlarges it).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Powiększ diagram"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大图表"
+          }
+        }
+      }
+    },
+    "Enlarge image" : {
+      "comment" : "Tooltip of a picture's enlarge button, and the spoken label of a picture without a description: opens it enlarged.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Powiększ obrazek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大图像"
+          }
+        }
+      }
+    },
+    "Enlarge image: %@" : {
+      "comment" : "Spoken label (VoiceOver) of a picture: opens it enlarged. %@ is its description (alt text) from the document.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Powiększ obrazek: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大图像：%@"
+          }
+        }
+      }
+    },
+    "Enlarge SVG image" : {
+      "comment" : "Spoken label of an SVG image in the document (pressing it enlarges it). SVG is a format's name.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Powiększ obrazek SVG"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大SVG图像"
+          }
+        }
+      }
+    },
+    "Exit Reading Mode" : {
+      "comment" : "View menu item (⇧⌘R) while Reading Mode is on (the other state of \"Reading Mode\").",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opuść tryb czytania"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出阅读模式"
+          }
+        }
+      }
+    },
+    "Expand" : {
+      "comment" : "Tooltip of the disclosure triangle of a folding block (a <details> block): unfolds it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rozwiń"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开"
+          }
+        }
+      }
+    },
+    "Expand section" : {
+      "comment" : "Spoken hint and tooltip of the chevron beside a heading whose section is folded: pressing it shows the section again.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rozwiń sekcję"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开章节"
+          }
+        }
+      }
+    },
+    "expanded" : {
+      "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is open (a state; lowercase, as it is read after the name).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rozwinięte"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已展开"
+          }
+        }
+      }
+    },
+    "Export as PDF" : {
+      "comment" : "Title of the save panel of File ▸ Export as PDF…",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eksportuj jako PDF"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出为PDF"
+          }
+        }
+      }
+    },
+    "Export as PDF…" : {
+      "comment" : "File menu item: exports the document as a PDF file.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eksportuj jako PDF…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出为PDF…"
+          }
+        }
+      }
+    },
+    "Export Error" : {
+      "comment" : "Title of the alert when Export as PDF failed.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Błąd eksportu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出错误"
+          }
+        }
+      }
+    },
+    "External editor" : {
+      "comment" : "Settings ▸ Editor: label of the menu that picks the app ⌘E opens documents in.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zewnętrzny edytor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外部编辑器"
+          }
+        }
+      }
+    },
+    "Failed to create PDF for printing" : {
+      "comment" : "Alert of File ▸ Print… when the pages could not be made.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można utworzyć stron do druku"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能创建用于打印的PDF"
+          }
+        }
+      }
+    },
+    "Failed to create print operation" : {
+      "comment" : "Alert of File ▸ Print… when the system's print job could not start.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można rozpocząć drukowania"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能开始打印"
+          }
+        }
+      }
+    },
+    "Failed to generate PDF" : {
+      "comment" : "Alert of Export as PDF when the PDF could not be made.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można utworzyć pliku PDF"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能生成PDF"
+          }
+        }
+      }
+    },
+    "Failed to render document for printing" : {
+      "comment" : "Alert of File ▸ Print… when the document could not be laid out for print.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można przygotować dokumentu do druku"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能准备文稿以进行打印"
+          }
+        }
+      }
+    },
+    "Failed to save PDF: %@" : {
+      "comment" : "Alert of Export as PDF when the file could not be written: %@ is the system's reason.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można zachować pliku PDF: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存PDF：%@"
+          }
+        }
+      }
+    },
+    "File can’t be read at %@" : {
+      "comment" : "Banner over a document whose file can no longer be read: %@ is the file's path.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można odczytać pliku %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取位于%@的文件"
+          }
+        }
+      }
+    },
+    "File can’t be read at this location" : {
+      "comment" : "Banner over a document whose file can no longer be read, when its path is unknown.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można odczytać pliku w tym miejscu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法在此位置读取文件"
+          }
+        }
+      }
+    },
+    "File no longer exists at %@" : {
+      "comment" : "Banner over a document whose file was deleted or moved: %@ is the file's path.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik %@ już nie istnieje"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位于%@的文件已不存在"
+          }
+        }
+      }
+    },
+    "File no longer exists at this location" : {
+      "comment" : "Banner over a document whose file was deleted or moved, when its path is unknown.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pliku nie ma już w tym miejscu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此位置已不存在该文件"
+          }
+        }
+      }
+    },
+    "Find…" : {
+      "comment" : "Edit menu item (⌘F): search the document.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Znajdź…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查找…"
+          }
+        }
+      }
+    },
+    "Fit diagram to window" : {
+      "comment" : "Tooltip of a button in the enlarged diagram view.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dopasuj diagram do okna"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩放图表至窗口大小"
+          }
+        }
+      }
+    },
+    "Fold All Sections" : {
+      "comment" : "View menu item: folds (hides) the sections under their headings.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwiń wszystkie sekcje"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "折叠所有章节"
+          }
+        }
+      }
+    },
+    "font not installed, using the system font instead: %@" : {
+      "comment" : "Settings ▸ Themes, after a theme file's name: %@ is a list of missing fonts, each \"field “family”\" (the field names stay English).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "brak czcionki, zamiast niej użyto systemowej: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未安装字体，已改用系统字体：%@"
+          }
+        }
+      }
+    },
+    "Fonts" : {
+      "comment" : "Settings tab title.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Czcionki"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字体"
+          }
+        }
+      }
+    },
+    "Footnote %@" : {
+      "comment" : "Spoken by VoiceOver for a footnote reference in the text: %@ is the footnote's number.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przypis %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "脚注%@"
+          }
+        }
+      }
+    },
+    "Forward" : {
+      "comment" : "Go menu item (⌘]): forward again after Back, as in a browser.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dalej"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前进"
+          }
+        }
+      }
+    },
+    "General" : {
+      "comment" : "Settings tab title.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ogólne"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通用"
+          }
+        }
+      }
+    },
+    "Go" : {
+      "comment" : "Title of the Go menu in the menu bar (Back, Forward), as in the Finder.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Idź"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前往"
+          }
+        }
+      }
+    },
+    "Grant Access" : {
+      "comment" : "Button of the folder chooser that asks for access to the document's folder (App Store build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pozwól na dostęp"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问"
+          }
+        }
+      }
+    },
+    "Grant Folder Access" : {
+      "comment" : "Button in a picture's place when the folder that holds it may not be read: asks for access to that folder.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pozwól na dostęp do folderu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问文件夹"
+          }
+        }
+      }
+    },
+    "Grant Folder Access…" : {
+      "comment" : "Context menu of a picture the app may not read: asks for access to its folder.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pozwól na dostęp do folderu…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问文件夹…"
+          }
+        }
+      }
+    },
+    "H" : {
+      "comment" : "(not translated) Measuring text: one line of print, never shown.",
+      "shouldTranslate" : false
+    },
+    "H\nH" : {
+      "comment" : "(not translated) Measuring text: two lines of print, never shown.",
+      "shouldTranslate" : false
+    },
+    "Hide recent documents" : {
+      "comment" : "Sidebar: spoken label of the button that hides the document sidebar.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ukryj ostatnie dokumenty"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏最近使用的文稿"
+          }
+        }
+      }
+    },
+    "Hide recent documents (⇧⌘D)" : {
+      "comment" : "Sidebar: tooltip of the button that hides the document sidebar.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ukryj ostatnie dokumenty (⇧⌘D)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏最近使用的文稿(⇧⌘D)"
+          }
+        }
+      }
+    },
+    "Hide table of contents" : {
+      "comment" : "Contents sidebar: spoken label of the button that hides it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ukryj spis treści"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏目录"
+          }
+        }
+      }
+    },
+    "Hide table of contents (⇧⌘T)" : {
+      "comment" : "Contents sidebar: tooltip of the button that hides it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ukryj spis treści (⇧⌘T)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏目录(⇧⌘T)"
+          }
+        }
+      }
+    },
+    "Image" : {
+      "comment" : "A picture without a description: the label of its chip in a row of pictures, and the title of the window that shows it enlarged.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obrazek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图像"
+          }
+        }
+      }
+    },
+    "Image: %@" : {
+      "comment" : "In a picture's place when it cannot be shown: %@ is its description (alt text) from the document, or its address.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Obrazek: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图像：%@"
+          }
+        }
+      }
+    },
+    "Import" : {
+      "comment" : "Button of the file chooser of Settings ▸ Themes ▸ Import Theme… (verb).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importuj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入"
+          }
+        }
+      }
+    },
+    "Import failed: %@" : {
+      "comment" : "Settings ▸ Themes, under the theme list: %@ says why a theme file could not be imported (our sentence or the system's).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można zaimportować: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入失败：%@"
+          }
+        }
+      }
+    },
+    "Import Theme…" : {
+      "comment" : "Settings ▸ Themes: button that opens a file chooser for theme files.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importuj motyw…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入主题…"
+          }
+        }
+      }
+    },
+    "invalid hex color (expected 6 or 8 hex digits) in: %@" : {
+      "comment" : "Settings ▸ Themes, after a theme file's name: %@ lists the theme's JSON fields with a bad colour (textColor, linkColor, …; they stay English).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nieprawidłowy kolor hex (oczekiwano 6 lub 8 cyfr szesnastkowych) w: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "十六进制颜色无效（应为6或8位十六进制数字），位于：%@"
+          }
+        }
+      }
+    },
+    "Keep My Version" : {
+      "comment" : "Button of the Source Edit banner \"This file changed on disk…\": keeps the text in the editor.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pozostaw moją wersję"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留我的版本"
+          }
+        }
+      }
+    },
+    "Ko-fi" : {
+      "comment" : "(not translated) A donation service's name: Help ▸ Support QuickMD ☕ submenu item and the Support pill's menu (GitHub build).",
+      "shouldTranslate" : false
+    },
+    "Large Tip" : {
+      "comment" : "Tip Jar (App Store build): the name of the largest of three tips.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duży napiwek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大额打赏"
+          }
+        }
+      }
+    },
+    "Link" : {
+      "comment" : "Spoken label (VoiceOver) of a picture without a description that is a link.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Łącze"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "链接"
+          }
+        }
+      }
+    },
+    "Link: %@" : {
+      "comment" : "Spoken label (VoiceOver) of a picture that is a link: %@ is its description (alt text) from the document.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Łącze: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "链接：%@"
+          }
+        }
+      }
+    },
+    "list.separator" : {
+      "comment" : "Between two names in a list inside a sentence (editor names, theme field names, font names).",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : ", "
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ", "
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "、"
+          }
+        }
+      }
+    },
+    "Load Disk Version" : {
+      "comment" : "Button of the alert \"… has been changed by another application\" and of the Source Edit banner \"This file changed on disk…\": shows the file as it is on disk (Undo brings the edits back).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wczytaj wersję z dysku"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加载磁盘上的版本"
+          }
+        }
+      }
+    },
+    "Loading…" : {
+      "comment" : "Tip Jar (App Store build): shown while the tips are fetched from the App Store.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wczytuję…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载…"
+          }
+        }
+      }
+    },
+    "Look Up “%@”" : {
+      "comment" : "Document's context menu: looks up the word under the pointer in the dictionary. %@ is that word from the document; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprawdź „%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查询“%@”"
+          }
+        }
+      }
+    },
+    "Medium Tip" : {
+      "comment" : "Tip Jar (App Store build): the name of the middle tip.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Średni napiwek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中额打赏"
+          }
+        }
+      }
+    },
+    "Mermaid Diagram" : {
+      "comment" : "Title of the enlarged diagram view. Mermaid is the diagram language's name: keep it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diagram Mermaid"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mermaid图表"
+          }
+        }
+      }
+    },
+    "Next match" : {
+      "comment" : "Search bar: tooltip of the down-arrow button.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Następny wynik"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一个匹配项"
+          }
+        }
+      }
+    },
+    "No document content to export" : {
+      "comment" : "Alert of Export as PDF when the document is empty.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brak treści do eksportu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有可导出的文稿内容"
+          }
+        }
+      }
+    },
+    "No documents opened yet" : {
+      "comment" : "Sidebar, Recent section, when the list is empty.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie otwarto jeszcze żadnych dokumentów"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未打开任何文稿"
+          }
+        }
+      }
+    },
+    "No headings up to H%lld" : {
+      "comment" : "Contents sidebar, when the chosen depth hides every heading: %lld is a heading level, 2 to 4 (H2 = a second-level heading).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brak nagłówków do H%lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有H1至H%lld级的标题"
+          }
+        }
+      }
+    },
+    "No Markdown files" : {
+      "comment" : "Sidebar, under an open folder that holds no Markdown file.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brak plików Markdown"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有Markdown文件"
+          }
+        }
+      }
+    },
+    "No Markdown files in “%@”" : {
+      "comment" : "Alert after File ▸ Open Folder… found nothing to open: %@ is the folder's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brak plików Markdown w folderze „%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”中没有Markdown文件"
+          }
+        }
+      }
+    },
+    "OK" : {
+      "comment" : "Button that acknowledges an alert with one message: Export and Print errors, File ▸ Open Folder… and opening failures, and the alert after a failed save in Source Edit.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "好"
+          }
+        }
+      }
+    },
+    "Open" : {
+      "comment" : "Button that goes ahead and opens (verb): the folder chooser of File ▸ Open Folder…, and the confirmations before a link opens a program or another app.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwórz"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开"
+          }
+        }
+      }
+    },
+    "Open “%@:” link?" : {
+      "comment" : "Title of the alert before a link opens another app (mailto:, a custom scheme): %@ is the scheme (mailto); put your language's quotation marks around it, keep the colon.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otworzyć łącze „%@:”?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要打开“%@:”链接吗？"
+          }
+        }
+      }
+    },
+    "Open “%@”?" : {
+      "comment" : "Title of the alert before a link opens a program or a script on this Mac: %@ is the file's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otworzyć „%@”?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要打开“%@”吗？"
+          }
+        }
+      }
+    },
+    "Open documents in separate windows" : {
+      "comment" : "Settings ▸ General ▸ Windows: checkbox (windows instead of tabs).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwieraj dokumenty w osobnych oknach"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在单独的窗口中打开文稿"
+          }
+        }
+      }
+    },
+    "Open Folder…" : {
+      "comment" : "File menu item (⇧⌘O): choose a folder whose Markdown files the sidebar lists.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwórz folder…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开文件夹…"
+          }
+        }
+      }
+    },
+    "Open in External Editor" : {
+      "comment" : "File menu item (⌘E): opens the document in another app.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwórz w zewnętrznym edytorze"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在外部编辑器中打开"
+          }
+        }
+      }
+    },
+    "Open in External Editor (⌘E)" : {
+      "comment" : "Settings ▸ Editor: section title.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwórz w zewnętrznym edytorze (⌘E)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在外部编辑器中打开(⌘E)"
+          }
+        }
+      }
+    },
+    "Open Recent" : {
+      "comment" : "File menu: the system's Open Recent submenu, written back when the system leaves it blank (keep the system's own wording in your language).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwórz ostatnie"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开最近使用"
+          }
+        }
+      }
+    },
+    "Open Themes Folder" : {
+      "comment" : "Settings ▸ Themes: button that shows the custom themes folder in the Finder.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwórz folder motywów"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开主题文件夹"
+          }
+        }
+      }
+    },
+    "Opened in %@" : {
+      "comment" : "Toast after ⌘E: %@ is the app's name.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwarto w aplikacji %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在“%@”中打开"
+          }
+        }
+      }
+    },
+    "Opened in %@ at line %@" : {
+      "comment" : "Toast after ⌘E: the first %@ is the app's name, the second the line number the app was sent to (digits).",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Opened in %1$@ at line %2$@"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwarto w aplikacji %1$@, wiersz %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在“%@”中打开第%@行"
+          }
+        }
+      }
+    },
+    "openRecent.sharedName" : {
+      "comment" : "File ▸ Open Recent: an entry whose file name another entry shares, as the system menu writes it. The first %@ is the file's name, the second its folder's name.",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ — %2$@"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ — %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ — %@"
+          }
+        }
+      }
+    },
+    "Other…" : {
+      "comment" : "Last item of the editor menu in the first-use alert, and a Settings ▸ Editor button: choose another app.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inny…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他…"
+          }
+        }
+      }
+    },
+    "Page numbers" : {
+      "comment" : "Export as PDF's options under the save panel: a check box that prints page numbers.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Numery stron"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页码"
+          }
+        }
+      }
+    },
+    "Parsing…" : {
+      "comment" : "In the document's place while a large document is being read.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wczytuję…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在读取…"
+          }
+        }
+      }
+    },
+    "Paste" : {
+      "comment" : "Edit ▸ Undo / Redo in the source editor names the step: \"Undo Paste\" (the system adds Undo / Redo).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wklej"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴"
+          }
+        }
+      }
+    },
+    "Preparing diagrams…" : {
+      "comment" : "Toast while Print or Export as PDF draws the document's diagrams.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przygotowuję diagramy…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备图表…"
+          }
+        }
+      }
+    },
+    "Previous match" : {
+      "comment" : "Search bar: tooltip of the up-arrow button.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Poprzedni wynik"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一个匹配项"
+          }
+        }
+      }
+    },
+    "Print Error" : {
+      "comment" : "Title of the alert when Print failed.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Błąd drukowania"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打印错误"
+          }
+        }
+      }
+    },
+    "Print…" : {
+      "comment" : "File menu item (⌘P): prints the document.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drukuj…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打印…"
+          }
+        }
+      }
+    },
+    "Processing…" : {
+      "comment" : "Tip Jar (App Store build): shown while a purchase is in progress.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przetwarzam…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在处理…"
+          }
+        }
+      }
+    },
+    "QuickMD Help" : {
+      "comment" : "Help menu item: opens QuickMD's page on GitHub.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pomoc aplikacji QuickMD"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD帮助"
+          }
+        }
+      }
+    },
+    "QuickMD is free and always will be. If you find it useful, consider leaving a tip!" : {
+      "comment" : "Tip Jar (App Store build): the sentence under the title.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD jest bezpłatny i zawsze taki będzie. Jeśli Ci się przydaje, możesz zostawić napiwek."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD永久免费。如果你觉得它有用，不妨打赏一下！"
+          }
+        }
+      }
+    },
+    "QuickMD needs access to this folder to display local images and open linked files. This is a one-time prompt per folder." : {
+      "comment" : "Message of the folder chooser that asks for access to the document's folder (App Store build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD potrzebuje dostępu do tego folderu, aby pokazywać lokalne obrazki i otwierać pliki, do których prowadzą łącza. To pytanie pojawia się raz dla każdego folderu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD需要访问此文件夹，才能显示本地图像和打开链接的文件。每个文件夹只会询问一次。"
+          }
+        }
+      }
+    },
+    "QuickMD will open documents in this app when you press ⌘E.\nYou can change it anytime in Settings → Editor." : {
+      "comment" : "Text of the first-use \"Choose Your External Editor\" alert, two lines; \"Settings → Editor\" names the Settings tab: use the same words as there.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Po naciśnięciu ⌘E QuickMD otworzy dokumenty w tej aplikacji.\nMożesz to zmienić w każdej chwili: Ustawienia → Edytor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按下⌘E时，QuickMD会在此应用程序中打开文稿。\n你可以随时在“设置”→“编辑器”中更改。"
+          }
+        }
+      }
+    },
+    "Reading Mode" : {
+      "comment" : "View menu item (⇧⌘R): a narrower column without distractions; also the toast when it turns on while Source Edit owns Esc.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tryb czytania"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读模式"
+          }
+        }
+      }
+    },
+    "Reading Mode (Esc to exit)" : {
+      "comment" : "Toast when Reading Mode turns on: Esc turns it off again.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tryb czytania (Esc, aby wyjść)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读模式（按Esc退出）"
+          }
+        }
+      }
+    },
+    "Recent" : {
+      "comment" : "Sidebar: title of the recent documents section.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ostatnie"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近使用"
+          }
+        }
+      }
+    },
+    "Recent Documents" : {
+      "comment" : "View menu item (⇧⌘D): shows or hides the document sidebar.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ostatnie dokumenty"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近使用的文稿"
+          }
+        }
+      }
+    },
+    "Reload" : {
+      "comment" : "Re-read from disk (verb): View menu item (⌘R) and the document's top-right pill re-read the document; the Settings ▸ Themes button re-reads the themes folder.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odśwież"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新加载"
+          }
+        }
+      }
+    },
+    "Reload from disk (⌘R)" : {
+      "comment" : "Tooltip of the Reload pill.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odśwież z dysku (⌘R)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从磁盘重新加载(⌘R)"
+          }
+        }
+      }
+    },
+    "Reloaded" : {
+      "comment" : "Toast after View ▸ Reload: the document was read again and changed.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odświeżono"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已重新加载"
+          }
+        }
+      }
+    },
+    "Reloaded · no changes" : {
+      "comment" : "Toast after View ▸ Reload: the document was read again and nothing had changed.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odświeżono · bez zmian"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已重新加载 · 无更改"
+          }
+        }
+      }
+    },
+    "Remove from list" : {
+      "comment" : "Sidebar, Recent section: tooltip and spoken label of the x on a recent document.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usuń z listy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从列表中移除"
+          }
+        }
+      }
+    },
+    "Rendering…" : {
+      "comment" : "In the document's place while a large document is being laid out.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przygotowuję widok…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在排版…"
+          }
+        }
+      }
+    },
+    "Reset zoom" : {
+      "comment" : "Document's top-right pill (it shows the zoom percentage, this text on hover): back to the default zoom.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przywróć powiększenie"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还原缩放"
+          }
+        }
+      }
+    },
+    "Reset zoom to %@ (⌘0)" : {
+      "comment" : "Tooltip of the zoom pill: %@ is the default zoom as a percentage (\"100%\").",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przywróć powiększenie do %@ (⌘0)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将缩放还原为%@(⌘0)"
+          }
+        }
+      }
+    },
+    "Save" : {
+      "comment" : "Saves the edited source (verb): File menu item (⌘S), the Source Edit pill, and the button of the alert \"Do you want to save the changes…\".",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowaj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存"
+          }
+        }
+      }
+    },
+    "Save (⌘S)" : {
+      "comment" : "Tooltip of the Save pill.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowaj (⌘S)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存(⌘S)"
+          }
+        }
+      }
+    },
+    "Save a Copy" : {
+      "comment" : "Title of the save panel of Source Edit's Save a Copy.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowaj kopię"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存副本"
+          }
+        }
+      }
+    },
+    "Save a copy to keep your changes." : {
+      "comment" : "Source Edit save failed, the advice under the message: the file is gone, a copy keeps the edits.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowaj kopię, aby nie stracić zmian."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请保存副本以保留你的更改。"
+          }
+        }
+      }
+    },
+    "Save a Copy…" : {
+      "comment" : "Button of the alert after a failed save in Source Edit: saves the edited text to another file.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowaj kopię…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存副本…"
+          }
+        }
+      }
+    },
+    "Save Anyway" : {
+      "comment" : "Button of the alert \"… has been changed by another application\": saves the edited text over the other version.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowaj mimo to"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仍要保存"
+          }
+        }
+      }
+    },
+    "Save Anyway replaces the other version with yours. Load Disk Version shows the file as it is on disk; Undo brings your text back." : {
+      "comment" : "Text of the alert \"… has been changed by another application\": what its buttons do (Save Anyway and Load Disk Version are the buttons' names: write them as you translate those keys).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„Zachowaj mimo to” zastąpi tamtą wersję Twoją. „Wczytaj wersję z dysku” pokaże plik taki, jaki jest na dysku; Cofnij przywróci Twój tekst."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“仍要保存”会用你的版本替换另一个版本。“加载磁盘上的版本”会显示文件在磁盘上的当前内容；“撤销”可恢复你的文本。"
+          }
+        }
+      }
+    },
+    "Save as UTF-8" : {
+      "comment" : "Button of the alert \"… uses …, which cannot store some of the characters you typed\": saves the file as UTF-8 (keep UTF-8).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowaj jako UTF-8"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存为UTF-8"
+          }
+        }
+      }
+    },
+    "Saved" : {
+      "comment" : "Toast after a save in Source Edit.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowano"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存"
+          }
+        }
+      }
+    },
+    "Saved · line endings unified to %@" : {
+      "comment" : "Toast after a save in Source Edit that made all line endings the same: %@ is their name (LF, CRLF or CR; keep it).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zachowano · końce wierszy ujednolicone do %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存 · 换行符已统一为%@"
+          }
+        }
+      }
+    },
+    "Saving as UTF-8 keeps every character you typed." : {
+      "comment" : "Text of the alert \"… uses …, which cannot store some of the characters you typed\".",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "W UTF-8 zmieści się każdy wpisany znak."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存为UTF-8会保留你输入的每个字符。"
+          }
+        }
+      }
+    },
+    "Search…" : {
+      "comment" : "Placeholder of the search field.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Szukaj…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索…"
+          }
+        }
+      }
+    },
+    "Section" : {
+      "comment" : "Spoken name of a heading's fold chevron when the heading has no text (noun: a section of the document).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sekcja"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "章节"
+          }
+        }
+      }
+    },
+    "Select" : {
+      "comment" : "Button of the app chooser (Settings ▸ Editor ▸ Other…): takes the selected app.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wybierz"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择"
+          }
+        }
+      }
+    },
+    "Select All" : {
+      "comment" : "Document's context menu (right-click in the text): selects the whole document.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zaznacz wszystko"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全选"
+          }
+        }
+      }
+    },
+    "Selected text is copied to the clipboard as soon as you finish selecting. Off by default because it replaces whatever you copied in another app." : {
+      "comment" : "Settings ▸ General ▸ Selection, small print under the checkbox.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zaznaczony tekst trafia do schowka, gdy tylko skończysz zaznaczać. Domyślnie wyłączone, bo zastępuje to, co skopiowano w innej aplikacji."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择完成后，所选文本会立即拷贝到剪贴板。默认关闭，因为它会替换你在其他应用程序中拷贝的内容。"
+          }
+        }
+      }
+    },
+    "Selection" : {
+      "comment" : "Settings ▸ General: section title.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zaznaczanie"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选内容"
+          }
+        }
+      }
+    },
+    "Show" : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar: label of the menu that picks which heading levels the sidebar lists (All Headings, Up to H2, …).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pokaż"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示"
+          }
+        }
+      }
+    },
+    "Show All Headings" : {
+      "comment" : "Contents sidebar: link button shown when the chosen depth hides every heading.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pokaż wszystkie nagłówki"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示全部标题"
+          }
+        }
+      }
+    },
+    "Show Headings" : {
+      "comment" : "Contents sidebar's right-click menu: submenu that picks which heading levels are listed.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pokaż nagłówki"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示标题"
+          }
+        }
+      }
+    },
+    "Show recent documents (⇧⌘D)" : {
+      "comment" : "Tooltip of the document's top-left sidebar button: shows the sidebar with recent documents.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pokaż ostatnie dokumenty (⇧⌘D)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示最近使用的文稿(⇧⌘D)"
+          }
+        }
+      }
+    },
+    "Show the editor only (⌥⇧⌘E)" : {
+      "comment" : "Tooltip of the Editor Only pill.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pokaż tylko edytor (⌥⇧⌘E)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅显示编辑器(⌥⇧⌘E)"
+          }
+        }
+      }
+    },
+    "Show the rendered document beside the editor (⌥⇧⌘E)" : {
+      "comment" : "Tooltip of the Side by Side pill.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pokaż podgląd dokumentu obok edytora (⌥⇧⌘E)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在编辑器旁显示文稿预览(⌥⇧⌘E)"
+          }
+        }
+      }
+    },
+    "Showing the first %lld files" : {
+      "comment" : "Sidebar, under a folder too large to list in full: %lld is the number of files listed (a plural).",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Showing the first %lld file"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Showing the first %lld files"
+                }
+              }
+            }
+          }
+        },
+        "pl" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Pokazano pierwsze %lld pliki"
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Pokazano pierwszych %lld plików"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Pokazano pierwszy plik"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Pokazano pierwsze %lld pliku"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "仅显示前%lld个文件"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Side by Side" : {
+      "comment" : "Source Edit pill (and the Edit pill while Option is held): shows the rendered document beside the source editor.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z podglądem"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "并排"
+          }
+        }
+      }
+    },
+    "Size and spacing" : {
+      "comment" : "Settings ▸ Fonts: section title.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wielkość i odstępy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大小和间距"
+          }
+        }
+      }
+    },
+    "Small Tip" : {
+      "comment" : "Tip Jar (App Store build): the name of the smallest of three tips.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mały napiwek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "小额打赏"
+          }
+        }
+      }
+    },
+    "Smaller" : {
+      "comment" : "View menu item (⌘−): zooms the document out.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pomniejsz"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩小"
+          }
+        }
+      }
+    },
+    "Spacing" : {
+      "comment" : "Settings ▸ Fonts: label of the Compact / Comfortable choice (line spacing).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odstępy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "间距"
+          }
+        }
+      }
+    },
+    "Support" : {
+      "comment" : "Document's top-right pill (GitHub build) and its spoken label: opens a menu of ways to support the developer.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wesprzyj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持"
+          }
+        }
+      }
+    },
+    "Support QuickMD" : {
+      "comment" : "Title line of the Tip Jar window, and the tooltip of the Tip Jar pill (App Store build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wesprzyj QuickMD"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持QuickMD"
+          }
+        }
+      }
+    },
+    "Support QuickMD ☕" : {
+      "comment" : "Help menu submenu with the donation links (GitHub build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wesprzyj QuickMD ☕"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持QuickMD ☕"
+          }
+        }
+      }
+    },
+    "Support QuickMD development" : {
+      "comment" : "Tooltip of the Support pill (GitHub build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wesprzyj rozwój QuickMD"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持QuickMD的开发"
+          }
+        }
+      }
+    },
+    "SVG could not be decoded" : {
+      "comment" : "Shown in place of an SVG image that cannot be drawn. SVG is a format's name.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można odczytać obrazka SVG"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能解码SVG图像"
+          }
+        }
+      }
+    },
+    "System (San Francisco)" : {
+      "comment" : "Settings ▸ Fonts ▸ Body text: first row of the font menu, the system font (San Francisco is its name).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Systemowa (San Francisco)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统字体(San Francisco)"
+          }
+        }
+      }
+    },
+    "System (SF Mono)" : {
+      "comment" : "Settings ▸ Fonts ▸ Code: first row of the font menu, the system's monospaced font (SF Mono is its name).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Systemowa (SF Mono)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统字体(SF Mono)"
+          }
+        }
+      }
+    },
+    "System Default" : {
+      "comment" : "Settings ▸ Editor: first row of the editor menu, the app the system opens Markdown files with.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Domyślna aplikacja"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统默认"
+          }
+        }
+      }
+    },
+    "Table of Contents" : {
+      "comment" : "View menu item (⇧⌘T): shows or hides the Contents sidebar.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spis treści"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录"
+          }
+        }
+      }
+    },
+    "Thank you for your support!" : {
+      "comment" : "Tip Jar (App Store build): shown after a tip was bought.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dziękuję za wsparcie!"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "感谢你的支持！"
+          }
+        }
+      }
+    },
+    "The copy could not be saved: %@" : {
+      "comment" : "Toast when Source Edit's Save a Copy failed: %@ is the system's reason.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można zachować kopii: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存副本：%@"
+          }
+        }
+      }
+    },
+    "The file was not changed. Your edits are still in the editor." : {
+      "comment" : "Source Edit save failed, the advice under the message: nothing was written.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Plik nie został zmieniony. Twoje zmiany są nadal w edytorze."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件未被更改。你的编辑内容仍在编辑器中。"
+          }
+        }
+      }
+    },
+    "The file's previous content could not be restored, so it may be damaged. Your edits are still in the editor — save a copy." : {
+      "comment" : "Source Edit save failed, the advice under the message: the write failed and the old text could not be put back.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można przywrócić poprzedniej zawartości pliku, więc plik może być uszkodzony. Twoje zmiany są nadal w edytorze — zachowaj kopię."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能恢复文件之前的内容，文件可能已损坏。你的编辑内容仍在编辑器中，请保存副本。"
+          }
+        }
+      }
+    },
+    "The file's previous content was restored. Your edits are still in the editor." : {
+      "comment" : "Source Edit save failed, the advice under the message: the write failed and the old text was put back.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Przywrócono poprzednią zawartość pliku. Twoje zmiany są nadal w edytorze."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已恢复文件之前的内容。你的编辑内容仍在编辑器中。"
+          }
+        }
+      }
+    },
+    "The quick brown fox jumps over the lazy dog — 0123456789" : {
+      "comment" : "Settings ▸ Fonts: a sample line set in the chosen body font; any short line that shows your language's letters, and the digits, will do.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pchnąć w tę łódź jeża lub ośm skrzyń fig — 0123456789"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "敏捷的棕色狐狸跳过了懒狗 · The quick brown fox — 0123456789"
+          }
+        }
+      }
+    },
+    "Theme" : {
+      "comment" : "Settings ▸ Themes: spoken label of the list of built-in themes (hidden on screen).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Motyw"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主题"
+          }
+        }
+      }
+    },
+    "theme name “%@” collides with a built-in theme — rename it" : {
+      "comment" : "Settings ▸ Themes, after a theme file's name: %@ is the name of a built-in theme (keep it); put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "nazwa motywu „%@” jest zajęta przez motyw wbudowany — zmień ją"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主题名称“%@”与内置主题重名，请重新命名"
+          }
+        }
+      }
+    },
+    "theme.fileProblem" : {
+      "comment" : "Settings ▸ Themes, one line per faulty theme file under the theme list: the first %@ is the file's name, the second what is wrong with it (our sentence or the system's).",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@: %2$@"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@: %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@：%@"
+          }
+        }
+      }
+    },
+    "theme.missingFont" : {
+      "comment" : "Settings ▸ Themes, one item of a theme file's list of missing fonts: the first %@ is the theme's JSON field (bodyFontFamily or codeFontFamily, keep it), the second the font family it names; put your language's quotation marks around it.",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ “%2$@”"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ „%2$@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ “%@”"
+          }
+        }
+      }
+    },
+    "Themes" : {
+      "comment" : "Settings tab title.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Motywy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主题"
+          }
+        }
+      }
+    },
+    "This document has no file to edit." : {
+      "comment" : "Source Edit cannot start: the document was not opened from a file.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ten dokument nie ma pliku do edycji."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文稿没有可编辑的文件。"
+          }
+        }
+      }
+    },
+    "This file changed on disk while you were editing." : {
+      "comment" : "Banner in Source Edit: another app changed the file meanwhile.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ten plik zmienił się na dysku podczas edycji."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑期间，此文件在磁盘上发生了更改。"
+          }
+        }
+      }
+    },
+    "This folder is too large to list" : {
+      "comment" : "Sidebar, under an open folder whose listing stopped at a limit before any Markdown file was found.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ten folder jest za duży, by go wyświetlić"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件夹太大，无法列出"
+          }
+        }
+      }
+    },
+    "This link opens a program or script on your Mac." : {
+      "comment" : "Text of the alert \"Open “…”?\" before a link opens a program or a script.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To łącze otwiera program lub skrypt na Twoim Macu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此链接会打开你Mac上的程序或脚本。"
+          }
+        }
+      }
+    },
+    "This link opens a program or script on your Mac.\n“%@” points to “%@”." : {
+      "comment" : "Text of the alert \"Open “…”?\" when the link is an alias or symbolic link: the first %@ is the link's name, the second the program it points to; put your language's quotation marks around it. Keep the line break.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "This link opens a program or script on your Mac.\n“%1$@” points to “%2$@”."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To łącze otwiera program lub skrypt na Twoim Macu.\n„%1$@” wskazuje na „%2$@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此链接会打开你Mac上的程序或脚本。\n“%@”指向“%@”。"
+          }
+        }
+      }
+    },
+    "This link opens another application:\n%@" : {
+      "comment" : "Text of the alert \"Open “…:” link?\": %@ is the link's address on the next line. Keep the line break.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To łącze otwiera inną aplikację:\n%@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此链接会打开另一个应用程序：\n%@"
+          }
+        }
+      }
+    },
+    "Tip Jar" : {
+      "comment" : "Title of the Tip Jar window, and the document's pill that opens it (App Store build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tip Jar"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打赏"
+          }
+        }
+      }
+    },
+    "Tip Jar 💝" : {
+      "comment" : "Help menu item that opens the Tip Jar (App Store build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tip Jar 💝"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打赏 💝"
+          }
+        }
+      }
+    },
+    "Tip: enable auto-save in your editor and QuickMD becomes a live preview — it reloads automatically whenever the file changes on disk." : {
+      "comment" : "Settings ▸ Editor, small print.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wskazówka: włącz automatyczne zachowywanie w swoim edytorze, a QuickMD stanie się podglądem na żywo — odświeży dokument, gdy tylko plik zmieni się na dysku."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提示：在编辑器中启用自动保存后，QuickMD就成了实时预览，只要磁盘上的文件有更改，它就会自动重新加载。"
+          }
+        }
+      }
+    },
+    "Tips are one-time purchases. Thank you!" : {
+      "comment" : "Tip Jar (App Store build): small print at the bottom.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Napiwki to jednorazowe zakupy. Dziękuję!"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打赏为一次性购买。谢谢！"
+          }
+        }
+      }
+    },
+    "Try Again" : {
+      "comment" : "Tip Jar (App Store build): button after the tips could not be loaded.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spróbuj ponownie"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试"
+          }
+        }
+      }
+    },
+    "Unable to load tip options" : {
+      "comment" : "Tip Jar (App Store build): shown when the App Store did not answer.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można wczytać napiwków"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载打赏选项"
+          }
+        }
+      }
+    },
+    "Unfold All Sections" : {
+      "comment" : "View menu item: shows every folded section again.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rozwiń wszystkie sekcje"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开所有章节"
+          }
+        }
+      }
+    },
+    "Untitled" : {
+      "comment" : "The name Source Edit uses for a document without a file name.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "bez nazwy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未命名"
+          }
+        }
+      }
+    },
+    "Up to H2" : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 and 2 (keep H2).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Do H2"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H1至H2"
+          }
+        }
+      }
+    },
+    "Up to H3" : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 3 (keep H3).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Do H3"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H1至H3"
+          }
+        }
+      }
+    },
+    "Up to H4" : {
+      "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 4 (keep H4).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Do H4"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H1至H4"
+          }
+        }
+      }
+    },
+    "Update Available — v%@" : {
+      "comment" : "Help menu item (GitHub build): %@ is the newer version's number (\"1.19\"); choosing it opens the download page.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dostępne uaktualnienie — v%@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有可用更新 — v%@"
+          }
+        }
+      }
+    },
+    "Update check failed — try again later" : {
+      "comment" : "Help menu item, greyed out for 3 seconds after Check for Updates… could not reach GitHub (GitHub build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można sprawdzić uaktualnień — spróbuj później"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能检查更新，请稍后再试"
+          }
+        }
+      }
+    },
+    "Use the current theme (%@)" : {
+      "comment" : "Export as PDF's options under the save panel: a check box that exports in the window's theme instead of the light print look. %@ is that theme's name as Settings ▸ Themes shows it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Użyj bieżącego motywu (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用当前主题(%@)"
+          }
+        }
+      }
+    },
+    "Use This Editor" : {
+      "comment" : "Default button of the \"Choose Your External Editor\" alert.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Użyj tego edytora"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用此编辑器"
+          }
+        }
+      }
+    },
+    "Verification failed: %@" : {
+      "comment" : "Tip Jar (App Store build): %@ is the App Store's own reason why a purchase could not be verified.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można zweryfikować zakupu: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "验证失败：%@"
+          }
+        }
+      }
+    },
+    "Visit qmd.app" : {
+      "comment" : "Help menu item and an item of the Support pill's menu (GitHub build): opens the website qmd.app (keep the address).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Odwiedź qmd.app"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "访问qmd.app"
+          }
+        }
+      }
+    },
+    "Window too narrow for side by side" : {
+      "comment" : "Toast when side by side is asked for in a window too narrow for two columns.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Okno jest za wąskie na podgląd obok edytora"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "窗口太窄，无法并排显示"
+          }
+        }
+      }
+    },
+    "Windows" : {
+      "comment" : "Settings ▸ General: section title (document windows and tabs).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Okna"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "窗口"
+          }
+        }
+      }
+    },
+    "You're up to date (v%@)" : {
+      "comment" : "Help menu item, greyed out for 3 seconds after Check for Updates… (GitHub build): %@ is this app's version number (\"1.18\").",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masz najnowszą wersję (v%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已是最新版本(v%@)"
+          }
+        }
+      }
+    },
+    "Your changes will be lost if you don’t save them." : {
+      "comment" : "Text of the alert \"Do you want to save the changes…\" (as the system writes it in other apps).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zmiany zostaną utracone, jeśli ich nie zachowasz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果不保存，你更改的内容将会丢失。"
+          }
+        }
+      }
+    },
+    "Zoom %lld%%" : {
+      "comment" : "Toast after a zoom change: the new zoom as a percentage (%lld is the number, 125 for 125%; %% is the percent sign: keep it or write your language's own).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Powiększenie %lld%%"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩放%lld%%"
+          }
+        }
+      }
+    },
+    "Zoom diagram" : {
+      "comment" : "Tooltip of the enlarge button over a Mermaid diagram.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Powiększ diagram"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大图表"
+          }
+        }
+      }
+    },
+    "Zoom in" : {
+      "comment" : "Tooltip of a button in the enlarged diagram view.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Powiększ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大"
+          }
+        }
+      }
+    },
+    "Zoom out" : {
+      "comment" : "Tooltip of a button in the enlarged diagram view.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pomniejsz"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩小"
+          }
+        }
+      }
+    },
+    "zoom.percent" : {
+      "comment" : "A zoom as a percentage: the zoom pill's text, the items of Settings ▸ Fonts ▸ Default zoom and the zoom inside the pill's tooltip. %lld is the number (125 for 125%).",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%lld%%"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld%%"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld%%"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

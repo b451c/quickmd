@@ -155,18 +155,22 @@ enum LocalLinkSafety {
     }
 
     /// The confirmation's message: what happens, and — when the link's own
-    /// name is not the file it opens (a symlink, an alias) — which file.
+    /// name is not the file it opens (a symlink, an alias) — which file. One
+    /// whole key per case, the names and their quotation marks inside it.
     static func confirmationMessage(link: URL, check: Check) -> String {
-        var message = "This link opens a program or script on your Mac."
-        if link.lastPathComponent != check.target.lastPathComponent {
-            message += "\n\u{201C}\(displayName(link.lastPathComponent))\u{201D} points to "
-                + "\u{201C}\(displayName(check.target.lastPathComponent))\u{201D}."
+        guard link.lastPathComponent != check.target.lastPathComponent else {
+            return L10n.tr("This link opens a program or script on your Mac.")
         }
-        return message
+        let name = displayName(link.lastPathComponent)
+        let target = displayName(check.target.lastPathComponent)
+        return L10n.tr("""
+            This link opens a program or script on your Mac.
+            \u{201C}\(name)\u{201D} points to \u{201C}\(target)\u{201D}.
+            """)
     }
 
     static func confirmationTitle(check: Check) -> String {
-        "Open \u{201C}\(displayName(check.target.lastPathComponent))\u{201D}?"
+        L10n.tr("Open \u{201C}\(displayName(check.target.lastPathComponent))\u{201D}?")
     }
 }
 
@@ -235,13 +239,74 @@ enum LocalLinkOpening {
         return .open
     }
 
-    /// The toast for a failure, naming the target (cleaned for display).
+    /// A target QuickMD opens itself (`withApplicationAt` our bundle), with no
+    /// program check: Markdown (`MarkdownFileKind`, the listing's predicate)
+    /// and a TextBundle (#73). Decided HERE only: `textbundle` is never added
+    /// to `MarkdownFileKind.extensions`, which the folder listing and its
+    /// watcher share. A link INTO a bundle (`Y.textbundle/text.md`) is
+    /// Markdown and opens as that file. Nothing a TextBundle holds is run:
+    /// QuickMD only reads its text file.
+    static func opensInQuickMD(_ target: URL) -> Bool {
+        MarkdownFileKind.isMarkdown(target) || TextBundle.isTextBundle(target)
+    }
+
+    /// What a target that passed the existence and access steps opens.
+    enum Opening: Equatable {
+        /// QuickMD opens this URL (`DocumentOpener`).
+        case document(URL)
+        /// A TextBundle QuickMD cannot open (no text file the rule picks,
+        /// not a folder, not a bundle once resolved): the toast
+        /// (`openFailed`), as for every failed local link — never AppKit's
+        /// "could not be opened" alert from the document read.
+        case unopenable
+        /// Not QuickMD's: the program check, then the default app.
+        case elsewhere
+    }
+
+    /// Decided on the CHECKED target (`LocalLinkSafety.check`: symlinks and
+    /// aliases resolved, constraint 25), never on the name alone:
+    /// - a TextBundle opens as the resolved bundle when it holds a text file
+    ///   by THE rule (`TextBundle.textFileName(among:)`, one top-level
+    ///   listing), else it is `unopenable`;
+    /// - a Markdown file that IS the text file the rule picks at the top
+    ///   level of a TextBundle (`../Y.textbundle/text.md`, the same file
+    ///   by device and inode, so `TEXT.md` on a case-insensitive disk too)
+    ///   opens the BUNDLE (K16): the document is the bundle,
+    ///   not its file. A deeper file or another one stays a file link;
+    /// - any other Markdown file opens as written, as before.
+    static func opening(for target: URL,
+                        checkedTarget: (URL) -> URL = { LocalLinkSafety.check($0).target }) -> Opening {
+        guard opensInQuickMD(target) else { return .elsewhere }
+        let checked = checkedTarget(target)
+        if TextBundle.isTextBundle(target) {
+            guard TextBundle.isTextBundle(checked), let top = TextBundle.textFileCandidates(of: checked),
+                  TextBundle.textFileName(among: top.candidates) != nil else { return .unopenable }
+            return .document(checked)
+        }
+        let bundle = checked.deletingLastPathComponent()
+        if TextBundle.isTextBundle(bundle), let top = TextBundle.textFileCandidates(of: bundle),
+           let picked = TextBundle.textFileName(among: top.candidates),
+           isSameFile(checked.path, bundle.appendingPathComponent(picked).path) {
+            return .document(bundle)
+        }
+        return .document(target)
+    }
+
+    /// Both paths name one file (device and inode, links followed).
+    private static func isSameFile(_ one: String, _ other: String) -> Bool {
+        var first = stat(), second = stat()
+        guard stat(one, &first) == 0, stat(other, &second) == 0 else { return false }
+        return first.st_dev == second.st_dev && first.st_ino == second.st_ino
+    }
+
+    /// The toast for a failure, naming the target (cleaned for display),
+    /// its quotation marks inside each key.
     static func message(for failure: Failure, name: String) -> String {
-        let shown = "\u{201C}\(LocalLinkSafety.displayName(name))\u{201D}"
+        let shown = LocalLinkSafety.displayName(name)
         switch failure {
-        case .accessDeclined: return "Couldn\u{2019}t open \(shown) without folder access"
-        case .notFound: return "Couldn\u{2019}t find \(shown)"
-        case .openFailed: return "Couldn\u{2019}t open \(shown)"
+        case .accessDeclined: return L10n.tr("Couldn\u{2019}t open \u{201C}\(shown)\u{201D} without folder access")
+        case .notFound: return L10n.tr("Couldn\u{2019}t find \u{201C}\(shown)\u{201D}")
+        case .openFailed: return L10n.tr("Couldn\u{2019}t open \u{201C}\(shown)\u{201D}")
         }
     }
 }

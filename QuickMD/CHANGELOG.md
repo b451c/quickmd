@@ -5,6 +5,39 @@ All notable changes to QuickMD will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.18.0] - 2026-12-17
+
+HTML in documents, the interface in Polish and Simplified Chinese, TextBundles, tables inside quotes and alerts, and many files opened at once keep their own tabs.
+
+### Added
+- **HTML in documents (#68):** a README written with HTML reads as its author meant it, in the window and in Print and PDF. Thanks to @neithern.
+  - Bold, italic, code and link tags (`<b>`, `<strong>`, `<i>`, `<em>`, `<code>`, `<kbd>`, `<a href>`) are drawn like their Markdown twins. A tag without its partner stays text, so `if x<b and y>z` reads as written.
+  - `<sub>` and `<sup>` are drawn as subscripts and superscripts: H₂O, x². The lines keep their even spacing; copied text reads H₂O and x², and rich text keeps real subscripts and superscripts.
+  - `align="center"`, `align="right"` and `<center>` line up paragraphs, pictures, rows of badges and headings.
+  - `<h1>` to `<h6>` are headings like `## Title`: listed in Contents and in the PDF outline; they fold, copy their section and take `#links`.
+  - `<table>` is drawn as a table, also without a header row, and a table of pictures with names under them (a contributors list) as rows of pictures with captions.
+  - Links to HTML anchors (`<a name="…">`, `id="…"`) land, "back to top" links too.
+  - All of it inside quotes and alerts as well.
+- **The interface in Polish and Simplified Chinese (#69).** QuickMD follows the language of your Mac; System Settings ▸ General ▸ Language & Region ▸ Applications can set another one for QuickMD alone. Simplified Chinese is a first edition. It was translated with Claude, follows the terms macOS itself uses, and has not been proofread by a native speaker yet. If a wording reads unnaturally, please suggest a better one in #69; every text is listed in one table per language in `Translations/`. Translations into other languages are welcome. Thanks to @neithern.
+- **TextBundles (`.textbundle`) open like any Markdown file (#73):** the text shows with its pictures, reloads when another app saves it, and works with Source Edit, Print and PDF, Open in External Editor and links between bundles; Open Folder lists a bundle as one document. Zipped bundles (`.textpack`) are not read for now. Thanks to @GregOriol.
+- **Tables inside quotes and alerts** are drawn as tables, with selection, copy, Find, links, Print and PDF.
+
+### Changed
+- **Print and PDF: lines with an inline formula keep the window's spacing in the default font too.**
+- **Export as PDF: a paragraph with many formulas used as link text exports much faster,** the more so the more formulas it holds.
+- **Quotes whose lines start with `<br>` or with a link in angle brackets** (`> <https://…>`) open a little faster.
+
+### Fixed
+- **Many files opened at once keep their own titles and documents:** after opening a folder's worth of files as tabs, a tab no longer shows its neighbour's title or document. Thanks to @aathan for the report (#74).
+- Opening a file right after launch no longer leaves a second window with the same tab.
+- **GitHub badges and draw.io pictures (SVG) draw their text:** build status, version and diagram labels were missing or in the wrong place.
+- **Windows reopen at the width you left them,** also after side by side editing, and leaving side by side gives back the width it added.
+- **Formulas: a size or style switch ends at its closing brace.** In `{\scriptstyle a + b} \: c` only `a + b` is small.
+- **Pictures after a reload** show the current files; an edited picture no longer stays as it was until the window is reopened.
+- A document opened as a new tab joins the end of the tab bar.
+- Tables with many columns in a narrow window keep their rules inside their columns, and their cells no longer pile up at the left edge.
+- App Store build: no folder access panel opens by itself while a document is in Source Edit in another window; the picture shows its Grant Folder Access button instead.
+
 ## [1.17.0] - 2026-12-07
 
 Fold sections, go Back and Forward, reopen where you stopped reading, a richer PDF export, a spacing setting, and many documents shown and printed more faithfully.

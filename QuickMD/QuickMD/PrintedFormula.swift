@@ -534,8 +534,11 @@ enum PrintedFormula {
 
         /// The formula `start..<end` of `text`, in `run`, when that run is
         /// underlined (a link's); nil otherwise — no underline is drawn.
+        /// `surroundings`: `text`'s, shared by all its linked formulas (one
+        /// pass over the paragraph for all of them); nil reads it for this
+        /// formula alone.
         init?(run: AttributedString.Runs.Run, in text: AttributedString, from start: AttributedString.Index,
-              to end: AttributedString.Index, palette: PrintPalette) {
+              to end: AttributedString.Index, palette: PrintPalette, surroundings: Surroundings? = nil) {
             // The font through AppKit's own conversion (as `PrintedText`
             // reads a run's), not the attribute's subscript: `NSFont` is no
             // `Sendable` value there.
@@ -552,17 +555,17 @@ enum PrintedFormula {
             }
             followsUnderlined = start > text.startIndex && underlined(text.characters.index(before: start)..<start)
             precedesUnderlined = end < text.endIndex && underlined(end..<text.characters.index(after: end))
-            // The rest of its paragraph (to its newline).
-            var breaks = false, follows = 0
-            for character in text.characters[end...] {
-                if character == "\n" || character == "\r\n" || character == "\u{2029}" { break }
-                if character == "\u{2028}" { breaks = true; break }
-                if !character.isWhitespace && character != "\u{FFFC}" { follows += 1 }
-            }
-            breakFollows = breaks
-            charactersFollowing = follows
-            let reading = Self.reading(in: text, from: start, to: end,
-                                       embedded: run[TextDirectionAttribute.self] != nil)
+            // The rest of its paragraph (to its newline), and how it and
+            // the words around it read: from the paragraph's one pass —
+            // made of this very text (another paragraph's would answer
+            // wrongly without a sign; the same storage, checked in Debug only).
+            assert(surroundings.map { PrintedLineBox.isSameStorage($0.text, text) } ?? true,
+                   "LinkUnderline: surroundings made of another text")
+            let surroundings = surroundings ?? Surroundings(text)
+            let following = surroundings.following(end)
+            breakFollows = following.breaks
+            charactersFollowing = following.count
+            let reading = surroundings.reading(from: start, to: end, embedded: run[TextDirectionAttribute.self] != nil)
             rightToLeft = reading.formula
             wordsBeforeRightToLeft = reading.before
             wordsAfterRightToLeft = reading.after
@@ -579,8 +582,8 @@ enum PrintedFormula {
         #endif
 
         /// How a formula, the words on each side of it and the runs of text
-        /// right beside it read (`reading(in:from:to:embedded:)`): true right
-        /// to left.
+        /// right beside it read (`Surroundings.reading(from:to:embedded:)`):
+        /// true right to left.
         struct Reading: Equatable {
             let formula: Bool
             let before: Bool
@@ -589,73 +592,226 @@ enum PrintedFormula {
             let runAfter: Bool
         }
 
-        /// Whether the formula `start..<end` of `text` reads right to left
-        /// (`formula`), by the bidi rule for a neutral (a picture is one: N1, N2): the
-        /// nearest strong characters before and after it on its line of the
-        /// source (from the hard break before it to the one after; other
-        /// formulas left out), where none stands the direction of its text;
-        /// when the two agree, theirs, else its text's. Its text's direction:
-        /// the window's right-to-left embedding (`TextDirectionAttribute`,
-        /// `embedded`: print gives that part of the `Text` the window's
-        /// direction, `PrintedText.leftToRight`), else the `Text`'s own (its
-        /// first strong character). And how the words on each side of it
-        /// read (`before`, `after`): as their nearest strong character on
-        /// the line, else as its text. And the run of text right beside it
-        /// (`runBefore`, `runAfter`), by the character that touches the
-        /// formula as `Text` resolves it: a letter's direction (a combining
-        /// mark goes with the letter it sits on); a digit's left to right —
-        /// numbers lie on an even level in text of either direction
-        /// ("שלום [$x^2$١٢](u) עוד." left half a point
-        /// open between the digits' line and the formula's, read as the
-        /// Hebrew text's); else a space or sign stands between, and that goes
-        /// with the words beside it where they read left to right, else with
-        /// its text — as `Text` lays them out (measured at 8×:
-        /// in "- שלום [$x^2$ hello](u) עוד." the space before "hello" ran
-        /// left to right with it, in "- hello [שלום $x^2$](u) world." the
-        /// space after "שלום" left to right with its text, in "טקסט [$y^2$
-        /// שלום](u) עוד." right to left with both). Asked for a formula in
-        /// link text only.
-        static func reading(in text: AttributedString, from start: AttributedString.Index,
-                            to end: AttributedString.Index, embedded: Bool) -> Reading {
-            let base = embedded
-                || PrintedText.firstStrongIsRightToLeft(text[text.startIndex..<text.endIndex],
-                                                        skipping: PrintedText.isFormula) == true
-            func strong(_ scalar: Unicode.Scalar) -> Bool? {
+        /// What the linked formulas of ONE paragraph read of the text around
+        /// them — the characters with ink that follow each to its paragraph's
+        /// end (`charactersFollowing`, `breakFollows`) and how it and the words
+        /// beside it read (`Reading`) —, read in one pass over the paragraph
+        /// (1.18), made on its first linked formula (`PrintableMath.text`) and
+        /// asked for each formula where it stands. Until 1.18 every formula
+        /// walked the rest of its paragraph to its newline and all the text
+        /// before it: k linked formulas in an n-character paragraph cost
+        /// k × n steps (2,000 in one paragraph: 21 s of a 22 s export, 1.16
+        /// took 8 s). The answers are the walks' own: each walk read a prefix
+        /// or a suffix of the same sequence (the paragraph's characters; the
+        /// scalars of its runs that are not formulas), so each answer is kept
+        /// at every position, and a formula's is read at its own. An `end`
+        /// that is no character boundary of `text` is walked as before.
+        /// Main thread or not: nothing shared, one per paragraph.
+        final class Surroundings {
+            let text: AttributedString
+
+            init(_ text: AttributedString) {
+                self.text = text
+            }
+
+            /// The paragraph's characters (their starts), and for a walk
+            /// from each one (and from the end): the characters with ink it
+            /// counts and whether a hard break ends it.
+            private lazy var characters: (starts: [AttributedString.Index], counts: [Int], breaks: [Bool]) = {
+                var starts: [AttributedString.Index] = []
+                var kinds: [Kind] = []
+                let view = self.text.characters
+                var index = view.startIndex
+                while index < view.endIndex {
+                    starts.append(index)
+                    kinds.append(Kind(view[index]))
+                    index = view.index(after: index)
+                }
+                #if DEBUG
+                PrintedFormula.work.followingSteps.record(starts.count)
+                #endif
+                var counts = [Int](repeating: 0, count: starts.count + 1)
+                var breaks = [Bool](repeating: false, count: starts.count + 1)
+                for position in stride(from: starts.count - 1, through: 0, by: -1) {
+                    switch kinds[position] {
+                    case .paragraphEnd: break   // 0, no break
+                    case .lineBreak: breaks[position] = true
+                    case .ink, .blank:
+                        counts[position] = counts[position + 1] + (kinds[position] == .ink ? 1 : 0)
+                        breaks[position] = breaks[position + 1]
+                    }
+                }
+                return (starts, counts, breaks)
+            }()
+
+            /// A character as the walk to a formula's newline takes it.
+            private enum Kind {
+                case paragraphEnd, lineBreak, ink, blank
+
+                init(_ character: Character) {
+                    if character == "\n" || character == "\r\n" || character == "\u{2029}" {
+                        self = .paragraphEnd
+                    } else if character == "\u{2028}" {
+                        self = .lineBreak
+                    } else {
+                        self = !character.isWhitespace && character != "\u{FFFC}" ? .ink : .blank
+                    }
+                }
+            }
+
+            /// What follows `end` in its paragraph: the characters with ink
+            /// up to its newline (a line or paragraph separator included), and
+            /// whether that is a hard break (U+2028).
+            func following(_ end: AttributedString.Index) -> (count: Int, breaks: Bool) {
+                let known = characters
+                let position = Self.firstPosition(in: known.starts, notBefore: end)
+                if position < known.starts.count ? known.starts[position] == end : end == text.endIndex {
+                    return (known.counts[position], known.breaks[position])
+                }
+                // Not a character boundary: the walk itself.
+                var breaks = false, follows = 0
+                for character in text.characters[end...] {
+                    #if DEBUG
+                    PrintedFormula.work.followingSteps.record()
+                    #endif
+                    let kind = Kind(character)
+                    if kind == .paragraphEnd { break }
+                    if kind == .lineBreak { breaks = true; break }
+                    if kind == .ink { follows += 1 }
+                }
+                return (follows, breaks)
+            }
+
+            /// The scalars of the paragraph's runs that are not formulas,
+            /// where each stands, and for each position in that sequence:
+            /// `before` and `touchingBefore` as the scalars before it leave
+            /// them, and the first strong direction from it to a hard break.
+            private lazy var scalars: (indices: [AttributedString.Index], values: [Unicode.Scalar],
+                                       before: [Bool?], touchingBefore: [Bool?], nextStrong: [Bool?]) = {
+                var indices: [AttributedString.Index] = []
+                var values: [Unicode.Scalar] = []
+                let view = self.text.unicodeScalars
+                for run in self.text.runs where !PrintedText.isFormula(run) {
+                    var index = run.range.lowerBound
+                    while index < run.range.upperBound {
+                        indices.append(index)
+                        values.append(view[index])
+                        index = view.index(after: index)
+                    }
+                }
+                #if DEBUG
+                PrintedFormula.work.readingSteps.record(values.count)
+                #endif
+                var before = [Bool?](repeating: nil, count: values.count + 1)
+                var touchingBefore = [Bool?](repeating: nil, count: values.count + 1)
+                var last: Bool?, touching: Bool?
+                for (position, scalar) in values.enumerated() {
+                    if scalar == Self.lineBreak {
+                        last = nil
+                        touching = nil
+                    } else if !LinkUnderline.isCombiningMark(scalar) {
+                        // A combining mark (a Hebrew point, an Arabic haraka,
+                        // an accent) goes with the letter it sits on (bidi W1).
+                        let found = Self.strong(scalar)
+                        touching = found ?? (LinkUnderline.isDigit(scalar) ? false : nil)
+                        if let found { last = found }
+                    }
+                    before[position + 1] = last
+                    touchingBefore[position + 1] = touching
+                }
+                var nextStrong = [Bool?](repeating: nil, count: values.count + 1)
+                for position in stride(from: values.count - 1, through: 0, by: -1) {
+                    let scalar = values[position]
+                    nextStrong[position] = scalar == Self.lineBreak ? nil : Self.strong(scalar) ?? nextStrong[position + 1]
+                }
+                return (indices, values, before, touchingBefore, nextStrong)
+            }()
+
+            /// The text's own direction: its first strong character's,
+            /// formulas left out. Read once per paragraph like the rest: the
+            /// scalars that scan reads count as `readingSteps` (tests), so a
+            /// scan per formula (1.17's) shows in the count.
+            private lazy var textIsRightToLeft: Bool = {
+                var scalarsRead = 0
+                let rightToLeft = PrintedText.firstStrongIsRightToLeft(
+                    self.text[self.text.startIndex..<self.text.endIndex], skipping: PrintedText.isFormula,
+                    scalarsRead: &scalarsRead) == true
+                #if DEBUG
+                PrintedFormula.work.readingSteps.record(scalarsRead)
+                #endif
+                return rightToLeft
+            }()
+
+            /// Whether the formula `start..<end` of `text` reads right to left
+            /// (`formula`), by the bidi rule for a neutral (a picture is one: N1, N2): the
+            /// nearest strong characters before and after it on its line of the
+            /// source (from the hard break before it to the one after; other
+            /// formulas left out), where none stands the direction of its text;
+            /// when the two agree, theirs, else its text's. Its text's direction:
+            /// the window's right-to-left embedding (`TextDirectionAttribute`,
+            /// `embedded`: print gives that part of the `Text` the window's
+            /// direction, `PrintedText.leftToRight`), else the `Text`'s own (its
+            /// first strong character). And how the words on each side of it
+            /// read (`before`, `after`): as their nearest strong character on
+            /// the line, else as its text. And the run of text right beside it
+            /// (`runBefore`, `runAfter`), by the character that touches the
+            /// formula as `Text` resolves it: a letter's direction (a combining
+            /// mark goes with the letter it sits on); a digit's left to right —
+            /// numbers lie on an even level in text of either direction
+            /// ("שלום [$x^2$١٢](u) עוד." left half a point
+            /// open between the digits' line and the formula's, read as the
+            /// Hebrew text's); else a space or sign stands between, and that goes
+            /// with the words beside it where they read left to right, else with
+            /// its text — as `Text` lays them out (measured at 8×:
+            /// in "- שלום [$x^2$ hello](u) עוד." the space before "hello" ran
+            /// left to right with it, in "- hello [שלום $x^2$](u) world." the
+            /// space after "שלום" left to right with its text, in "טקסט [$y^2$
+            /// שלום](u) עוד." right to left with both). Asked for a formula in
+            /// link text only.
+            func reading(from start: AttributedString.Index, to end: AttributedString.Index,
+                         embedded: Bool) -> Reading {
+                let base = embedded || textIsRightToLeft
+                let known = scalars
+                // The scalars before the formula: those standing before
+                // `start`; after it, those from `end` on.
+                let first = Self.firstPosition(in: known.indices, notBefore: start)
+                let before = known.before[first], touchingBefore = known.touchingBefore[first]
+                let next = Self.firstPosition(in: known.indices, notBefore: end)
+                let after = known.nextStrong[next]
+                // The first scalar after it, as `touchingBefore`; nothing
+                // where a hard break stands first.
+                var touchingAfter: Bool?
+                if next < known.values.count, known.values[next] != Self.lineBreak {
+                    let scalar = known.values[next]
+                    touchingAfter = Self.strong(scalar) ?? (LinkUnderline.isDigit(scalar) ? false : nil)
+                }
+                let left = before ?? base, right = after ?? base
+                return Reading(formula: left == right ? left : base, before: left, after: right,
+                               runBefore: touchingBefore ?? (before == false ? false : base),
+                               runAfter: touchingAfter ?? (after == false ? false : base))
+            }
+
+            private static let lineBreak = Unicode.Scalar(0x2028)!
+
+            /// A strong character's direction (true right to left); nil for
+            /// any other.
+            private static func strong(_ scalar: Unicode.Scalar) -> Bool? {
                 if PrintedText.isStrongRightToLeft(scalar) { return true }
                 if scalar.value == 0x200E || PrintedText.isLeftToRightLetter(scalar) { return false }
                 return nil
             }
-            let lineBreak = Unicode.Scalar(0x2028)!
-            var before: Bool?
-            // The run of the last character before it, where that character
-            // decides it: a letter's direction, a digit's left to right.
-            var touchingBefore: Bool?
-            for run in text[text.startIndex..<start].runs where !PrintedText.isFormula(run) {
-                for scalar in text[run.range].unicodeScalars {
-                    if scalar == lineBreak { before = nil; touchingBefore = nil; continue }
-                    // A combining mark (a Hebrew point, an Arabic haraka, an
-                    // accent) goes with the letter it sits on (bidi W1).
-                    if Self.isCombiningMark(scalar) { continue }
-                    let found = strong(scalar)
-                    touchingBefore = found ?? (Self.isDigit(scalar) ? false : nil)
-                    if let found { before = found }
+
+            /// The first position of `indices` (ascending) at or after
+            /// `index`: how many stand before it.
+            private static func firstPosition(in indices: [AttributedString.Index],
+                                              notBefore index: AttributedString.Index) -> Int {
+                var low = 0, high = indices.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if indices[middle] < index { low = middle + 1 } else { high = middle }
                 }
+                return low
             }
-            var after: Bool?
-            var touchingAfter: Bool?   // the first character after it, as `touchingBefore`
-            var first = true
-            search: for run in text[end..<text.endIndex].runs where !PrintedText.isFormula(run) {
-                for scalar in text[run.range].unicodeScalars {
-                    if scalar == lineBreak { break search }
-                    let found = strong(scalar)
-                    if first { touchingAfter = found ?? (Self.isDigit(scalar) ? false : nil); first = false }
-                    if let found { after = found; break search }
-                }
-            }
-            let left = before ?? base, right = after ?? base
-            return Reading(formula: left == right ? left : base, before: left, after: right,
-                           runBefore: touchingBefore ?? (before == false ? false : base),
-                           runAfter: touchingAfter ?? (after == false ? false : base))
         }
 
         /// A digit of any script (general category Nd): `Text` lays a run of
@@ -1285,12 +1441,24 @@ enum PrintedFormula {
         let scratches = PrintedLayout.Count()
         let formulasPlaced = PrintedLayout.Count()
         let formulasDrawn = PrintedLayout.Count()
+        /// The characters read for what follows a linked formula in its
+        /// paragraph (`LinkUnderline.charactersFollowing`), and the scalars
+        /// read for the direction of the words around it (`Reading`): one
+        /// pass per paragraph (`LinkUnderline.Surroundings`, 1.18), not one
+        /// per formula.
+        let followingSteps = PrintedLayout.Count()
+        let readingSteps = PrintedLayout.Count()
 
         func reset() {
-            for count in [placeholders, scratches, formulasPlaced, formulasDrawn] { count.reset() }
+            for count in [placeholders, scratches, formulasPlaced, formulasDrawn, followingSteps, readingSteps] {
+                count.reset()
+            }
         }
 
-        var total: Int { placeholders.count + scratches.count + formulasPlaced.count + formulasDrawn.count }
+        var total: Int {
+            placeholders.count + scratches.count + formulasPlaced.count + formulasDrawn.count + followingSteps.count
+                + readingSteps.count
+        }
     }
     #endif
 }

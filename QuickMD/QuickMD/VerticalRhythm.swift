@@ -608,14 +608,16 @@ enum PrintRhythm {
         case .text(let attributed):
             role = .text
             // A list keeps its hang: print draws it hanging (`PrintedText`).
-            edges = .text(BlockHeightMeasurer.textInk(text: PrintedText.measured(attributed), width: width))
+            edges = .text(BlockHeightMeasurer.textInk(text: PrintedText.measured(attributed), width: width,
+                                                      printed: true))
         case .heading(let level, let title, _):
             role = .heading(level: level)
             // An item's heading row prints hanging, as its list does
             // (`PrintedText`): measured with its hang kept.
             let heading = renderer.renderHeading(title, level: level, row: block.itemHeading)
             edges = .text(BlockHeightMeasurer.textInk(
-                text: block.itemHeading != nil ? PrintedText.measured(heading) : printed(heading), width: width))
+                text: block.itemHeading != nil ? PrintedText.measured(heading) : printed(heading), width: width,
+                printed: true))
         case .mathBlock:
             role = .box
             edges = .box(top: BlockLayout.Math.verticalPadding, bottom: BlockLayout.Math.verticalPadding)
@@ -647,7 +649,7 @@ enum PrintRhythm {
         let lines = renderer.printedQuotedBody(content)
         func ink(_ line: MarkdownRenderer.PrintedQuoteLine?) -> BlockLayout.Spacing.TextInk? {
             guard case .text(let text)? = line else { return nil }
-            return BlockHeightMeasurer.textInk(text: PrintedText.measured(text), width: width)
+            return BlockHeightMeasurer.textInk(text: PrintedText.measured(text), width: width, printed: true)
         }
         let first = ink(lines.first), last = ink(lines.last)
         return BlockLayout.Spacing.Edges(

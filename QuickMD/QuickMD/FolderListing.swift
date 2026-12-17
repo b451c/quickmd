@@ -76,7 +76,7 @@ extension URL {
 /// Rules (and why):
 /// - Recursive, but bounded in COST, not only in what is shown: at most
 ///   `Limits.maxDepth` folders deep, `Limits.maxFiles` files listed and
-///   `Limits.maxFolders` folders read (the root is one) — someone WILL open
+///   `Limits.maxFolders` folders read below the root — someone WILL open
 ///   their home folder or "/", and the scan runs again on every change in
 ///   the tree. Either count limit makes the result `isTruncated`. Folders,
 ///   not entries: an entry budget let one huge `Attachments/` (20 000
@@ -97,12 +97,28 @@ extension URL {
 ///   (and `st_dev`) as `/` — the APFS firmlink group — and only `isVolume`
 ///   tells it apart; a mounted disk under /Volumes differs in both.
 /// - Skipped: hidden files and folders (`.git`, dot files, the Finder hidden
-///   flag), packages (an `.app`, a `.textbundle` — one document to Finder),
+///   flag), packages (an `.app` — one item to Finder),
 ///   `node_modules` (thousands of vendored READMEs nobody wants to read). The
 ///   name part of that rule is `isSkippedName` (decided on bytes), shared
 ///   with the watcher's event filter (`ChangeFilter`, run by
 ///   `FolderEventBatchFilter`; `isRelevantChange` is its String reference
 ///   form) so the two never disagree.
+/// - A TextBundle (#73, the owner's O3: the one package that is listed) is
+///   ONE document row with its bundle name, never a folder to walk: a
+///   directory named `*.textbundle` (by its name and kind — never
+///   `isPackage`, which a Mac that does not know the type answers "no") that
+///   holds a text file by THE rule (`TextBundle.textFileName(among:)` over
+///   one top-level listing, never deeper). Without one it is skipped. It is
+///   counted as a file (`maxFiles`), its listing as a folder read
+///   (`maxFolders`) and its entries as read (`maxEntriesRead`); a scan is
+///   asked whether to stop before each listing, as before each folder; and
+///   it is decided in display order, so a folder of 20 000 bundles costs no
+///   more listings than the rows it can show plus one (and textless ones,
+///   within the folder and entry totals).
+///   The watcher needs nothing new: a picture written into `assets/` is a
+///   non-Markdown file event (`isNonMarkdownFileEvent`), never a re-scan;
+///   the text file created, removed or renamed is a Markdown one, and the
+///   bundle itself a folder event (the row may appear or vanish).
 /// - Symbolic links are never followed, to folders or files: a link back up
 ///   the tree would loop, and a link out of the folder would list (and in the
 ///   sandbox fail to open) files that are not in it.
@@ -118,13 +134,25 @@ extension URL {
 /// Pure (no app state), runs off the main thread; tested on temporary trees
 /// (`FolderListingTests`).
 enum FolderListing {
+    /// What File ▸ Open Folder… says when the folder gave it nothing to open
+    /// (`isTruncated`: a limit stopped the walk before any file was listed).
+    /// One whole sentence per case with the name AND its quotation marks
+    /// inside the key, so a language puts its own marks around it („…” in
+    /// Polish).
+    static func emptyFolderMessage(name: String, isTruncated: Bool) -> String {
+        let shown = LocalLinkSafety.displayName(name)
+        return isTruncated ? L10n.tr("\u{201C}\(shown)\u{201D} is too large to list")
+                           : L10n.tr("No Markdown files in \u{201C}\(shown)\u{201D}")
+    }
+
     struct Limits: Equatable, Sendable {
         /// Folders below the root that are still read (the root is 0).
         var maxDepth = 8
         /// Files listed at most; more makes the result truncated.
         var maxFiles = 2_000
-        /// Folders read at most, the root included; more makes the result
-        /// truncated.
+        /// Folders read at most below the root (subfolders and bundle
+        /// listings; the root's own read always happens): a root holding
+        /// exactly this many is read whole. More makes the result truncated.
         var maxFolders = 2_000
         /// Entries returned by all directory reads together (the root's
         /// included); past it no further folder is read (truncated).
@@ -366,7 +394,10 @@ enum FolderListing {
         let volume = try? root.resourceValues(forKeys: [.volumeIdentifierKey]).volumeIdentifier
         var groups: [Group] = []
         var count = 0
-        var foldersRead = 1
+        // Reads below the root: the root's own read is not one of
+        // `maxFolders`, so a root holding exactly that many bundles or
+        // folders lists them all, and "truncated" means one was left unread.
+        var foldersRead = 0
         var truncated = false
         var cancelled = false
 
@@ -374,7 +405,27 @@ enum FolderListing {
         /// subfolders — the display order (see the type).
         func visit(_ entries: [Entry], relativePath: String, depth: Int) {
             var files: [URL] = []
-            for entry in entries where entry.kind == .markdown {
+            for entry in entries where entry.kind != .folder {
+                if entry.kind == .textBundle {
+                    // One top-level listing, a directory read like a
+                    // folder's: asked whether to stop first, counted as a
+                    // folder read and its entries as read; past a budget
+                    // nothing more is read (cut in display order, truncated).
+                    // Decided before the file cap: a bundle without text is
+                    // no file, so it never makes the listing "truncated".
+                    if isCancelled() {
+                        cancelled = true
+                        return
+                    }
+                    guard foldersRead < limits.maxFolders, entriesRead <= limits.maxEntriesRead else {
+                        truncated = true
+                        break
+                    }
+                    foldersRead += 1
+                    guard let top = TextBundle.textFileCandidates(of: entry.url) else { continue }
+                    entriesRead += top.entryCount
+                    guard TextBundle.textFileName(among: top.candidates) != nil else { continue }
+                }
                 guard count < limits.maxFiles else {
                     truncated = true
                     break
@@ -409,7 +460,9 @@ enum FolderListing {
     }
 
     private struct Entry {
-        enum Kind { case markdown, folder }
+        /// `textBundle`: a directory named `*.textbundle`, a document row
+        /// once `visit` finds its text file.
+        enum Kind { case markdown, textBundle, folder }
         let url: URL
         let kind: Kind
         let volume: (NSCopying & NSSecureCoding & NSObjectProtocol)?
@@ -436,6 +489,14 @@ enum FolderListing {
             // hands back `/private/var/…` for a root spelled `/var/…`, and
             // the listing must keep the root's (canonical) spelling.
             if values.isDirectory == true {
+                // Before the package test: a TextBundle is the one package
+                // listed, by its NAME (see the type). No trailing slash: the
+                // row's URL is spelled as a recent document's.
+                if TextBundle.isTextBundle(url) {
+                    entries.append(Entry(url: folder.appendingPathComponent(name, isDirectory: false),
+                                         kind: .textBundle, volume: nil))
+                    continue
+                }
                 if values.isPackage == true || isSkippedName(name) { continue }
                 entries.append(Entry(url: folder.appendingPathComponent(name, isDirectory: true), kind: .folder,
                                      volume: values.volumeIdentifier, isVolume: values.isVolume == true))

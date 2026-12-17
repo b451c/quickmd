@@ -30,10 +30,12 @@ import Foundation
 ///   in the background, the click activated it) takes that panel's answer
 ///   and never raises a second one.
 /// - An AUTOMATIC request (a picture loading) may be told not to ask at
-///   all (`mayAsk: false`): while the window's document is in Source Edit,
-///   whose preview re-renders half-typed paths every pause. The picture
-///   shows its denied placeholder, nothing is marked declined, and its
-///   Grant button (explicit) still asks.
+///   all (`mayAsk: false`): while ANY window is in Source Edit
+///   (`SandboxAccessManager.mayRaisePanel`; the app-modal panel would take
+///   that window's keyboard, and its preview re-renders half-typed paths
+///   every pause), and always for a look again. The picture shows its
+///   denied placeholder, nothing is marked declined, and its Grant button
+///   (explicit) still asks.
 /// - Not sandboxed (GitHub/Homebrew build): never asks — an unreadable file
 ///   there is a POSIX permission, which a folder panel cannot fix.
 ///
@@ -198,11 +200,62 @@ final class FolderAccessBroker {
     }
 
     /// The folder the panel asks for: the document's when the file is in
-    /// its subtree, else the file's own.
-    nonisolated static func folderToAsk(forFileAt file: URL, documentURL: URL?) -> URL {
+    /// its subtree, else the file's own. Nil: no folder a panel could grant
+    /// helps (see below), so nothing is asked.
+    ///
+    /// A TextBundle (#73) is a PACKAGE: an open panel shows it as a file, so
+    /// neither it nor a folder inside it can be chosen ("Grant" would stay
+    /// greyed). A folder in a bundle is lifted to the folder that holds the
+    /// bundle (the outermost one: the answer is never inside a package):
+    /// `../x.png` beside a bundle asks for that folder as for a `.md` there,
+    /// a picture in ANOTHER bundle asks for the folder holding it, and a
+    /// `text.md` opened on its own from inside a bundle (the app has only
+    /// that file) asks for the bundle's folder. But when the app can already
+    /// read the bundle (`isReadable`: `access(2)`, which the sandbox answers)
+    /// it has the bundle, as it has every document it opened, and a file in
+    /// it that still cannot be read is a POSIX permission no panel fixes:
+    /// nil. ASSUMED, to be checked in the App Store build: the sandbox
+    /// extension of an opened package covers everything inside it (as for a
+    /// TextEdit `.rtfd`), so such pictures load with no question at all.
+    ///
+    /// The same holds for EVERY package, not only a TextBundle: a
+    /// picture inside `Tool.app/Contents/Resources/` or an `.rtfd` asks for
+    /// the folder that holds the app or the `.rtfd`, never a folder the
+    /// panel would show greyed. `isPackage` is the system's answer for a
+    /// path that exists (`.isPackageKey`: a registered package type or the
+    /// bundle bit); a TextBundle is ALSO found by its name, so a Mac that
+    /// does not know the type (a test host) decides it alike.
+    nonisolated static func folderToAsk(forFileAt file: URL, documentURL: URL?,
+                                        isReadable: (String) -> Bool = { access($0, R_OK) == 0 },
+                                        isPackage: (URL) -> Bool = FolderAccessBroker.isPackage) -> URL? {
         let parent = file.deletingLastPathComponent()
-        guard let documentFolder = documentURL?.deletingLastPathComponent() else { return parent }
-        return covers(canonicalPath(documentFolder), canonicalPath(file)) ? documentFolder : parent
+        var folder = parent
+        if let documentFolder = documentURL?.deletingLastPathComponent(),
+           covers(canonicalPath(documentFolder), canonicalPath(file)) {
+            folder = documentFolder
+        }
+        guard let package = outermostPackage(containing: folder, isPackage: isPackage) else { return folder }
+        return isReadable(package.path) ? nil : package.deletingLastPathComponent()
+    }
+
+    /// The system's package test (`.isPackageKey`); false for a path that
+    /// does not exist or cannot be read.
+    nonisolated static func isPackage(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true
+    }
+
+    /// `folder` itself or its outermost ancestor that is a package (named
+    /// `*.textbundle`, or `isPackage`), nil when there is none. Walked from
+    /// the root down, so the first one found is the outermost: the answer is
+    /// never inside a package. A TextBundle by name, lexically (the
+    /// standardized path), as `TextBundle.isTextBundle` decides it everywhere.
+    private nonisolated static func outermostPackage(containing folder: URL, isPackage: (URL) -> Bool) -> URL? {
+        var current = URL(fileURLWithPath: "/", isDirectory: true)
+        for component in folder.standardizedFileURL.pathComponents.dropFirst() {
+            current.appendPathComponent(component, isDirectory: true)
+            if TextBundle.isTextBundle(current) || isPackage(current) { return current }
+        }
+        return nil
     }
 
     // MARK: Decisions
@@ -249,7 +302,9 @@ final class FolderAccessBroker {
             }
         }
         if !explicit, declinedFolders.contains(where: { Self.covers($0, path) }) { return .declined }
-        return .ask(folder: Self.folderToAsk(forFileAt: file, documentURL: documentURL))
+        // Nothing a panel could grant: never asked, nothing marked declined.
+        guard let folder = Self.folderToAsk(forFileAt: file, documentURL: documentURL) else { return .declined }
+        return .ask(folder: folder)
     }
 
     /// The reader chose `folder` in File ▸ Open Folder's chooser. In the
@@ -278,6 +333,24 @@ final class FolderAccessBroker {
         declinedFolders = declinedFolders.filter { !Self.covers(granted, $0) }
         environment.didGrant(folder)
         return true
+    }
+
+    /// What a picture whose file exists but could not be read shows
+    /// (`PictureView`): it loads (`granted`), the plain error (`plainError`:
+    /// no folder a panel could grant helps), or the Grant card.
+    enum PictureAccess: Equatable { case granted, plainError, grantCard }
+
+    /// Access FIRST, always: a saved grant covering the
+    /// picture is restored even where no panel could help (`folderToAsk`
+    /// nil, a picture in a bundle the app already reads); deciding the card
+    /// before asking skipped that restore. Only a refusal is then told apart:
+    /// nothing to ask for is the plain error, else the card.
+    func pictureAccess(forFileAt file: URL, documentURL: URL?, explicit: Bool,
+                       mayAsk: Bool = true) async -> PictureAccess {
+        if await requestAccess(forFileAt: file, documentURL: documentURL, explicit: explicit, mayAsk: mayAsk) {
+            return .granted
+        }
+        return Self.folderToAsk(forFileAt: file, documentURL: documentURL) == nil ? .plainError : .grantCard
     }
 
     /// Restores a saved grant covering `file`, never asks (print/PDF).
@@ -335,8 +408,9 @@ final class FolderAccessBroker {
 /// path AT ACTIVATION and is removed by the token alone: a document renamed
 /// or moved while editing (the view is re-created with the new URL and the
 /// same token) never leaves its old path marked as editing — which would
-/// keep a later document there from ever asking for folder access and make
-/// its remote pictures wait. Pure, unit-tested.
+/// keep every picture from asking for folder access by itself
+/// (`isEditingAnywhere`) and make the remote pictures of a later document
+/// there wait. Pure, unit-tested.
 struct SourceEditRegistry {
     private var documents: [UUID: String] = [:]
 
@@ -354,4 +428,7 @@ struct SourceEditRegistry {
         let path = documentURL.standardizedFileURL.path
         return documents.values.contains(path)
     }
+
+    /// Some window has a Source Edit session open, whatever its document.
+    var isEditingAnywhere: Bool { !documents.isEmpty }
 }

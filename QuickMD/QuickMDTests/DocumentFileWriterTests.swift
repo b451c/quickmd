@@ -338,4 +338,38 @@ final class DocumentFileWriterTests: XCTestCase {
         }
         XCTAssertEqual(E.readOnly(url).localizedDescription, "“notes.md” is read-only.")
     }
+
+    /// The messages as written before 1.18, byte for byte, for a plain file
+    /// (written out here, not derived from the code under test); a
+    /// TextBundle's text file names both (#73, K14): the reader
+    /// opened the bundle, the permission to change is the inner file's.
+    func testTheMessagesNameATextBundlesTextFileAndItsBundle() {
+        typealias E = DocumentFileWriter.WriteError
+        func messages(_ url: URL) -> [String] {
+            [E.missing(url), .readOnly(url), .notRegularFile(url),
+             .writeFailed(url, underlying: CocoaError(.fileWriteUnknown), original: .untouched),
+             .verificationFailed(url, original: .restored)].map { $0.errorDescription ?? "" }
+        }
+        XCTAssertEqual(messages(URL(fileURLWithPath: "/Users/reader/Notes/notes.md")), [
+            "“notes.md” no longer exists.",
+            "“notes.md” is read-only.",
+            "“notes.md” is not a regular file and cannot be saved in place.",
+            "“notes.md” could not be saved.",
+            "“notes.md” could not be saved: the file did not contain the saved text when read back.",
+        ])
+        XCTAssertEqual(messages(URL(fileURLWithPath: "/Users/reader/Moje notatki/X.textbundle/text.md")), [
+            "“text.md” in “X.textbundle” no longer exists.",
+            "“text.md” in “X.textbundle” is read-only.",
+            "“text.md” in “X.textbundle” is not a regular file and cannot be saved in place.",
+            "“text.md” in “X.textbundle” could not be saved.",
+            "“text.md” in “X.textbundle” could not be saved: the file did not contain the saved text when read back.",
+        ])
+        XCTAssertEqual(E.readOnly(URL(fileURLWithPath: "/a/Zażółć.TextBundle/Text.MD")).errorDescription,
+                       "“Text.MD” in “Zażółć.TextBundle” is read-only.")
+        // Deeper inside a bundle, or a folder merely ending in the word: the file alone.
+        XCTAssertEqual(E.readOnly(URL(fileURLWithPath: "/a/X.textbundle/assets/text.md")).errorDescription,
+                       "“text.md” is read-only.")
+        XCTAssertEqual(E.readOnly(URL(fileURLWithPath: "/a/textbundle/text.md")).errorDescription,
+                       "“text.md” is read-only.")
+    }
 }

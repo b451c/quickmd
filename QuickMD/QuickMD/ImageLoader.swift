@@ -166,20 +166,138 @@ enum ImageLoader {
     static let maxRemoteBytes = 64 * 1024 * 1024
 
     /// What the caches hold: the image, plus — for local files — which file was
-    /// decoded and its modification date, so an image edited on disk is
-    /// re-decoded the next time its row loads (the behaviour before the cache,
-    /// when every row re-creation decoded from disk).
+    /// decoded and its `FileStamp` taken before the decode, so an image edited
+    /// or replaced on disk is re-decoded the next time its row loads (the
+    /// behaviour before the cache, when every row re-creation decoded from
+    /// disk) or looks again (`picturesMayHaveChanged`).
     final class Entry {
         let image: NSImage
         let fileURL: URL?
-        let fileDate: Date?
+        let fileStamp: FileStamp?
 
-        init(image: NSImage, fileURL: URL? = nil, fileDate: Date? = nil) {
+        init(image: NSImage, fileURL: URL? = nil, fileStamp: FileStamp? = nil) {
             self.image = image
             self.fileURL = fileURL
-            self.fileDate = fileDate
+            self.fileStamp = fileStamp
         }
     }
+
+    /// The file a picture was decoded from, as `stat(2)` sees it: device,
+    /// inode, size and modification time to the nanosecond. Read fresh every
+    /// time, NEVER through a URL's resource values: a stored `URL` instance
+    /// keeps the values it read once, and off the main thread (the decode
+    /// tasks) no run-loop turn ever flushes them — probed 2026-12-14: the
+    /// stored entry URL kept answering the old date after the file's date
+    /// moved an hour, so an edited picture was never decoded again while it
+    /// was cached. Device and inode catch a file REPLACED by another that
+    /// carries the same date (a package swap, a copy that keeps dates); the
+    /// size most writes within one timestamp tick. Links followed (`stat`):
+    /// the stamp is the picture's, not the link's.
+    ///
+    /// Equal = the same file in the same state (device, inode, size, date);
+    /// `isRacy` says how far the stamp can be trusted and is no part of it.
+    struct FileStamp: Equatable, Sendable {
+        let device: Int64
+        let inode: UInt64
+        let size: Int64
+        let seconds: Int
+        let nanoseconds: Int
+        /// Taken within `racyWindow` of the file's date (or up to `clockSkew`
+        /// before it): a write in the same timestamp tick, after the stamp,
+        /// would leave the date as it is — on a volume with whole-second or two-second dates
+        /// (HFS+, exFAT) even a write of the same size. Such a stamp is never
+        /// trusted (`isCurrent`): the next look decodes again and stamps
+        /// anew, until the file's date is old enough. Git's "racy" rule.
+        let isRacy: Bool
+
+        /// Nil when there is nothing to stat (gone, or a folder above it may
+        /// not be searched).
+        init?(path: String) {
+            var info = stat()
+            guard stat(path, &info) == 0 else { return nil }
+            device = Int64(info.st_dev)
+            inode = UInt64(info.st_ino)
+            size = Int64(info.st_size)
+            seconds = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+            isRacy = Self.isRacy(modified: TimeInterval(seconds) + TimeInterval(nanoseconds) / 1e9,
+                                 takenAt: Date().timeIntervalSince1970)
+        }
+
+        /// How close to the file's date a stamp may be taken and still not
+        /// be trusted: exFAT's two-second dates, plus a margin for a clock
+        /// that differs from the volume's (a network share).
+        static let racyWindow: TimeInterval = 3
+
+        /// How far AHEAD of this Mac's clock a file written just now can be
+        /// dated: a write takes "now" from the clock of the machine that
+        /// wrote it, and a network share's server may run ahead. Five
+        /// minutes is Kerberos' default limit for clock skew, beyond which an
+        /// authenticated SMB share stops working at all. A date further ahead
+        /// was SET (a camera whose clock or time zone is ahead, a wrong camera
+        /// year, `touch -t`, a copy that keeps such a date): no write now
+        /// carries it, and a write would move it, so the stamp is trusted.
+        /// Before, any date ahead counted as "written just now" for as long as
+        /// it stayed ahead (for ever, for a wrong year): never served from the
+        /// cache, so 5 rows scrolled back in were 5 decodes.
+        static let clockSkew: TimeInterval = 300
+
+        /// A stamp taken at `takenAt` of a file dated `modified` (both Unix
+        /// seconds) is racy when less than `racyWindow` lies between them, or
+        /// the date is later than the stamp by less than `clockSkew` (the
+        /// writer's clock ahead of ours).
+        static func isRacy(modified: TimeInterval, takenAt: TimeInterval) -> Bool {
+            let age = takenAt - modified
+            return age < racyWindow && age > -clockSkew
+        }
+
+        static func == (lhs: FileStamp, rhs: FileStamp) -> Bool {
+            lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.size == rhs.size
+                && lhs.seconds == rhs.seconds && lhs.nanoseconds == rhs.nanoseconds
+        }
+    }
+
+    /// The "look again" decision for a cached picture: shown again only
+    /// when the file it was decoded from is that file, unchanged (its stamp
+    /// now equal to the one taken before the decode), and that stamp was
+    /// taken safely after the file's date (`FileStamp.isRacy`). Anything
+    /// unknown on either side (gone now, no stamp recorded) decodes again.
+    static func isCurrent(cached: FileStamp?, now: FileStamp?) -> Bool {
+        guard let cached, let now, !cached.isRacy else { return false }
+        return cached == now
+    }
+
+    /// Posted by a window that re-read its document from disk
+    /// (`MarkdownView.reloadFromDisk`: the watcher, a package swap, ⌘R);
+    /// `object` is the FOLDER its pictures resolve from
+    /// (`DocumentLocation.baseFolder`: the bundle, or the plain file's
+    /// folder). Every loaded local picture resolved from that folder looks
+    /// again (`PictureView`, `isBaseFolder(_:of:)`): one `stat` and a cache
+    /// hit when the file is unchanged (nothing redrawn), the new picture when
+    /// it changed, what a fresh open shows when it is gone. The table reuses
+    /// cells and `.task(id:)` is keyed by the link as written, so without
+    /// this a reload kept showing the old picture. The folder, not the text
+    /// file: a reload that picked a bundle's text file again (`text.md` ->
+    /// `text.markdown`) names the new file while the rows still hold the one
+    /// they were rendered with. Another window whose document shares
+    /// the folder looks again too: one `stat` per picture.
+    static let picturesMayHaveChanged = Notification.Name("QuickMD.ImageLoader.picturesMayHaveChanged")
+
+    /// A `picturesMayHaveChanged` notification is for the pictures of the
+    /// document at `documentURL` (its text file): the folder it names is
+    /// that file's folder, by standardized path. Never for an untitled
+    /// document or a notification without a URL.
+    static func isBaseFolder(_ object: Any?, of documentURL: URL?) -> Bool {
+        guard let folder = object as? URL, let documentURL else { return false }
+        return folder.standardizedFileURL.path == documentURL.deletingLastPathComponent().standardizedFileURL.path
+    }
+
+    #if DEBUG
+    /// Local files decoded (`decodeFile`), for tests: an unchanged file that
+    /// looks again decodes nothing (constraint 28: a work counter, not a
+    /// clock). Counted per test folder (`FileDecodeCounter`).
+    static let fileDecodes = FileDecodeCounter()
+    #endif
 
     /// `NSCache` keyed by `NSString`: a lookup bridges the caller's String
     /// without copying it, and when that String is the parser's own storage
@@ -287,12 +405,16 @@ enum ImageLoader {
     /// this function being `nonisolated async` (which today also runs off the
     /// caller's actor): a future language mode where nonisolated async code
     /// inherits the caller's actor must not quietly move decoding onto main.
-    static func load(raw: String, source: ImageSource, maxPixel: Int) async -> Result<NSImage, ImageLoadFailure> {
+    ///
+    /// A local file goes through `FileLoads`: one load of a file at a time,
+    /// shared by every look asked before it looked at the file
+    /// (`requestedAt`, `now()`: a look after a reload passes the moment the
+    /// reload asked, so rows that heard it together share one decode).
+    static func load(raw: String, source: ImageSource, maxPixel: Int,
+                     requestedAt: UInt64 = now()) async -> Result<NSImage, ImageLoadFailure> {
         switch source {
         case .file(let url):
-            return await Task.detached(priority: .userInitiated) {
-                Handoff(loadFile(raw: raw, url: url, maxPixel: maxPixel))
-            }.value.value
+            return await FileLoads.shared.load(raw: raw, url: url, maxPixel: maxPixel, requestedAt: requestedAt).value
 
         case .data(let uri):
             if let known = knownFailure(for: raw, source: source) { return .failure(known) }
@@ -324,6 +446,70 @@ enum ImageLoader {
             }
             store(Entry(image: image), key: key, maxPixel: maxPixel)
             return .success(image)
+        }
+    }
+
+    /// The loader's clock for `load(requestedAt:)`: monotonic nanoseconds.
+    static func now() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+    }
+
+    /// One load of a local file at a time (per link and tier): a look at a
+    /// file whose load is running — two rows of one picture, two windows of
+    /// one document after a reload — waits for that load and takes its
+    /// answer, when that load began looking at the file at or after the
+    /// moment this look was asked: the answer is then as fresh as its own
+    /// would be. A load that began before (the file may have changed since)
+    /// is waited for and not taken: this look loads itself, which is one
+    /// `stat` and the cached picture when the file did not change. An
+    /// actor, so the main thread never waits on a lock: a row's load hops
+    /// here and back, as it hopped to a detached task before.
+    private actor FileLoads {
+        static let shared = FileLoads()
+
+        private struct Key: Hashable {
+            let path: String
+            let raw: String
+            let maxPixel: Int
+        }
+
+        /// A load's answer and when it began looking at the file.
+        private struct Shared {
+            let checkedAt: UInt64
+            let result: Result<NSImage, ImageLoadFailure>
+        }
+
+        private struct Running {
+            let token: UInt64
+            let task: Task<Handoff<Shared>, Never>
+        }
+
+        private var running: [Key: Running] = [:]
+        private var lastToken: UInt64 = 0
+
+        func load(raw: String, url: URL, maxPixel: Int,
+                  requestedAt: UInt64) async -> Handoff<Result<NSImage, ImageLoadFailure>> {
+            let key = Key(path: url.path, raw: raw, maxPixel: maxPixel)
+            // At most twice: a load registered after the one waited for
+            // began after this look was asked, so its answer is taken.
+            while let joined = running[key] {
+                #if DEBUG
+                ImageLoader.fileDecodes.didJoin(url)
+                #endif
+                let shared = await joined.task.value.value
+                if shared.checkedAt >= requestedAt { return Handoff(shared.result) }
+                if running[key]?.token == joined.token { running[key] = nil }
+            }
+            lastToken &+= 1
+            let token = lastToken
+            let task = Task.detached(priority: .userInitiated) {
+                let checkedAt = ImageLoader.now()
+                return Handoff(Shared(checkedAt: checkedAt, result: ImageLoader.loadFile(raw: raw, url: url, maxPixel: maxPixel)))
+            }
+            running[key] = Running(token: token, task: task)
+            let shared = await task.value.value
+            if running[key]?.token == token { running[key] = nil }
+            return Handoff(shared.result)
         }
     }
 
@@ -365,16 +551,20 @@ enum ImageLoader {
         let key = url.path as NSString
         let tierCache = cache(for: maxPixel)
         if let entry = tierCache?.object(forKey: key), let loadedURL = entry.fileURL,
-           let date = entry.fileDate, modificationDate(of: loadedURL) == date {
+           isCurrent(cached: entry.fileStamp, now: FileStamp(path: loadedURL.path)) {
             return .success(entry.image)
         }
-
+        // Not served: what is cached under this path is stale or absent. A
+        // success below replaces it; a failure drops it, so no later row
+        // seeds a picture that is gone or changed (`cachedImage`).
         var existing: URL?
         var readableButNotAnImage = false
         for candidate in fileCandidates(for: url, raw: raw) {
+            // Before the decode: bytes written during it make the next look
+            // decode again, never cache new bytes under an old stamp.
+            let stamp = FileStamp(path: candidate.path)
             if let image = decodeFile(candidate, maxPixel: maxPixel) {
-                store(Entry(image: image, fileURL: candidate, fileDate: modificationDate(of: candidate)),
-                      key: key, maxPixel: maxPixel)
+                store(Entry(image: image, fileURL: candidate, fileStamp: stamp), key: key, maxPixel: maxPixel)
                 return .success(image)
             }
             // A FOLDER is no picture and no reason to ask for access: an
@@ -394,19 +584,63 @@ enum ImageLoader {
         // A file that exists but could not be READ is the sandbox (or a
         // permission) — the view turns `.unreadable` into the folder-access
         // request (`FolderAccessBroker`).
+        tierCache?.removeObject(forKey: key)
         if let existing { return .failure(.unreadable(existing)) }
         return .failure(readableButNotAnImage ? .undecodable : .notFound)
     }
 
-    /// ImageIO thumbnail (downsampled, EXIF orientation applied), falling back
-    /// to `NSImage(contentsOf:)` — the fallback is what renders `.svg` links
-    /// (CoreSVG through NSImage) and anything else ImageIO declines.
+    /// ImageIO thumbnail (downsampled, EXIF orientation applied); then a file
+    /// that starts like SVG markup goes to `SVGImageDecoder`, the decoder of
+    /// remote, `data:` and fenced SVGs, so a local badge or diagram gets the
+    /// same repair (`SVGMarkupRepair`) instead of CoreSVG drawing it without
+    /// its text. `NSImage(contentsOf:)` stays the last resort, as before this
+    /// step: for what ImageIO declines and is no SVG markup (a gzip `.svgz`,
+    /// a PDF), a file over the `data:` / remote cap, and markup the decoder
+    /// refuses (it is never worse than before).
     private nonisolated static func decodeFile(_ url: URL, maxPixel: Int) -> NSImage? {
+        #if DEBUG
+        fileDecodes.willDecode(url)
+        defer { fileDecodes.didDecode(url) }
+        #endif
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
            let image = downsampledBitmap(from: source, maxPixel: maxPixel) {
             return image
         }
+        if let markup = svgFileBytes(url), let image = SVGImageDecoder.decode(data: markup) {
+            return image
+        }
         return NSImage(contentsOf: url)
+    }
+
+    /// The file's bytes when it starts like SVG markup
+    /// (`SVGImageDecoder.looksLikeSVG` on its first 512 bytes, so a large file
+    /// of another kind — a PDF ImageIO declined — is not read whole for
+    /// nothing) and is within `maxRemoteBytes`, the cap of the same markup
+    /// from the web; nil otherwise, or on a read error (the sandbox: the
+    /// caller's `NSImage(contentsOf:)` then fails as before and `loadFile`
+    /// reports `.unreadable`). At most the size found before the read: a file
+    /// that grows meanwhile is cut there, decodes to nothing or a wrong
+    /// picture once, and its `FileStamp` (taken before the decode) makes the
+    /// next look decode it again. Read into memory, never mapped: the image
+    /// may keep the bytes, and a file edited on disk must not change them
+    /// under it.
+    private nonisolated static func svgFileBytes(_ url: URL) -> Data? {
+        // The size NOW: a URL keeps the resource values it was first asked
+        // for, so a file edited since would be read only up to its old size.
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = (attributes[.size] as? NSNumber)?.intValue,
+              size > 0, size <= maxRemoteBytes,
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        do {
+            guard let head = try handle.read(upToCount: min(size, 512)),
+                  SVGImageDecoder.looksLikeSVG(head) else { return nil }
+            guard size > head.count else { return head }
+            return head + (try handle.read(upToCount: size - head.count) ?? Data())
+        } catch {
+            return nil
+        }
     }
 
     /// The bitmap is downsampled to `maxPixel`, but the NSImage's `size` is the
@@ -460,10 +694,6 @@ enum ImageLoader {
             kCGImageSourceShouldCacheImmediately: true
         ]
         return options as CFDictionary
-    }
-
-    private nonisolated static func modificationDate(of url: URL) -> Date? {
-        try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
     // MARK: data: URLs
@@ -600,6 +830,13 @@ final class ImageCache<Value: AnyObject> {
         cache.removeAllObjects()
     }
 
+    func removeObject(forKey key: NSString) {
+        #if DEBUG
+        if let retained { return retained.removeObject(forKey: key) }
+        #endif
+        cache.removeObject(forKey: key)
+    }
+
     #if DEBUG
     private var retained: RetainingStore?
 
@@ -631,9 +868,151 @@ final class ImageCache<Value: AnyObject> {
             lock.lock(); defer { lock.unlock() }
             entries.removeAll()
         }
+
+        func removeObject(forKey key: NSString) {
+            lock.lock(); defer { lock.unlock() }
+            entries[key] = nil
+        }
     }
     #endif
 }
+
+#if DEBUG
+// MARK: - Decode counts for tests
+
+/// What the loader did with local files, counted PER TEST (constraint 28):
+/// only files under a folder a test watches (its own temporary folder) are
+/// counted. A process-wide count was disturbed by any decode another test
+/// left running — a detached decode outlives the test that started it.
+/// A test can also HOLD the decodes of one file, so "a load is in flight" is
+/// a state the test waits for, never a timing it hopes for: before the
+/// decode reads the file (`hold`: it then reads what the test wrote
+/// meanwhile) or after it has read it (`holdAfterDecode`: the load carries
+/// the bytes it read, whatever the test writes now — the case that tells a
+/// look asked "now" from one that would take any running load's answer).
+final class FileDecodeCounter: @unchecked Sendable {
+    /// The decodes of one held file wait in `pass()` until `open()` (or 30 s,
+    /// so a failing test can never hang the run).
+    final class Gate: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var isOpen = false
+        private var count = 0
+
+        /// Decodes that reached the gate so far.
+        var arrivals: Int {
+            condition.lock(); defer { condition.unlock() }
+            return count
+        }
+
+        func open() {
+            condition.lock()
+            isOpen = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        fileprivate func pass() {
+            let deadline = Date(timeIntervalSinceNow: 30)
+            condition.lock()
+            count += 1
+            while !isOpen, condition.wait(until: deadline) {}
+            condition.unlock()
+        }
+    }
+
+    private let lock = NSLock()
+    /// Watched folder path ending in "/" -> decodes / shared loads joined.
+    private var decodeCounts: [String: Int] = [:]
+    private var joinCounts: [String: Int] = [:]
+    /// Held file path -> its gate, before / after the decode reads it.
+    private var gates: [String: Gate] = [:]
+    private var gatesAfterDecode: [String: Gate] = [:]
+
+    private static func prefix(_ folder: URL) -> String {
+        let path = folder.standardizedFileURL.path
+        return path.hasSuffix("/") ? path : path + "/"
+    }
+
+    /// Counts from zero what happens to files under `folder`.
+    func watch(_ folder: URL) {
+        lock.lock(); defer { lock.unlock() }
+        decodeCounts[Self.prefix(folder)] = 0
+        joinCounts[Self.prefix(folder)] = 0
+    }
+
+    /// Stops counting under `folder` and opens its gates.
+    func unwatch(_ folder: URL) {
+        let prefix = Self.prefix(folder)
+        lock.lock()
+        decodeCounts[prefix] = nil
+        joinCounts[prefix] = nil
+        let opened = gates.filter { $0.key.hasPrefix(prefix) }
+        for path in opened.keys { gates[path] = nil }
+        let openedAfter = gatesAfterDecode.filter { $0.key.hasPrefix(prefix) }
+        for path in openedAfter.keys { gatesAfterDecode[path] = nil }
+        lock.unlock()
+        opened.values.forEach { $0.open() }
+        openedAfter.values.forEach { $0.open() }
+    }
+
+    /// Local files under `folder` decoded since `watch`.
+    func decodes(in folder: URL) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return decodeCounts[Self.prefix(folder)] ?? 0
+    }
+
+    /// Loads of files under `folder` that joined a load already running.
+    func joins(in folder: URL) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return joinCounts[Self.prefix(folder)] ?? 0
+    }
+
+    /// From now on every decode of `file` waits at the returned gate.
+    func hold(_ file: URL) -> Gate {
+        let gate = Gate()
+        lock.lock()
+        gates[file.standardizedFileURL.path] = gate
+        lock.unlock()
+        return gate
+    }
+
+    /// From now on every decode of `file` waits at the returned gate once it
+    /// has READ the file (the decoded picture in hand, not yet returned).
+    func holdAfterDecode(_ file: URL) -> Gate {
+        let gate = Gate()
+        lock.lock()
+        gatesAfterDecode[file.standardizedFileURL.path] = gate
+        lock.unlock()
+        return gate
+    }
+
+    /// `decodeFile`, on the decoding thread, before it reads the file.
+    func willDecode(_ file: URL) {
+        let path = file.standardizedFileURL.path
+        lock.lock()
+        for (prefix, count) in decodeCounts where path.hasPrefix(prefix) { decodeCounts[prefix] = count + 1 }
+        let gate = gates[path]
+        lock.unlock()
+        gate?.pass()
+    }
+
+    /// `decodeFile`, on the decoding thread, after it read the file.
+    func didDecode(_ file: URL) {
+        let path = file.standardizedFileURL.path
+        lock.lock()
+        let gate = gatesAfterDecode[path]
+        lock.unlock()
+        gate?.pass()
+    }
+
+    /// A load of `file` joined the one already running for it.
+    func didJoin(_ file: URL) {
+        let path = file.standardizedFileURL.path
+        lock.lock(); defer { lock.unlock() }
+        for (prefix, count) in joinCounts where path.hasPrefix(prefix) { joinCounts[prefix] = count + 1 }
+    }
+}
+#endif
 
 // MARK: - Labels
 
@@ -643,20 +1022,30 @@ final class ImageCache<Value: AnyObject> {
 enum ImageLabel {
     static let maxURLLength = 80
 
+    /// Every row and every printed placeholder asks: the texts are looked
+    /// up once per process (`L10n.Template`). The alt text and the address
+    /// are the document's, the words around them ours.
     static func errorText(alt: String, raw: String, source: ImageSource?,
                           failure: ImageLoadFailure? = nil) -> String {
-        if !alt.isEmpty { return "Image: \(alt)" }
+        if !alt.isEmpty { return named(alt) }
         if case .data(let uri)? = source {
             let tooLarge = failure == .tooLarge || uri.encodedByteCount > DataImageURI.maxEncodedBytes
-            return tooLarge
-                ? "Embedded image too large (\(uri.displayLabel))"
-                : "Embedded image could not be shown (\(uri.displayLabel))"
+            return tooLarge ? embeddedTooLarge(uri.displayLabel) : embeddedNotShown(uri.displayLabel)
         }
         // A `data:` URL that did not even parse (no comma): no label to offer,
         // and the text after `data:` is payload.
-        if DataImageURI.hasDataScheme(ImageSource.normalized(raw)) { return "Embedded image could not be shown" }
-        return "Image: \(DisplayString.middleTruncated(raw, maxLength: maxURLLength))"
+        if DataImageURI.hasDataScheme(ImageSource.normalized(raw)) { return embeddedNotShownBare }
+        return named(DisplayString.middleTruncated(raw, maxLength: maxURLLength))
     }
+
+    /// "Image: Logo" (the alt text) or "Image: pics/logo.png" (the address).
+    private static let named = L10n.Template(L10n.tr("Image: \(L10n.Template.slot(0))"))
+    /// The argument is `DataImageURI.displayLabel` ("embedded PNG image, 1.4 MB").
+    private static let embeddedTooLarge = L10n.Template(
+        L10n.tr("Embedded image too large (\(L10n.Template.slot(0)))"))
+    private static let embeddedNotShown = L10n.Template(
+        L10n.tr("Embedded image could not be shown (\(L10n.Template.slot(0)))"))
+    private static let embeddedNotShownBare = L10n.tr("Embedded image could not be shown")
 }
 
 enum DisplayString {

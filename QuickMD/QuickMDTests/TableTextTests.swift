@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import PDFKit
 
 /// v1.13 TS-T1: a table is one NSTextView over a TextKit 1 `NSTextTable`.
 ///
@@ -657,5 +658,1050 @@ final class TableTextTests: XCTestCase {
             lines += 1
         }
         return lines
+    }
+}
+
+/// v1.18 list items 16 + 17: a pipe table inside a quote or an alert is drawn
+/// as a table — the page's table (`TableTextBuilder`: one string, our rules),
+/// spliced into the body's one string (`BlockTextConverter
+/// .splicingQuotedTables`), drawn by the body's text view
+/// (`drawQuotedTables`), printed as a table block prints
+/// (`PrintedQuotedTable`). Pinned by role: what the body reads as a table is
+/// what the page reads (its twin without `>`), measured == drawn, the air of
+/// a code box, selection, copy, Find and print; a quote without a table is
+/// untouched, and a body without a `|` costs no table read.
+final class QuotedTableTests: XCTestCase {
+    private static let widths: [CGFloat] = [240, 320, 480, 640, 900]
+
+    private func theme(_ spacing: BodySpacing = .compact, dark: Bool = false) -> MarkdownTheme {
+        MarkdownTheme.cached(for: dark ? .dark : .light).withSpacing(spacing)
+    }
+
+    /// The page twin of a quote: every line without its `>` markers.
+    private func twin(_ markdown: String) -> String {
+        markdown.components(separatedBy: "\n").map { line -> String in
+            var rest = Substring(line)
+            while rest.hasPrefix(">") {
+                rest = rest.dropFirst()
+                if rest.hasPrefix(" ") { rest = rest.dropFirst() }
+            }
+            return String(rest)
+        }.joined(separator: "\n")
+    }
+
+    private func bodies(_ markdown: String, theme: MarkdownTheme? = nil) -> [String] {
+        MarkdownBlockParser(theme: theme ?? self.theme(), fontScale: 1).parse(markdown).compactMap { block in
+            switch block.content {
+            case .blockquote(let content, _), .alert(_, let content): return content
+            default: return nil
+            }
+        }
+    }
+
+    private struct Cells: Equatable {
+        let headers: [String]
+        let rows: [[String]]
+        let alignments: [TextAlignment]
+    }
+
+    /// The tables a quote's body reads.
+    private func quotedTables(_ markdown: String) -> [Cells] {
+        bodies(markdown).flatMap { content in
+            MarkdownRenderer.quotedBodyLines(content, definitions: .none).compactMap { line -> Cells? in
+                guard case .table(let headers, let rows, let alignments) = line else { return nil }
+                return Cells(headers: headers, rows: rows, alignments: alignments)
+            }
+        }
+    }
+
+    /// The tables the page reads in `markdown`.
+    private func pageTables(_ markdown: String) -> [Cells] {
+        MarkdownBlockParser(theme: theme(), fontScale: 1).parse(markdown).compactMap { block in
+            guard case .table(let headers, let rows, let alignments, _) = block.content else { return nil }
+            return Cells(headers: headers, rows: rows, alignments: alignments)
+        }
+    }
+
+    /// The body's converted string as the measurer built it (the view's
+    /// string), the block and the measurement.
+    private func measured(_ markdown: String, theme: MarkdownTheme, width: CGFloat, zoom: CGFloat = 1,
+                          math: MathRendering? = MathRendering.none)
+        -> (blocks: [MarkdownBlock], measured: MeasuredBlocks) {
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                   contentWidth: width, math: math)
+        return (blocks, measured)
+    }
+
+    // MARK: - What is a table
+
+    /// Each shape: the body reads the tables its page twin reads, cell for
+    /// cell, alignment for alignment — one reader (`tableEnd`, `tableCells`).
+    func testEveryShapeReadsThePageTwinsTable() {
+        let shapes = [
+            "> | a | b |\n> |---|---|\n> | 1 | 2 |",
+            "> [!NOTE]\n> | a | b |\n> |---|---|\n> | 1 | 2 |",
+            "> [!CAUTION]\n> | a | b |\n> |---|---|\n> | 1 | 2 |",
+            "> before\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n> after",
+            "> before\n>\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n>\n> after",
+            "> | a | b |\n> |---|---|\n> | 1 | 2 |\n>\n> | c | d |\n> |---|---|\n> | 3 | 4 |",
+            "> # Title\n> | a | b |\n> |---|---|\n> | 1 | 2 |",
+            "> > | a | b |\n> > |---|---|\n> > | 1 | 2 |",
+            "> | l | c | r |\n> |:--|:-:|--:|\n> | 1 | 2 | 3 |",
+            "> | `co|de` | a \\| b | x |\n> |---|---|---|\n> | 1 | 2 |",
+            "> | a |\n> |---|\n> |  |\n> | b |",
+            "> text\n> | a | b |\n> |---|---|",
+            "> | a | b |\n> |---|---|\n> | 1 | 2 |\n> text after the rows",
+            "> - item\n>   | a | b |\n>   |---|---|\n>   | 1 | 2 |",
+        ]
+        for markdown in shapes {
+            let quoted = quotedTables(markdown)
+            XCTAssertFalse(quoted.isEmpty, markdown.debugDescription)
+            XCTAssertEqual(quoted, pageTables(twin(markdown)), markdown.debugDescription)
+        }
+    }
+
+    /// Not a table, as in 1.17 and on the page: no separator row, a table
+    /// inside a fenced block or a `$$` formula, an ATX heading's row, a
+    /// list item whose first content is the header row (the page's
+    /// item-then-table reading, which a body has no line kind for), a body
+    /// without a pipe.
+    func testWhatIsNoTableStaysAsBefore() {
+        for markdown in ["> | a | b |\n> | 1 | 2 |", "> ```\n> | a | b |\n> |---|---|\n> ```",
+                         "> $$\n> | a | b |\n> |---|---|\n> $$", "> # | a | b |\n> |---|---|\n> | 1 | 2 |",
+                         "> - | a | b |\n>   |---|---|\n>   | 1 | 2 |", "> no pipe here\n> at all",
+                         "> [!TIP]\n> one | pipe"] {
+            XCTAssertEqual(quotedTables(markdown), [], markdown.debugDescription)
+        }
+    }
+
+    /// Item 17: a lazy `===` under a quoted header line folds into its text
+    /// as on the page (no heading, no table); `> ---` after a quoted table
+    /// is the quote's rule, a lazy `---` after it the page's rule.
+    func testALazyUnderlineNeverFoldsOntoAHeaderLine() throws {
+        let lazy = "> | h |\n===\n> | - |"
+        let lines = MarkdownRenderer.quotedBodyLines(try XCTUnwrap(bodies(lazy).first), definitions: .none)
+        XCTAssertEqual(lines.count, 1)
+        guard case .text(let text) = lines.first else { return XCTFail("\(lines)") }
+        XCTAssertEqual(String(MarkdownRenderer(theme: theme()).renderInline(text).characters), "| h | === | - |")
+        XCTAssertFalse(MarkdownBlockParser(theme: theme(), fontScale: 1).parse(lazy).contains {
+            if case .heading = $0.content { return true }
+            return false
+        })
+
+        for markdown in ["> | a | b |\n> |---|---|\n> | 1 | 2 |\n> ---",
+                         "> [!NOTE]\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n> ---"] {
+            let shown = MarkdownRenderer.quotedBodyLines(try XCTUnwrap(bodies(markdown).first), definitions: .none)
+            XCTAssertEqual(shown.count, 2, markdown.debugDescription)
+            guard case .table = shown.first, case .rule = shown.last else { return XCTFail("\(shown)") }
+        }
+        let after = MarkdownBlockParser(theme: theme(), fontScale: 1)
+            .parse("> | a | b |\n> |---|---|\n> | 1 | 2 |\n---")
+        XCTAssertEqual(after.count, 2)
+        XCTAssertEqual(quotedTables("> | a | b |\n> |---|---|\n> | 1 | 2 |\n---").count, 1)
+    }
+
+    /// A body without a `|` reads no line for tables; a body with tables
+    /// reads each line at most once (linear, `bodyTableReads`).
+    func testATableReadCostsNothingWithoutAPipeAndIsLinear() {
+        MarkdownRenderer.bodyTableReads.reset()
+        _ = MarkdownRenderer.quotedBodyLines(Array(repeating: "plain line, no pipe", count: 200)
+            .joined(separator: "\n"), definitions: .none)
+        XCTAssertEqual(MarkdownRenderer.bodyTableReads.count, 0)
+        for count in [10, 100] {
+            let body = Array(repeating: "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\ntext | x", count: count)
+                .joined(separator: "\n")
+            let lineCount = body.components(separatedBy: "\n").count
+            MarkdownRenderer.bodyTableReads.reset()
+            let lines = MarkdownRenderer.quotedBodyLines(body, definitions: .none)
+            XCTAssertEqual(lines.filter { if case .table = $0 { return true } else { return false } }.count, count)
+            XCTAssertLessThanOrEqual(MarkdownRenderer.bodyTableReads.count, lineCount, "\(count) tables")
+        }
+    }
+
+    // MARK: - The window
+
+    /// The splice: the body's string holds the table row's own string
+    /// (same characters, same cells), tagged for the view; text around it
+    /// stays; a quote without a table converts as before (no tag at all).
+    func testTheBodyHoldsTheTableRowsOwnString() throws {
+        let theme = theme()
+        let (blocks, measured) = self.measured("> before\n> | a | b |\n> |:-|-:|\n> | 1 | [l](https://e.com) |\n> after",
+                                          theme: theme, width: 600)
+        let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+        let page = TableTextBuilder.build(headers: ["a", "b"], rows: [["1", "[l](https://e.com)"]],
+                                          alignments: [.leading, .trailing], style: .grid, theme: theme, fontScale: 1)
+        XCTAssertEqual(ns.string, "before\n" + page.string.string + "after")
+        let box = try XCTUnwrap(ns.attribute(.quotedTable, at: 7, effectiveRange: nil) as? QuotedTableBox)
+        XCTAssertEqual(box.layout, page.layout.shifted(by: 7))
+        XCTAssertNotNil(ns.attribute(.holdsQuotedTables, at: 0, effectiveRange: nil))
+        let link = (ns.string as NSString).range(of: "l", options: .backwards)
+        XCTAssertEqual(ns.attribute(.link, at: link.location, effectiveRange: nil) as? URL, URL(string: "https://e.com"))
+
+        let (plainBlocks, plain) = self.measured("> before\n> no table | here\n> after", theme: theme, width: 600)
+        let text = try XCTUnwrap(plain.converted[plainBlocks[0].id])
+        var tagged = false
+        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, _, _ in
+            if attributes[.quotedTable] != nil || attributes[.holdsQuotedTables] != nil
+                || attributes[.quotedTableSource] != nil { tagged = true }
+        }
+        XCTAssertFalse(tagged)
+    }
+
+    /// Measured == drawn: the measurer's height of a body with a table is
+    /// the text view's own (`textHeight` on the view's stack), the table
+    /// whole inside it, at five widths, both spacings, two zooms; a quote's
+    /// row is that plus its padding.
+    func testMeasuredIsDrawnAtEveryWidthAndSpacing() throws {
+        let cases = ["> | a | b |\n> |---|---|\n> | 1 | 2 |",
+                     "> before the table, long enough to wrap in a narrow window\n> | Option | What it does |\n"
+                         + "> |---|---|\n> | `--theme` | Picks the document theme used for the window |\n> after",
+                     "> - item\n>   | a | b |\n>   |---|---|\n>   | 1 | 2 |\n> - next",
+                     "> | a |\n> |---|\n> | 1 |\n>\n> | b |\n> |---|\n> | 2 |",
+                     "> [!WARNING]\n> text\n> | a | b | c |\n> |:-|:-:|-:|\n> | 1 | 2 | 3 |"]
+        for spacing in BodySpacing.allCases {
+            let theme = theme(spacing)
+            for zoom in [CGFloat(1), 1.5] {
+                for width in Self.widths {
+                    for markdown in cases {
+                        let (blocks, measured) = self.measured(markdown, theme: theme, width: width, zoom: zoom)
+                        let label = "\(spacing) @\(zoom) \(width) \(markdown.prefix(24).debugDescription)"
+                        let ns = try XCTUnwrap(measured.converted[blocks[0].id], label)
+                        let isAlert: Bool
+                        if case .alert = blocks[0].content { isAlert = true } else { isAlert = false }
+                        let bodyWidth = isAlert ? BlockLayout.Alert.bodyWidth(contentWidth: width)
+                            : BlockLayout.Quote.bodyWidth(contentWidth: width, level: 1)
+                        let view = DrawnLines.laidOut(ns, width: bodyWidth)
+                        let drawn = TableTextBuilder.textHeight(layoutManager: view.layoutManager!,
+                                                                container: view.textContainer!)
+                        XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: ns, width: bodyWidth), drawn, label)
+                        if !isAlert {
+                            XCTAssertEqual(measured.table.heights[0], drawn + 2 * BlockLayout.Quote.verticalPadding,
+                                           label)
+                        }
+                        let tables = view.quotedTables()
+                        XCTAssertFalse(tables.isEmpty, label)
+                        for table in tables {
+                            XCTAssertLessThanOrEqual(table.rect.maxY, drawn + 0.001, label)
+                            XCTAssertGreaterThan(table.rect.width, 0, label)
+                            XCTAssertLessThanOrEqual(table.rect.maxX, bodyWidth + 0.001, label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A table ending the body ends the text: no line fragment below it
+    /// counts (the row is as tall as the table, as a table row is).
+    func testATableEndingTheBodyIsItsLastLine() throws {
+        let theme = theme()
+        let (blocks, measured) = self.measured("> | a | b |\n> |---|---|\n> | 1 | 2 |", theme: theme, width: 500)
+        let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+        let view = DrawnLines.laidOut(ns, width: BlockLayout.Quote.bodyWidth(contentWidth: 500, level: 1))
+        let table = try XCTUnwrap(view.quotedTables().first)
+        let page = TableTextBuilder.build(headers: ["a", "b"], rows: [["1", "2"]], alignments: [.leading, .leading],
+                                          style: .grid, theme: theme, fontScale: 1)
+        XCTAssertEqual(TableTextBuilder.textHeight(layoutManager: view.layoutManager!, container: view.textContainer!),
+                       TableTextBuilder.height(of: page.string, width: BlockLayout.Quote.bodyWidth(contentWidth: 500, level: 1)))
+        XCTAssertEqual(table.rect.minY, 0, accuracy: 0.001, "no air at the body's top: the quote's padding is there")
+    }
+
+    /// The air between a table and the body's lines is a code box's: the
+    /// same distance from the line above to the box's top and from the
+    /// box's bottom to the line below, at both spacings and zooms.
+    func testATablesAirIsACodeBoxs() throws {
+        func edges(_ markdown: String, theme: MarkdownTheme, zoom: CGFloat, table: Bool) throws
+            -> (above: CGFloat, below: CGFloat) {
+            let (blocks, measured) = self.measured(markdown, theme: theme, width: 600, zoom: zoom)
+            let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+            let view = DrawnLines.laidOut(ns, width: 560)
+            let layoutManager = try XCTUnwrap(view.layoutManager)
+            let box = table ? try XCTUnwrap(view.quotedTables().first?.rect)
+                : try XCTUnwrap((layoutManager as? DocumentSelectionLayoutManager)?
+                    .quotedCodeBoxRects(origin: view.textContainerOrigin).first?.rect)
+            func baseline(_ word: String) -> CGFloat {
+                let glyph = layoutManager.glyphIndexForCharacter(at: (ns.string as NSString).range(of: word).location)
+                return layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+                    + layoutManager.location(forGlyphAt: glyph).y
+            }
+            return (box.minY - baseline("Above"), baseline("Below") - box.maxY)
+        }
+        for spacing in BodySpacing.allCases {
+            for zoom in [CGFloat(1), 1.5] {
+                let theme = theme(spacing)
+                let table = try edges("> Above\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n> Below", theme: theme,
+                                      zoom: zoom, table: true)
+                let code = try edges("> Above\n> ```\n> code\n> ```\n> Below", theme: theme, zoom: zoom, table: false)
+                XCTAssertEqual(table.above, code.above, accuracy: 0.5, "\(spacing) @\(zoom) above")
+                XCTAssertEqual(table.below, code.below, accuracy: 0.5, "\(spacing) @\(zoom) below")
+            }
+        }
+    }
+
+    /// A table a list item of the body owns starts at the item's text, as
+    /// its code box would; one at the body's margin at 0.
+    func testAnItemsTableStartsAtTheItemsText() throws {
+        let theme = theme()
+        let (blocks, measured) = self.measured("> - item\n>   | a | b |\n>   |---|---|\n>   | 1 | 2 |", theme: theme,
+                                          width: 600)
+        let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+        let view = DrawnLines.laidOut(ns, width: 560)
+        let table = try XCTUnwrap(view.quotedTables().first)
+        let layoutManager = try XCTUnwrap(view.layoutManager)
+        let glyph = layoutManager.glyphIndexForCharacter(at: (ns.string as NSString).range(of: "item").location)
+        let text = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX
+            + layoutManager.location(forGlyphAt: glyph).x + view.textContainerOrigin.x
+        XCTAssertEqual(table.rect.minX, text, accuracy: 1, "at the item's text")
+        XCTAssertGreaterThan(table.rect.minX, 0)
+    }
+
+    // MARK: - Drawing
+
+    /// Draws as `SelfSizingTextView` does (not in the test target): the
+    /// grounds under the selection, `drawQuotedTables` around the text.
+    private final class QuoteTestView: DocumentCellTextView {
+        override func draw(_ dirtyRect: NSRect) {
+            drawQuotedTables(in: dirtyRect) { super.draw($0) }
+        }
+
+        override func drawBackground(in rect: NSRect) {
+            super.drawBackground(in: rect)
+            let layoutManager = layoutManager as? DocumentSelectionLayoutManager
+            layoutManager?.drawQuotedCodeBoxes(in: rect, of: self)
+            drawQuotedTableGrounds(quotedTables(around: rect), in: rect)
+            layoutManager?.drawSelection(in: rect, of: self)
+        }
+    }
+
+    /// Our pass paints every rule of a quoted table over the table's
+    /// ground, the ground is the page's (as a table row's), and nothing of
+    /// the table reaches the line above it, in light and dark.
+    func testTheTablesRulesAndGroundAreDrawn() throws {
+        for dark in [false, true] {
+            let theme = theme(dark: dark)
+            let (blocks, measured) = self.measured(
+                "> Above\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n> | 3 | 4 |\n> Below", theme: theme, width: 440)
+            let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+            let view = QuoteTestView(frame: NSRect(x: 0, y: 0, width: 400, height: 10))
+            view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            view.configureForSelfSizing()
+            view.installDocumentSelectionLayoutManager()
+            view.drawsBackground = false
+            view.textStorage?.setAttributedString(ns)
+            let layoutManager = try XCTUnwrap(view.layoutManager)
+            let container = try XCTUnwrap(view.textContainer)
+            layoutManager.ensureLayout(for: container)
+            let height = TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
+            view.frame = NSRect(x: 0, y: 0, width: 400, height: height)
+            layoutManager.ensureLayout(for: container)
+            let table = try XCTUnwrap(view.quotedTables().first)
+            let rules = view.tableRuleRects(layout: table.box.layout)
+            XCTAssertEqual(rules.count, 3 + 2 * 2, "a divider in each of 3 bands, a rule under the first two")
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+            func pixel(_ point: NSPoint) throws -> NSColor {
+                try XCTUnwrap(rep.colorAt(x: Int(point.x * scale), y: Int(point.y * scale))?.usingColorSpace(.sRGB))
+            }
+            let ground = try pixel(NSPoint(x: table.rect.maxX - 6, y: table.rect.maxY - 4))
+            let page = try XCTUnwrap(NSColor(theme.backgroundColor).usingColorSpace(.sRGB))
+            XCTAssertEqual(ground.redComponent, page.redComponent, accuracy: 4 / 255, "dark \(dark)")
+            XCTAssertEqual(ground.greenComponent, page.greenComponent, accuracy: 4 / 255, "dark \(dark)")
+            XCTAssertEqual(ground.blueComponent, page.blueComponent, accuracy: 4 / 255, "dark \(dark)")
+            for rule in rules {
+                let point = rule.height > rule.width ? NSPoint(x: rule.midX, y: rule.midY)
+                    : NSPoint(x: rule.minX + 6, y: rule.midY)
+                let shown = try pixel(point)
+                let distance = abs(shown.redComponent - ground.redComponent)
+                    + abs(shown.greenComponent - ground.greenComponent)
+                    + abs(shown.blueComponent - ground.blueComponent)
+                XCTAssertGreaterThan(distance, 8 / 255, "dark \(dark): rule \(rule) painted")
+            }
+            let above = try XCTUnwrap(rep.colorAt(x: Int((view.bounds.width - 10) * scale), y: Int(2 * scale)))
+            XCTAssertLessThan(above.alphaComponent, 0.05, "dark \(dark): the line above lies on no table ground")
+        }
+    }
+
+    /// A quoted table uncovered strip by strip shows what it shows drawn
+    /// whole, the header's ground in its padding too (`headerWhole`).
+    func testAStripOfAQuotedTableShowsWhatTheWholeShowsThere() throws {
+        for dark in [false, true] {
+            let theme = theme(dark: dark)
+            let (blocks, measured) = self.measured(
+                "> Above\n> | a | A heading long enough to wrap in its column |\n> |---|---|\n> | 1 | 2 |\n"
+                    + "> | 3 | far more words than the first cell has, so that this cell wraps over many lines in its narrow column |\n> Below",
+                theme: theme, width: 340)
+            let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+            let view = QuoteTestView(frame: NSRect(x: 0, y: 0, width: 300, height: 10))
+            view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            view.configureForSelfSizing()
+            view.installDocumentSelectionLayoutManager()
+            view.drawsBackground = false
+            view.textStorage?.setAttributedString(ns)
+            let layoutManager = try XCTUnwrap(view.layoutManager)
+            let container = try XCTUnwrap(view.textContainer)
+            layoutManager.ensureLayout(for: container)
+            view.frame.size.height = TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
+            layoutManager.ensureLayout(for: container)
+            let whole = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: Int(view.bounds.height) * 2, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+                bitsPerPixel: 0))
+            whole.size = view.bounds.size
+            view.cacheDisplay(in: view.bounds, to: whole)
+            for top in stride(from: CGFloat(0), to: view.bounds.height, by: 2) {
+                let strip = NSRect(x: 0, y: top, width: 300, height: 2)
+                XCTAssertEqual(TableRulesTests.pixels(of: view, in: strip, differingFrom: whole), 0,
+                               "dark \(dark): 2 pt at \(top)")
+            }
+        }
+    }
+
+    // MARK: - Selection, copy, Find
+
+    /// A press in a cell's padding is about that cell (the table row's
+    /// hit-test); outside the table the text's own answer stands.
+    func testAPressInACellIsAboutThatCell() throws {
+        let theme = theme()
+        let (blocks, measured) = self.measured("> Above\n> | a | wide column |\n> |---|---|\n> | 1 | 2 |\n> Below",
+                                          theme: theme, width: 500)
+        let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+        let view = DrawnLines.laidOut(ns, width: 460)
+        let table = try XCTUnwrap(view.quotedTables().first)
+        let layout = table.box.layout
+        for band in 0..<layout.bandCount {
+            for column in 0..<layout.columnCount {
+                let cell = try XCTUnwrap(view.tableCellBounds(band: band, column: column, layout: layout))
+                let index = try XCTUnwrap(view.quotedTableCharacterIndex(at: NSPoint(x: cell.maxX - 2, y: cell.minY + 1)))
+                let range = layout.cellRanges[band][column]
+                XCTAssertTrue(index >= range.location && index <= NSMaxRange(range), "band \(band) column \(column)")
+            }
+        }
+        XCTAssertNil(view.quotedTableCharacterIndex(at: NSPoint(x: 4, y: 2)), "the line above the table")
+    }
+
+    /// Copy: the quote's text as text, the table's bands as lines of
+    /// tab-separated cells (empty cells kept), no cell layout in the RTF.
+    func testCopyGivesTheBandsAsTabSeparatedLines() throws {
+        let theme = theme()
+        let markdown = "> Above\n> | a | b | c |\n> |---|---|---|\n> | 1 |  | 3 |\n> |  |  |  |\n> | x | y | z |\n> Below"
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 500,
+                                                   math: MathRendering.none)
+        let text: (MarkdownBlock) -> NSAttributedString? = { measured.converted[$0.id] }
+        let all = try XCTUnwrap(DocumentSelection.selectAll(rowCount: blocks.count) { text(blocks[$0])?.length ?? 1 })
+        let output = DocumentCopyBuilder.build(SelectionRows.pieces(of: all, blocks: blocks, text: text,
+                                                                    table: { _ in nil }))
+        XCTAssertEqual(output.plain, "Above\na\tb\tc\n1\t\t3\n\t\t\nx\ty\tz\nBelow")
+        var layout = false
+        output.rtf.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: output.rtf.length)) { v, _, _ in
+            if let style = v as? NSParagraphStyle, !style.textBlocks.isEmpty { layout = true }
+        }
+        XCTAssertFalse(layout, "no text table pasted")
+        var marks = false
+        output.rtf.enumerateAttributes(in: NSRange(location: 0, length: output.rtf.length)) { attributes, _, _ in
+            if attributes[.quotedTable] != nil || attributes[.quotedTableCellEnd] != nil
+                || attributes[.holdsQuotedTables] != nil { marks = true }
+        }
+        XCTAssertFalse(marks)
+    }
+
+    /// Find counts a word in a quote's table cells as in its page twin's
+    /// table, before the body is converted and after, and highlights it
+    /// inside the table.
+    func testFindCountsAndHighlightsInCells() throws {
+        let theme = theme()
+        let markdown = "> needle\n> | needle | b |\n> |---|---|\n> | x needle | needle |"
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 500,
+                                                   math: MathRendering.none)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "needle", theme: theme).matchBlockIds.count, 4)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: blocks, term: "needle", converted: measured.converted,
+                                                     theme: theme).matchBlockIds.count, 4)
+        let page = MarkdownBlockParser(theme: theme, fontScale: 1).parse(twin(markdown))
+        XCTAssertEqual(DocumentSearch.computeMatches(in: page, term: "needle", theme: theme).matchBlockIds.count, 4)
+        let view = DrawnLines.laidOut(try XCTUnwrap(measured.converted[blocks[0].id]), width: 460)
+        let table = try XCTUnwrap(view.quotedTables().first)
+        for occurrence in 1..<4 {
+            let rect = try XCTUnwrap(view.searchMatchRect(term: "needle", occurrence: occurrence))
+            XCTAssertTrue(table.rect.insetBy(dx: -0.5, dy: -0.5).contains(rect), "occurrence \(occurrence)")
+        }
+    }
+
+    /// A cell with a formula defers the body to the main actor, as any
+    /// formula does; with the engine the cell shows the formula.
+    @MainActor
+    func testAFormulaInACellWaitsForTheEngine() throws {
+        let fonts = MathFontsBundle.overrideURL
+        MathFontsBundle.overrideURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/SwiftMath/mathFonts.bundle")
+        defer { MathFontsBundle.overrideURL = fonts }
+        let theme = theme()
+        let markdown = "> | a | b |\n> |---|---|\n> | $x^2$ | 2 |"
+        let (_, pending) = self.measured(markdown, theme: theme, width: 500, math: nil)
+        XCTAssertEqual(pending.mathPendingRows, [0])
+        let (blocks, typeset) = self.measured(markdown, theme: theme, width: 500, math: .swiftMath)
+        let ns = try XCTUnwrap(typeset.converted[blocks[0].id])
+        XCTAssertTrue(ns.containsAttachments, "the formula is drawn")
+        XCTAssertNotNil(ns.attribute(.quotedTable, at: 0, effectiveRange: nil))
+    }
+
+    /// Contents and section copy read the source, untouched by a table in
+    /// a quote: a heading in the quote's body above its table is listed,
+    /// and its section's copy is the source as written, `>` and all.
+    func testContentsAndSectionCopyReadTheSource() throws {
+        let markdown = "# A\n\n> # Quoted\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n\n# B\n\ntext"
+        let blocks = MarkdownBlockParser(theme: theme(), fontScale: 1).parse(markdown)
+        let entries = ToCEntry.entries(of: blocks)
+        XCTAssertEqual(entries.map(\.title), ["A", "Quoted", "B"])
+        let section = try XCTUnwrap(SectionExtractor.extractSection(from: markdown, entry: entries[0], blocks: blocks))
+        XCTAssertTrue(section.contains("> | a | b |\n> |---|---|\n> | 1 | 2 |"), section)
+        XCTAssertFalse(section.contains("# B"))
+    }
+
+    // MARK: - Print
+
+    /// Print draws the table as a table block prints, in the body's
+    /// column; its cells are the PDF's text and its links are annotated.
+    @MainActor
+    func testPrintDrawsTheTableWithItsLinks() async throws {
+        let markdown = "> [!TIP]\n> Above\n> | Kind | Example |\n> |---|---|\n> | Link | [QuickMD](https://example.com/q) |"
+            + "\n> Below"
+        let lines = MarkdownRenderer(theme: theme()).printedQuotedBody(try XCTUnwrap(bodies(markdown).first))
+        XCTAssertTrue(lines.contains {
+            if case .table(let headers, _, _, let indent) = $0 { return headers == ["Kind", "Example"] && indent == 0 }
+            return false
+        }, "\(lines)")
+        var options = ExportOptions.standard(fonts: .system)
+        options.links = true
+        let document = await PrintPreparation.prepare(documentText: markdown, options: options) { _ in
+            DiagramPictures.Collected()
+        }
+        let pdf = try XCTUnwrap(PDFExportManager.generateMultiPagePDF(document).flatMap(PDFDocument.init(data:)))
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        let text = page.string ?? ""
+        for word in ["Above", "Kind", "Example", "Link", "QuickMD", "Below"] {
+            XCTAssertTrue(text.contains(word), word)
+        }
+        XCTAssertFalse(text.contains("|---|"), "no separator row printed as text")
+        let link = try XCTUnwrap(page.annotations.first { $0.type == "Link" })
+        XCTAssertEqual(link.url, URL(string: "https://example.com/q"))
+        let words = page.selection(for: link.bounds.insetBy(dx: 0.5, dy: 2))?.string ?? ""
+        XCTAssertTrue(words.contains("QuickMD"), words)
+    }
+
+    // MARK: - Narrow columns, empty tables, notes, lazy underlines (v1.18 review)
+
+    /// `string` laid out at `width` in a container of a bounded height (a
+    /// layout that never ends grows past it and stops there, so the test
+    /// fails instead of hanging): whether every character was laid out,
+    /// the height, and the line fragments (whole and used) and the cells'
+    /// bounds outside `0...width`.
+    private func boundedLayout(_ string: NSAttributedString, width: CGFloat)
+        -> (complete: Bool, height: CGFloat, outside: Int) {
+        let storage = NSTextStorage(attributedString: string)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: 50_000))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: container)
+        var outside = 0
+        layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) {
+            rect, used, _, _, _ in
+            if rect.minX < -0.001 || rect.maxX > width + 0.001 || used.minX < -0.001 || used.maxX > width + 0.001 {
+                outside += 1
+            }
+        }
+        storage.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let block = (value as? NSParagraphStyle)?.textBlocks.first else { return }
+            let bounds = layoutManager.boundsRect(for: block, glyphRange: layoutManager.glyphRange(
+                forCharacterRange: range, actualCharacterRange: nil))
+            if bounds.minX < -0.001 || bounds.maxX > width + 0.001 { outside += 1 }
+        }
+        return (layoutManager.firstUnlaidCharacterIndex() == storage.length,
+                TableTextBuilder.textHeight(layoutManager: layoutManager, container: container), outside)
+    }
+
+    /// Whether every cell's text rect the table of `cells` hands TextKit at
+    /// `width` (`FullWidthTextTable.rect(for:…)`, asked directly, nothing
+    /// laid out) lies inside `0...width`. A rect past the edge is the one
+    /// TextKit 1 never fits a line into — the review's hang in a quote's
+    /// body —, so a test of a body's layout asks this first and fails
+    /// instead of hanging.
+    private func cellTextRectsInside(_ cells: Cells, width: CGFloat, theme: MarkdownTheme) -> Bool {
+        let table = TableTextBuilder.build(headers: cells.headers, rows: cells.rows, alignments: cells.alignments,
+                                           style: .grid, theme: theme, fontScale: 1)
+        let storage = NSTextStorage(attributedString: table.string)
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: 50_000))
+        container.lineFragmentPadding = 0
+        layoutManager.addTextContainer(container)
+        storage.addLayoutManager(layoutManager)
+        var inside = true
+        storage.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let block = (value as? NSParagraphStyle)?.textBlocks.first as? NSTextTableBlock,
+                  let owner = block.table as? FullWidthTextTable else { return }
+            let rect = owner.rect(for: block, layoutAt: .zero, in: NSRect(x: 0, y: 0, width: width, height: 50_000),
+                                  textContainer: container, characterRange: range)
+            if rect.minX < -0.001 || rect.maxX > width + 0.001 { inside = false }
+        }
+        return inside
+    }
+
+    private func columns(_ count: Int) -> String {
+        let names: String = (1...count).map { "c\($0)" }.joined(separator: " | ")
+        let cells: String = Array(repeating: "x", count: count).joined(separator: " | ")
+        let separator = String(repeating: "---|", count: count)
+        return "| \(names) |\n|\(separator)\n| \(cells) |"
+    }
+
+    /// A column narrower than its cell's paddings (more columns than the
+    /// width holds) keeps its text and its cell inside the table: a page
+    /// table's string at widths down to a few points per column hands
+    /// TextKit every cell's text rect inside the width, and lays every
+    /// line and every cell's bounds inside it (until the review the text
+    /// rect started 12 pt into its column whatever its width — TextKit
+    /// then piled the cells up at the left edge, and in a quote's body
+    /// never finished — and its bounds, the paddings around it, reached
+    /// into the next column and past the table's edge).
+    func testATooNarrowColumnsTextStaysInsideTheTable() {
+        let theme = theme()
+        for count in [10, 25, 40] {
+            let lines = columns(count).components(separatedBy: "\n")
+            let cells = MarkdownBlockParser.tableCells(header: lines[0], separator: lines[1], rows: lines[2...])
+            let table = TableTextBuilder.build(headers: cells.headers, rows: cells.rows, alignments: cells.alignments,
+                                               style: .grid, theme: theme, fontScale: 1)
+            for width in [CGFloat(700), 336, 128, 40] {
+                XCTAssertTrue(cellTextRectsInside(Cells(headers: cells.headers, rows: cells.rows,
+                                                        alignments: cells.alignments), width: width, theme: theme),
+                              "\(count) columns at \(width)")
+                let laid = boundedLayout(table.string, width: width)
+                XCTAssertTrue(laid.complete, "\(count) columns at \(width)")
+                XCTAssertEqual(laid.outside, 0, "\(count) columns at \(width)")
+            }
+        }
+    }
+
+    /// The narrow tables of a body: after a line of text (where TextKit
+    /// laid a cell out without end: the hang of the review), first in the
+    /// body, in an alert — each laid out whole, inside the body, measured
+    /// == drawn, and the table first in the body as tall as after a line.
+    func testANarrowQuotedTableIsLaidOutWholeInsideTheBody() throws {
+        let theme = theme()
+        let header25 = "| " + (1...25).map(String.init).joined(separator: " | ") + " |"
+        let rows25 = "\n> |" + String(repeating: "---|", count: 25) + "\n> |" + String(repeating: " x |", count: 25)
+        // 56 columns of 12 pt at 700 (the review's document 1659: 53, its
+        // code spans' pipes split cells).
+        let header56 = "|" + (0..<56).map { " h\($0) |" }.joined()
+        let rows56 = "\n> |" + String(repeating: "---|", count: 56) + "\n> |" + String(repeating: " c |", count: 56)
+        let cases: [(String, CGFloat)] = [
+            ("> Months:\n> " + header25 + rows25, 336),
+            ("> " + header25 + rows25 + "\n> after", 336),
+            ("> [!CAUTION]\n> Months:\n> " + header25 + rows25, 336),
+            ("> [!CAUTION]\n> | $|x|$ | y |\n> " + header56 + rows56, 700),
+            ("> text\n> " + header56 + rows56, 700),
+        ]
+        var tableHeights: [CGFloat] = []
+        for (markdown, width) in cases {
+            let label = "\(markdown.prefix(30).debugDescription) at \(width)"
+            let bodyWidth = markdown.hasPrefix("> [!") ? BlockLayout.Alert.bodyWidth(contentWidth: width)
+                : BlockLayout.Quote.bodyWidth(contentWidth: width, level: 1)
+            // Asked first, of the table itself: with a rect past the edge the
+            // layout below would never end.
+            let cells = quotedTables(markdown)
+            XCTAssertEqual(cells.count, 1, label)
+            guard cells.allSatisfy({ cellTextRectsInside($0, width: bodyWidth, theme: theme) }) else {
+                XCTFail("a cell's text rect lies past the body's edge: \(label)")
+                continue
+            }
+            let (blocks, measured) = self.measured(markdown, theme: theme, width: width)
+            let ns = try XCTUnwrap(measured.converted[blocks[0].id], label)
+            let laid = boundedLayout(ns, width: bodyWidth)
+            XCTAssertTrue(laid.complete, label)
+            XCTAssertEqual(laid.outside, 0, label)
+            XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: ns, width: bodyWidth), laid.height, label)
+            let view = DrawnLines.laidOut(ns, width: bodyWidth)
+            let tables = view.quotedTables()
+            XCTAssertEqual(tables.count, 1, label)
+            for table in tables {
+                XCTAssertGreaterThanOrEqual(table.rect.minX, -0.001, label)
+                XCTAssertLessThanOrEqual(table.rect.maxX, bodyWidth + 0.001, label)
+            }
+            if width == 336, case .blockquote = blocks[0].content { tableHeights.append(tables.first?.rect.height ?? 0) }
+        }
+        XCTAssertEqual(tableHeights.count, 2)
+        XCTAssertEqual(tableHeights.first ?? 0, tableHeights.last ?? -1, accuracy: 0.001,
+                       "the table first in the body draws as after a line")
+    }
+
+    /// A table with no cell to show (blank headers, no rows) draws nothing
+    /// and adds no height, in the window and in print: the body reads as
+    /// it does with a blank line for the table's lines (a body's table is
+    /// carried by its cells' characters; this one has none). The four
+    /// documents of the review open — until then the splice tagged the
+    /// first character of an empty string (a crash) — measured == drawn.
+    func testATableWithoutACellDrawsNothing() throws {
+        let theme = theme()
+        let empty = ["> | |\n> |-|", "> ||\n> |-|", "> | | |\n> |---|---|", "> [!NOTE]\n> | | |\n> |---|---|"]
+        for markdown in empty {
+            let (blocks, measured) = self.measured(markdown, theme: theme, width: 500)
+            XCTAssertEqual(blocks.count, 1, markdown.debugDescription)
+            let ns = measured.converted[blocks[0].id] ?? NSAttributedString()
+            let bodyWidth = BlockLayout.Quote.bodyWidth(contentWidth: 500, level: 1)
+            let view = DrawnLines.laidOut(ns, width: bodyWidth)
+            XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: ns, width: bodyWidth),
+                           TableTextBuilder.textHeight(layoutManager: view.layoutManager!, container: view.textContainer!),
+                           markdown.debugDescription)
+            XCTAssertTrue(view.quotedTables().isEmpty, markdown.debugDescription)
+            let printed = MarkdownRenderer(theme: theme).printedQuotedBody(try XCTUnwrap(bodies(markdown).first))
+            XCTAssertFalse(printed.contains { if case .table = $0 { return true } else { return false } },
+                           markdown.debugDescription)
+        }
+        // Among lines: a paragraph break where it stood between two (the
+        // page's two paragraphs), nothing next to one or at an edge.
+        let pairs = [("> before\n> | | |\n> |---|---|", "> before"),
+                     ("> before\n>\n> | | |\n> |---|---|\n>\n> after", "> before\n>\n> after"),
+                     ("> | | |\n> |---|---|\n>\n> after", "> after"),
+                     ("> before\n>\n> | | |\n> |---|---|", "> before"),
+                     ("> before\n> | | |\n> |---|---|\n> after", "> before\n>\n> after"),
+                     ("> - item\n>   | | |\n>   |---|---|\n> after", "> - item\n>\n> after"),
+                     ("> | | |\n> |---|---|\n>\n> | a | b |\n> |---|---|\n> | 1 | 2 |", "> | a | b |\n> |---|---|\n> | 1 | 2 |")]
+        for (withTable, without) in pairs {
+            for width in [CGFloat(320), 640] {
+                let (blocks, measured) = self.measured(withTable, theme: theme, width: width)
+                let (plainBlocks, plain) = self.measured(without, theme: theme, width: width)
+                XCTAssertEqual(measured.converted[blocks[0].id]?.string, plain.converted[plainBlocks[0].id]?.string,
+                               withTable.debugDescription)
+                XCTAssertEqual(measured.table.heights[0], plain.table.heights[0], withTable.debugDescription)
+            }
+        }
+        // The splice itself: a body of nothing but such a table comes back
+        // empty, untagged.
+        let standIn = MarkdownRenderer(theme: theme).quotedTable([" ", " "], [], [.leading, .leading])
+        let spliced = BlockTextConverter.makeMathString(from: standIn, theme: theme, fontScale: 1, math: .none)
+        XCTAssertEqual(spliced.length, 0)
+    }
+
+    /// A table's air above is decided by what is drawn above it (the
+    /// splice), not by its row in the body's lines: first in the body —
+    /// a quote's, an alert's, at any width — it starts at the body's top
+    /// (the quote's padding is there); after a line it stands its air
+    /// below that line.
+    func testATablesAirAboveIsWhatIsDrawnAboveIt() throws {
+        let theme = theme()
+        let table = "| a | b |\n> |---|---|\n> | 1 | 2 |"
+        for width in [CGFloat(320), 640] {
+            for (markdown, first) in [("> " + table, true), ("> [!TIP]\n> " + table, true), ("> text\n> " + table, false)] {
+                let (blocks, measured) = self.measured(markdown, theme: theme, width: width)
+                let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+                let bodyWidth = markdown.hasPrefix("> [!") ? BlockLayout.Alert.bodyWidth(contentWidth: width)
+                    : BlockLayout.Quote.bodyWidth(contentWidth: width, level: 1)
+                let view = DrawnLines.laidOut(ns, width: bodyWidth)
+                let top = try XCTUnwrap(view.quotedTables().first).rect.minY
+                if first {
+                    XCTAssertEqual(top, 0, "\(markdown.debugDescription) at \(width)")
+                } else {
+                    let text = try XCTUnwrap(view.layoutManager).lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+                    XCTAssertGreaterThan(top, text.maxY, "\(markdown.debugDescription) at \(width)")
+                }
+            }
+        }
+    }
+
+    /// The notes a document lists, in their order (the list block's lines,
+    /// without its rule and back links); nil without a list.
+    private func notes(_ markdown: String) -> [String]? {
+        let blocks = MarkdownBlockParser(theme: theme(), fontScale: 1).parse(markdown)
+        guard let last = blocks.last, case .text(let list) = last.content,
+              case .text(let shown) = MarkdownBlock.footnoteList(index: 0, FootnoteLinks.removingBackLinks(list),
+                                                                 sourceLine: 0).content
+        else { return nil }
+        let text = String(shown.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix("─") else { return nil }
+        return Array(text.components(separatedBy: "\n").dropFirst())
+    }
+
+    /// A footnote cited in a quoted table's cell is listed, numbered by its
+    /// first reference in reading order (constraint 22): text above, the
+    /// header band, the rows left to right, text below — as its page twin
+    /// numbers them, whatever order the definitions are in.
+    func testACitationInAQuotedCellIsNumberedInReadingOrder() {
+        let definitions = "\n\n[^b]: Below.\n[^r2]: Second cell.\n[^r1]: First cell.\n[^h]: Header.\n[^a]: Above."
+            + "\n[^z]: Never cited."
+        let quoted = "> above [^a]\n> | h [^h] | g |\n> |---|---|\n> | [^r1] | x [^r2] |\n> below [^b]" + definitions
+        let listed = notes(quoted)
+        XCTAssertEqual(listed?.count, 5, "\(listed ?? [])")
+        let order = ["Above.", "Header.", "First cell.", "Second cell.", "Below."]
+        let positions = order.map { note in listed?.firstIndex { $0.hasSuffix(note) } ?? -1 }
+        XCTAssertEqual(positions, [0, 1, 2, 3, 4], "\(listed ?? [])")
+        XCTAssertEqual(listed, notes(twin(quoted)))
+        // Cited only in a cell: listed, the cell's reference a link to it.
+        let only = "> | a | b |\n> |---|---|\n> | x | 2 [^n] |\n\n[^n]: The note."
+        XCTAssertEqual(notes(only)?.count, 1)
+        XCTAssertEqual(notes(only), notes(twin(only)))
+        // In a cell past the separator's columns (not drawn): the page
+        // reads a table's row line whole, so it counts there — and here.
+        let past = "> | a |\n> |---|\n> | x | y [^p] |\n> | [^q] |\n\n[^q]: Second.\n[^p]: First."
+        XCTAssertEqual(notes(twin(past))?.count, 2)
+        XCTAssertEqual(notes(past), notes(twin(past)))
+    }
+
+    /// `markdown` with its pipes written as `¦`: the same quote with no
+    /// table in reach.
+    private func withoutPipes(_ markdown: String) -> String {
+        markdown.replacingOccurrences(of: "|", with: "¦")
+    }
+
+    /// A lazy underline under a line holding two pipes joins that line as
+    /// under any other line — the body is the one the same quote without
+    /// pipes has, so no escape shows in a code span (soft and hard breaks)
+    /// and a line that can be no header (indented code, an HTML block's
+    /// text, a line after a definition) reads as before — except where the
+    /// joined line would be a table's header over the line below
+    /// (`> | h |⏎===⏎> | - |`): there it stays a line of its own.
+    func testALazyUnderlineUnderPipesJoinsAsUnderAnyLine() throws {
+        let renderer = MarkdownRenderer(theme: theme())
+        let drawn: [(String, String)] = [("> x | y | `code\n===\n> more`", "x | y | code === more"),
+                                         ("> x | y | `co\n=\n> de` z", "x | y | co = de z"),
+                                         ("> x | y | `code  \n===\n> more`", "x | y | code   === more")]
+        for (markdown, text) in drawn {
+            let lines = MarkdownRenderer.quotedBodyLines(try XCTUnwrap(bodies(markdown).first), definitions: .none)
+            guard lines.count == 1, case .text(let line) = lines[0] else { return XCTFail("\(lines)") }
+            XCTAssertEqual(String(renderer.renderInline(line).characters), text, markdown.debugDescription)
+        }
+        let shapes = drawn.map(\.0) + ["> <div>\n>     | a | b |\n===", "> [r]: https://x.com\n>      | d2 | x |\n===",
+                                       "> text\n>     | a | b |\n===", "> | h |\n===", "> a | b\n===\n> c | d",
+                                       "> - a | b | c\n===\n> - d", "> <span>a | b | c</span>\n===\n> more"]
+        for markdown in shapes {
+            XCTAssertEqual(bodies(markdown), bodies(withoutPipes(markdown)).map { $0.replacingOccurrences(of: "¦", with: "|") },
+                           markdown.debugDescription)
+        }
+        // Over a separator row: no header row "| h | ===" (item 17).
+        for markdown in ["> | h |\n===\n> | - |", "> x | y | `a\n===\n> |---|---|\n> b`"] {
+            XCTAssertEqual(quotedTables(markdown), [], markdown.debugDescription)
+            XCTAssertNotEqual(bodies(markdown), bodies(withoutPipes(markdown)).map {
+                $0.replacingOccurrences(of: "¦", with: "|")
+            }, markdown.debugDescription)
+        }
+        // Under a table's row or separator it ends the rows, as a line
+        // without a pipe ends them on the page: the line after it is text,
+        // never another row (joined, "| c | d | ===" ran the rows on). The
+        // table is made of the inner quote's lazy lines (`> > x` above):
+        // after a table of its own lines a lazy line leaves the quote.
+        for markdown in ["> > x\n> | a | b |\n> |---|---|\n> | c | d |\n> ===\n> | e | f |",
+                         "> > x\n> | a | b |\n> |---|---|\n> ===\n> | e | f |",
+                         "> > x\n> | a | b |\n> |---|---|\n> | c | d |\n> ===\n> | e | f |\n> |---|---|"] {
+            let tables = quotedTables(markdown)
+            XCTAssertEqual(tables.count, markdown.hasSuffix("|---|") ? 2 : 1, markdown.debugDescription)
+            XCTAssertEqual(tables.first?.rows.flatMap { $0 }.contains("e"), false, markdown.debugDescription)
+            XCTAssertEqual(tables, pageTables(twin(markdown)), markdown.debugDescription)
+        }
+    }
+
+    /// A line four columns in right below a quoted table's rows is a block
+    /// of code, as on the page (no paragraph is open after a table's rows)
+    /// — after text above the table, in an item, in an alert too; until the
+    /// review it was a paragraph line drawn with its leading white space.
+    /// A line of text between keeps it paragraph text, as on the page.
+    func testAnIndentedLineAfterATablesRowsIsCodeAsOnThePage() throws {
+        func codes(quote markdown: String) throws -> [String] {
+            MarkdownRenderer.quotedBodyLines(try XCTUnwrap(bodies(markdown).first), definitions: .none)
+                .compactMap { line in
+                    guard case .code(let lines, _) = line else { return nil }
+                    return lines.joined(separator: "\n")
+                }
+        }
+        func codes(page markdown: String) -> [String] {
+            MarkdownBlockParser(theme: theme(), fontScale: 1).parse(twin(markdown)).compactMap { block in
+                guard case .codeBlock(let code, _) = block.content else { return nil }
+                return code
+            }
+        }
+        let code = ["> | a | b |\n> |---|---|\n> | 1 | 2 |\n>      plain indented",
+                    "> text\n> | a | b |\n> |---|---|\n>     code",
+                    "> - item\n>\n>   | a | b |\n>   |---|---|\n>       code in item",
+                    "> [!NOTE]\n> | a | b |\n> |---|---|\n>     alert code",
+                    "> | a | b |\n> :-:\n>     under a separator without a pipe"]
+        for markdown in code {
+            XCTAssertEqual(quotedTables(markdown).count, 1, markdown.debugDescription)
+            XCTAssertEqual(try codes(quote: markdown).count, 1, markdown.debugDescription)
+            XCTAssertEqual(try codes(quote: markdown), codes(page: markdown), markdown.debugDescription)
+        }
+        for markdown in ["> | a | b |\n> |---|---|\n> | 1 | 2 |\n> text\n>     not code", "> a | b\n>     not code"] {
+            XCTAssertEqual(try codes(quote: markdown), [], markdown.debugDescription)
+            XCTAssertEqual(codes(page: markdown), [], markdown.debugDescription)
+        }
+    }
+
+    /// A draw or a click reads only the tables laid out near it
+    /// (`quotedTables(around:)`): every strip of a body of several tables —
+    /// on a cell's text, its padding, a rule, the outline, the lines
+    /// between — meets the tables the whole walk finds meeting it, a point
+    /// in a table finds that table, and a strip on the last table reads the
+    /// rects of at most two (`quotedTableRectReads`). The header's second
+    /// cell wraps beside a short first one: above that one's line TextKit
+    /// finds nothing at all.
+    func testADrawReadsOnlyTheTablesNearIt() throws {
+        let theme = theme()
+        let table = "> | a | a heading long enough to wrap over several lines in its column here |\n> |---|---|\n> | 1 | 2 |\n> | a cell long enough to wrap over lines here | x |"
+        let markdown = Array(repeating: table, count: 6).joined(separator: "\n>\n> text between\n>\n")
+        for width in [CGFloat(320), 640] {
+            let (blocks, measured) = self.measured(markdown, theme: theme, width: width)
+            let ns = try XCTUnwrap(measured.converted[blocks[0].id])
+            let bodyWidth = BlockLayout.Quote.bodyWidth(contentWidth: width, level: 1)
+            let view = DrawnLines.laidOut(ns, width: bodyWidth)
+            let all = view.quotedTables()
+            XCTAssertEqual(all.count, 6)
+            var y: CGFloat = -2
+            while y < view.bounds.height + 2 {
+                let strip = NSRect(x: 0, y: y, width: bodyWidth, height: 0.5)
+                XCTAssertEqual(view.quotedTables(around: strip).filter { $0.rect.intersects(strip) }.map(\.rect),
+                               all.filter { $0.rect.intersects(strip) }.map(\.rect), "strip at \(y), width \(width)")
+                y += 0.5
+            }
+            for table in all {
+                let inner = table.rect.insetBy(dx: 0.5, dy: 0.5)
+                for point in [NSPoint(x: inner.minX, y: inner.minY), NSPoint(x: inner.maxX, y: inner.maxY)] {
+                    XCTAssertEqual(view.quotedTables(around: NSRect(origin: point, size: .zero))
+                        .first { $0.rect.contains(point) }?.rect, table.rect, "\(point), width \(width)")
+                }
+            }
+            let last = try XCTUnwrap(all.last).rect
+            TableTextBuilder.quotedTableRectReads.reset()
+            _ = view.quotedTables(around: NSRect(x: 0, y: last.midY, width: bodyWidth, height: 1))
+            XCTAssertLessThanOrEqual(TableTextBuilder.quotedTableRectReads.count, 2, "width \(width)")
+        }
+    }
+
+    // MARK: - Cost (q18)
+
+    /// Bodies holding tables in every place a table can stand: around
+    /// text, first and last, two touching, under an item, in an alert, a
+    /// formula in a cell and beside the table, a cell of `$` that is no
+    /// formula, one empty cell, a note cited in a cell, code in a cell.
+    private static let tableBodies = [
+        "> before\n> | a | b |\n> |:-|-:|\n> | 1 | [l](https://e.com) |\n> after",
+        "> | h | **b** |\n> |---|---|\n> | `c` | x |",
+        "> | a |\n> |---|\n> | 1 |\n> | b |\n> |---|\n> | 2 |\n> after",
+        "> - item\n>\n>   | a | b |\n>   |---|---|\n>   | 1 | 2 |\n> - next",
+        "> [!NOTE]\n> text\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n> more",
+        "> | $x^2$ | b |\n> |---|---|\n> | 1 | 2 |",
+        "> text $y$ here\n> | a | b |\n> |---|---|\n> | 1 | costs $5 and $6 |\n>\n> $$\n> z\n> $$",
+        "> | |\n> |---|\n> | |",
+        "> | a[^1] | b |\n> |---|---|\n> | 1 | 2 |\n\n[^1]: the note",
+        "> ## Heading\n> | a | b | c |\n> |---|:-:|--:|\n> | 1 | 2 |\n> | x | y | z | w |\n> ---",
+    ]
+
+    /// An attributed string written out run by run — characters, ranges,
+    /// every attribute — with the objects a conversion makes anew each time
+    /// (the table, its cells, the quoted table's box) written by what they
+    /// hold, so two conversions of one body compare equal exactly when
+    /// they draw and measure alike.
+    private func signature(_ ns: NSAttributedString) -> [String] {
+        func described(_ value: Any) -> String {
+            switch value {
+            case let box as QuotedTableBox:
+                return "box(\(box.layout.columnCount) \(box.layout.showsHeader) \(box.layout.cellRanges) "
+                    + "\(box.ruleColor) \(box.background))"
+            case let style as NSParagraphStyle:
+                let layers: [NSTextBlock.Layer] = [.padding, .border, .margin]
+                let edges: [NSRectEdge] = [.minX, .maxX, .minY, .maxY]
+                let blocks = style.textBlocks.map { block -> String in
+                    let widths = layers.flatMap { layer in edges.map { block.width(for: layer, edge: $0) } }
+                    guard let cell = block as? NSTextTableBlock else { return "block \(widths)" }
+                    let table = cell.table
+                    let tableWidths = layers.flatMap { layer in edges.map { table.width(for: layer, edge: $0) } }
+                    let inset = (table as? FullWidthTextTable)?.leadingInset ?? -1
+                    return "cell(\(cell.startingRow) \(cell.startingColumn) \(widths) "
+                        + "\(String(describing: cell.backgroundColor)) \(cell.verticalAlignment.rawValue) "
+                        + "\(table.numberOfColumns) \(tableWidths) \(inset))"
+                }
+                return "style(\(style.alignment.rawValue) \(style.paragraphSpacing) \(style.paragraphSpacingBefore) "
+                    + "\(style.minimumLineHeight) \(style.maximumLineHeight) \(style.lineSpacing) "
+                    + "\(style.headIndent) \(style.firstLineHeadIndent) \(style.tailIndent) \(blocks))"
+            case let font as NSFont:
+                return "font(\(font.fontName) \(font.pointSize))"
+            default:
+                return String(describing: value)
+                    .replacingOccurrences(of: #"0x[0-9a-f]+"#, with: "0x", options: .regularExpression)
+            }
+        }
+        var runs = [ns.string]
+        ns.enumerateAttributes(in: NSRange(location: 0, length: ns.length)) { attributes, range, _ in
+            runs.append("\(range.location)+\(range.length) "
+                + attributes.map { "\($0.key.rawValue)=\(described($0.value))" }.sorted().joined(separator: " "))
+        }
+        return runs
+    }
+
+    /// A body that goes straight into the converter (the measurer, the
+    /// quote and alert views, the selection's strings) carries each table
+    /// on one character (`QuotedTableStandIn.carrier`), and converts to the
+    /// very string the cells' stand-in gives — run for run, attribute for
+    /// attribute, height for height — in both spacings, with and without a
+    /// math engine; whether it needs the engine is the same answer.
+    func testACarrierStandInConvertsToTheCellsStandInsString() throws {
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let theme = theme(spacing)
+            let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+            for markdown in Self.tableBodies {
+                let contents = bodies(markdown, theme: theme)
+                XCTAssertFalse(contents.isEmpty, markdown)
+                for content in contents {
+                    let cells = renderer.renderQuotedBody(content)
+                    let carrier = renderer.renderQuotedBody(content, tables: .carrier)
+                    XCTAssertEqual(BlockTextConverter.needsMath(carrier), BlockTextConverter.needsMath(cells), markdown)
+                    for math in [MathRendering.none, DocumentSearch.searchMathPlaceholder] {
+                        let fromCells = BlockTextConverter.quotedBody(cells, renderer: renderer, math: math)
+                        let fromCarrier = BlockTextConverter.quotedBody(carrier, renderer: renderer, math: math)
+                        var drawsTable = false
+                        fromCarrier.enumerateAttribute(.quotedTable,
+                                                       in: NSRange(location: 0, length: fromCarrier.length)) { value, _, stop in
+                            if value != nil { drawsTable = true; stop.pointee = true }
+                        }
+                        XCTAssertTrue(drawsTable, "a table is drawn: \(markdown)")
+                        XCTAssertEqual(signature(fromCarrier), signature(fromCells), "\(spacing) \(markdown)")
+                        for width in Self.widths {
+                            XCTAssertEqual(BlockHeightMeasurer.exactHeight(text: fromCarrier, width: width),
+                                           BlockHeightMeasurer.exactHeight(text: fromCells, width: width),
+                                           "\(spacing) \(markdown) at \(width)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opening a document renders a quoted table's cells ONCE, in the
+    /// table's build (`splicingQuotedTables`), as the page renders its
+    /// table's: no cell is rendered into a stand-in the splice throws away
+    /// (`MarkdownRenderer.standInCellRenders`) — the measure, the rows it
+    /// finishes with a math engine, a re-measure at a new width. Until
+    /// then every cell was rendered and converted twice, and a 10-column,
+    /// 2 000-row table in a quote opened in 1.9× its page twin's
+    /// instructions. The control: a reader of the rendered body itself
+    /// (Find, the footnote links) still gets the cells, one render each.
+    @MainActor
+    func testOpeningRendersAQuotedTablesCellsOnce() {
+        let theme = theme()
+        let rows = (0..<20).map { "> | r\($0) | **x** | y |" }.joined(separator: "\n")
+        let markdown = "> text\n> | a | b | c |\n> |---|---|---|\n" + rows
+            + "\n\n> [!TIP]\n> | p | q |\n> |---|---|\n> | 1 | 2 |\n\n> with $x$ a formula\n> | m | n |\n> |---|---|\n> | 3 | 4 |"
+        let before = MarkdownRenderer.standInCellRenders.count
+        let blocks = MarkdownBlockParser(theme: theme, fontScale: 1).parse(markdown)
+        let raw = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600, math: nil)
+        XCTAssertEqual(raw.mathPendingRows.count, 1, "the body with a formula waits for the engine")
+        let finished = BlockHeightMeasurer.measureMathRows(raw.mathPendingRows, in: raw, blocks: blocks, theme: theme,
+                                                           fontScale: 1, contentWidth: 600,
+                                                           math: DocumentSearch.searchMathPlaceholder)
+        _ = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 420,
+                                        math: MathRendering.none)
+        XCTAssertEqual(finished.converted.count, 3)
+        XCTAssertEqual(MarkdownRenderer.standInCellRenders.count - before, 0, "no cell rendered into a stand-in")
+        let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
+        for content in bodies(markdown, theme: theme) { _ = renderer.renderQuotedBody(content) }
+        XCTAssertEqual(MarkdownRenderer.standInCellRenders.count - before, 3 * 21 + 2 * 2 + 2 * 2, "Find still reads the cells")
     }
 }

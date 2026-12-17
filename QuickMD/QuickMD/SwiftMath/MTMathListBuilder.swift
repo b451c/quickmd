@@ -110,7 +110,13 @@ public struct MTMathListBuilder {
     // Release on a 512 KB thread (measured 2026-11-26).
     var depth = 0
     static let maximumDepth = 256
-    
+
+    // QuickMD (v1.18): how many style switches (`\displaystyle` … `\scriptscriptstyle`)
+    // the parse has read so far. `appendGroup` looks into a group for one only when
+    // this moved while the group was read, so a formula without a switch is parsed
+    // exactly as before, at no cost.
+    var switchesParsed = 0
+
     // MARK: - Character-handling routines
     
     var hasCharacters: Bool { currentCharIndex < string.endIndex }
@@ -695,9 +701,13 @@ public struct MTMathListBuilder {
                 continue
             } else if char == "{" {
                 // this puts us in a recursive routine, and sets oneCharOnly to false and no stop character
+                // QuickMD (v1.18): a group that holds a switch ends it at its brace (`appendGroup`);
+                // a script after it attaches to its last real atom (`lastAtom(of:)`).
+                let switchesBefore = switchesParsed
                 if let subList = self.buildInternal(false, stopChar: "}") {
-                    prevAtom = subList.atoms.last
-                    list.append(subList)
+                    let holdsSwitch = switchesParsed != switchesBefore
+                    prevAtom = holdsSwitch ? Self.lastAtom(of: subList) : subList.atoms.last
+                    appendGroup(subList, to: list, isWholeList: oneCharOnly && list.atoms.isEmpty, holdsSwitch: holdsSwitch)
                     if oneCharOnly {
                         return list
                     }
@@ -741,13 +751,17 @@ public struct MTMathListBuilder {
                     spacesAllowed = command.hasPrefix("text")
                     let oldFontStyle = currentFontStyle
                     currentFontStyle = fontStyle
+                    // QuickMD (v1.18): a switch in the argument ends with it (`appendGroup`), as in
+                    // a `{…}` group.
+                    let switchesBefore = switchesParsed
                     if let sublist = self.buildInternal(true) {
                         // Restore the font style.
                         currentFontStyle = oldFontStyle
                         spacesAllowed = oldSpacesAllowed
-                        
-                        prevAtom = sublist.atoms.last
-                        list.append(sublist)
+
+                        let holdsSwitch = switchesParsed != switchesBefore
+                        prevAtom = holdsSwitch ? Self.lastAtom(of: sublist) : sublist.atoms.last
+                        appendGroup(sublist, to: list, isWholeList: oneCharOnly && list.atoms.isEmpty, holdsSwitch: holdsSwitch)
                         if oneCharOnly {
                             return list
                         }
@@ -821,6 +835,7 @@ public struct MTMathListBuilder {
                 }
             }
             if let accent = atom as? MTAccent { styleInner(of: accent) }
+            if atom is MTMathStyle { switchesParsed += 1 }   // QuickMD (v1.18): see `switchesParsed`
             list.add(atom)
             prevAtom = atom
             
@@ -842,6 +857,57 @@ public struct MTMathListBuilder {
     }
     
     
+    /// QuickMD (v1.18): `group` — the atoms of a `{…}` group, or of a font command's argument
+    /// (`\mathrm{…}`, `\text{…}`) — appended to `list`, flattened as the parser always did. A style
+    /// switch lasts to the end of its group (TeX), but the typesetter keeps a switch to the end of
+    /// the LIST it is in, so a group that holds a switch at its own top level goes between two
+    /// markers (`MTMathStyle.GroupBoundary`): at `.closes` the typesetter returns to the style in
+    /// force at `.opens`. `{\scriptstyle a + b} \: c` drew `c` at script size; now only `a + b`.
+    /// `.opens` goes right before the group's first own switch, not before its first atom: what
+    /// comes before that switch is in the outer style anyway, so it stays outside the markers,
+    /// where the parser always put it. The group's first atom thus stays the group's first atom
+    /// in the list, and the app's line breaker, which lets a group break only before its first
+    /// atom (`MathLineBreaking.groupedAtoms`), still breaks `a {= \scriptstyle b} + c` before
+    /// the `=`, as it breaks `a {= b} + c`.
+    /// No markers when the group is the whole list it lands in (`isWholeList`: a script, an
+    /// argument — `\frac{\displaystyle a}{b}`, `x^{\scriptstyle a}`), whose end is the group's end
+    /// anyway, nor when the parse read no switch while reading the group (`holdsSwitch`): every
+    /// list without a switch inside a group is the list it always was. A switch deeper down (in
+    /// a script, a fraction, a nested group with its own markers) is scoped by its own list.
+    func appendGroup(_ group: MTMathList, to list: MTMathList, isWholeList: Bool, holdsSwitch: Bool) {
+        guard holdsSwitch, !isWholeList, let first = Self.firstOwnSwitch(in: group) else {
+            list.append(group)
+            return
+        }
+        list.atoms += group.atoms[..<first]
+        list.add(MTMathStyle(groupBoundary: .opens))
+        list.atoms += group.atoms[first...]
+        list.add(MTMathStyle(groupBoundary: .closes))
+    }
+
+    /// QuickMD (v1.18): where `group`'s first switch at its own top level stands — not one a
+    /// nested group's markers already scope —, nil when it holds none. The atoms before it are
+    /// balanced (a nested group's markers come in pairs).
+    static func firstOwnSwitch(in group: MTMathList) -> Int? {
+        var depth = 0
+        for (index, atom) in group.atoms.enumerated() {
+            guard let style = atom as? MTMathStyle else { continue }
+            switch style.groupBoundary {
+            case .opens: depth += 1
+            case .closes: depth -= 1
+            case nil: if depth == 0 { return index }
+            }
+        }
+        return nil
+    }
+
+    /// QuickMD (v1.18): the atom a `^` or `_` after `group` attaches to: its last atom, a nested
+    /// group's markers (`appendGroup`) passed over — the atom it attached to before there were
+    /// markers.
+    static func lastAtom(of group: MTMathList) -> MTMathAtom? {
+        group.atoms.last { ($0 as? MTMathStyle)?.groupBoundary == nil }
+    }
+
     // MARK: - MTMathList to LaTeX conversion
     
     /// This converts the MTMathList to LaTeX.
@@ -1036,7 +1102,10 @@ public struct MTMathListBuilder {
                     }
                 } else if atom.type == .style {
                     if let style = atom as? MTMathStyle {
-                        if let command = Self.styleToCommands[style.style] {
+                        // QuickMD (v1.18): a flattened group's markers are its braces.
+                        if let boundary = style.groupBoundary {
+                            str += boundary == .opens ? "{" : "}"
+                        } else if let command = Self.styleToCommands[style.style] {
                             str += "\\\(command) "
                         }
                     }

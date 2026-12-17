@@ -75,6 +75,10 @@ enum PrintedText {
         /// Arabic or Hebrew item or note): drawn line by line as the window
         /// lays it out (`windowLines`) — never the left-to-right split.
         case rightToLeft(AttributedString)
+        /// Paragraphs the window draws centred or at the column's right
+        /// edge (a layout container's, `MarkdownRenderer.aligned`, #68 T6),
+        /// as one `Text` as `.lines` are, its lines lined up so in the column.
+        case aligned(AttributedString, MarkdownBlock.Alignment)
     }
 
     /// How print lays out one paragraph (`layouts`).
@@ -83,6 +87,20 @@ enum PrintedText {
         case plain
         case hanging(Hanging)
         case rightToLeft
+        /// No indent, its lines centred or right-aligned (`style.alignment`):
+        /// broken as a plain paragraph (alignment moves no break), placed as
+        /// the window places them.
+        case aligned(MarkdownBlock.Alignment)
+
+        /// A run of paragraphs printed as one `Text` and lined up as this
+        /// (`pieces`); nil for a paragraph printed on its own.
+        var run: MarkdownBlock.Alignment? {
+            switch self {
+            case .plain: return .natural
+            case .aligned(let alignment): return alignment
+            case .hanging, .rightToLeft: return nil
+            }
+        }
     }
 
     #if DEBUG
@@ -91,20 +109,22 @@ enum PrintedText {
     static let layoutsWork = PrintedLayout.Count()
     #endif
 
-    /// The pieces `attributed` prints as; nil when no paragraph hangs or
-    /// runs right to left with an indent: the block prints its one `Text`,
-    /// as it always did.
+    /// The pieces `attributed` prints as; nil when no paragraph hangs, runs
+    /// right to left with an indent or is aligned: the block prints its one
+    /// `Text`, as it always did. Consecutive paragraphs lined up alike are
+    /// one piece (plain ones `.lines`, as before; aligned ones `.aligned`).
     static func pieces(of attributed: AttributedString) -> [Piece]? {
         let layouts = layouts(of: attributed)
         guard layouts.contains(where: { if case .plain = $0.layout { return false } else { return true } }) else {
             return nil
         }
         var pieces: [Piece] = []
-        var run: Range<AttributedString.Index>?
+        var run: (range: Range<AttributedString.Index>, alignment: MarkdownBlock.Alignment)?
         func endRun() {
-            guard let range = run else { return }
+            guard let (range, alignment) = run else { return }
             run = nil
-            pieces.append(.lines(naturalLines(lines(attributed, range))))
+            let text = naturalLines(lines(attributed, range))
+            pieces.append(alignment == .natural ? .lines(text) : .aligned(text, alignment))
         }
         for (paragraph, layout) in layouts {
             switch layout {
@@ -116,8 +136,16 @@ enum PrintedText {
                 var text = AttributedString(attributed[paragraph])
                 text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
                 pieces.append(.rightToLeft(text))
-            case .plain:
-                run = run.map { $0.lowerBound..<paragraph.upperBound } ?? paragraph
+            case .plain, .aligned:
+                let alignment = layout.run ?? .natural
+                // An empty paragraph (a blank line between two centred ones)
+                // has nothing to line up: it stays in the run it is in.
+                if let current = run, current.alignment == alignment || paragraph.isEmpty {
+                    run = (current.range.lowerBound..<paragraph.upperBound, current.alignment)
+                } else {
+                    endRun()
+                    run = (paragraph, alignment)
+                }
             }
         }
         endRun()
@@ -128,7 +156,8 @@ enum PrintedText {
     /// AppKit string with the paragraph style kept on exactly the
     /// paragraphs print lays out by it — hung, or right to left line by line
     /// as TextKit breaks them — and stripped from the others, as `Text`
-    /// ignores it there. Converted as the window's text is (`\.documentText`):
+    /// ignores it there (an aligned paragraph's too: its alignment moves no
+    /// line and no baseline, and its ink is measured as it always was). Converted as the window's text is (`\.documentText`):
     /// a task box keeps its tag, so the measurer's `TaskBoxLine` keeps the
     /// box's fallback font out of its line, as print's `Text` does — an
     /// AppKit-only copy drops the tag, and a line with "☐" measured 3 pt
@@ -138,7 +167,7 @@ enum PrintedText {
             ?? NSAttributedString(string: String(attributed.characters))
         let ns = NSMutableAttributedString(attributedString: appKit)
         for (paragraph, layout) in layouts(of: attributed, appKit: appKit) {
-            guard case .plain = layout else { continue }
+            guard layout.run != nil else { continue }
             let range = NSRange(paragraph, in: attributed)
             // Its newline too: TextKit reads a paragraph's style there as well.
             let end = min(ns.length, NSMaxRange(range) + 1)
@@ -284,6 +313,9 @@ enum PrintedText {
     /// - NO counted prefix and one x for every line (`firstLineHeadIndent` ==
     ///   `headIndent` > 0: a later paragraph written without indent
     ///   characters): the whole paragraph at that x, an empty prefix.
+    /// A paragraph with no indent whose lines are centred or right-aligned
+    /// (`style.alignment`: only `MarkdownRenderer.aligned` makes either in a
+    /// rendered string, a layout container's stamp, #68 T6) is `.aligned`.
     /// Anything else is `.plain`: it prints as it always did. A paragraph
     /// with an indent style that runs RIGHT TO LEFT (`runsRightToLeft`) is
     /// never split: the [prefix column][text] split lays it out from the left
@@ -296,7 +328,14 @@ enum PrintedText {
     /// Either shape keeps the style's line break mode: a clipped paragraph
     /// (a rule) is one line on paper as in the window (`Hanging.wraps`).
     private static func layout(_ paragraph: AttributedSubstring, style: NSParagraphStyle?) -> Layout {
-        guard let first = paragraph.runs.first, let style, style.headIndent > 0 else { return .plain }
+        guard let first = paragraph.runs.first, let style else { return .plain }
+        guard style.headIndent > 0 else {
+            switch style.alignment {
+            case .center: return .aligned(.center)
+            case .right: return .aligned(.right)
+            default: return .plain
+            }
+        }
         if runsRightToLeft(paragraph, style: style) { return .rightToLeft }
         let wraps = style.lineBreakMode != .byClipping
         guard let prefixLength = first[HangingPrefixLengthAttribute.self], prefixLength > 0 else {
@@ -528,7 +567,7 @@ enum PrintedText {
         }
         let storage = NSTextStorage(attributedString: appKit)
         let manager = NSLayoutManager()
-        manager.delegate = TaskBoxLine.rule(for: appKit)
+        manager.delegate = TaskBoxLine.printRule(for: appKit)
         let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         manager.addTextContainer(container)
@@ -575,12 +614,22 @@ enum PrintedText {
     /// The direction of the FIRST STRONG character of `text` by the Unicode
     /// bidi rules P2/P3 (`FirstStrongScan`), the runs `skipping` says are
     /// neutral left out whole: true right to left, false left to right, nil
-    /// when it has none. Reads the scalars of `text` itself, run by run.
+    /// when it has none. Reads the scalars of `text` itself, run by run;
+    /// `scalarsRead` counts those it read (a linked formula's paragraph
+    /// reads its own once, `PrintedFormula.LinkUnderline.Surroundings`).
     static func firstStrongIsRightToLeft(_ text: AttributedSubstring,
                                          skipping: (AttributedString.Runs.Run) -> Bool) -> Bool? {
+        var scalarsRead = 0
+        return firstStrongIsRightToLeft(text, skipping: skipping, scalarsRead: &scalarsRead)
+    }
+
+    static func firstStrongIsRightToLeft(_ text: AttributedSubstring,
+                                         skipping: (AttributedString.Runs.Run) -> Bool,
+                                         scalarsRead: inout Int) -> Bool? {
         var scan = FirstStrongScan()
         for run in text.runs where !skipping(run) {
             for scalar in text[run.range].unicodeScalars {
+                scalarsRead += 1
                 if let rightToLeft = scan.feed(scalar) { return rightToLeft }
             }
         }
@@ -795,8 +844,88 @@ struct PrintedLineBox: Hashable {
     /// run: the typed key of a font that is not Sendable costs a warning per
     /// use.
     static func of(_ attributed: AttributedString) -> PrintedLineBox {
-        dominant(attributed).map { of(appKit: $0.appKit, swiftUI: $0.swiftUI, text: $0.text) } ?? .none
+        measured(attributed)?.lines?.box ?? .none
     }
+
+    /// A text's face (`dominant(_:)`) and its two lines (`lines(appKit:
+    /// swiftUI:text:)`): what `of(_:)` and `PrintableMath.text` read.
+    struct Measured {
+        let dominant: Dominant
+        let lines: Lines?
+    }
+
+    /// `attributed`'s face and lines; nil when no run carries both fonts.
+    /// The last text asked is answered again without reading it (1.18): an
+    /// item's text is asked for its marker's box and for its own, and SwiftUI
+    /// builds a list's rows twice per page, so each item's face was read four
+    /// times in a row (45,701 reads for 11,500 texts in a 381-page document).
+    /// The answer depends on the text alone — its characters and its runs'
+    /// fonts in both scopes — and on the thread (`lines` measures on the main
+    /// one only): it is kept on the main thread only, ONE text at a time, let
+    /// go when the main thread's current turn ends (no document's text kept
+    /// after its export), and given only to the SAME text — the same storage
+    /// (`isSameStorage`), as every one of those repeats is: the item's text
+    /// handed on unchanged. Not to an equal one: `==` takes canonically
+    /// equivalent strings for equal (a precomposed "é" and "e" + U+0301), while
+    /// a face is chosen by scalar counts and its line by its own characters;
+    /// and `==` with a scalar check cost README-sized documents more
+    /// instructions than the reads it saved (measured). A text built apart
+    /// is simply read again.
+    static func measured(_ attributed: AttributedString) -> Measured? {
+        guard Thread.isMainThread else { return read(attributed) }
+        #if DEBUG
+        facesAsked.record()
+        #endif
+        cacheLock.lock()
+        let last = lastMeasured
+        cacheLock.unlock()
+        if let last, isSameStorage(last.text, attributed) {
+            return last.answer
+        }
+        let answer = read(attributed)
+        cacheLock.lock()
+        let forgetLater = lastMeasured == nil
+        lastMeasured = (attributed, answer)
+        cacheLock.unlock()
+        if forgetLater {
+            DispatchQueue.main.async {
+                cacheLock.lock()
+                lastMeasured = nil
+                cacheLock.unlock()
+            }
+        }
+        return answer
+    }
+
+    /// Whether `a` and `b` are one value bit for bit: they hold the same
+    /// storage, so the same characters and attributes. The memo keeps its
+    /// copy, so that storage is shared and never changed in place (a change
+    /// to either copy copies it first) nor freed and reused while it is kept.
+    /// Two equal texts built apart are not the same: read again. (Also how
+    /// `PrintedFormula.LinkUnderline` checks, in Debug, that the paragraph
+    /// it is handed is its own.)
+    static func isSameStorage(_ a: AttributedString, _ b: AttributedString) -> Bool {
+        withUnsafeBytes(of: a) { left in withUnsafeBytes(of: b) { right in left.elementsEqual(right) } }
+    }
+
+    private static func read(_ attributed: AttributedString) -> Measured? {
+        #if DEBUG
+        facesRead.record()
+        #endif
+        guard let dominant = dominant(attributed) else { return nil }
+        return Measured(dominant: dominant,
+                        lines: lines(appKit: dominant.appKit, swiftUI: dominant.swiftUI, text: dominant.text))
+    }
+
+    /// `measured(_:)`'s one text (main thread only).
+    private static var lastMeasured: (text: AttributedString, answer: Measured?)?
+
+    #if DEBUG
+    /// Tests: texts whose face and lines were asked for on the main thread
+    /// (`measured(_:)`), and those read (`dominant(_:)` and `lines`).
+    static let facesAsked = PrintedLayout.Count()
+    static let facesRead = PrintedLayout.Count()
+    #endif
 
     /// The face most of a text's characters are set in, as `of(_:)` reads
     /// it: its SwiftUI font, the same run's AppKit font, and its characters
@@ -1209,10 +1338,11 @@ extension PrintedLines {
 // than the others. Such a paragraph prints as TextKit breaks it at the
 // printed column, each line its own `Text` on TextKit's baseline, each row
 // TextKit's line height: the lines ARE the window's lines, and the block is
-// exactly as tall as their sum. The system face never comes here (its box is
-// `none`: SwiftUI's line is TextKit's), nor a paragraph with right-to-left
-// script (a line `Text` takes its direction from its own first strong
-// letter; such a paragraph keeps its path, `PrintedText.windowLines`).
+// exactly as tall as their sum. The system face comes here only with a
+// formula (its box is `none`: SwiftUI's line is TextKit's, but not a line
+// holding a picture, 1.18), never a paragraph with right-to-left script (a
+// line `Text` takes its direction from its own first strong letter; such a
+// paragraph keeps its path, `PrintedText.windowLines`).
 
 extension PrintedLines {
     /// A piece of a printed paragraph, in order (`PrintableMath.text`).
@@ -1240,32 +1370,48 @@ extension PrintedLines {
     /// borrowed glyph makes a line of another height in TextKit (the window)
     /// or in SwiftUI (one `Text`).
     /// Nil when one `Text` in the box prints the window's lines already —
-    /// and always for the system face (a box of `none`), off the main thread,
-    /// without a column, for right-to-left script, for a run with no font
-    /// of its own (`Text` sets it in the view's font, TextKit could not), and
-    /// for a soft hyphen (TextKit hyphenates at U+00AD and inside a word that
-    /// holds one; a line `Text` would draw neither hyphen, one `Text` draws both).
+    /// and always for a face whose box is `none` (the system face: SwiftUI's
+    /// line is TextKit's, or taller) unless the paragraph holds a formula,
+    /// off the main thread, without a column, for right-to-left script, for
+    /// a run with no font of its own (`Text` sets it in the view's font,
+    /// TextKit could not), and for a soft hyphen (TextKit hyphenates at
+    /// U+00AD and inside a word that holds one; a line `Text` would draw
+    /// neither hyphen, one `Text` draws both).
+    ///
+    /// A sub- or superscript (`holdsAScript`, #68 T2) is another: SwiftUI
+    /// makes a line holding one taller than the face's line in every face
+    /// (the system face at 14 pt: 20 against 17), where the window's line
+    /// rule (`TaskBoxLine`) keeps the face's pitch; such a paragraph prints
+    /// line by line as a formula's does.
+    ///
+    /// A formula's picture is the one thing a face's box cannot answer:
+    /// SwiftUI gives a line holding a picture `h` tall lowered by `d` a
+    /// pitch of `h + d + 3` in EVERY face (an inline fraction at 14 pt: 32.33
+    /// on paper where the window's line is 21), so a formula paragraph prints
+    /// line by line in the system face too (1.18). Without one, a face whose
+    /// box is `none` asks nothing more: its one `Text` already prints the
+    /// window's lines, and the run scan and TextKit layout below would be
+    /// work for nothing in the default face (1.17's export cost, D60).
     nonisolated static func windowLines(of parts: [Part], in attributed: AttributedString,
                                         dominant: PrintedLineBox.Dominant?, face: PrintedLineBox.Lines?,
-                                        column: CGFloat?) -> PrintedLines? {
-        guard let column, column > 0, let face, face.box != .none, Thread.isMainThread, let dominant,
+                                        column: CGFloat?, holdsAScript: Bool = false) -> PrintedLines? {
+        // Read once, from the parts the caller built: a typeset formula is
+        // a `.picture` (one that does not typeset is its source, text).
+        let holdsAFormula = parts.contains { if case .picture = $0 { return true } else { return false } }
+        let forced = holdsAFormula || holdsAScript
+        guard let column, column > 0, let face, face.box != .none || forced, Thread.isMainThread,
+              let dominant,
               !attributed.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft),
               !attributed.unicodeScalars.contains("\u{AD}") else { return nil }
         // What is not the dominant face: another font, a formula, a borrowed glyph.
         var fonts = Set<Font>()
-        var holdsAFormula = false
-        for part in parts {
-            switch part {
-            case .text(let text):
-                for run in text.runs where !text[run.range].characters.isEmpty {
-                    guard let font = run[PrintedLineBox.FontKey.self] else { return nil }
-                    if font != dominant.swiftUI { fonts.insert(font) }
-                }
-            case .picture:
-                holdsAFormula = true
+        for case .text(let text) in parts {
+            for run in text.runs where !text[run.range].characters.isEmpty {
+                guard let font = run[PrintedLineBox.FontKey.self] else { return nil }
+                if font != dominant.swiftUI { fonts.insert(font) }
             }
         }
-        guard !fonts.isEmpty || holdsAFormula
+        guard !fonts.isEmpty || forced
                 || PrintedLineBox.borrows(String(attributed.characters), font: dominant.appKit) else { return nil }
         guard let laidOut = TextKitParagraph(parts, column: column) else { return nil }
         // One `Text` in the box is exact when every TextKit line is the
@@ -1280,7 +1426,8 @@ extension PrintedLines {
         // A formula always prints line by line: SwiftUI makes a line with a
         // picture taller than its box says (Hiragino Sans, $x^2$ at 14 pt:
         // 22.5 against the window's 21, the picture well inside the box).
-        if alike, !holdsAFormula,
+        // So does a script (SwiftUI grows its line for the run's offset).
+        if alike, !forced,
            fonts.allSatisfy({ let box = PrintedLineBox.swiftUIBox($0)
                               return fits(ascent: box.baseline, descent: box.pitch - box.baseline) }) {
             return nil
@@ -1292,7 +1439,9 @@ extension PrintedLines {
 /// A printed paragraph laid out by TextKit as the window lays it out
 /// (`PrintedLines.windowLines`): the measurer's stack (`lineFragmentPadding`
 /// 0, `TaskBoxLine.rule`), no paragraph style and no AppKit baseline offset
-/// (`Text` draws neither, and print's text has none), a formula as an
+/// (`Text` draws neither, and print's text has none) but a sub- or
+/// superscript's own (`ScriptRun`: its SwiftUI twin moves the run in the
+/// line's `Text`, and the line rule keeps the line the face's), a formula as an
 /// attachment in the window's box (`Part.picture`). Each line
 /// fragment becomes a `PrintedLines.Line`: the parts it holds, without the
 /// line's break and its trailing spaces (a wrapped line ends there in the
@@ -1300,7 +1449,16 @@ extension PrintedLines {
 struct TextKitParagraph {
     let lines: [PrintedLines.Line]
 
+    #if DEBUG
+    /// Unit tests only: paragraphs laid out for the line path. A paragraph
+    /// one `Text` prints (the system face's without a formula) makes none.
+    static let made = PrintedLayout.Count()
+    #endif
+
     init?(_ parts: [PrintedLines.Part], column: CGFloat) {
+        #if DEBUG
+        Self.made.record()
+        #endif
         let string = NSMutableAttributedString()
         var ranges: [NSRange] = []
         for part in parts {
@@ -1319,10 +1477,13 @@ struct TextKitParagraph {
         let whole = NSRange(location: 0, length: string.length)
         string.removeAttribute(.paragraphStyle, range: whole)
         string.removeAttribute(.baselineOffset, range: whole)
+        string.enumerateAttribute(.script, in: whole) { value, range, _ in
+            if let script = value as? ScriptRun { string.addAttribute(.baselineOffset, value: script.offset, range: range) }
+        }
 
         let storage = NSTextStorage(attributedString: string)
         let manager = NSLayoutManager()
-        manager.delegate = TaskBoxLine.rule(for: string)
+        manager.delegate = TaskBoxLine.printRule(for: string)
         let container = NSTextContainer(size: NSSize(width: column, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         manager.addTextContainer(container)
@@ -1385,7 +1546,7 @@ struct TextKitParagraph {
     private static func baseline(of glyphs: NSRange, in manager: NSLayoutManager, storage: NSTextStorage) -> CGFloat {
         var first: (y: CGFloat, box: CGRect)?
         for glyph in glyphs.location..<NSMaxRange(glyphs) {
-            let y = manager.location(forGlyphAt: glyph).y
+            let y = manager.lineBaseline(atGlyph: glyph)
             let character = manager.characterIndexForGlyph(at: glyph)
             guard let picture = storage.attribute(.attachment, at: character, effectiveRange: nil) as? Picture else {
                 return y
@@ -1422,6 +1583,25 @@ struct TextKitParagraph {
             }
         }
         return result
+    }
+}
+
+extension View {
+    /// Printed text or a picture lined up in its printed column `column`
+    /// wide as the window lines it up (#68 T6): natural = the view itself,
+    /// exactly as before (nothing added: a page without a stamp prints the
+    /// same PDF); centred or right = its lines so (`multilineTextAlignment`,
+    /// which `PrintedLines` also reads for a paragraph printed line by line)
+    /// in a frame of the column's width, the view placed at that side. The
+    /// frame adds no height, no colour and no clip.
+    @ViewBuilder
+    func printedAligned(_ alignment: MarkdownBlock.Alignment, column: CGFloat) -> some View {
+        if alignment == .natural {
+            self
+        } else {
+            multilineTextAlignment(alignment.textAlignment)
+                .frame(width: column, alignment: Alignment(horizontal: alignment.horizontal, vertical: .center))
+        }
     }
 }
 
@@ -1485,6 +1665,11 @@ struct PrintedTextBlock<Lines: View>: View {
                         .padding(.leading, line.x)
                 }
             }
+        case .aligned(let lines, let alignment):
+            // As the window lines them up in the column: broken at its
+            // width as plain lines are, each centred or at its right edge.
+            text(lines, column)
+                .printedAligned(alignment, column: column)
         }
     }
 
@@ -1562,6 +1747,29 @@ struct PrintedQuotedCodeBlock: View {
 
     var body: some View {
         PrintableCodeBlockView(code: code, language: "", options: options, ink: ink, box: box)
+            .padding(.leading, indent)
+    }
+}
+
+/// A table of a quote's or an alert's body in print and PDF (v1.18,
+/// `MarkdownRenderer.PrintedQuoteLine.table`): printed as a table block
+/// prints (`PrintableTableView`, a grid: print's table look, its rules and
+/// its cells' links), in the body's column (`column`, the body's printed
+/// width) from `indent` (an owning list item's text) on. Its header is not
+/// repeated when the quote is cut over a page: a quote is cut where its ink
+/// leaves a gap (`PrintedLineCuts`), with no band of its own to repeat, as
+/// a quote's code box is.
+struct PrintedQuotedTable: View {
+    let headers: [String]
+    let rows: [[String]]
+    let alignments: [TextAlignment]
+    let indent: CGFloat
+    let column: CGFloat
+    let options: ExportOptions
+
+    var body: some View {
+        PrintableTableView(headers: headers, rows: rows, alignments: alignments, style: .grid, options: options,
+                           column: max(0, column - indent))
             .padding(.leading, indent)
     }
 }

@@ -144,7 +144,7 @@ final class FolderListingTests: XCTestCase {
         XCTAssertEqual(shape(scan()), ["/: a.md"], "an unreadable subfolder is left out of the parent's listing")
     }
 
-    /// The cost cap counts FOLDERS READ (the root is one). A huge sibling
+    /// The cost cap counts FOLDERS READ below the root. A huge sibling
     /// never starves another: a vault whose `Attachments/` holds many
     /// pictures and whose `Notes/` holds the Markdown lists `Notes/` (under
     /// the 1.16 review's entry budget it read as "No Markdown files").
@@ -154,13 +154,13 @@ final class FolderListingTests: XCTestCase {
         try fm.createDirectory(at: attachments, withIntermediateDirectories: true)
         for index in 0..<300 { fm.createFile(atPath: attachments.appendingPathComponent("p\(index).png").path, contents: nil) }
         try make("Notes/a.md", "Notes/b.md", "Zettel/c.md")
-        let whole = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 4))
+        let whole = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 3))
         XCTAssertEqual(shape(whole), ["Notes: a.md b.md", "Zettel: c.md"])
-        XCTAssertEqual(whole?.isTruncated, false, "root + three folders: exactly the cap")
-        let capped = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 3))
+        XCTAssertEqual(whole?.isTruncated, false, "three folders below the root: exactly the cap")
+        let capped = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 2))
         XCTAssertEqual(shape(capped), ["Notes: a.md b.md"], "the folders read are listed whole")
         XCTAssertEqual(capped?.isTruncated, true)
-        let starved = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 2))
+        let starved = scan(.init(maxDepth: 8, maxFiles: 2_000, maxFolders: 1))
         XCTAssertEqual(starved?.groups, [], "only Attachments/ was read…")
         XCTAssertEqual(starved?.isTruncated, true, "…and the result says it is incomplete, never \"no files\"")
         XCTAssertEqual(FolderListing.Limits().maxFolders, 2_000)
@@ -450,5 +450,153 @@ final class FolderListingTests: XCTestCase {
         XCTAssertTrue(FolderListing.isSkippedName(".git"))
         XCTAssertTrue(FolderListing.isSkippedName("node_modules"))
         XCTAssertFalse(FolderListing.isSkippedName("docs"))
+    }
+
+    // MARK: - TextBundles (#73, O3): one document row
+
+    /// A directory named `*.textbundle` holding a text file by THE rule (one
+    /// top-level listing) is ONE row with its bundle name; nothing inside it
+    /// is listed or walked. Without a top-level text file (only a deeper
+    /// one, a link, other files) it is skipped; a bundle in a skipped folder
+    /// or a package is never reached; a FILE or a symbolic link named like a
+    /// bundle is no row.
+    func testATextBundleIsOneDocumentRow() throws {
+        try make("a.md", "Notes.textbundle/text.md", "Notes.textbundle/sub.md", "Notes.textbundle/assets/inner.md",
+                 "Upper.TEXTBUNDLE/Text.MD", "Deep.textbundle/assets/text.md", "NoText.textbundle/info.json",
+                 "docs/Nested.textbundle/text.markdown", "docs/Nested.textbundle/In.textbundle/text.md",
+                 "node_modules/Skipped.textbundle/text.md", ".git/Hidden.textbundle/text.md",
+                 "Tool.app/Contents/Inside.textbundle/text.md", "real/text.md")
+        let fm = FileManager.default
+        try Data("x".utf8).write(to: root.appendingPathComponent("File.textbundle"))
+        let linked = root.appendingPathComponent("Linked.textbundle", isDirectory: true)
+        try fm.createDirectory(at: linked, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: linked.appendingPathComponent("text.md"),
+                                  withDestinationURL: root.appendingPathComponent("a.md"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent("Alias.textbundle"),
+                                  withDestinationURL: root.appendingPathComponent("Notes.textbundle"))
+        var visited: [String] = []
+        let result = listed(FolderListing.scan(root, didVisit: { visited.append($0) }))
+        XCTAssertEqual(shape(result), ["/: a.md Notes.textbundle Upper.TEXTBUNDLE", "docs: Nested.textbundle",
+                                       "real: text.md"])
+        XCTAssertEqual(visited, ["docs", "real"], "no bundle is walked")
+        let row = try XCTUnwrap(result?.files.first { $0.lastPathComponent == "Notes.textbundle" })
+        XCTAssertEqual(row.path, root.appendingPathComponent("Notes.textbundle").path, "the bundle opens")
+        XCTAssertFalse(row.hasDirectoryPath, "spelled as a recent document's URL, no trailing slash")
+        XCTAssertEqual(result?.isTruncated, false)
+    }
+
+    /// A bundle row counts as a file (`maxFiles`, cut in display order) and
+    /// its listing as entries read (`maxEntriesRead`); a bundle without text
+    /// is no file.
+    func testATextBundleCountsAgainstTheLimitsLikeAFile() throws {
+        try make("a.md", "B.textbundle/text.md", "c.md", "D.textbundle/text.md")
+        let capped = scan(.init(maxDepth: 8, maxFiles: 3))
+        XCTAssertEqual(shape(capped), ["/: a.md B.textbundle c.md"])
+        XCTAssertEqual(capped?.isTruncated, true)
+        XCTAssertEqual(scan(.init(maxDepth: 8, maxFiles: 4))?.isTruncated, false)
+        // The root's read is 4 entries; each bundle's listing 1 more.
+        var limits = FolderListing.Limits()
+        limits.maxEntriesRead = 4
+        let starved = scan(limits)
+        XCTAssertEqual(shape(starved), ["/: a.md B.textbundle c.md"], "D's listing would pass the total")
+        XCTAssertEqual(starved?.isTruncated, true)
+        limits.maxEntriesRead = 5
+        XCTAssertEqual(shape(scan(limits)), ["/: a.md B.textbundle c.md D.textbundle"])
+        XCTAssertEqual(scan(limits)?.isTruncated, false)
+
+        try make("E.textbundle/info.json", "F.textbundle/assets/x.png")
+        try FileManager.default.removeItem(at: root.appendingPathComponent("B.textbundle"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("D.textbundle"))
+        let bare = scan(.init(maxDepth: 8, maxFiles: 2))
+        XCTAssertEqual(shape(bare), ["/: a.md c.md"], "textless bundles take no place")
+        XCTAssertEqual(bare?.isTruncated, false)
+    }
+
+    /// A bundle's listing is a directory read like a folder's: it counts
+    /// against `maxFolders` (reads below the root), cut in display order,
+    /// and the result says it was cut.
+    func testABundleListingCountsAsAFolderRead() throws {
+        try make("A.textbundle/text.md", "B.textbundle/text.md", "C.textbundle/text.md")
+        let capped = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 2))
+        XCTAssertEqual(shape(capped), ["/: A.textbundle B.textbundle"], "A + B = 2 reads")
+        XCTAssertEqual(capped?.isTruncated, true, "C was not looked at: the listing says it is cut")
+        let room = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 3))
+        XCTAssertEqual(shape(room), ["/: A.textbundle B.textbundle C.textbundle"])
+        XCTAssertEqual(room?.isTruncated, false)
+        // Bundles and folders share the total, in display order.
+        try make("sub/x.md")
+        var visited: [String] = []
+        let shared = listed(FolderListing.scan(root, limits: .init(maxDepth: 8, maxFiles: 100, maxFolders: 3),
+                                               didVisit: { visited.append($0) }))
+        XCTAssertEqual(shape(shared), ["/: A.textbundle B.textbundle C.textbundle"])
+        XCTAssertEqual(visited, [], "the bundles took the folder reads")
+        XCTAssertEqual(shared?.isTruncated, true)
+    }
+
+    /// The cap is inclusive and "truncated" means something was left
+    /// unread: a root holding EXACTLY `maxFolders` bundles (or folders)
+    /// lists them all, complete; one more is cut and says so (the
+    /// root's own read took one of the reads, so the last bundle was left
+    /// out and the listing read "truncated").
+    func testARootHoldingExactlyTheCapListsItWhole() throws {
+        let names = ["A", "B", "C", "D", "E"]
+        try names.forEach { try make("\($0).textbundle/text.md") }
+        let exact = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 5))
+        XCTAssertEqual(shape(exact), ["/: " + names.map { "\($0).textbundle" }.joined(separator: " ")])
+        XCTAssertEqual(exact?.isTruncated, false, "five bundles, a cap of five: nothing left out")
+        try make("F.textbundle/text.md")
+        let over = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 5))
+        XCTAssertEqual(shape(over), ["/: " + names.map { "\($0).textbundle" }.joined(separator: " ")])
+        XCTAssertEqual(over?.isTruncated, true, "F was not looked at")
+
+        try FileManager.default.removeItem(at: root)
+        try make("a/x.md", "b/x.md", "c/x.md")
+        let folders = scan(.init(maxDepth: 8, maxFiles: 100, maxFolders: 3))
+        XCTAssertEqual(shape(folders), ["a: x.md", "b: x.md", "c: x.md"])
+        XCTAssertEqual(folders?.isTruncated, false, "three folders, a cap of three: nothing left out")
+    }
+
+    /// A scan is asked whether to stop before each bundle's listing, as
+    /// before each folder's: cancelled among many bundles, it lists no more
+    /// of them.
+    func testAScanStopsWhenCancelledAmongBundles() throws {
+        try make("A.textbundle/text.md", "B.textbundle/text.md", "C.textbundle/text.md", "D.textbundle/text.md")
+        var asked = 0
+        let outcome = FolderListing.scan(root, isCancelled: {
+            asked += 1
+            return asked >= 2
+        })
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(asked, 2, "asked before each bundle's listing, stopped at the first yes")
+    }
+
+    /// The watcher re-scans for what can change a bundle's row and for
+    /// nothing written into it: a picture or an editor's temporary file in
+    /// a bundle is a non-Markdown file event; its text file created,
+    /// removed or renamed, and the bundle itself, are relevant; a content
+    /// write to the text file is not (the listing holds names).
+    func testTheWatcherJudgesEventsInsideABundleAsToday() {
+        let roots = ["/r/Notes", "/private/r/Notes"]
+        let filter = FolderListing.ChangeFilter(roots: roots)
+        func check(_ path: String, _ flags: UInt32, _ expected: Bool, line: UInt = #line) {
+            let reference = FolderListing.isRelevantChange(.init(path: path, flags: flags), roots: roots)
+            let fast = Array(path.utf8).withUnsafeBufferPointer { filter.isRelevant(flags: flags, path: $0) }
+            XCTAssertEqual(reference, expected, "reference: \(path)", line: line)
+            XCTAssertEqual(fast, expected, "byte rule: \(path)", line: line)
+        }
+        let file = kFSEventStreamEventFlagItemIsFile, dir = kFSEventStreamEventFlagItemIsDir
+        let bundle = "/private/r/Notes/docs/X.textbundle"
+        for flags in [kFSEventStreamEventFlagItemCreated, kFSEventStreamEventFlagItemRemoved,
+                      kFSEventStreamEventFlagItemRenamed, kFSEventStreamEventFlagItemModified] {
+            check(bundle + "/assets/photo.png", UInt32(flags | file), false)
+            check(bundle + "/text.md.sb-1a2b3c", UInt32(flags | file), false)
+            check(bundle + "/info.json", UInt32(flags | file), false)
+        }
+        check(bundle + "/text.md", UInt32(kFSEventStreamEventFlagItemCreated | file), true)
+        check(bundle + "/text.md", UInt32(kFSEventStreamEventFlagItemRemoved | file), true)
+        check(bundle + "/Text.MARKDOWN", UInt32(kFSEventStreamEventFlagItemRenamed | file), true)
+        check(bundle + "/text.md", UInt32(kFSEventStreamEventFlagItemModified | file), false)
+        check(bundle, UInt32(kFSEventStreamEventFlagItemCreated | dir), true)
+        check(bundle, UInt32(kFSEventStreamEventFlagItemRenamed | dir), true)
     }
 }

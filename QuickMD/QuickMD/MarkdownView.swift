@@ -38,7 +38,11 @@ struct MarkdownView: View {
     /// auto-reload half of the edit-in-your-editor roundtrip).
     @State private var currentText: String
     /// Per-document file watcher (created in onAppear, torn down in onDisappear).
-    @State private var fileWatcher: FileWatcher?
+    @State private var fileWatcher: DocumentFileWatch?
+    /// A TextBundle's text file (#73): the open's pick, replaced only when
+    /// the watcher picks again (`DocumentFileWatch`: that file went away or
+    /// the package was replaced). Nil for a plain file.
+    @State private var textFileName: String?
     /// The watched file disappeared from its path (moved/deleted).
     @State private var fileMissing = false
     /// What the `fileMissing` banner says (gone, or there but unreadable).
@@ -105,6 +109,10 @@ struct MarkdownView: View {
     /// Last measured height per block id — lets lazily re-created NSTextView
     /// blocks start at their real height instead of a placeholder (no scroll jumps)
     @State private var heightCache = BlockHeightCache()
+    /// What in-document links can name in `cachedBlocks`: found at the
+    /// first link followed after a parse, kept for that parse
+    /// (`contentVersion`), emptied with the document.
+    @State private var linkTargets = LinkTargetCache()
     /// Debounce so that rapid typing in the search bar coalesces into a single recompute
     @State private var searchDebounce: DispatchWorkItem?
     /// Monotonic token so stale background search results are dropped (the user
@@ -249,6 +257,15 @@ struct MarkdownView: View {
     /// A landing waiting for the parse of the just-saved text.
     @State private var landing = SourceEditLanding()
 
+    /// Where this document is on disk (#73), derived: `documentURL` stays the
+    /// IDENTITY (title, recents, reading place, anchors, PDF name); the file
+    /// watched, reloaded, edited and handed to the external editor, the
+    /// editing registry's key and the base of pictures and links come from
+    /// here. For a plain file every one of them is `documentURL`, as before.
+    private var location: DocumentLocation? {
+        documentURL.map { DocumentLocation(documentURL: $0, textFileName: textFileName) }
+    }
+
     /// File name suggested by the PDF export save panel (`ExportPDFCommand`).
     private var exportName: String {
         documentURL?.deletingPathExtension().lastPathComponent ?? "document"
@@ -259,6 +276,7 @@ struct MarkdownView: View {
         self.documentURL = documentURL
         _isBundledDocument = State(initialValue: BundledDocuments.textuallyContains(documentURL))
         _currentText = State(initialValue: document.text)
+        _textFileName = State(initialValue: document.textFileName)
         // One read of the Settings default for all three zoom states (SwiftUI
         // keeps only the first view init's values, like any @State initial).
         let startZoom = DefaultZoom.current
@@ -541,7 +559,7 @@ struct MarkdownView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundColor(.yellow)
-                            Text(fileProblem.bannerText(path: documentURL?.path))
+                            Text(fileProblem.bannerText(path: location?.contentURL.path))
                                 .font(.system(size: 12))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -748,10 +766,16 @@ struct MarkdownView: View {
         commands.bind { perform($0) }
         return documentStack
         .disabled(graphicPreview != nil)
-        // Pictures of a document in Source Edit never raise the folder panel
-        // by themselves (`SandboxAccessManager.setEditing`).
+        // While any window is in Source Edit no picture raises the folder
+        // panel by itself (`SandboxAccessManager.setEditing`, `mayRaisePanel`).
         .onChange(of: editSession.isActive) { active in
-            SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, active)
+            // The text file: the URL the pictures of this window resolve
+            // with (one URL, or the edited document's remote pictures stop
+            // waiting for a URL that stands still).
+            SandboxAccessManager.shared.setEditing(location?.contentURL, window: editAccessToken, active)
+            // Source Edit let go: a TextBundle's text file another app renamed
+            // meanwhile is picked again now (no false "missing" banner).
+            if !active { fileWatcher?.ownershipEnded() }
         }
         .onChange(of: graphicPreview == nil) { closed in
             // Opened from the side-by-side preview while editing: the keyboard
@@ -796,8 +820,10 @@ struct MarkdownView: View {
         }
         .focusedSceneValue(\.documentText, currentText)
         .focusedSceneValue(\.exportName, exportName)
-        // Print / PDF resolve relative image paths against the document folder.
-        .focusedSceneValue(\.exportDocumentLocation, ExportDocumentLocation(url: documentURL))
+        // Print / PDF resolve relative image paths against the folder of the
+        // text file (a TextBundle's pictures are inside it) and recognise
+        // `text.md#x` as this document's own link.
+        .focusedSceneValue(\.exportDocumentLocation, ExportDocumentLocation(url: location?.contentURL))
         // Every command closure holds only the relay, weakly: what the
         // menu caches of a closed window reaches nothing of it.
         .focusedSceneValue(\.searchAction, commands.action(.find))
@@ -857,11 +883,12 @@ struct MarkdownView: View {
             if let url {
                 RecentDocumentsStore.shared.documentMoved(window: editAccessToken, to: url)
             }
-            editSession.environment.documentURL = url
+            let moved = url.map { DocumentLocation(documentURL: $0, textFileName: textFileName) }
+            editSession.environment.location = moved
             // The reading place follows the file to its new key (one key per
             // file: the old name's entry must not survive the rename).
             if let url, readingPlaceURL != nil { resolveReadingPlaceKey(for: url) }
-            startWatching(url)
+            startWatching(moved)
             if fileMissing {
                 withAnimation(.easeInOut(duration: 0.2)) { fileMissing = false }
             }
@@ -1202,7 +1229,7 @@ struct MarkdownView: View {
             }
             // Where this document was left last time (once per window).
             lookUpReadingPlace()
-            startWatching(documentURL)
+            startWatching(location)
             // NSEvent.addLocalMonitorForEvents is GLOBAL for the app process —
             // every visible MarkdownView (one per open tab) registers its own
             // monitor, and ALL of them fire on every keypress. So we can't
@@ -1341,7 +1368,7 @@ struct MarkdownView: View {
         // A footnote landing's fade: nothing scheduled outlives the
         // window or a tab selected away.
         landingMark.cancel()
-        SandboxAccessManager.shared.setEditing(documentURL, window: editAccessToken, false)
+        SandboxAccessManager.shared.setEditing(location?.contentURL, window: editAccessToken, false)
         releaseEditSession()
         exportContext.unbind()
     }
@@ -1356,6 +1383,7 @@ struct MarkdownView: View {
         guard !isClosed else { return }
         stopDocumentServices()
         heightCache.removeAll()
+        linkTargets.removeAll()
         cachedBlocks = []
         containers = DocumentContainers()
         textBlockMeta = [:]
@@ -1412,15 +1440,18 @@ struct MarkdownView: View {
 
     // MARK: - Auto-Reload & External Editor
 
-    /// Auto-reload: watch this document's file and refresh on save. Silent by
-    /// default — pro users expect the viewer to be current. Replaces any
-    /// watcher bound to a previous path (the document was moved or renamed).
-    private func startWatching(_ url: URL?) {
+    /// Auto-reload: watch this document's text file and refresh on save.
+    /// Silent by default — pro users expect the viewer to be current. Replaces
+    /// any watcher bound to a previous path (the document was moved or
+    /// renamed). A TextBundle's package is watched too, and its text file
+    /// picked again when it goes (`DocumentFileWatch`); never while Source
+    /// Edit owns the file.
+    private func startWatching(_ location: DocumentLocation?) {
         fileWatcher?.stop()
         fileWatcher = nil
-        guard let url else { return }
-        let watcher = FileWatcher()
-        watcher.onChange = { reloadFromDisk() }
+        guard let location else { return }
+        let watcher = DocumentFileWatch()
+        watcher.onChange = { reloadFromDisk($0) }
         watcher.onFileMissing = {
             fileProblem = .missing
             withAnimation(.easeInOut(duration: 0.2)) { fileMissing = true }
@@ -1429,8 +1460,14 @@ struct MarkdownView: View {
             fileProblem = .unreadable
             withAnimation(.easeInOut(duration: 0.2)) { fileMissing = true }
         }
-        watcher.start(watching: url)
+        watcher.onLocationChange = { picked in
+            textFileName = picked.textFileName
+            editSession.environment.location = picked
+        }
+        watcher.mayRepick = { !editSession.isActive }
+        // Before `start`: a pick made inside it reads this watcher.
         fileWatcher = watcher
+        watcher.start(location)
     }
 
     /// What `reloadFromDisk` found — the ⌘R toast reports it.
@@ -1438,9 +1475,26 @@ struct MarkdownView: View {
 
     /// Re-reads the watched file and swaps the displayed text if it changed.
     /// Same decode + line-ending normalization as the initial document load.
+    /// `location`: the one the watcher reports (it may have just picked a new
+    /// text file); else this view's.
     @discardableResult
-    private func reloadFromDisk() -> DiskReload {
-        guard let url = documentURL else { return .unreadable }
+    private func reloadFromDisk(_ location: DocumentLocation? = nil) -> DiskReload {
+        guard let reloaded = location ?? self.location else { return .unreadable }
+        let url = reloaded.contentURL
+        // Every reload, reading or editing: this window's local pictures look
+        // again (one `stat` each when nothing changed;
+        // `ImageLoader.picturesMayHaveChanged`), addressed by the folder they
+        // resolve from (a re-picked text file keeps it), so every window on
+        // that folder looks again. While Source Edit owns the file that
+        // includes the echo of the window's own save: another program that
+        // writes the SAME text (a generator re-run that also redrew a
+        // picture) is indistinguishable from the echo (the session commits
+        // nothing for either), and skipping it left the old picture in the
+        // side-by-side preview, in the rows under the editor, after Done and
+        // in other windows on the folder. The echo costs
+        // one `stat` per picture row and nothing else: a look never raises
+        // the folder panel (`PictureViewTests.testALookAgainNeverAsksForFolderAccess`).
+        NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)
         if editSession.isActive {
             // The session reads the disk itself and keeps the rendered text
             // equal to it through `commitText` (S-D9) — or shows the banner
@@ -1471,16 +1525,18 @@ struct MarkdownView: View {
     /// deliver an event). Not while Source Edit shows — the session owns the
     /// disk then.
     private func reloadManually() {
-        guard !editSession.isActive, let url = documentURL else { return }
+        guard !editSession.isActive, let location else { return }
         // Watch first, then read: a write landing in between is caught by the
         // new watcher (at worst one more reload that finds nothing new). For a
-        // missing file the watcher shows the banner and polls for its return.
-        startWatching(url)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        switch reloadFromDisk() {
-        case .changed: showToast("Reloaded")
-        case .unchanged: showToast("Reloaded \u{00B7} no changes")
-        case .unreadable: showToast("Couldn't read the file")
+        // missing file the watcher shows the banner and polls for its return
+        // (a TextBundle's text file that went away is picked again there).
+        startWatching(location)
+        let current = fileWatcher?.location ?? location
+        guard FileManager.default.fileExists(atPath: current.contentURL.path) else { return }
+        switch reloadFromDisk(current) {
+        case .changed: showToast(L10n.tr("Reloaded"))
+        case .unchanged: showToast(L10n.tr("Reloaded \u{00B7} no changes"))
+        case .unreadable: showToast(L10n.tr("Couldn't read the file"))
         case .ownedBySession: break
         }
     }
@@ -1490,7 +1546,9 @@ struct MarkdownView: View {
     private func openInExternalEditor() {
         // Two editors on one file: not while Source Edit is showing. Never a
         // document inside the app's bundle (the menu item is disabled too).
-        guard !editSession.isActive, !isBundledDocument, let url = documentURL else { return }
+        // The text file: an editor gets `text.md`, never a TextBundle's
+        // folder, and its line link carries that file's path.
+        guard !editSession.isActive, !isBundledDocument, let url = location?.contentURL else { return }
         let line = readingPosition.editorLine()
         if let result = ExternalEditorManager.openInEditor(url, line: line) {
             showToast(ExternalEditorManager.toastText(for: result))
@@ -1502,11 +1560,12 @@ struct MarkdownView: View {
     /// Hands the session what it needs from this view. The closures capture
     /// the view — and with it the @StateObject's storage, a cycle — so they
     /// are dropped in `onDisappear` (`releaseEditSession`) and set again here.
-    /// Nothing that saves depends on them: a save uses `documentURL` and the
-    /// window the close guard hands in (or the text view's own window).
+    /// Nothing that saves depends on them: a save uses `location` (its text
+    /// file) and the window the close guard hands in (or the text view's own
+    /// window).
     private func configureEditSession() {
         editSession.environment = SourceEditSession.Environment(
-            documentURL: documentURL,
+            location: location,
             window: { hostWindow },
             renderedText: { currentText },
             commitText: { text in
@@ -1531,7 +1590,7 @@ struct MarkdownView: View {
     }
 
     private func releaseEditSession() {
-        editSession.environment = SourceEditSession.Environment(documentURL: documentURL)
+        editSession.environment = SourceEditSession.Environment(location: location)
         editSession.editor.onFindBarHeightChange = nil
         previewScheduler.publish = {}
     }
@@ -1602,7 +1661,7 @@ struct MarkdownView: View {
         editSession.focusEditor()
     }
 
-    static let tooNarrowMessage = "Window too narrow for side by side"
+    static var tooNarrowMessage: String { L10n.tr("Window too narrow for side by side") }
 
     /// What only this window knows of its sidebars
     /// (`ColumnFloorController`): whether its document has headings (unknown
@@ -1969,16 +2028,24 @@ struct MarkdownView: View {
                     .padding(.vertical, Metrics.codeOuterVerticalPadding)
 
             case .image(let url, let alt, let width, let link):
-                ImageBlockView(url: url, alt: alt, width: width, link: link, theme: theme, documentURL: documentURL,
+                ImageBlockView(url: url, alt: alt, width: width, link: link, theme: theme, documentURL: location?.contentURL,
                                fontScale: scale, contentWidth: column, heightCache: heightCache,
+                               alignment: block.drawnAlignment,
                                onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .imageRow(let images):
-                ImageRowView(images: images, theme: theme, documentURL: documentURL, fontScale: scale,
-                             contentWidth: column, heightCache: heightCache,
-                             onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
-                    .padding(.vertical, Metrics.imageOuterVerticalPadding)
+                // Captions (O28) are text views of the window, with the row's
+                // share of Find's highlights.
+                ImageRowView(images: images, theme: theme, documentURL: location?.contentURL, fontScale: scale,
+                             contentWidth: column, heightCache: heightCache, alignment: block.drawnAlignment,
+                             onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) },
+                             blockId: block.id, contentVersion: contentVersion,
+                             searchTerm: searchText, focusedOccurrence: focusedOcc) { _, caption, focused in
+                    RowCaptionView(attributed: caption, searchTerm: searchText, focusedOccurrence: focused,
+                                   onLink: { handleLinkActivation($0) })
+                }
+                .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .blockquote(let content, let level):
                 BlockquoteView(blockId: block.id, content: content, level: level, listInset: listInset,
@@ -2018,7 +2085,8 @@ struct MarkdownView: View {
                     fold: containers.canFold(blockId: block.id)
                         ? HeadingBlockView.Fold(isFolded: containers.isFolded(blockId: block.id),
                                                 toggle: { toggleFold(block.id) })
-                        : nil
+                        : nil,
+                    alignment: block.drawnAlignment
                 )
 
             case .mathBlock(let latex):
@@ -2182,14 +2250,15 @@ struct MarkdownView: View {
         case .blockquote(let content, _):
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
-            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
-                                                 math: .swiftMath)
+            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                 renderer: renderer, math: .swiftMath)
         case .alert(let kind, let content):
             // The alert's TITLE is chrome, not text: only the body is selectable.
             guard !content.isEmpty else { return nil }
             if let cached { return cached }
             let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
-            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
+            return BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                 renderer: renderer,
                                                  ground: MathGround.alert(kind, theme: theme), math: .swiftMath)
         case .codeBlock(let code, _):
             // The plain string the view shows until the highlight lands; the
@@ -2240,7 +2309,7 @@ struct MarkdownView: View {
     private func applyZoom(_ zoom: MarkdownZoom) {
         let next = zoom.applied(to: fontScale, defaultScale: defaultZoom)
         fontScale = next
-        showToast("Zoom \(Int((next * 100).rounded()))%")
+        showToast(ZoomText.toast(next))
     }
 
     // MARK: - Reading Mode
@@ -2268,7 +2337,7 @@ struct MarkdownView: View {
         isReadingMode = on
         // While editing the first Esc leaves the editor, not Reading Mode —
         // the hint would be wrong there.
-        if on { showToast(editSession.isActive ? "Reading Mode" : "Reading Mode (Esc to exit)") }
+        if on { showToast(ReadingModeText.toast(isEditing: editSession.isActive)) }
     }
 
     private func showToast(_ message: String, for seconds: TimeInterval = 1.5) {
@@ -2470,32 +2539,24 @@ struct MarkdownView: View {
             // Any other scheme (shortcuts:, ssh:, vnc:, …) launches whatever app
             // registered it. Documents are untrusted input — confirm before
             // handing control to another application.
-            // Middle-truncated: a document can carry a multi-megabyte URL
-            // (a `data:` link, #32) and an alert does not scroll.
-            if confirmOpening(title: "Open \u{201C}\(scheme):\u{201D} link?",
-                              message: "This link opens another application:\n"
-                                + DisplayString.middleTruncated(url.absoluteString, maxLength: 200),
+            // The address middle-truncated (`SchemeLinkText.message`).
+            if confirmOpening(title: SchemeLinkText.title(scheme: scheme),
+                              message: SchemeLinkText.message(url: url),
                               cancelIsDefault: false) {
                 NSWorkspace.shared.open(url)
             }
             return
         }
 
-        // If it's a relative path or lacks a scheme, resolve it against the current document's directory
+        // A relative path resolves from the document's folder (a TextBundle's
+        // own folder: `assets/x.pdf` is inside it), an absolute one as written.
         var finalURL = url
-        if let documentURL = documentURL {
-            let documentDir = documentURL.deletingLastPathComponent()
-            // If the URL has an absolute path but no scheme (rare in this context, but possible)
-            if url.path.hasPrefix("/") {
-                finalURL = URL(fileURLWithPath: url.path)
-            } else {
-                // It's a relative path, resolve it against the document's directory
-                finalURL = documentDir.appendingPathComponent(url.path)
-            }
+        if let location {
+            finalURL = location.resolvedLinkTarget(url)
             // This very document with a fragment (`README.md#install` inside
-            // README.md) is the same jump as `#install`
-            if let fragment = url.fragment(percentEncoded: false),
-               finalURL.standardizedFileURL.path == documentURL.standardizedFileURL.path {
+            // README.md, `text.md#install` inside a bundle) is the same jump
+            // as `#install`
+            if let fragment = url.fragment(percentEncoded: false), location.isSameDocument(finalURL) {
                 followAnchor(fragment, isJump: true)
                 return
             }
@@ -2517,7 +2578,7 @@ struct MarkdownView: View {
         let name = finalURL.lastPathComponent
         var step = LocalLinkOpening.step(for: finalURL, isSandboxed: SandboxAccessManager.isSandboxed)
         if step == .askForAccess {
-            guard await SandboxAccessManager.shared.requestAccess(forFileAt: finalURL, documentURL: documentURL,
+            guard await SandboxAccessManager.shared.requestAccess(forFileAt: finalURL, documentURL: location?.contentURL,
                                                                   explicit: true) else {
                 showToast(LocalLinkOpening.message(for: .accessDeclined, name: name))
                 return
@@ -2534,14 +2595,21 @@ struct MarkdownView: View {
             DispatchQueue.main.async { showToast(LocalLinkOpening.message(for: .openFailed, name: name)) }
         }
 
-        if MarkdownFileKind.isMarkdown(finalURL) {
-            // `other.md#section`: the window that shows other.md scrolls there.
+        // Ours (Markdown, a TextBundle: decided on the checked target), a
+        // bundle that cannot open (a toast, never AppKit's alert), or not ours.
+        let opening = LocalLinkOpening.opening(for: finalURL)
+        if case .unopenable = opening {
+            showToast(LocalLinkOpening.message(for: .openFailed, name: name))
+        } else if case .document(let document) = opening {
+            // `other.md#section`: the window that shows other.md scrolls there
+            // (`Other.textbundle#section`, `Other.textbundle/text.md#section`:
+            // the bundle's window, by its key).
             if let fragment = CrossDocumentAnchors.fragment(of: url) {
-                CrossDocumentAnchors.shared.request(fragment, for: finalURL)
+                CrossDocumentAnchors.shared.request(fragment, for: document)
             }
             // Force open with our own app, through the one open path (it also
             // tells the recent list about an already open document).
-            DocumentOpener.open(finalURL) { _ in
+            DocumentOpener.open(document) { _ in
                 showToast(LocalLinkOpening.message(for: .openFailed, name: name))
             }
         } else {
@@ -2583,18 +2651,18 @@ struct MarkdownView: View {
         alert.informativeText = message
         alert.alertStyle = .warning
         if cancelIsDefault {
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Open")
+            alert.addButton(withTitle: L10n.tr("Cancel"))
+            alert.addButton(withTitle: L10n.tr("Open"))
             return alert.runModal() == .alertSecondButtonReturn
         }
-        alert.addButton(withTitle: "Open")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L10n.tr("Open"))
+        alert.addButton(withTitle: L10n.tr("Cancel"))
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Scrolls to the heading an in-document link names, as a ToC click does
-    /// (`HeadingAnchors.target`: `#` and an unclaimed `#top` are the top); an
-    /// id no heading has beeps. `isJump`: a link the reader clicked here (Go ▸
+    /// Scrolls to the heading or the HTML anchor an in-document link names,
+    /// as a ToC click does (`HeadingAnchors.target`: `#` and an unclaimed
+    /// `#top` are the top); an id nothing has beeps. `isJump`: a link the reader clicked here (Go ▸
     /// Back returns from it), not a cross-document open.
     ///
     /// A footnote link first (v1.17; `#fn:N` / `#fnref:N`, ids no
@@ -2610,15 +2678,42 @@ struct MarkdownView: View {
             requestScroll(to: targetId, anchor: .footnote(footnote.aim), animated: animated)
             return
         }
-        let headings = HeadingAnchors.headings(of: cachedBlocks, renderer: renderer)
-        switch HeadingAnchors.target(forFragment: fragment, in: headings) {
+        let targets = linkTargets.targets(version: contentVersion) {
+            HeadingAnchors.targets(of: cachedBlocks, renderer: renderer)
+        }
+        switch HeadingAnchors.target(forFragment: fragment, in: targets.headings, anchors: targets.anchors) {
         case .heading(let id):
             selectHeading(id, animated: animated, isJump: isJump)
+        case .anchor(let anchor):
+            goToAnchor(anchor, animated: animated, isJump: isJump)
         case .top where !cachedBlocks.isEmpty:
             if isJump { recordJump(to: cachedBlocks[0].id) }
             requestScroll(to: cachedBlocks[0].id, anchor: .top, animated: animated)
         case .top, .none:
             NSSound.beep()
+        }
+    }
+
+    /// An HTML anchor an in-document link names (v1.18, `HTMLAnchors`), gone
+    /// to as a heading is: the top of the block it stands before (or of the
+    /// page heading it is in), or its line in a block's drawn text
+    /// (`FootnoteAim.anchor`). A jump like any link (Go ▸ Back returns from
+    /// it, `recordJump`), revealing a folded section or a closed
+    /// `<details>` on the way (`requestScroll`). While editing, the editor
+    /// goes to the block's source line, as for a heading (`selectHeading`).
+    private func goToAnchor(_ anchor: HTMLAnchors.Anchor, animated: Bool, isJump: Bool) {
+        guard anchor.row < cachedBlocks.count, cachedBlocks[anchor.row].id == anchor.blockId else { return }
+        if editSession.isActive {
+            editSession.editor.scroll(toLine: cachedBlocks[anchor.row].sourceLine)
+            guard isSideBySide else { return }
+        }
+        switch anchor.place {
+        case .top:
+            if isJump { recordJump(to: anchor.blockId) }
+            requestScroll(to: anchor.blockId, anchor: .top, animated: animated)
+        case .inText:
+            if isJump { recordJump(to: anchor.blockId, aim: .anchor(anchor.name)) }
+            requestScroll(to: anchor.blockId, anchor: .footnote(.anchor(anchor.name)), animated: animated)
         }
     }
 
@@ -2730,8 +2825,11 @@ struct ContainerDisclosureControl: View {
     let firstLineInkTop: CGFloat?
     let toggle: () -> Void
 
-    /// What a click does: the control's tooltip and the caption's.
-    static func toolTip(isOpen: Bool) -> String { isOpen ? "Collapse" : "Expand" }
+    /// What a click does: the control's tooltip and the caption's. Looked
+    /// up once per process: every container row of a document asks.
+    static func toolTip(isOpen: Bool) -> String { isOpen ? collapseToolTip : expandToolTip }
+    private static let collapseToolTip = L10n.tr("Collapse")
+    private static let expandToolTip = L10n.tr("Expand")
 
     private typealias Metrics = BlockLayout.ContainerSummary
 

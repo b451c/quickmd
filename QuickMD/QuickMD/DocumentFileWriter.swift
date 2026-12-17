@@ -35,18 +35,38 @@ enum DocumentFileWriter {
         case writeFailed(URL, underlying: Error, original: Original)
         case verificationFailed(URL, original: Original)
 
+        /// The file written named by the save family's one rule
+        /// (`SavedFileName`): “notes.md”, or “text.md” in “X.textbundle”;
+        /// one key per sentence and form (`SavedFileName.says`).
         var errorDescription: String? {
             switch self {
             case .missing(let url):
-                return "“\(url.lastPathComponent)” no longer exists."
+                return SavedFileName(textFileAt: url).says(
+                    { L10n.tr("\u{201C}\($0)\u{201D} no longer exists.") },
+                    inBundle: { L10n.tr("\u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} no longer exists.") })
             case .readOnly(let url):
-                return "“\(url.lastPathComponent)” is read-only."
+                return SavedFileName(textFileAt: url).says(
+                    { L10n.tr("\u{201C}\($0)\u{201D} is read-only.") },
+                    inBundle: { L10n.tr("\u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} is read-only.") })
             case .notRegularFile(let url):
-                return "“\(url.lastPathComponent)” is not a regular file and cannot be saved in place."
+                return SavedFileName(textFileAt: url).says(
+                    { L10n.tr("\u{201C}\($0)\u{201D} is not a regular file and cannot be saved in place.") },
+                    inBundle: { L10n.tr("""
+                        \u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} is not a regular file and cannot be saved in place.
+                        """) })
             case .writeFailed(let url, _, _):
-                return "“\(url.lastPathComponent)” could not be saved."
+                return SavedFileName(textFileAt: url).says(
+                    { L10n.tr("\u{201C}\($0)\u{201D} could not be saved.") },
+                    inBundle: { L10n.tr("\u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} could not be saved.") })
             case .verificationFailed(let url, _):
-                return "“\(url.lastPathComponent)” could not be saved: the file did not contain the saved text when read back."
+                return SavedFileName(textFileAt: url).says(
+                    { L10n.tr("""
+                        \u{201C}\($0)\u{201D} could not be saved: the file did not contain the saved text when read back.
+                        """) },
+                    inBundle: { L10n.tr("""
+                        \u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} could not be saved: \
+                        the file did not contain the saved text when read back.
+                        """) })
             }
         }
 
@@ -63,20 +83,21 @@ enum DocumentFileWriter {
 
         var recoverySuggestion: String? {
             switch self {
-            case .missing:
-                return "Save a copy to keep your changes."
+            case .missing, .notRegularFile:
+                return L10n.tr("Save a copy to keep your changes.")
             case .readOnly:
-                return "Change its permissions in the Finder, or save a copy."
-            case .notRegularFile:
-                return "Save a copy to keep your changes."
+                return L10n.tr("Change its permissions in the Finder, or save a copy.")
             case .writeFailed(_, _, let original), .verificationFailed(_, let original):
                 switch original {
                 case .untouched:
-                    return "The file was not changed. Your edits are still in the editor."
+                    return L10n.tr("The file was not changed. Your edits are still in the editor.")
                 case .restored:
-                    return "The file's previous content was restored. Your edits are still in the editor."
+                    return L10n.tr("The file's previous content was restored. Your edits are still in the editor.")
                 case .notRestored:
-                    return "The file's previous content could not be restored, so it may be damaged. Your edits are still in the editor — save a copy."
+                    return L10n.tr("""
+                        The file's previous content could not be restored, so it may be damaged. \
+                        Your edits are still in the editor — save a copy.
+                        """)
                 }
             }
         }

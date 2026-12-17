@@ -613,7 +613,357 @@ final class ImageLoadingTests: XCTestCase {
         XCTAssertTrue(urlText.hasSuffix(".png"))
     }
 
+    // MARK: - Looking again after a reload (1.18 item 71)
+
+    /// A cached local picture is served again only when its file is that
+    /// file, unchanged (`FileStamp`, read fresh with `stat`): untouched, no
+    /// decode and the same instance (nothing for the row to redraw); its date
+    /// moved (an edit within the same size and inode), or the file replaced by
+    /// another one carrying the SAME date (a package swap): decoded again;
+    /// gone: the error, and no later row seeds the old picture. Counted by
+    /// `fileDecodes` (constraint 28), never timed.
+    func testAPictureLooksAgainByItsFileStamp() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-71-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let file = dir.appendingPathComponent("pic.png")
+        try pngData.write(to: file)
+        // Dated well before the stamps (`FileStamp.isRacy`): trusted.
+        let old = Date(timeIntervalSinceNow: -7200)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: file.path)
+        let raw = "pic.png"
+        let source = ImageSource.file(file)
+        func load() async throws -> NSImage {
+            try await ImageLoader.load(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel).get()
+        }
+        func decodes() -> Int { ImageLoader.fileDecodes.decodes(in: dir) }
+        let first = try await load()
+        XCTAssertEqual(decodes(), 1)
+        let again = try await load()
+        XCTAssertTrue(again === first, "unchanged: the cached instance")
+        XCTAssertEqual(decodes(), 1, "unchanged: no decode")
+
+        let later = Date(timeIntervalSinceNow: -3600)
+        try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: file.path)
+        let edited = try await load()
+        XCTAssertFalse(edited === first, "the date moved: decoded again")
+        XCTAssertEqual(decodes(), 2)
+        let editedAgain = try await load()
+        XCTAssertTrue(editedAgain === edited)
+        XCTAssertEqual(decodes(), 2)
+
+        let other = dir.appendingPathComponent("other.png")
+        try makeImageData(width: 2, height: 2, type: "public.png").write(to: other)
+        try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: other.path)
+        _ = try FileManager.default.replaceItemAt(file, withItemAt: other)
+        let swapped = try await load()
+        XCTAssertEqual(swapped.size, NSSize(width: 2, height: 2), "replaced with the same date: the new picture")
+        XCTAssertEqual(decodes(), 3)
+
+        XCTAssertNotNil(ImageLoader.cachedImage(for: raw, source: source, maxPixel: ImageLoader.displayMaxPixel))
+        try FileManager.default.removeItem(at: file)
+        let gone = await ImageLoader.load(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel)
+        XCTAssertEqual(gone.failureValue, .notFound)
+        XCTAssertNil(ImageLoader.cachedImage(for: raw, source: source, maxPixel: ImageLoader.displayMaxPixel),
+                     "a gone picture is seeded by no row (what a fresh open shows)")
+    }
+
+    /// A stamp taken within the racy window of its file's date is never
+    /// trusted (git's rule): a file written in the same timestamp tick as a
+    /// decode, after its stamp, would look unchanged. Such a picture decodes
+    /// again on every look, stamping anew, until its date is old: then one
+    /// `stat` and no decode, as for every unchanged old file. A date two
+    /// minutes ahead (within `clockSkew`) is racy for minutes whatever the
+    /// delay, so no clock decides this test.
+    func testAJustWrittenPictureIsNotTrustedUntilItsDateIsOld() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-racy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let file = dir.appendingPathComponent("pic.png")
+        try pngData.write(to: file)
+        let source = ImageSource.file(file)
+        func load() async throws -> NSImage {
+            try await ImageLoader.load(raw: "pic.png", source: source, maxPixel: ImageLoader.displayMaxPixel).get()
+        }
+        func decodes() -> Int { ImageLoader.fileDecodes.decodes(in: dir) }
+        let racyDate = Date(timeIntervalSinceNow: 120)
+        try FileManager.default.setAttributes([.modificationDate: racyDate], ofItemAtPath: file.path)
+        _ = try await load()
+        _ = try await load()
+        XCTAssertEqual(decodes(), 2, "a racy stamp is not trusted: the second look decodes again")
+        _ = try await load()
+        XCTAssertEqual(decodes(), 3, "and the third: each look stamps anew while the date is racy")
+
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)],
+                                              ofItemAtPath: file.path)
+        let settled = try await load()
+        XCTAssertEqual(decodes(), 4, "the date moved: decoded, stamped safely after it")
+        let again = try await load()
+        XCTAssertEqual(decodes(), 4, "an unchanged old file: one stat, no decode")
+        XCTAssertTrue(again === settled)
+    }
+
+    /// Two looks at one file while its decode runs: one decode, and both
+    /// get the same picture — the second waits for the running load, which
+    /// looked at the file after the second look was asked. The decode is
+    /// held at a gate, so "running" is a state, not a timing (constraint 28).
+    func testTwoLooksAtOneFileShareOneDecode() async throws {
+        let (dir, file) = try heldPictureFolder()
+        defer { ImageLoader.fileDecodes.unwatch(dir); try? FileManager.default.removeItem(at: dir) }
+        let gate = ImageLoader.fileDecodes.hold(file)
+        let asked = ImageLoader.now()
+        let first = look(file, requestedAt: asked)
+        try await waitUntil("the first decode running") { gate.arrivals == 1 }
+        let second = look(file, requestedAt: asked)
+        try await waitUntil("the second look waiting") { ImageLoader.fileDecodes.joins(in: dir) == 1 }
+        gate.open()
+        let (a, b) = (try await first.value.image, try await second.value.image)
+        XCTAssertTrue(a === b, "both get the one decode's picture")
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: dir), 1)
+        XCTAssertEqual(gate.arrivals, 1)
+    }
+
+    /// A look asked after the running load looked at the file (the file was
+    /// rewritten meanwhile) waits for it but does not take its answer: it
+    /// loads itself — its own decode, another instance — and gets the new
+    /// picture. (The running load decodes whatever the file holds once its
+    /// gate opens, so its size proves nothing; the decode count does.)
+    func testALookAskedAfterTheRunningLoadLookedLoadsItself() async throws {
+        let (dir, file) = try heldPictureFolder()
+        defer { ImageLoader.fileDecodes.unwatch(dir); try? FileManager.default.removeItem(at: dir) }
+        let gate = ImageLoader.fileDecodes.hold(file)
+        let first = look(file)
+        try await waitUntil("the first decode running") { gate.arrivals == 1 }
+        try makeImageData(width: 2, height: 2, type: "public.png").write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3000)],
+                                              ofItemAtPath: file.path)
+        let second = look(file)
+        try await waitUntil("the second look waiting") { ImageLoader.fileDecodes.joins(in: dir) == 1 }
+        gate.open()
+        let (older, newer) = (try await first.value.image, try await second.value.image)
+        XCTAssertFalse(newer === older, "not the running load's answer")
+        XCTAssertEqual(newer.size, NSSize(width: 2, height: 2))
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: dir), 2, "the second look's own decode")
+        XCTAssertEqual(gate.arrivals, 2)
+    }
+
+    /// The racy window itself, on numbers.
+    func testTheRacyWindow() {
+        let taken: TimeInterval = 1_000_000
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken, takenAt: taken), "the same tick")
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken - 2.5, takenAt: taken), "within exFAT's 2 s and the margin")
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken + 60, takenAt: taken), "dated after the stamp")
+        XCTAssertTrue(ImageLoader.FileStamp.isRacy(modified: taken + 299, takenAt: taken),
+                      "ahead within the clock skew a network share may have")
+        XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken - 3, takenAt: taken), "old enough")
+        XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken - 3600, takenAt: taken))
+        XCTAssertEqual(ImageLoader.FileStamp.clockSkew, 300)
+        for ahead: TimeInterval in [300, 600, 86_400, 10 * 365 * 86_400] {
+            XCTAssertFalse(ImageLoader.FileStamp.isRacy(modified: taken + ahead, takenAt: taken),
+                           "a date \(ahead) s ahead was set, never written now: trusted")
+        }
+    }
+
+    /// A picture dated AHEAD of this Mac's clock beyond `clockSkew` (a
+    /// camera whose clock or time zone is ahead, a wrong camera year) is
+    /// served from the cache like any old file: before, every look decoded
+    /// it again for as long as its date stayed ahead (5 rows scrolled back
+    /// in = 5 decodes of a 12 MP photo). Within the skew it is still racy.
+    /// Counted by decodes per folder (constraint 28): two looks at each date.
+    /// The racy cases one second either side of now are asserted only while
+    /// their window provably lasted (the first look's stamp was taken before
+    /// `modified + racyWindow`); the others hold for minutes.
+    func testAPictureDatedAheadIsTrustedBeyondTheClockSkew() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-ahead-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let cases: [(name: String, offset: TimeInterval, decodes: Int)] = [
+            ("-1h", -3600, 1), ("-1s", -1, 2), ("+1s", 1, 2),
+            ("+10min", 600, 1), ("+1day", 86_400, 1), ("+10years", 10 * 365 * 86_400, 1),
+        ]
+        for (index, entry) in cases.enumerated() {
+            let file = dir.appendingPathComponent("p\(index).png")
+            try pngData.write(to: file)
+            let modified = Date(timeIntervalSinceNow: entry.offset)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+            let before = ImageLoader.fileDecodes.decodes(in: dir)
+            let raw = "p\(index).png"
+            _ = try await ImageLoader.load(raw: raw, source: .file(file), maxPixel: ImageLoader.displayMaxPixel).get()
+            let windowLasted = Date() < modified.addingTimeInterval(ImageLoader.FileStamp.racyWindow)
+            _ = try await ImageLoader.load(raw: raw, source: .file(file), maxPixel: ImageLoader.displayMaxPixel).get()
+            let decodes = ImageLoader.fileDecodes.decodes(in: dir) - before
+            if entry.decodes == 2 && !windowLasted { continue }
+            XCTAssertEqual(decodes, entry.decodes, "dated \(entry.name): decodes for two looks")
+        }
+    }
+
+    /// A decode count is the test's own (constraint 28): only files under the
+    /// folder the test watches count, so a decode another test left running
+    /// elsewhere (a detached decode outlives its test) never moves it — not
+    /// even in a sibling folder whose name starts like the watched one.
+    func testADecodeCountCountsOnlyTheWatchedFolder() throws {
+        let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-dc-\(UUID().uuidString)")
+        let mine = base.appendingPathComponent("mine"), sibling = base.appendingPathComponent("mine-2")
+        let elsewhere = base.appendingPathComponent("other")
+        for folder in [mine, sibling, elsewhere] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try pngData.write(to: folder.appendingPathComponent("p.png"))
+        }
+        ImageLoader.fileDecodes.watch(mine)
+        defer {
+            ImageLoader.fileDecodes.unwatch(mine)
+            try? FileManager.default.removeItem(at: base)
+        }
+        func decode(_ folder: URL) {
+            let file = folder.appendingPathComponent("p.png")
+            XCTAssertNotNil(ImageLoader.loadSync(raw: "p.png", source: .file(file), maxPixel: ImageLoader.previewMaxPixel))
+        }
+        decode(elsewhere)
+        decode(sibling)
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: mine), 0, "decodes elsewhere are not this test's")
+        decode(mine)
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: mine), 1, "control: its own decode counts")
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: elsewhere), 0, "an unwatched folder counts nothing")
+    }
+
+    /// The pure parts of the decision: equal stamps of one untouched file
+    /// are current, anything unknown is not; a notification is for the
+    /// document whose standardized path it names, nothing else.
+    func testTheLookAgainDecision() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-71-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("a.png")
+        try pngData.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 120)],
+                                              ofItemAtPath: file.path)
+        let racy = ImageLoader.FileStamp(path: file.path)
+        XCTAssertEqual(racy?.isRacy, true)
+        XCTAssertFalse(ImageLoader.isCurrent(cached: racy, now: ImageLoader.FileStamp(path: file.path)),
+                       "dated after its stamp: not trusted (racy), equal or not")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)],
+                                              ofItemAtPath: file.path)
+        let stamp = ImageLoader.FileStamp(path: file.path)
+        XCTAssertNotNil(stamp)
+        XCTAssertEqual(stamp?.isRacy, false)
+        XCTAssertTrue(ImageLoader.isCurrent(cached: stamp, now: ImageLoader.FileStamp(path: file.path)))
+        XCTAssertFalse(ImageLoader.isCurrent(cached: stamp, now: nil), "gone now")
+        XCTAssertFalse(ImageLoader.isCurrent(cached: nil, now: stamp), "no stamp recorded")
+        XCTAssertNil(ImageLoader.FileStamp(path: dir.appendingPathComponent("none.png").path))
+        try Data(pngData + [0]).write(to: file)
+        XCTAssertFalse(ImageLoader.isCurrent(cached: stamp, now: ImageLoader.FileStamp(path: file.path)),
+                       "rewritten (another size)")
+
+        // Addressed by the folder pictures resolve from: a bundle's rows hold
+        // the text file they were rendered with, and a reload that picked
+        // the text file again (text.md -> text.markdown) still reaches them.
+        let bundle = URL(fileURLWithPath: "/Users/reader/Notes/X.textbundle")
+        let document = DocumentLocation(documentURL: bundle, textFileName: "text.md").contentURL
+        let repicked = DocumentLocation(documentURL: bundle, textFileName: "text.markdown")
+        XCTAssertTrue(ImageLoader.isBaseFolder(repicked.baseFolder, of: document), "after a re-pick")
+        XCTAssertTrue(ImageLoader.isBaseFolder(DocumentLocation(documentURL: bundle, textFileName: "text.md").baseFolder,
+                                               of: document))
+        XCTAssertTrue(ImageLoader.isBaseFolder(URL(fileURLWithPath: "/Users/reader/Notes/../Notes/X.textbundle"),
+                                               of: document))
+        let plain = URL(fileURLWithPath: "/Users/reader/Notes/doc.md")
+        XCTAssertTrue(ImageLoader.isBaseFolder(DocumentLocation(documentURL: plain).baseFolder, of: plain))
+        XCTAssertFalse(ImageLoader.isBaseFolder(DocumentLocation(documentURL: plain).baseFolder, of: document),
+                       "the folder that holds the bundle is not the bundle")
+        XCTAssertFalse(ImageLoader.isBaseFolder(document, of: document), "a text file is no folder")
+        XCTAssertFalse(ImageLoader.isBaseFolder(nil, of: document))
+        XCTAssertFalse(ImageLoader.isBaseFolder(bundle.path, of: document), "a URL, never a string")
+        XCTAssertFalse(ImageLoader.isBaseFolder(bundle, of: nil), "an untitled window looks at nothing")
+
+        // The window posts it on EVERY reload, reading or editing:
+        // once, at the top level of `reloadFromDisk`, before it
+        // branches on the Source Edit session, so both branches post, the
+        // session's own save echo included. The echo may post: a look never
+        // raises the folder panel (`PictureViewTests.
+        // testALookAgainNeverAsksForFolderAccess`), so it costs one `stat`
+        // per picture row; and another program writing the SAME text (a
+        // generator re-run that redrew a picture) cannot be told from it.
+        // Reading posts before the read. The picture listens for its own
+        // document's folder. Pinned on the sources by role (the window's view
+        // cannot run in a test); the rows that hear it look with "now":
+        // `PictureViewTests.testAReloadWhileEditingReachesThePreviewAndAnotherWindowWithNow`.
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("QuickMD")
+        let view = try String(contentsOf: sources.appendingPathComponent("MarkdownView.swift"), encoding: .utf8)
+        let post = "NotificationCenter.default.post(name: ImageLoader.picturesMayHaveChanged, object: reloaded.baseFolder)"
+        let reload = try XCTUnwrap(view.range(of: "private func reloadFromDisk("))
+        let bodyStart = try XCTUnwrap(view.range(of: "{", range: reload.upperBound..<view.endIndex))
+        let bodyEnd = try XCTUnwrap(view.range(of: "\n    }\n", range: bodyStart.upperBound..<view.endIndex))
+        let function = view[bodyStart.upperBound..<bodyEnd.lowerBound]
+        let branch = try XCTUnwrap(function.range(of: "if editSession.isActive {"), "the branch on the session")
+        let read = try XCTUnwrap(function.range(of: "guard let data = try? Data(contentsOf: url)"), "the reading path's read")
+        XCTAssertEqual(function.components(separatedBy: post).count, 2, "one post serves both branches")
+        let posted = try XCTUnwrap(function.range(of: post))
+        XCTAssertTrue(posted.upperBound <= branch.lowerBound,
+                      "posted before the session branch: editing posts too, its own save's echo included")
+        XCTAssertTrue(branch.upperBound <= read.lowerBound, "control: the read follows the branch, so it follows the post")
+        // Under no condition and after no exit but the missing location's.
+        let code = function[..<posted.lowerBound].split(separator: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+        XCTAssertEqual(code.filter { $0 == "{" }.count, code.filter { $0 == "}" }.count,
+                       "the post sits at the function's top level, inside no if / guard body")
+        XCTAssertEqual(code.components(separatedBy: "return ").count, 2, "only the missing location returns before it")
+        let picture = try String(contentsOf: sources.appendingPathComponent("Views/ImageBlockView.swift"), encoding: .utf8)
+        XCTAssertTrue(picture.contains(".onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged))"))
+        XCTAssertTrue(picture.contains("guard ImageLoader.isBaseFolder(note.object, of: documentURL),"))
+        XCTAssertTrue(picture.contains("ask(.lookAgain)"))
+    }
+
     // MARK: - Helpers
+
+    /// A watched folder holding `p.png` (1×1), dated long ago (its stamps
+    /// are trusted, `FileStamp.isRacy`).
+    private func heldPictureFolder() throws -> (URL, URL) {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("quickmd-share-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("p.png")
+        try pngData.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)],
+                                              ofItemAtPath: file.path)
+        ImageLoader.fileDecodes.watch(dir)
+        return (dir, file)
+    }
+
+    /// A picture handed out of a test's task (`NSImage` is `Sendable` only
+    /// from macOS 14 on).
+    private struct Loaded: @unchecked Sendable {
+        let image: NSImage
+    }
+
+    /// `p.png` in `file`'s folder, loaded at the window's tier in a task of
+    /// its own, asked at `requestedAt` (by default when called).
+    private func look(_ file: URL, requestedAt: UInt64 = ImageLoader.now()) -> Task<Loaded, Error> {
+        Task {
+            Loaded(image: try await ImageLoader.load(raw: "p.png", source: .file(file),
+                                                     maxPixel: ImageLoader.displayMaxPixel, requestedAt: requestedAt).get())
+        }
+    }
+
+    /// Waits until `condition` holds (15 s at most: a bound for a failing
+    /// test, never a measurement).
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        let deadline = Date(timeIntervalSinceNow: 15)
+        while !condition(), Date() < deadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertTrue(condition(), "timed out waiting for: \(what)")
+    }
 
     /// A solid-colour bitmap encoded with ImageIO, optionally tagged with an
     /// EXIF orientation.
@@ -686,4 +1036,512 @@ private final class StubImageProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+/// 1.18: what CoreSVG draws wrong in the most common README pictures, cured by
+/// `SVGMarkupRepair` in the one decode both SVG paths share. Pixel pins pin a
+/// ROLE (the text's box lies in the badge's middle band, two lines are drawn
+/// apart, a 30 % ink is not solid), never an exact image: every macOS draws
+/// glyphs a little differently. Byte pins pin the rewrite itself, which is a
+/// pure function of the markup.
+final class SVGMarkupRepairTests: XCTestCase {
+
+    // MARK: Fixtures
+
+    /// The shape of GitHub's own workflow badge (`…/actions/workflows/…/badge.svg`):
+    /// the position is on the `<tspan>` only, the shadow is `fill-opacity`.
+    private let workflowBadge = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="144" height="20">
+          <title>Build &amp; Test - passing</title>
+          <defs>
+            <linearGradient id="workflow-fill" x1="50%" y1="0%" x2="50%" y2="100%">
+              <stop stop-color="#444D56" offset="0%"></stop>
+              <stop stop-color="#24292E" offset="100%"></stop>
+            </linearGradient>
+            <linearGradient id="state-fill" x1="50%" y1="0%" x2="50%" y2="100%">
+              <stop stop-color="#34D058" offset="0%"></stop>
+              <stop stop-color="#28A745" offset="100%"></stop>
+            </linearGradient>
+          </defs>
+          <g fill="none" fill-rule="evenodd">
+            <g font-family="&#39;DejaVu Sans&#39;,Verdana,Geneva,sans-serif" font-size="11">
+              <path id="workflow-bg" d="M0,3 C0,1.3431 1.3552,0 3.02702703,0 L94,0 L94,20 L3.02702703,20 C1.3552,20 0,18.6569 0,17 L0,3 Z" fill="url(#workflow-fill)" fill-rule="nonzero"></path>
+              <text fill="#010101" fill-opacity=".3">
+                <tspan x="22.1981982" y="15" aria-hidden="true">Build &amp; Test</tspan>
+              </text>
+              <text fill="#FFFFFF">
+                <tspan x="22.1981982" y="14">Build &amp; Test</tspan>
+              </text>
+            </g>
+            <g transform="translate(94)" font-family="&#39;DejaVu Sans&#39;,Verdana,Geneva,sans-serif" font-size="11">
+              <path d="M0 0h46.939C48.629 0 50 1.343 50 3v14c0 1.657-1.37 3-3.061 3H0V0z" id="state-bg" fill="url(#state-fill)" fill-rule="nonzero"></path>
+              <text fill="#010101" fill-opacity=".3" aria-hidden="true">
+                <tspan x="4" y="15">passing</tspan>
+              </text>
+              <text fill="#FFFFFF">
+                <tspan x="4" y="14">passing</tspan>
+              </text>
+            </g>
+            <path fill="#959DA5" d="M11 3c-3.868 0-7 3.132-7 7s3.132 7 7 7 7-3.132 7-7-3.132-7-7-7z"></path>
+          </g>
+        </svg>
+        """
+
+    private func svg(_ body: String, width: Int = 200, height: Int = 100) -> String {
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(width)\" height=\"\(height)\" font-family=\"Helvetica\">"
+            + "<rect width=\"\(width)\" height=\"\(height)\" fill=\"#fff\"/>\(body)</svg>"
+    }
+
+    private func repaired(_ markup: String) -> String {
+        String(decoding: SVGMarkupRepair.repaired(Data(markup.utf8)), as: UTF8.self)
+    }
+
+    // MARK: Pixels
+
+    /// `image` drawn at `scale` over white: RGBA bytes, the top row first, so
+    /// row / scale is the SVG's own y.
+    private struct Drawn {
+        let width: Int, height: Int, scale: Int
+        let rgba: [UInt8]
+
+        init(_ image: NSImage, scale: Int = 4) throws {
+            self.scale = scale
+            width = Int(image.size.width) * scale
+            height = Int(image.size.height) * scale
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: width * 4, bitsPerPixel: 32))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            image.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+            NSGraphicsContext.restoreGraphicsState()
+            let bytes = try XCTUnwrap(bitmap.bitmapData)
+            rgba = Array(UnsafeBufferPointer(start: bytes, count: width * height * 4))
+        }
+
+        /// The box (in SVG units) of the pixels in the columns `xs` (SVG
+        /// units) that `matches`, nil when there are none.
+        func box(xs: ClosedRange<Double>, _ matches: (_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool)
+            -> (minX: Double, maxX: Double, minY: Double, maxY: Double)? {
+            var found: (minX: Int, maxX: Int, minY: Int, maxY: Int)?
+            let columns = Int(xs.lowerBound * Double(scale))...min(width - 1, Int(xs.upperBound * Double(scale)))
+            for row in 0..<height {
+                for column in columns {
+                    let p = (row * width + column) * 4
+                    guard matches(rgba[p], rgba[p + 1], rgba[p + 2]) else { continue }
+                    found = (min(found?.minX ?? column, column), max(found?.maxX ?? column, column),
+                             min(found?.minY ?? row, row), max(found?.maxY ?? row, row))
+                }
+            }
+            let s = Double(scale)
+            return found.map { (Double($0.minX) / s, Double($0.maxX + 1) / s, Double($0.minY) / s, Double($0.maxY + 1) / s) }
+        }
+
+        /// The darkest channel drawn in the columns `xs` (SVG units; all of
+        /// them by default): 0 black … 255 white.
+        func darkest(xs: ClosedRange<Double>? = nil) -> UInt8 {
+            let columns = xs.map { Int($0.lowerBound * Double(scale))...min(width - 1, Int($0.upperBound * Double(scale))) }
+                ?? 0...(width - 1)
+            var darkest: UInt8 = 255
+            for row in 0..<height {
+                for column in columns {
+                    let p = (row * width + column) * 4
+                    darkest = min(darkest, rgba[p], rgba[p + 1], rgba[p + 2])
+                }
+            }
+            return darkest
+        }
+    }
+
+    private static func light(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool { r > 225 && g > 225 && b > 225 }
+    private static func dark(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool { r < 110 && g < 110 && b < 110 }
+
+    // MARK: The workflow badge
+
+    /// The defect as found in QuickMD's own README: only the feet
+    /// of the letters at the top edge. Now the white text of both halves lies
+    /// in the badge's middle band, through every decode path (fenced block,
+    /// remote / `data:` bytes, the loader's sniffing), at the same size.
+    func testWorkflowBadgeTextIsDrawnInTheMiddleBand() throws {
+        let images = [
+            try XCTUnwrap(SVGImageDecoder.decode(workflowBadge)),
+            try XCTUnwrap(SVGImageDecoder.decode(data: Data(workflowBadge.utf8))),
+            try XCTUnwrap(ImageLoader.decodeImage(data: Data(workflowBadge.utf8), mediaType: "image/svg+xml",
+                                                  maxPixel: ImageLoader.displayMaxPixel)),
+        ]
+        for image in images {
+            try assertBadgeTextDrawn(image)
+        }
+    }
+
+    /// The badge as a LOCAL file (`![build](badge.svg)` next to the README):
+    /// `ImageLoader.decodeFile` sends markup ImageIO declines to the same
+    /// decoder, so it is drawn with its text too, at the size
+    /// `NSImage(contentsOf:)` gave it before, and cached under its path like
+    /// any picture file.
+    func testLocalBadgeFileIsDrawnWithItsText() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quickmd-svg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        ImageLoader.retainCachedEntriesForTesting(true)
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            ImageLoader.retainCachedEntriesForTesting(false)
+        }
+        let file = dir.appendingPathComponent("badge.svg")
+        try Data(workflowBadge.utf8).write(to: file)
+        // Dated well before the stamps (`FileStamp.isRacy`): a cache hit is trusted.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)],
+                                              ofItemAtPath: file.path)
+        let doc = dir.appendingPathComponent("README.md")
+
+        let raw = "badge.svg"
+        let source = try XCTUnwrap(ImageSource.resolve(raw, documentURL: doc))
+        let image = try XCTUnwrap(ImageLoader.loadSync(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel))
+        XCTAssertEqual(image.size, try XCTUnwrap(NSImage(contentsOf: file)).size, "the size it had before")
+        try assertBadgeTextDrawn(image)
+        XCTAssertTrue(ImageLoader.loadSync(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel) === image,
+                      "an unchanged file is served from the cache")
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: dir), 1, "decoded once")
+    }
+
+    /// GitHub's badge drawn with its text: both halves, in the middle band,
+    /// with the shadow at its 30 %.
+    private func assertBadgeTextDrawn(_ image: NSImage, file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(image.size, NSSize(width: 144, height: 20), "the size comes from the same <svg>",
+                       file: file, line: line)
+        let drawn = try Drawn(image)
+        // The label half (after the logo) and the state half, inside their rounded corners.
+        for half in [22.0...92.0, 96.0...139.0] {
+            let text = try XCTUnwrap(drawn.box(xs: half, Self.light), "no text drawn in \(half)", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(text.minY, 3, "text pushed to the top edge in \(half): \(text)",
+                                        file: file, line: line)
+            XCTAssertLessThanOrEqual(text.maxY, 17, "\(half): \(text)", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(text.maxY - text.minY, 5, "only part of the letters in \(half): \(text)",
+                                        file: file, line: line)
+            XCTAssertGreaterThanOrEqual(text.maxX - text.minX, 20, "\(half): \(text)", file: file, line: line)
+            // The 30 % shadow over the dark gradient (#24292E at its darkest), not solid #010101.
+            XCTAssertGreaterThan(drawn.darkest(xs: half), 15, "the text's shadow drawn solid in \(half)",
+                                 file: file, line: line)
+        }
+    }
+
+    /// `fill-opacity` on `<text>` (the shadow under every shields.io and
+    /// GitHub badge text) is drawn at its opacity, not solid.
+    func testTextFillOpacityIsHonoured() throws {
+        for body in [
+            ##"<text x="10" y="45" font-size="40" fill="#000" fill-opacity=".3">HH</text>"##,
+            ##"<text fill="#000" fill-opacity=".3"><tspan x="10" y="45" font-size="40">HH</tspan></text>"##,
+        ] {
+            let markup = svg(##"<g font-size="40">\##(body)</g>"##, width: 120, height: 60)
+            let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(markup)))
+            let darkest = drawn.darkest()
+            XCTAssertLessThan(darkest, 225, "nothing drawn: \(body)")
+            XCTAssertGreaterThan(darkest, 140, "30 % black drawn solid (\(darkest)): \(body)")
+        }
+    }
+
+    /// Lines placed by their tspans (Figma and Inkscape exports, star-history
+    /// style cards) are drawn where they are placed, not run together on one
+    /// line at the text's own position or at 0,0.
+    func testTspansPlacedOnLinesAreDrawnApart() throws {
+        for body in [
+            ##"<text font-size="20"><tspan x="10" y="30">HHHH</tspan><tspan x="10" y="80">HHHH</tspan></text>"##,
+            ##"<text x="10" y="30" font-size="20"><tspan x="10" y="30">HHHH</tspan><tspan x="10" y="80">HHHH</tspan></text>"##,
+            ##"<text font-size="20" xml:space="preserve">  <tspan x="10" y="30">HHHH</tspan> <tspan x="10" y="80">HHHH</tspan></text>"##,
+        ] {
+            let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(svg(body))))
+            let text = try XCTUnwrap(drawn.box(xs: 0...200, Self.dark), "nothing drawn: \(body)")
+            XCTAssertLessThanOrEqual(text.maxX, 100, "the lines ran together: \(text) \(body)")
+            XCTAssertGreaterThanOrEqual(text.minY, 10, "\(text) \(body)")
+            // Something on each line, nothing between them.
+            let rows = (0..<drawn.height).filter { row in
+                (0..<drawn.width).contains { column in
+                    let p = (row * drawn.width + column) * 4
+                    return Self.dark(drawn.rgba[p], drawn.rgba[p + 1], drawn.rgba[p + 2])
+                }
+            }.map { Double($0) / Double(drawn.scale) }
+            XCTAssertTrue(rows.contains { (12...31).contains($0) }, "no first line: \(body)")
+            XCTAssertTrue(rows.contains { (62...81).contains($0) }, "no second line: \(body)")
+            XCTAssertFalse(rows.contains { (35...58).contains($0) }, "drawn between the lines: \(body)")
+        }
+    }
+
+    // MARK: Links
+
+    /// Everything inside an `<a>` (shields.io's social and linked badges) is
+    /// drawn: the `<a>` becomes a `<g>` with the same attributes. Inside text,
+    /// in HTML and in names that merely start with "a" nothing changes.
+    func testLinkedContentIsDrawn() throws {
+        let markup = svg(##"<a href="https://example.com" target="_blank"><rect x="10" y="10" width="30" height="30" fill="#000"/><text x="50" y="35" font-size="20">HH</text></a>"##)
+        let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(markup)))
+        let square = try XCTUnwrap(drawn.box(xs: 0...45, Self.dark), "the linked square is not drawn")
+        XCTAssertEqual(square.minX, 10, accuracy: 1, "\(square)")
+        XCTAssertEqual(square.maxY, 40, accuracy: 1, "\(square)")
+        XCTAssertNotNil(drawn.box(xs: 48...200, Self.dark), "the linked text is not drawn")
+
+        XCTAssertEqual(repaired(##"<svg><a href="x" target="_blank"><text x="1" y="2">a</text></a><a/></svg>"##),
+                       ##"<svg><g href="x" target="_blank"><text x="1" y="2">a</text></g><g/></svg>"##)
+        for markup in [
+            svg(##"<text x="1" y="2"><a href="x">a</a></text>"##),
+            svg(##"<rect width="9" height="9"><animate attributeName="x" to="5"/></rect>"##),
+            svg(##"<foreignObject width="9" height="9"><a xmlns="http://www.w3.org/1999/xhtml" href="x">a</a></foreignObject>"##),
+        ] {
+            XCTAssertEqual(SVGMarkupRepair.repaired(Data(markup.utf8)), Data(markup.utf8), markup)
+        }
+    }
+
+    // MARK: Pictures it cannot show
+
+    /// An `<image>` CoreSVG cannot show (a file or web reference, an empty or
+    /// a hidden one — pepy.tech's badge) draws nothing, as in a browser,
+    /// instead of a red crossed box; one with a `data:` picture stays as it is.
+    func testImagesItCannotShowDrawNoPlaceholder() throws {
+        func red(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool { r > 180 && g < 100 && b < 100 }
+        for image in [
+            ##"<image x="10" y="10" width="40" height="40" href=""/>"##,
+            ##"<image x="10" y="10" width="40" height="40" xlink:href="https://example.com/logo.png"></image>"##,
+            ##"<image x="10" y="10" width="40" height="40" href="logo.png"/>"##,
+            ##"<image visibility="hidden" x="10" y="10" width="40" height="40" xlink:href=""/>"##,
+            ##"<image display="none" x="10" y="10" width="40" height="40" href=""/>"##,
+        ] {
+            let markup = svg(image).replacingOccurrences(of: "<svg ", with: "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\" ")
+            let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(markup), image))
+            XCTAssertNil(drawn.box(xs: 0...200, red), "a placeholder drawn for \(image)")
+        }
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        for shown in [
+            svg(##"<image x="10" y="10" width="40" height="40" href="data:image/png;base64,\##(png)"/>"##),
+            svg(##"<image x="10" y="10" width="40" height="40" href=" DATA:image/png;base64,\##(png)"/>"##),
+        ] {
+            XCTAssertEqual(SVGMarkupRepair.repaired(Data(shown.utf8)), Data(shown.utf8), shown)
+        }
+        XCTAssertEqual(repaired(##"<svg><image href="a.png" x="1"/><image xlink:href="b.png"></image></svg>"##),
+                       ##"<svg><g href="a.png" x="1"/><g xlink:href="b.png"></g></svg>"##)
+    }
+
+    /// draw.io writes every label in HTML as a `<switch>`: a `<foreignObject>`
+    /// (which CoreSVG cannot draw) and then a plain `<text>` or `<image>` for
+    /// a renderer without one. CoreSVG drew no switch at all, so a diagram
+    /// lost all its labels; now the fallback text is drawn, and the note draw.io
+    /// adds at the bottom for such renderers ("Text is not SVG - cannot
+    /// display", a switch whose first child is an empty `<g>`) stays undrawn.
+    func testDrawioLabelsAreDrawn() throws {
+        // The shape of a current draw.io export (diagrams.net), the label box outlined in light grey.
+        let label = ##"""
+            <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" \##
+            width="200px" height="100px" viewBox="-0.5 -0.5 200 100"><defs/><g><rect x="0" y="0" width="200" \##
+            height="100" fill="#fff"/><rect x="20" y="10" width="120" height="40" rx="6" ry="6" \##
+            fill="rgb(255, 255, 255)" stroke="rgb(200, 200, 200)" pointer-events="all"/><g \##
+            transform="translate(-0.5 -0.5)"><switch><foreignObject pointer-events="none" width="100%" \##
+            height="100%" requiredFeatures="http://www.w3.org/TR/SVG11/feature#Extensibility" \##
+            style="overflow: visible; text-align: left;"><div xmlns="http://www.w3.org/1999/xhtml" \##
+            style="display: flex; align-items: unsafe center; justify-content: unsafe center; width: 118px; \##
+            height: 1px; padding-top: 30px; margin-left: 21px;"><div data-drawio-colors="color: rgb(0, 0, 0); " \##
+            style="box-sizing: border-box; font-size: 0px; text-align: center;"><div style="display: \##
+            inline-block; font-size: 12px; font-family: Helvetica; color: rgb(0, 0, 0); line-height: 1.2; \##
+            pointer-events: all; white-space: normal; overflow-wrap: normal;">Lamp doesn&apos;t \##
+            work</div></div></div></foreignObject><text x="80" y="34" fill="rgb(0, 0, 0)" \##
+            font-family="Helvetica" font-size="12px" text-anchor="middle">Lamp doesn't \##
+            work</text></switch></g></g><switch><g \##
+            requiredFeatures="http://www.w3.org/TR/SVG11/feature#Extensibility"/><a transform="translate(0,-5)" \##
+            xlink:href="https://www.diagrams.net/doc/faq/svg-export-text-problems" target="_blank"><text \##
+            text-anchor="middle" font-size="10px" x="50%" y="100%">Text is not SVG - cannot \##
+            display</text></a></switch></svg>
+            """##
+        let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(label)))
+        // Everything dark is the label, inside its box: not missing, and no note at the bottom.
+        let text = try XCTUnwrap(drawn.box(xs: 0...199, Self.dark), "the label is not drawn")
+        XCTAssertGreaterThanOrEqual(text.minX, 22, "\(text)")
+        XCTAssertLessThanOrEqual(text.maxX, 138, "\(text)")
+        XCTAssertGreaterThanOrEqual(text.maxX - text.minX, 60, "only part of the label: \(text)")
+        XCTAssertGreaterThanOrEqual(text.minY, 18, "\(text)")
+        XCTAssertLessThanOrEqual(text.maxY, 42, "drawn below the label box (the note?): \(text)")
+    }
+
+    /// A draw.io label whose fallback is a picture (`<image>` with a `data:`
+    /// PNG) is drawn too.
+    func testDrawioPictureFallbackIsDrawn() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.setColor(NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1), atX: 0, y: 0)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).base64EncodedString()
+        let picture = svg(##"<switch><foreignObject width="100%" height="100%" "##
+            + ##"requiredFeatures="http://www.w3.org/TR/SVG11/feature#Extensibility"><div "##
+            + ##"xmlns="http://www.w3.org/1999/xhtml">Label</div></foreignObject><image x="150" y="60" width="30" "##
+            + ##"height="30" xlink:href="data:image/png;base64,\##(png)"/></switch>"##)
+            .replacingOccurrences(of: "<svg ", with: "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\" ")
+        let shown = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(picture)))
+        let red = try XCTUnwrap(shown.box(xs: 0...199) { r, g, b in r > 180 && g < 100 && b < 100 },
+                                "the picture fallback is not drawn")
+        XCTAssertEqual(red.minX, 150, accuracy: 1)
+        XCTAssertEqual(red.maxY, 90, accuracy: 1)
+    }
+
+    /// The switch rewrite, byte for byte, and every switch it leaves as it is
+    /// (CoreSVG then draws nothing of it, as before): older draw.io's
+    /// placeholder and HTML source as text, a fallback with conditions of its
+    /// own, anything but foreignObjects and then one `<text>` / `<image>`.
+    func testSwitchRewriteChangesOnlyWhatItMust() {
+        let foreign = ##"<foreignObject requiredFeatures="f"><div xmlns="h">A &amp; <b>B</b></div></foreignObject>"##
+        XCTAssertEqual(repaired("<svg><switch>\(foreign)<text x=\"1\" y=\"2\">A</text></switch></svg>"),
+                       "<svg><g><text x=\"1\" y=\"2\">A</text></g></svg>")
+        XCTAssertEqual(repaired(##"<svg><switch transform="translate(1 2)"> <foreignObject/> <!-- c -->"##
+                                + "\(foreign)\n<image href=\"data:image/png;base64,AA\"/> </switch></svg>"),
+                       ##"<svg><g transform="translate(1 2)">  <!-- c -->"##
+                        + "\n<image href=\"data:image/png;base64,AA\"/> </g></svg>")
+        XCTAssertEqual(repaired("<svg><switch>\(foreign)<text>a &lt; b</text></switch></svg>"),
+                       "<svg><g><text>a &lt; b</text></g></svg>", "a less-than sign is no markup")
+        for markup in [
+            "<svg><switch>\(foreign)<text>[Not supported by viewer]</text></switch></svg>",
+            "<svg><switch>\(foreign)<text>Schema&lt;br&gt;1</text></switch></svg>",
+            "<svg><switch>\(foreign)<text>&lt;/b&gt;</text></switch></svg>",
+            "<svg><switch>\(foreign)<text systemLanguage=\"pl\">A</text></switch></svg>",
+            "<svg><switch>\(foreign)<text>A</text><text>B</text></switch></svg>",
+            "<svg><switch>\(foreign)<g><text>A</text></g></switch></svg>",
+            "<svg><switch><text>A</text>\(foreign)</switch></svg>",
+            "<svg><switch><text>A</text></switch></svg>",
+            "<svg><switch>\(foreign)</switch></svg>",
+            "<svg><switch>x\(foreign)<text>A</text></switch></svg>",
+            "<svg><switch>\(foreign)<![CDATA[x]]><text>A</text></switch></svg>",
+            "<svg><switch>\(foreign)<text>A<switch/></text></switch></svg>",
+            "<svg><switch><g requiredFeatures=\"f\"/><text>Text is not SVG - cannot display</text></switch></svg>",
+            "<svg><switch><g requiredFeatures=\"f\"/><a href=\"x\"><text>Text is not SVG - cannot display</text></a></switch></svg>",
+            "<svg><text>A<switch>\(foreign)<tspan>B</tspan></switch></text></svg>",
+            "<svg><switch>\(foreign)<text>A</text></svg>",
+            "<svg><switch>\(foreign)<text>A</text></switch>",
+        ] {
+            XCTAssertEqual(repaired(markup), markup)
+        }
+    }
+
+    // MARK: The rewrite
+
+    /// What changes, byte for byte: the position moves onto `<text>`, each
+    /// further placed tspan starts a `<text>` of its own (without the `id`),
+    /// `fill-opacity` is renamed; attribute values are copied as they are.
+    func testRewriteChangesOnlyWhatItMust() {
+        XCTAssertEqual(repaired(##"<svg><text fill="#fff"><tspan x="4" y='14'>passing</tspan></text></svg>"##),
+                       ##"<svg><text fill="#fff" x="4" y='14'><tspan x="4" y='14'>passing</tspan></text></svg>"##)
+        XCTAssertEqual(
+            repaired(##"<svg><text id="t" x="0" y="0" class="c" fill-opacity=".5"><tspan x="1" y="2">a</tspan> <tspan x = "1" y="4.5em">b<tspan>c</tspan></tspan></text></svg>"##),
+            ##"<svg><text id="t" class="c" opacity=".5" x="1" y="2"><tspan x="1" y="2">a</tspan> </text><text class="c" opacity=".5" x = "1" y="4.5em"><tspan x = "1" y="4.5em">b<tspan>c</tspan></tspan></text></svg>"##)
+        // Something drawn before the first placed tspan stays at the text's own place.
+        XCTAssertEqual(repaired(##"<svg><text x="5" y="6">Label: <tspan x="1" y="2">a</tspan></text></svg>"##),
+                       ##"<svg><text x="5" y="6">Label: </text><text x="1" y="2"><tspan x="1" y="2">a</tspan></text></svg>"##)
+        // Kept white space counts as something drawn.
+        XCTAssertEqual(repaired(##"<svg><text xml:space="preserve"> <tspan x="1" y="2">a</tspan></text></svg>"##),
+                       ##"<svg><text xml:space="preserve"> </text><text xml:space="preserve" x="1" y="2"><tspan x="1" y="2">a</tspan></text></svg>"##)
+        XCTAssertEqual(repaired(##"<svg><text x="1" y="2" fill-opacity=".3" stroke="none">a</text></svg>"##),
+                       ##"<svg><text x="1" y="2" opacity=".3" stroke="none">a</text></svg>"##)
+    }
+
+    /// The rewrite leaves these bytes exactly as they came — no shape, a shape
+    /// it must not touch, or markup it does not understand.
+    func testMarkupItMustNotTouchReachesTheDecoderUnchanged() {
+        let unchanged: [String] = [
+            // No shape at all (the cheap test).
+            svg(##"<rect width="10" height="10"/><path d="M0 0h10v10z"/>"##),
+            svg(##"<text x="10" y="20">plain text</text>"##),
+            // Already where its tspan says; positions the rewrite cannot work out.
+            svg(##"<text x="1" y="2"><tspan x="1" y="2">a</tspan></text>"##),
+            svg(##"<text x="1" y="2"><tspan x="1" dy="1.2em">a</tspan><tspan x="1" dy="1.2em">b</tspan></text>"##),
+            svg(##"<text><tspan x="1">a</tspan></text>"##),
+            svg(##"<text dx="3"><tspan x="1" y="2">a</tspan></text>"##),
+            svg(##"<text textLength="90"><tspan x="1" y="2">a</tspan><tspan x="1" y="9">b</tspan></text>"##),
+            svg(##"<text><textPath href="#p"><tspan x="1" y="2">a</tspan></textPath></text>"##),
+            // fill-opacity that must stay: in a style attribute (a value), with an opacity, with a stroke.
+            svg(##"<text x="1" y="2" style="fill-opacity:.3">a</text>"##),
+            svg(##"<text x="1" y="2" fill-opacity=".3" opacity=".5">a</text>"##),
+            svg(##"<text x="1" y="2" fill-opacity=".3" stroke="#000">a</text>"##),
+            svg(##"<g fill-opacity=".3"><text x="1" y="2">a</text></g>"##),
+            // A stroke may reach the text: `opacity` would fade it too (a 0 would hide outlined text).
+            svg(##"<g stroke="#000"><text x="1" y="2" fill-opacity="0">a</text></g>"##),
+            svg(##"<text x="1" y="2" fill-opacity="0" style="stroke:#000">a</text>"##),
+            // CoreSVG draws the data: picture of the LAST reference: an image with one stays.
+            svg(##"<image href="x.png" xlink:href="data:image/png;base64,AA"/>"##),
+            // The shape only inside a comment, CDATA, style, script, foreignObject or a value.
+            svg(##"<!-- <text><tspan x="1" y="2">a</tspan></text> fill-opacity -->"##),
+            svg(##"<style><![CDATA[ /* <text><tspan x="1" y="2"> */ ]]></style>"##),
+            svg(##"<style>text { fill-opacity: .3 } /* <tspan x="1" y="2"> */</style>"##),
+            svg(##"<script>if (a < b) { "<text><tspan x='1' y='2'>" }</script>"##),
+            svg(##"<foreignObject width="9" height="9"><p xmlns="http://www.w3.org/1999/xhtml"><text><tspan x="1" y="2">a</tspan></text></p></foreignObject>"##),
+            svg(##"<desc>&lt;text&gt;&lt;tspan x="1" y="2"&gt;</desc><rect aria-label="<tspan x='1' y='2'>"/>"##),
+            // Markup the scanner does not understand.
+            ##"<svg width="9" height="9"><text><tspan x="1" y="2">a</tspan></text>"##,
+            ##"<svg width="9" height="9"><text><tspan x="1" y="2">a</tspan></text></svg"##,
+            ##"<svg width="9" height="9"><text><tspan x="1" y="2">a</tspan></svg></text>"##,
+            ##"<svg width="9" height="9"><text fill=#fff><tspan x="1" y="2">a</tspan></text></svg>"##,
+            ##"<svg width="9" height="9"><text><tspan x="1"y="2">a</tspan></text></svg>"##,
+            ##"<svg width="9" height="9"><text><text><tspan x="1" y="2">a</tspan></text></text></svg>"##,
+            ##"<svg width="9" height="9"><!-- <text><tspan x="1" y="2">a</tspan></text></svg>"##,
+            ##"<!DOCTYPE svg [<!ENTITY t "<tspan x='1' y='2'>a</tspan>">]><svg><text>&t;</text><text><tspan x="1" y="2">a</tspan></text></svg>"##,
+            ##"<!DOCTYPE svg SYSTEM "a>b" [<!ENTITY t "<image href='u.png'/>">]><svg><text>&t;</text><image href="u.png"/></svg>"##,
+        ]
+        for markup in unchanged {
+            let data = Data(markup.utf8)
+            XCTAssertEqual(SVGMarkupRepair.repaired(data), data, markup)
+        }
+        // Bytes that are not UTF-8 (Latin-1 é in the title) are never scanned.
+        let latin1 = Data(##"<svg><title>caf"##.utf8) + Data([0xE9])
+            + Data(##"</title><text><tspan x="1" y="2">a</tspan></text></svg>"##.utf8)
+        XCTAssertEqual(SVGMarkupRepair.repaired(latin1), latin1)
+    }
+
+    /// A `<text>` with a long attribute and many placed tspans: the copies of
+    /// its start tag stay within the input's own size, so hostile markup cannot
+    /// multiply itself (111 KB came out as 80 MB, a 2 MB file as tens of GB).
+    func testTextCopiesAreBounded() {
+        let markup = "<svg><text class=\"" + String(repeating: "a", count: 20_000) + "\">"
+            + (0..<4_000).map { "<tspan x=\"1\" y=\"\($0)\"/>" }.joined() + "</text></svg>"
+        let data = Data(markup.utf8)
+        XCTAssertLessThanOrEqual(SVGMarkupRepair.repaired(data).count, 3 * data.count)
+    }
+
+    /// One linear pass: path-heavy markup (2 MB at the large side), texts to
+    /// repair between the paths, one text of many lines and a deep nesting
+    /// cost in proportion to their size (`CostScaling`, never the clock).
+    func testRepairCostIsLinear() {
+        let path = ##"<path fill="#123456" d="M0 0C1.5 2.5 3.5 4.5 5 6L7 8.25 9 10.5 11 12.75 13 15 17 19.25 21 23.5 25 27.75H14V16Z"/>"##
+        let inputs: [(String, (Int) -> String)] = [
+            ("paths and badge texts", { n in
+                self.svg((0..<n).map { i in
+                    i % 50 == 0 ? ##"<text fill-opacity=".3"><tspan x="1" y="2">a</tspan></text>"## : path
+                }.joined())
+            }),
+            ("one text of many lines", { n in
+                self.svg("<text>" + (0..<n).map { ##"<tspan x="1" y="\##($0)">line</tspan>"## }.joined() + "</text>")
+            }),
+            ("deep nesting", { n in
+                self.svg(String(repeating: "<g>", count: n) + ##"<text><tspan x="1" y="2">a</tspan></text>"##
+                    + String(repeating: "</g>", count: n))
+            }),
+            ("draw.io labels, one entity at the end", { n in
+                self.svg(String(repeating: "<switch><foreignObject><p>x</p></foreignObject><text>label</text></switch>",
+                                count: n) + "<text>&amp;</text>")
+            }),
+            ("nested switches", { n in
+                self.svg(String(repeating: "<switch>", count: n) + "<foreignObject/><text>a</text>"
+                    + String(repeating: "</switch>", count: n))
+            }),
+        ]
+        for (name, build) in inputs {
+            let cost = CostScaling.compare(small: 2_500, limit: 24) { n in
+                let data = Data(build(n).utf8)
+                return { _ = SVGMarkupRepair.repaired(data) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(name): \(cost)")
+        }
+        // The large path-heavy input really is repaired, all of it.
+        let large = Data(inputs[0].1(20_000).utf8)
+        XCTAssertGreaterThan(large.count, 2_000_000)
+        let out = SVGMarkupRepair.repaired(large)
+        XCTAssertEqual(out.count, large.count + 400 * (##" x="1" y="2""##.utf8.count - ##"fill-"##.utf8.count))
+    }
 }

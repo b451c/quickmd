@@ -29,7 +29,7 @@ final class TableRulesTests: XCTestCase {
 
         override func draw(_ dirtyRect: NSRect) {
             drawTable(in: dirtyRect, background: tableBackground, layout: tableLayout, ruleColor: ruleColor) {
-                super.draw(dirtyRect)
+                super.draw($0)
             }
         }
 
@@ -445,6 +445,55 @@ final class TableRulesTests: XCTestCase {
                 }
             }
         }
+    }
+
+    // MARK: - Drawn strip by strip
+
+    /// A scroll uncovers a table strip by strip. Whatever the strip — one
+    /// inside the header cells' padding holds no line of text — it shows what
+    /// the table drawn whole shows there: the header's ground too
+    /// (`headerWhole`). Header cells of unequal heights, so a strip can meet
+    /// one cell's text and only another's padding; body rows likewise.
+    func testAStripShowsWhatTheWholeTableShowsThere() throws {
+        let unequal = "| Name | A heading long enough to wrap in its column, twice at least |\n|---|---|\n| a | b |"
+            + "\n| c | far more words than the first cell has, so that this cell wraps over many lines in its narrow column |\n| far more words than the first cell has, so that this cell wraps over many lines in its narrow column | d |"
+        for scheme in [ColorScheme.light, .dark] {
+            let theme = MarkdownTheme.cached(for: scheme)
+            for markdown in [Self.simple, unequal, Self.headerless, Self.headerOnly, Self.wrapped] {
+                let text = try table(markdown, theme: theme)
+                let view = view(text, theme: theme, width: 300)
+                for (backing, height) in [(1, CGFloat(2)), (2, 2), (2, 5)] {
+                    let whole = render(view, backing: backing)
+                    for top in stride(from: CGFloat(0), through: view.bounds.height - height, by: height) {
+                        let strip = NSRect(x: 0, y: top, width: view.bounds.width, height: height)
+                        let differing = Self.pixels(of: view, in: strip, differingFrom: whole)
+                        XCTAssertEqual(differing, 0, "\(scheme) \(backing)x \(markdown.prefix(10)): \(height) pt at \(top)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Pixels of `view` drawn in `strip` alone that are not those of
+    /// `whole`, the view drawn at once (1× or 2×: `whole`'s own).
+    static func pixels(of view: NSView, in strip: NSRect, differingFrom whole: NSBitmapImageRep) -> Int {
+        let backing = whole.pixelsWide / Int(whole.size.width)
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(strip.width) * backing,
+                                   pixelsHigh: Int(strip.height) * backing, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                   bytesPerRow: 0, bitsPerPixel: 0)!
+        rep.size = strip.size
+        view.cacheDisplay(in: strip, to: rep)
+        var count = 0
+        let top = Int(strip.minY) * backing
+        for y in 0..<min(rep.pixelsHigh, whole.pixelsHigh - top) {
+            for x in 0..<rep.pixelsWide {
+                let a = rep.bitmapData! + y * rep.bytesPerRow + x * 4
+                let b = whole.bitmapData! + (y + top) * whole.bytesPerRow + x * 4
+                if (0..<4).contains(where: { abs(Int(a[$0]) - Int(b[$0])) > 3 }) { count += 1 }
+            }
+        }
+        return count
     }
 
     // MARK: - Device pixels

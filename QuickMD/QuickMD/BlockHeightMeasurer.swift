@@ -672,12 +672,106 @@ enum BlockLayout {
             max(0, min(titleUsedWidth + copyButtonSpacing, rowWidth - copyButtonWidth))
         }
 
+        // MARK: An aligned heading (v1.18, #68 T5)
+
+        /// The title's insets in its row for a heading lined up as
+        /// `alignment` (`MarkdownBlock.drawnAlignment`): natural = the
+        /// reserved strip after the title, as always; centred = half of it on
+        /// each side, so the title's lines centre on the COLUMN's middle (as
+        /// a centred paragraph's do, and GitHub's centred heading) — the
+        /// button after its last line takes its room from both halves
+        /// (`copyButtonLeading(title:rowWidth:alignment:)`); right = the
+        /// whole strip before it, so its lines end at the column's edge.
+        /// The title's width — what it wraps at — is the same in all three,
+        /// so the measurer's height (`headingRow`, at `titleWrapWidth`) is
+        /// the drawn height at every alignment.
+        static func titleInsets(alignment: MarkdownBlock.Alignment) -> (leading: CGFloat, trailing: CGFloat) {
+            switch alignment {
+            case .natural: return (0, copyButtonReservedWidth)
+            case .center: return (copyButtonReservedWidth / 2, copyButtonReservedWidth / 2)
+            case .right: return (copyButtonReservedWidth, 0)
+            }
+        }
+
+        /// Leading edge of the copy button (and of a folded section's hint)
+        /// in a heading row `rowWidth` wide lined up as `alignment`, `title`
+        /// its lines laid out at `titleWrapWidth` (`titleLines`).
+        /// Natural: right after the title's widest line (`copyButtonLeading`).
+        /// Centred (O17, the owner's call on board B2): right after the
+        /// title's LAST drawn character, as on every other heading — its last
+        /// line is centred in the title's width, so it ends half the room it
+        /// leaves past the middle; never after the widest line, where the
+        /// button would cover the next line's words. A last line that fills
+        /// the title's width puts the button at most half the reserved strip
+        /// past the column, into the gutter (`trailingControlReach`). Right:
+        /// in the gutter right after the COLUMN, `copyButtonSpacing` past its
+        /// edge — the title ends at that edge and fills the strip the button
+        /// lives in. The fold chevron stays in the gutter before the column.
+        static func copyButtonLeading(title: TitleLines, rowWidth: CGFloat,
+                                      alignment: MarkdownBlock.Alignment) -> CGFloat {
+            switch alignment {
+            case .natural:
+                return copyButtonLeading(titleUsedWidth: title.widest, rowWidth: rowWidth)
+            case .center:
+                let wrap = titleWrapWidth(rowWidth: rowWidth)
+                return titleInsets(alignment: .center).leading + (wrap + min(title.last, wrap)) / 2
+                    + copyButtonSpacing
+            case .right:
+                return rowWidth + copyButtonSpacing
+            }
+        }
+
+        /// How far a heading's controls can reach past the column's trailing
+        /// edge (`copyButtonLeading(title:rowWidth:alignment:)`), inside the
+        /// row's horizontal padding (`Document.contentHorizontalPadding`):
+        /// nothing for a natural heading; half the reserved strip for a
+        /// centred one (after a last line as wide as the title); the button's
+        /// slot in the gutter for a right-aligned one. The hover covers it.
+        static func trailingControlReach(alignment: MarkdownBlock.Alignment) -> CGFloat {
+            switch alignment {
+            case .natural: return 0
+            case .center: return copyButtonReservedWidth / 2
+            case .right: return copyButtonReservedWidth
+            }
+        }
+
+        /// A title's laid-out lines, as the copy button's place reads them:
+        /// the widest line's width (rounded up, `titleUsedWidth`), the last
+        /// line's, and how far the last line's baseline lies below the first
+        /// one's (0 on one line).
+        struct TitleLines: Equatable {
+            let widest: CGFloat
+            let last: CGFloat
+            let lastBaselineDrop: CGFloat
+        }
+
+        /// How far below its usual place (on the title's first baseline,
+        /// `TitleGeometry.buttonTopInset`; a folded hint on the first line's
+        /// capitals) the copy button and the hint sit: on a centred title's
+        /// LAST line, which they follow (`copyButtonLeading(title:rowWidth:alignment:)`);
+        /// on the first line otherwise.
+        static func copyButtonDrop(title: TitleLines, alignment: MarkdownBlock.Alignment) -> CGFloat {
+            alignment == .center ? title.lastBaselineDrop : 0
+        }
+
         /// Width of the widest line TextKit 1 lays `title` out in at
         /// `wrapWidth` — the same settings the title's `SelfSizingTextView`
         /// uses (`lineFragmentPadding = 0`, unbounded height).
         static func titleUsedWidth(_ title: NSAttributedString, wrapWidth: CGFloat) -> CGFloat {
+            titleLines(title, wrapWidth: wrapWidth).widest
+        }
+
+        /// The widest and the last line TextKit 1 lays `title` out in at
+        /// `wrapWidth` (`titleUsedWidth`'s settings) and the last baseline's
+        /// drop, in one layout. Alignment moves no break and no baseline, so
+        /// the natural string answers for every alignment.
+        static func titleLines(_ title: NSAttributedString, wrapWidth: CGFloat) -> TitleLines {
             let storage = NSTextStorage(attributedString: title)
             let layoutManager = NSLayoutManager()
+            // The title's line rule, as its text view has it: a line holding
+            // a sub- or superscript stays the face's (#68 T2), so a centred
+            // title's last baseline is where it is drawn.
+            layoutManager.delegate = TaskBoxLine.rule(for: title)
             let container = NSTextContainer(size: NSSize(width: max(0, wrapWidth),
                                                         height: CGFloat.greatestFiniteMagnitude))
             container.lineFragmentPadding = 0
@@ -687,12 +781,21 @@ enum BlockLayout {
             storage.addLayoutManager(layoutManager)
             layoutManager.ensureLayout(for: container)
             var widest: CGFloat = 0
+            var last: CGFloat = 0
+            var firstBaseline: CGFloat?
+            var lastBaseline: CGFloat = 0
             layoutManager.enumerateLineFragments(
                 forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)
-            ) { _, usedRect, _, _, _ in
+            ) { rect, usedRect, _, glyphs, _ in
                 widest = max(widest, usedRect.maxX)
+                last = usedRect.maxX
+                // A glyph's location is on its line's baseline, from the
+                // fragment's top.
+                lastBaseline = rect.minY + layoutManager.lineBaseline(atGlyph: glyphs.location)
+                if firstBaseline == nil { firstBaseline = lastBaseline }
             }
-            return ceil(widest)
+            return TitleLines(widest: ceil(widest), last: last,
+                              lastBaselineDrop: lastBaseline - (firstBaseline ?? lastBaseline))
         }
 
         /// The cache key for a heading title's layout: exactly the inputs that
@@ -709,19 +812,25 @@ enum BlockLayout {
         /// hover toggle re-evaluates the body and must cost a lookup, and a
         /// live-resize step must cost one TextKit layout — the converted title
         /// is width-independent, so it is cached once per `key`
-        /// (`titleLayoutKey`) and only the used width is cached per wrap width.
+        /// (`titleLayoutKey`) and only the line widths are cached per wrap
+        /// width (`titleLines(cachedAs:…)`).
         /// `makeTitle` runs when the string is not cached. The cached string
         /// may carry another theme's colours; it is only ever measured. NSCache
         /// is thread-safe and evicts under memory pressure.
         static func titleUsedWidth(cachedAs key: String, wrapWidth: CGFloat,
                                    makeTitle: () -> NSAttributedString) -> CGFloat {
+            titleLines(cachedAs: key, wrapWidth: wrapWidth, makeTitle: makeTitle).widest
+        }
+
+        /// `titleLines` behind `titleUsedWidth(cachedAs:…)`'s two caches:
+        /// one layout per wrap width answers the widths and the drop.
+        static func titleLines(cachedAs key: String, wrapWidth: CGFloat,
+                                    makeTitle: () -> NSAttributedString) -> TitleLines {
             let widthKey = "\(wrapWidth)|\(key)" as NSString
-            if let hit = usedWidthCache.object(forKey: widthKey) {
-                return CGFloat(hit.doubleValue)
-            }
-            let width = titleUsedWidth(cachedTitle(key, makeTitle: makeTitle), wrapWidth: wrapWidth)
-            usedWidthCache.setObject(NSNumber(value: Double(width)), forKey: widthKey)
-            return width
+            if let hit = titleLinesCache.object(forKey: widthKey) { return hit.lines }
+            let lines = titleLines(cachedTitle(key, makeTitle: makeTitle), wrapWidth: wrapWidth)
+            titleLinesCache.setObject(CachedTitleLines(lines), forKey: widthKey)
+            return lines
         }
 
         /// The converted title cached under `key` (`titleLayoutKey`), made by
@@ -741,8 +850,15 @@ enum BlockLayout {
             return cache
         }()
 
-        private static let usedWidthCache: NSCache<NSString, NSNumber> = {
-            let cache = NSCache<NSString, NSNumber>()
+        /// NSCache keeps objects: a title's `TitleLines`, boxed.
+        private final class CachedTitleLines {
+            let lines: TitleLines
+            init(_ lines: TitleLines) { self.lines = lines }
+        }
+
+        /// A title's lines per wrap width (`titleLines(cachedAs:…)`).
+        private static let titleLinesCache: NSCache<NSString, CachedTitleLines> = {
+            let cache = NSCache<NSString, CachedTitleLines>()
             // A few hundred visible headings × a handful of widths per resize.
             cache.countLimit = 2048
             return cache
@@ -817,16 +933,28 @@ enum BlockLayout {
         /// natural size — width-independent, so the view and the measurer
         /// agree before layout; it differs from the laid-out first line only
         /// when a tall formula sits on a later line or is shrunk to fit.
+        /// A sub- or superscript whose ink reaches above the title's top
+        /// moves the first line down by as much, in whole points
+        /// (`TaskBoxLine.scriptInkAbove`, 1.18), so the baseline read moves
+        /// with it (`TaskBoxLine.firstBaselineForScriptInk`), from the whole
+        /// title the same way: the button and the fold chevron stay on the
+        /// line, and a small heading's title inset takes the room first.
         static func titleFirstBaseline(of title: AttributedString, headerFont: NSFont,
                                        shown: () -> NSAttributedString) -> CGFloat {
             let fonts = titleFirstBaseline(of: title, headerFont: headerFont)
-            guard BlockTextConverter.needsMath(title) else { return fonts }
+            let (math, scripts) = BlockTextConverter.mathAndScripts(title)
+            guard math || scripts else { return fonts }
             let string = shown()
-            var ascent: CGFloat = 0
-            string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
-                if let attachment = value as? NSTextAttachment { ascent = max(ascent, attachment.bounds.maxY) }
+            var baseline = fonts
+            if math {
+                string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
+                    if let attachment = value as? NSTextAttachment { baseline = max(baseline, attachment.bounds.maxY) }
+                }
             }
-            return max(fonts, ascent)
+            if scripts {
+                baseline = TaskBoxLine.firstBaselineForScriptInk(of: string, baseline: baseline)
+            }
+            return baseline
         }
 
         // MARK: Folding (v1.17)
@@ -1234,6 +1362,53 @@ enum BlockLayout {
         let byLayoutManager = NSLayoutManager().defaultLineHeight(for: font)
         let byMetrics = ceil(font.ascender) + ceil(-font.descender)
         return max(byLayoutManager, byMetrics)
+    }
+}
+
+// MARK: - Aligned drawing (v1.18, #68 T5 / T6)
+
+extension MarkdownBlock {
+    /// How this block's VIEW lines it up in its column, the window's and
+    /// the page's alike: its layout containers' stamp (`alignment`) for a
+    /// picture, a row of pictures and a heading — as GitHub draws a README
+    /// header — and `.natural` for everything else. A text row needs no
+    /// answer here: the renderer has set its plain paragraphs' style
+    /// already (`MarkdownRenderer.aligned`, read as it is by the window's
+    /// text view and by print's `PrintedText`). Never aligned: a block a
+    /// list item owns (`listIndent`, an item's heading row) — lists are
+    /// never drawn aligned, as the renderer keeps an item's lines at their
+    /// side — and lists, code, tables, quotes, alerts, formulas, diagrams,
+    /// `<details>` captions, definitions, footnotes and rules (by design,
+    /// #68 T3). THE one reader of the stamp for views and print: the views
+    /// align what they draw, never what the measurer counts, so a row is
+    /// as tall at every alignment (pinned per kind).
+    var drawnAlignment: Alignment {
+        guard alignment != .natural, listIndent == 0, itemHeading == nil else { return .natural }
+        switch content {
+        case .image, .imageRow, .heading: return alignment
+        default: return .natural
+        }
+    }
+}
+
+extension MarkdownBlock.Alignment {
+    /// The SwiftUI frame alignment of a view lined up so in its column.
+    var horizontal: HorizontalAlignment {
+        switch self {
+        case .natural: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    /// The SwiftUI text alignment of its lines (a picture's caption, a
+    /// printed paragraph or heading).
+    var textAlignment: TextAlignment {
+        switch self {
+        case .natural: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
     }
 }
 
@@ -3955,6 +4130,24 @@ enum BlockTextConverter {
         needsMath(attributed)
     }
 
+    /// `containsInlineMath` and whether `attributed` holds a sub- or
+    /// superscript (`ScriptAttribute`, #68 T2) in ONE walk over its runs:
+    /// print sends a paragraph holding either line by line
+    /// (`PrintableMath.text`), and asks this of every printed text.
+    static func mathAndScripts(_ attributed: AttributedString) -> (math: Bool, scripts: Bool) {
+        var math = false
+        var scripts = false
+        for run in attributed.runs {
+            if !math, run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil
+                || run[QuotedTableSourceAttribute.self]?.needsMath == true {
+                math = true
+            }
+            if !scripts, run[ScriptAttribute.self] != nil { scripts = true }
+            if math, scripts { break }
+        }
+        return (math, scripts)
+    }
+
     /// The size an inline formula is typeset at when its caller names none
     /// (a heading names its own): the body's 14 × zoom, exactly, unless the
     /// formula stands in smaller text that says so (`textSize`,
@@ -4275,6 +4468,29 @@ enum BlockTextConverter {
             }
         }
         for line in raised { string.addAttribute(.baselineOffset, value: line.offset, range: line.range) }
+        guard !raised.isEmpty else { return }
+        // A sub- or superscript on a raised line moves from the raised
+        // baseline: its own offset (`ScriptRun`) on top of the line's, never
+        // replaced by it. Script runs and raised lines both come in order:
+        // one walk over each.
+        var line = 0
+        string.enumerateAttribute(.script, in: NSRange(location: 0, length: string.length)) { value, range, _ in
+            guard let script = value as? ScriptRun else { return }
+            while line < raised.count, NSMaxRange(raised[line].range) <= range.location { line += 1 }
+            guard line < raised.count else { return }
+            // The run's part on each raised line it crosses (a run never
+            // crosses a paragraph's end, so this is one part).
+            var start = range.location
+            var index = line
+            while index < raised.count, raised[index].range.location < NSMaxRange(range) {
+                let part = NSIntersectionRange(raised[index].range, NSRange(location: start, length: NSMaxRange(range) - start))
+                if part.length > 0 {
+                    string.addAttribute(.baselineOffset, value: raised[index].offset + Double(script.offset), range: part)
+                    start = NSMaxRange(part)
+                }
+                index += 1
+            }
+        }
     }
 
     /// The heading a formula stands in: its font, paragraph style and
@@ -4437,8 +4653,34 @@ enum BlockTextConverter {
     /// math engine: an inline `$…$` formula (`containsInlineMath`, the
     /// paragraphs' test) or a display formula `renderQuotedBody` marked.
     /// Runs are walked, not characters.
+    ///
+    /// A quote's table with a formula in a cell (v1.18, its stand-in line's
+    /// `QuotedTableSource.needsMath`) needs it too: the table is built with
+    /// the engine the body is converted with (`splicingQuotedTables`).
     static func needsMath(_ attributed: AttributedString) -> Bool {
-        attributed.runs.contains { $0[InlineFormulaAttribute.self] != nil || $0[DisplayMathAttribute.self] != nil }
+        attributed.runs.contains {
+            $0[InlineFormulaAttribute.self] != nil || $0[DisplayMathAttribute.self] != nil
+                || $0[QuotedTableSourceAttribute.self]?.needsMath == true
+        }
+    }
+
+    /// `needsMath` and "does it hold a quote's table" in the ONE walk over
+    /// the runs `needsMath` already took (v1.18): a heading title, a table
+    /// cell or a quote without a table — every string but a quote's body
+    /// holding one — pays no second walk for the splice
+    /// (`splicingQuotedTables`).
+    private static func mathAndTables(_ attributed: AttributedString) -> (math: Bool, tables: Bool) {
+        var math = false
+        var tables = false
+        for run in attributed.runs {
+            if let source = run[QuotedTableSourceAttribute.self] {
+                tables = true
+                if source.needsMath { math = true }
+            } else if run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil {
+                math = true
+            }
+        }
+        return (math, tables)
     }
 
     /// The string a quote or alert body, a heading title or a table cell
@@ -4473,9 +4715,11 @@ enum BlockTextConverter {
                                fontScale: CGFloat,
                                ground: NSColor? = nil,
                                math: MathRendering) -> NSAttributedString {
-        guard needsMath(attributed) else {
-            return makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
-                                          fontScale: fontScale, math: math)
+        let found = mathAndTables(attributed)
+        guard found.math else {
+            let plain = makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
+                                               fontScale: fontScale, math: math)
+            return found.tables ? splicingQuotedTables(plain, theme: theme, fontScale: fontScale, math: math) : plain
         }
         let result = NSMutableAttributedString()
         let characters = attributed.characters
@@ -4549,6 +4793,117 @@ enum BlockTextConverter {
             lineStart = characters.index(after: lineEnd)
         }
         appendPlain(plainStart..<attributed.endIndex)
+        return found.tables ? splicingQuotedTables(result, theme: theme, fontScale: fontScale, math: math) : result
+    }
+
+    /// `ns` with each table of a quote's or an alert's body (v1.18, list
+    /// item 16) in its stand-in line's place (`QuotedTableSourceAttribute`,
+    /// `MarkdownRenderer.quotedTable`): the table row's own string, built by
+    /// `TableTextBuilder.build` from the same cells at the same zoom with
+    /// the engine the body is converted with — one table renderer — and
+    /// ending in its last cell's "\n", which takes the place of the line
+    /// break after the stand-in (at the body's end the string is one
+    /// character longer: the height reads `TableTextBuilder.textHeight`).
+    /// The last step of every conversion of a body (`makeMathString`), so
+    /// the view, the measurer, search and copy hold one string. The table's
+    /// layout is the string's (`TableTextBuilder`: the columns from
+    /// `QuotedTableSource.leading`, the air above as its top margin); the
+    /// air below it is the next line's paragraph spacing before it (a
+    /// table's bottom margin is not laid out: measured), or the next
+    /// table's margin. Each table's characters carry its `QuotedTableBox`
+    /// (what the text view draws around and between the cells), a cell's
+    /// "\n" with another cell after it in its band `.quotedTableCellEnd`
+    /// (copied as a tab), the string's first character `.holdsQuotedTables`.
+    /// `makeMathString` calls it only for a string its run walk found a
+    /// stand-in in (`mathAndTables`); one without comes back as it is.
+    /// Linear in the body: built by appending, never replaced in place.
+    static func splicingQuotedTables(_ ns: NSAttributedString, theme: MarkdownTheme, fontScale: CGFloat,
+                                     math: MathRendering) -> NSAttributedString {
+        guard ns.length > 0 else { return ns }
+        var stands: [(range: NSRange, source: QuotedTableSource)] = []
+        ns.enumerateAttribute(.quotedTableSource, in: NSRange(location: 0, length: ns.length)) { value, range, _ in
+            guard let source = value as? QuotedTableSource else { return }
+            if let last = stands.last, last.source === source, NSMaxRange(last.range) == range.location {
+                stands[stands.count - 1].range.length += range.length
+            } else {
+                stands.append((range, source))
+            }
+        }
+        guard !stands.isEmpty else { return ns }
+        // Built front to back by appending (each piece copied once): a
+        // replacement in place would move the rest of the string once per
+        // table — quadratic in a long body holding many.
+        let text = ns.string as NSString
+        let result = NSMutableAttributedString()
+        let background = NSColor(theme.backgroundColor)
+        var cursor = 0
+        var carried: CGFloat = 0
+        var airBelow: CGFloat = 0
+        func appendText(upTo end: Int) {
+            guard end > cursor else { return }
+            let piece = NSMutableAttributedString(attributedString:
+                ns.attributedSubstring(from: NSRange(location: cursor, length: end - cursor)))
+            if airBelow > 0 {
+                // The air below the table above: the first line's spacing
+                // before it (a table's bottom margin is not laid out).
+                let paragraph = piece.mutableString.paragraphRange(for: NSRange(location: 0, length: 0))
+                var styles: [(NSRange, NSParagraphStyle?)] = []
+                piece.enumerateAttribute(.paragraphStyle, in: paragraph) { value, range, _ in
+                    styles.append((range, value as? NSParagraphStyle))
+                }
+                for (range, style) in styles {
+                    let spaced = (style?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                    spaced.paragraphSpacingBefore += airBelow
+                    piece.addAttribute(.paragraphStyle, value: spaced, range: range)
+                }
+                airBelow = 0
+            }
+            result.append(piece)
+            cursor = end
+        }
+        for (index, stand) in stands.enumerated() {
+            var target = stand.range
+            if NSMaxRange(target) < text.length, text.character(at: NSMaxRange(target)) == 0x0A {
+                target.length += 1
+            }
+            appendText(upTo: target.location)
+            let source = stand.source
+            // The air above is decided here, from what is drawn above the
+            // table: nothing before it in the string — the body's top —
+            // takes none (the quote's padding is there), whatever row the
+            // table was in the body's lines.
+            let table = TableTextBuilder.build(headers: source.headers, rows: source.rows,
+                                               alignments: source.alignments, style: .grid, theme: theme,
+                                               fontScale: fontScale, math: math, inset: source.leading,
+                                               airAbove: result.length > 0 ? source.airAbove + carried : 0)
+            carried = 0
+            let string = NSMutableAttributedString(attributedString: table.string)
+            let whole = NSRange(location: 0, length: string.length)
+            for band in table.layout.cellRanges {
+                for cell in band.dropLast() {
+                    string.addAttribute(.quotedTableCellEnd, value: true,
+                                        range: NSRange(location: NSMaxRange(cell), length: 1))
+                }
+            }
+            string.addAttribute(.quotedTable, value: QuotedTableBox(layout: table.layout.shifted(by: result.length),
+                                                                    ruleColor: table.ruleColor,
+                                                                    background: background),
+                                range: whole)
+            result.append(string)
+            cursor = NSMaxRange(target)
+            guard source.airBelow > 0, cursor < text.length else { continue }
+            if index + 1 < stands.count, stands[index + 1].range.location == cursor {
+                // Another table right below: its top margin takes the air.
+                carried = source.airBelow
+            } else {
+                airBelow = source.airBelow
+            }
+        }
+        appendText(upTo: text.length)
+        // A string with no character holds no table to draw.
+        if result.length > 0 {
+            result.addAttribute(.holdsQuotedTables, value: true, range: NSRange(location: 0, length: 1))
+        }
         return result
     }
 
@@ -4608,8 +4963,18 @@ enum BlockTextConverter {
     /// (`attributed`) through `makeMathString`, formulas at the heading's size.
     static func headingTitle(_ attributed: AttributedString, level: Int, renderer: MarkdownRenderer,
                              math: MathRendering) -> NSAttributedString {
-        makeMathString(from: attributed, mathFontSize: renderer.headerFontSize(level: level),
+        makeMathString(from: scriptRoomTitle(attributed), mathFontSize: renderer.headerFontSize(level: level),
                        theme: renderer.theme, fontScale: renderer.fontScale, math: math)
+    }
+
+    /// A heading row's title as its text view and the measurer lay it out:
+    /// marked whole (`TitleScriptRoomAttribute`) when it holds a sub- or
+    /// superscript, so its first line takes the whole title's script room.
+    static func scriptRoomTitle(_ attributed: AttributedString) -> AttributedString {
+        guard attributed.runs[ScriptAttribute.self].contains(where: { $0.0 != nil }) else { return attributed }
+        var marked = attributed
+        marked[TitleScriptRoomAttribute.self] = true
+        return marked
     }
 
     /// The size a display formula in text is typeset at: the `$$` block's
@@ -5881,15 +6246,25 @@ struct ImageCaption: View {
     let color: Color
     let fontScale: CGFloat
     let contentWidth: CGFloat
+    /// The picture's (`ImageBlockView`, #68 T5): a caption of several lines
+    /// lines each of them up so; natural draws exactly what it always drew.
+    var alignment: MarkdownBlock.Alignment = .natural
 
     var body: some View {
-        Text(alt)
+        let caption = Text(alt)
             .font(.system(size: BlockLayout.ImageBlock.captionFontSize * fontScale))
             .foregroundColor(color)
             .italic()
-            .frame(minHeight: BlockLayout.ImageBlock.captionHeight(alt: alt, fontScale: fontScale,
-                                                                   contentWidth: contentWidth),
-                   alignment: .topLeading)
+        Group {
+            if alignment == .natural {
+                caption
+            } else {
+                caption.multilineTextAlignment(alignment.textAlignment)
+            }
+        }
+        .frame(minHeight: BlockLayout.ImageBlock.captionHeight(alt: alt, fontScale: fontScale,
+                                                               contentWidth: contentWidth),
+               alignment: .topLeading)
     }
 }
 
@@ -6243,11 +6618,34 @@ enum BlockHeightMeasurer {
     /// Deliberately the same recipe `SelfSizingTextView.measuredHeight` runs on
     /// its measuring stack (`addMeasuringStack`): `lineFragmentPadding = 0`, an unbounded
     /// container height, the line rule (`TaskBoxLine`), `ensureLayout`,
-    /// `ceil(usedRect.height)`. Anything else here breaks parity.
+    /// `ceil(usedRect.height)` — `TableTextBuilder.textHeight`, which reads a
+    /// body ending in a quoted table as a table row is read (v1.18). Anything
+    /// else here breaks parity.
     static func exactHeight(text ns: NSAttributedString, width: CGFloat) -> CGFloat {
         autoreleasepool {
             let (layoutManager, container, storage) = laidOut(ns, width: width)
-            return withExtendedLifetime(storage) { ceil(layoutManager.usedRect(for: container).height) }
+            return withExtendedLifetime(storage) {
+                TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
+            }
+        }
+    }
+
+    /// How wide `ns` is laid out on lines as long as it likes: its widest
+    /// line as TextKit sets it (`laidOut`), every paragraph flush left
+    /// first, so the width is the text's and not where a centred line
+    /// starts. A picture's caption (1.18, O28) is wrapped to this or its
+    /// picture's column (`BlockLayout.ImageRow.columnWidth`) — the window's
+    /// row and the measurer ask the same function.
+    static func unwrappedWidth(text ns: NSAttributedString) -> CGFloat {
+        autoreleasepool {
+            let flush = NSMutableAttributedString(attributedString: ns)
+            flush.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: flush.length)) { value, range, _ in
+                guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle else { return }
+                style.alignment = .left
+                flush.addAttribute(.paragraphStyle, value: style, range: range)
+            }
+            let (layoutManager, container, storage) = laidOut(flush, width: 100_000)
+            return withExtendedLifetime(storage) { layoutManager.usedRect(for: container).width }
         }
     }
 
@@ -6259,21 +6657,26 @@ enum BlockHeightMeasurer {
     /// every stack it lays out, and one measure pass lays out every text row —
     /// thousands in a prose document, whose peak memory grew with the row
     /// count (5000 paragraphs: 37.7 MB → 26.1 MB, no time cost).
-    static func textInk(text ns: NSAttributedString, width: CGFloat) -> BlockLayout.Spacing.TextInk {
-        autoreleasepool { textInkInPool(text: ns, width: width) }
+    ///
+    /// `printed`: laid out as print lays it out (`TaskBoxLine.printRule`:
+    /// no room for a script's ink at the text's ends), for `PrintRhythm`.
+    static func textInk(text ns: NSAttributedString, width: CGFloat,
+                        printed: Bool = false) -> BlockLayout.Spacing.TextInk {
+        autoreleasepool { textInkInPool(text: ns, width: width, printed: printed) }
     }
 
-    private static func textInkInPool(text ns: NSAttributedString, width: CGFloat) -> BlockLayout.Spacing.TextInk {
-        let (layoutManager, container, storage) = laidOut(ns, width: width)
+    private static func textInkInPool(text ns: NSAttributedString, width: CGFloat,
+                                      printed: Bool) -> BlockLayout.Spacing.TextInk {
+        let (layoutManager, container, storage) = laidOut(ns, width: width, printed: printed)
         return withExtendedLifetime(storage) {
-            let height = ceil(layoutManager.usedRect(for: container).height)
+            let height = TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
             let glyphCount = layoutManager.numberOfGlyphs
             guard glyphCount > 0 else {
                 return .init(height: height, firstBaseline: 0, firstCapHeight: 0, lastBaseline: height)
             }
             func baseline(ofGlyph glyph: Int) -> CGFloat {
                 layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
-                    + layoutManager.location(forGlyphAt: glyph).y
+                    + layoutManager.lineBaseline(atGlyph: glyph)
             }
             var firstLine = NSRange()
             _ = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstLine)
@@ -6290,12 +6693,13 @@ enum BlockHeightMeasurer {
     /// The TextKit 1 stack both functions above lay `ns` out on. The storage
     /// is returned too, and the caller must keep it alive while it reads the
     /// layout: the layout manager does not retain it.
-    private static func laidOut(_ ns: NSAttributedString, width: CGFloat)
+    private static func laidOut(_ ns: NSAttributedString, width: CGFloat, printed: Bool = false)
         -> (NSLayoutManager, NSTextContainer, NSTextStorage) {
         let storage = NSTextStorage(attributedString: ns)
         let layoutManager = NSLayoutManager()
-        // The text views' line rule, for a string that needs it (`TaskBoxLine.needsRule`).
-        layoutManager.delegate = TaskBoxLine.rule(for: ns)
+        // The text views' line rule, for a string that needs it (`TaskBoxLine.needsRule`);
+        // print's for print's ink (`textInk(printed:)`).
+        layoutManager.delegate = printed ? TaskBoxLine.printRule(for: ns) : TaskBoxLine.rule(for: ns)
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -6542,8 +6946,11 @@ enum BlockHeightMeasurer {
                 // the pictures this document has shown (their sizes) and
                 // loading squares for the rest; `.reported` like an image,
                 // so each picture that arrives or fails corrects the row.
-                heights.append(BlockLayout.ImageRow.rowHeight(images: images, imageSizes: imageSizes,
-                                                              fontScale: fontScale, contentWidth: column))
+                // Captions under the pictures (O28) as their text views show
+                // them.
+                heights.append(BlockLayout.ImageRow.rowHeight(
+                    images: images, imageSizes: imageSizes, fontScale: fontScale, contentWidth: column,
+                    captions: BlockLayout.ImageRow.captionStrings(images, theme: theme, fontScale: fontScale)))
                 kinds.append(.reported)
 
             case .svgImage(let source):
@@ -6762,8 +7169,8 @@ enum BlockHeightMeasurer {
             case .blockquote(let content, let level):
                 // A body with formulas (v1.15) — as `measure` with a live engine.
                 let ns = reusing[block.id]
-                    ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
-                                                     math: math)
+                    ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                     renderer: renderer, math: math)
                 converted[block.id] = ns
                 let ink = textInk(text: ns, width: BlockLayout.Quote.bodyWidth(contentWidth: column, level: level,
                                                                                listInset: listInset))
@@ -6772,7 +7179,8 @@ enum BlockHeightMeasurer {
 
             case .alert(let kind, let content):
                 let ns = reusing[block.id]
-                    ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content), renderer: renderer,
+                    ?? BlockTextConverter.quotedBody(renderer.renderQuotedBody(content, tables: .carrier),
+                                                     renderer: renderer,
                                                      ground: MathGround.alert(kind, theme: theme), math: math)
                 converted[block.id] = ns
                 heights[index] = BlockLayout.Alert.titleRowHeight(theme: theme, fontScale: fontScale)
@@ -6856,7 +7264,7 @@ enum BlockHeightMeasurer {
         if let reused = reusing[block.id] {
             return math == nil && reused.containsAttachments ? nil : reused
         }
-        let attributed = renderer.renderQuotedBody(content)
+        let attributed = renderer.renderQuotedBody(content, tables: .carrier)
         guard let math else {
             return BlockTextConverter.needsMath(attributed) ? nil
                 : BlockTextConverter.quotedBody(attributed, renderer: renderer, math: .none)

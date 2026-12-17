@@ -330,12 +330,15 @@ final class ColumnFloorTests: XCTestCase {
     }
 
     /// The real glue: side by side grew a window from 450; a sidebar shown
-    /// meanwhile makes the window's minimum 626 — the give-back stops there.
+    /// meanwhile makes the window's minimum 626 once side by side ended (at
+    /// the leave it is still side by side's own, 700 + 226) — the give-back
+    /// stops there, in its first attempt.
     func testWindowSizeMemoryGivesBackNoLessThanTheWindowsMinimum() {
         let window = window(width: 1150)
-        window.contentMinSize = NSSize(width: 626, height: 300)
+        window.contentMinSize = NSSize(width: 926, height: 300)
         WindowSizeMemory.sideBySideDidGrow(window, from: NSSize(width: 450, height: window.frame.height))
         WindowSizeMemory.sideBySideDidEnd(window)
+        window.contentMinSize = NSSize(width: 626, height: 300)
         drainMainQueue()
         XCTAssertFalse(WindowSizeMemory.sideBySideGrowth.isGrown(group: [ObjectIdentifier(window).hashValue]))
         XCTAssertEqual(window.frame.width, 626)

@@ -43,9 +43,10 @@ struct SourceEditMenuState: Equatable {
     var allowsSavedTextCommands: Bool { !isEditing }
 
     /// ⌥⇧⌘E's title: "Editor Only" only while editing side by side; from
-    /// reading or the editor alone it turns side by side on.
+    /// reading or the editor alone it turns side by side on. A function's
+    /// String is no SwiftUI key, so it is looked up here (`L10n`).
     static func sideBySideTitle(for state: SourceEditMenuState?) -> String {
-        state?.isEditing == true && state?.isSideBySide == true ? "Editor Only" : "Edit Side by Side"
+        state?.isEditing == true && state?.isSideBySide == true ? L10n.tr("Editor Only") : L10n.tr("Edit Side by Side")
     }
 }
 
@@ -395,7 +396,10 @@ enum SideBySideLayout {
 ///   tab of the group — of ANY entry, after Merge All Windows joined two
 ///   grown groups — still shows side by side.
 /// - The entry stays until the give-back really happened (`didGiveBack`):
-///   until then the size to remember is still the pre-grow one.
+///   until then the size to remember is still the pre-grow one. Every
+///   attempt asks what is still owed (`owedWidth`), and an attempt the
+///   window's minimum still forbids (`minimumForbidsGiveBack`: side by
+///   side's own, not lowered yet) gives nothing and forgets nothing.
 /// - Full screen: nothing is remembered meanwhile; leaving side by side in
 ///   full screen defers the give-back to the exit from full screen. Full
 ///   screen ENTERED while side by side needs nothing.
@@ -533,6 +537,58 @@ struct SideBySideGrowthState: Equatable {
             return nil
         }
         return entries[i].preGrowSize.width
+    }
+
+    /// The width still owed to `group`, whose one frame has `size` now —
+    /// asked at EVERY attempt of a give-back, so an attempt that comes a few
+    /// turns late never acts on an old answer. nil: given back already, a
+    /// tab of the group shows side by side again (`didGrow` /
+    /// `didShowWithoutGrowing` cleared the debt), the give-back waits for
+    /// the exit from full screen, or the window closed (`didClose`).
+    /// Resized by hand meanwhile: nothing, and the entry goes (as in
+    /// `didLeave`).
+    mutating func owedWidth(group: Set<Int>, size: NSSize) -> CGFloat? {
+        guard !entries.contains(where: { !$0.sideBySide.isEmpty && !$0.members.isDisjoint(with: group) }),
+              let i = entries.firstIndex(where: { !$0.afterFullScreen && !$0.awaitingGiveBack.isDisjoint(with: group) })
+        else { return nil }
+        guard Self.same(size, entries[i].grownSize) else {
+            entries.remove(at: i)
+            return nil
+        }
+        return entries[i].preGrowSize.width
+    }
+
+    /// An attempt found the group in full screen: the width goes back after
+    /// the exit (`didExitFullScreen`), as when side by side was left there.
+    mutating func waitForFullScreenExit(group: Set<Int>) {
+        for i in entries.indices
+        where entries[i].sideBySide.isEmpty && !entries[i].awaitingGiveBack.isDisjoint(with: group) {
+            entries[i].afterFullScreen = true
+        }
+    }
+
+    /// Whether the window's minimum now (`minimumWidth`) still forbids giving
+    /// anything of `width` back to a window `currentWidth` wide. The action
+    /// that ends side by side runs before SwiftUI's next update, and the
+    /// first attempt can too: the window still has side by side's minimum,
+    /// 700 + the sidebars at their widths NOW, capped at the window. That is
+    /// the width it grew to only while the sidebars are as they were then: a
+    /// sidebar dragged narrower or hidden during side by side lowers it and
+    /// never resizes the window (Documents 220 → 160 in a window grown from
+    /// 800 to 926: 866). Clamped to that minimum, a give-back would keep part
+    /// of the growth and forget the rest. So `sideBySideMinimum`, the minimum
+    /// read when side by side was left, holds the give-back while the
+    /// minimum is still within 1 pt of it and above `width`. Without it (a
+    /// close, the exit from full screen, the wait's last turn) only a minimum
+    /// at the current width is taken for side by side's. Any other minimum is
+    /// the viewer's (400 + the same sidebars) and is given back to: one above
+    /// `width` is where the window ends (`restoredFrame`), and the growth is
+    /// forgotten.
+    static func minimumForbidsGiveBack(width: CGFloat, currentWidth: CGFloat, minimumWidth: CGFloat,
+                                       sideBySideMinimum: CGFloat? = nil) -> Bool {
+        guard width < currentWidth - 1 else { return false }
+        if let sideBySideMinimum, abs(minimumWidth - sideBySideMinimum) < 1, minimumWidth > width + 1 { return true }
+        return minimumWidth > currentWidth - 1
     }
 
     /// The width really went back to `group` (or could not: no window was

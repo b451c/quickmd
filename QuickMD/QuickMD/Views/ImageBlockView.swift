@@ -32,9 +32,13 @@ struct ImageBlockView: View {
     var onEnlarge: (GraphicPreview) -> Void = { _ in }
     /// `MarkdownView.handleLinkActivation` — the text links' handler.
     var onLink: (URL) -> Void = { _ in }
+    /// How the picture and its caption are lined up in the column
+    /// (`MarkdownBlock.drawnAlignment`, #68 T5).
+    let alignment: MarkdownBlock.Alignment
 
     init(url: String, alt: String, width: ImageWidth? = nil, link: URL? = nil, theme: MarkdownTheme,
          documentURL: URL?, fontScale: CGFloat, contentWidth: CGFloat, heightCache: BlockHeightCache? = nil,
+         alignment: MarkdownBlock.Alignment = .natural,
          onEnlarge: @escaping (GraphicPreview) -> Void = { _ in }, onLink: @escaping (URL) -> Void = { _ in }) {
         self.url = url
         self.alt = alt
@@ -45,21 +49,44 @@ struct ImageBlockView: View {
         self.fontScale = fontScale
         self.contentWidth = contentWidth
         self.heightCache = heightCache
+        self.alignment = alignment
         self.onEnlarge = onEnlarge
         self.onLink = onLink
     }
 
     // A two-view TUPLE on purpose (picture, caption): the row's stack puts
     // `ImageBlock.captionSpacing` between them and pads each — the geometry
-    // `ImageBlock.rowHeight` measures.
+    // `ImageBlock.rowHeight` measures. Lined up (`alignment`), EACH is put
+    // in the column's width at that side — the same two views, the same
+    // heights, so the row measures as it always did; what belongs to the
+    // picture (its placeholder, its link and enlarge areas, the hover
+    // button in its corner) moves with it, being inside it.
     var body: some View {
         PictureView(url: url, alt: alt, width: width, link: link, theme: theme, documentURL: documentURL,
                     fontScale: fontScale, contentWidth: contentWidth, heightCache: heightCache,
-                    style: .block, onEnlarge: onEnlarge, onLink: onLink)
+                    style: .block, alignment: alignment, onEnlarge: onEnlarge, onLink: onLink)
+            .alignedInColumn(alignment)
 
         if !alt.isEmpty {
             ImageCaption(alt: alt, color: theme.secondaryTextColor, fontScale: fontScale,
-                         contentWidth: contentWidth)
+                         contentWidth: contentWidth, alignment: alignment)
+                .alignedInColumn(alignment)
+        }
+    }
+}
+
+extension View {
+    /// This view at `alignment`'s side of the column it is offered
+    /// (#68 T5): natural = the view itself, exactly as before (no frame
+    /// added); centred or right = in a frame as wide as the offer, the view
+    /// offered that same width (so it wraps and sizes as before) and placed
+    /// at that side. A frame takes no clicks: only the view does.
+    @ViewBuilder
+    func alignedInColumn(_ alignment: MarkdownBlock.Alignment) -> some View {
+        if alignment == .natural {
+            self
+        } else {
+            frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment.horizontal, vertical: .center))
         }
     }
 }
@@ -73,25 +100,131 @@ struct ImageBlockView: View {
 /// loads, fails and is clicked on its own; until it shows, it is a chip of
 /// its alt text at badge height (`BlockLayout.ImageRow.chipSize`). Lines
 /// break at the measured `contentWidth` (see `ImageFlowLayout`).
-struct ImageRowView: View {
+///
+/// A README's table row of pictures may carry captions (1.18, O28:
+/// `RowImage.caption`): each is drawn under its own picture by `caption` —
+/// the window's text view, which this file does not know (the tests compile
+/// it without the views) — at the size `ImageFlowLayout` measured it, with
+/// its part of the row's search highlights.
+struct ImageRowView<Caption: View>: View {
     let images: [RowImage]
     let theme: MarkdownTheme
     let documentURL: URL?
     let fontScale: CGFloat
     let contentWidth: CGFloat
     let heightCache: BlockHeightCache?
+    /// How each line of pictures is lined up in the column
+    /// (`MarkdownBlock.drawnAlignment`, #68 T5): the row breaks where it
+    /// always did, its lines are placed at that side (`ImageFlowLayout`).
+    var alignment: MarkdownBlock.Alignment = .natural
     var onEnlarge: (GraphicPreview) -> Void = { _ in }
     var onLink: (URL) -> Void = { _ in }
+    /// The row's block and the parse it belongs to: the captions' strings
+    /// are converted once per parse (`TextBlockView.cacheKey`'s rule — a
+    /// new parse brings new captions for every theme, zoom and spacing).
+    var blockId: String = ""
+    var contentVersion: Int = 0
+    /// Find's term and the row's focused match (`DocumentSearch`: the
+    /// row's matches are its captions', in reading order).
+    var searchTerm: String = ""
+    var focusedOccurrence: Int? = nil
+    /// Caption `index`'s view for its string and the focused match among
+    /// its own highlights.
+    let caption: (_ index: Int, _ text: NSAttributedString, _ focusedOccurrence: Int?) -> Caption
+
+    @State private var cachedCaptions: [NSAttributedString?] = []
+    @State private var cachedKey = ""
+
+    private var cacheKey: String { "\(contentVersion)|\(blockId)" }
 
     var body: some View {
-        ImageFlowLayout(separators: images.map(\.separator), fontScale: fontScale, wrapWidth: contentWidth) {
+        let captions = cacheKey == cachedKey && cachedCaptions.count == images.count
+            ? cachedCaptions
+            : BlockLayout.ImageRow.captionStrings(images, theme: theme, fontScale: fontScale)
+        let focus = captions.isEmpty ? [] : Self.focusedOccurrences(in: captions, term: searchTerm,
+                                                                     focused: focusedOccurrence)
+        ImageFlowLayout(separators: images.map(\.separator), fontScale: fontScale, wrapWidth: contentWidth,
+                        alignment: alignment, captions: captions.isEmpty ? nil : .measured(captions)) {
             ForEach(images.indices, id: \.self) { index in
                 let image = images[index]
                 PictureView(url: image.url, alt: image.alt, width: image.width, link: image.link, theme: theme,
                             documentURL: documentURL, fontScale: fontScale, contentWidth: contentWidth,
                             heightCache: heightCache, style: .inline, onEnlarge: onEnlarge, onLink: onLink)
+                if !captions.isEmpty {
+                    if let text = captions[index] {
+                        caption(index, text, focus[index])
+                    } else {
+                        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+                    }
+                }
             }
         }
+        .task(id: cacheKey) {
+            guard !captions.isEmpty else { return }
+            cachedCaptions = captions
+            cachedKey = cacheKey
+        }
+    }
+
+    /// Each caption's focused match: the row's `focused`-th match, counted
+    /// over the captions in order with the matcher their highlights use
+    /// (`searchMatchRanges`), is the n-th of exactly one caption.
+    static func focusedOccurrences(in captions: [NSAttributedString?], term: String, focused: Int?) -> [Int?] {
+        guard var remaining = focused, !term.isEmpty else { return Array(repeating: nil, count: captions.count) }
+        return captions.map { caption in
+            guard remaining >= 0, let caption else { return nil }
+            let count = searchMatchRanges(in: caption, term: term).count
+            defer { remaining -= count }
+            return remaining < count ? remaining : nil
+        }
+    }
+}
+
+/// A text view that remembers Find's term and the focused occurrence it was
+/// last highlighted with (`SelfSizingTextView`: every text kind's view,
+/// a caption's too).
+protocol SearchFocusHolding: NSTextView {
+    var lastSearchTerm: String { get }
+    var lastFocusedOccurrence: Int? { get }
+}
+
+/// Where Find's focused match is drawn in a row of pictures with captions
+/// (1.18, O28): a caption joins no selection (`RowCaptionView`), so no
+/// text view is registered for its row and the list cannot ask the row's
+/// view (`displayedTextView`); ⌘G into a row taller than the window then
+/// centred the row's middle and could leave the match off screen. The
+/// caption holding the row's focused match is the one whose view was last
+/// highlighted with a focused occurrence of the current term
+/// (`ImageRowView.focusedOccurrences` gives one to that caption alone).
+enum RowCaptionMatch {
+    /// The middle, in `target`'s coordinates, of the focused match of
+    /// `term` among the caption views under `row` (the row's cell); nil
+    /// when no caption there holds it (not built yet, another term). The
+    /// row is laid out first: ⌘G replaces the row's root view in the same
+    /// turn it asks (`refreshMaterializedRootViews`, then `scroll(to:)`),
+    /// and its captions take the new focused occurrence only when laid out
+    /// — until then the PREVIOUS match's caption still holds one, and the
+    /// jump would centre that match.
+    static func midY(in row: NSView, term: String, to target: NSView) -> CGFloat? {
+        guard !term.isEmpty else { return nil }
+        row.layoutSubtreeIfNeeded()
+        guard let caption = focusedCaption(in: row, term: term),
+              let occurrence = caption.lastFocusedOccurrence,
+              let rect = caption.searchMatchRect(term: term, occurrence: occurrence) else { return nil }
+        return caption.convert(rect, to: target).midY
+    }
+
+    /// Depth first: the first caption view highlighted with a focused
+    /// occurrence of `term`.
+    static func focusedCaption(in view: NSView, term: String) -> (any SearchFocusHolding)? {
+        if let textView = view as? any SearchFocusHolding, textView.lastFocusedOccurrence != nil,
+           textView.lastSearchTerm == term {
+            return textView
+        }
+        for subview in view.subviews {
+            if let found = focusedCaption(in: subview, term: term) { return found }
+        }
+        return nil
     }
 }
 
@@ -123,6 +256,9 @@ struct PictureView: View {
     let contentWidth: CGFloat
     let heightCache: BlockHeightCache?
     let style: Style
+    /// The block's alignment (`ImageBlockView`): the folder-access card,
+    /// as wide as the picture's cap, keeps its content at that side.
+    let alignment: MarkdownBlock.Alignment
     let onEnlarge: (GraphicPreview) -> Void
     let onLink: (URL) -> Void
 
@@ -143,8 +279,52 @@ struct PictureView: View {
     /// enlarge button.
     @State private var isHovered = false
 
+    /// What the picture's ONE load task does next. Every load — the first,
+    /// a look again after a reload, a retry after a folder grant, the Grant
+    /// button — runs in the `.task(id: LoadKey)`, never in an unstructured
+    /// `Task`: SwiftUI cancels that task when the url changes or the row goes
+    /// away, and a cancelled load applies nothing. Why: the table keeps this
+    /// view's state when a cell shows another picture under the same block id
+    /// (`image-N` after a block was inserted above), and a look started for
+    /// the old picture used to land in the new one — its picture and its
+    /// height under the other picture's caption.
+    struct LoadRequest: Equatable {
+        enum Kind: Equatable {
+            /// `loadImage()`: the first load, or again after a folder grant.
+            case load
+            /// `lookAgain`: the window re-read its document.
+            case lookAgain
+            /// The Grant button / menu item: asks even after a decline.
+            case explicitAccess
+        }
+
+        var serial = 0
+        var kind = Kind.load
+        /// When it was asked for (`ImageLoader.now()`): a look again shares a
+        /// decode that began after it (`ImageLoader.load(requestedAt:)`).
+        var requestedAt: UInt64 = 0
+    }
+
+    private struct LoadKey: Equatable {
+        let url: String
+        let request: LoadRequest
+    }
+
+    @State private var request = LoadRequest()
+    /// The request the task took up last, and for which url: a request is
+    /// taken up once (the same key again, a row that re-appears, loads), and
+    /// never for another picture (a url that changed loads).
+    @State private var takenSerial = 0
+    @State private var takenURL: String?
+    /// The request whose run ended last, not cancelled (`isAnsweringGrantClick`).
+    @State private var endedSerial = 0
+    /// A reload asked for a look while a Grant click was answered: asked
+    /// once that click's run ends (`runLoad`), never dropped.
+    @State private var lookHeardWhileAnswering = false
+
     init(url: String, alt: String, width: ImageWidth?, link: URL?, theme: MarkdownTheme, documentURL: URL?,
          fontScale: CGFloat, contentWidth: CGFloat, heightCache: BlockHeightCache?, style: Style,
+         alignment: MarkdownBlock.Alignment = .natural,
          onEnlarge: @escaping (GraphicPreview) -> Void, onLink: @escaping (URL) -> Void) {
         self.url = url
         self.alt = alt
@@ -156,6 +336,7 @@ struct PictureView: View {
         self.contentWidth = contentWidth
         self.heightCache = heightCache
         self.style = style
+        self.alignment = alignment
         self.onEnlarge = onEnlarge
         self.onLink = onLink
         let source = ImageSource.resolve(url, documentURL: documentURL)
@@ -192,8 +373,8 @@ struct PictureView: View {
                 placeholder
             }
         }
-        .task(id: url) {
-            await loadImage()
+        .task(id: LoadKey(url: url, request: request)) { [request] in
+            await runLoad(request)
         }
         // A folder was granted (here, another picture, another window):
         // a picture denied under it loads now, without another click.
@@ -201,8 +382,103 @@ struct PictureView: View {
             guard let deniedURL = accessDeniedURL, let folder = note.object as? URL,
                   FolderAccessBroker.covers(FolderAccessBroker.canonicalPath(folder),
                                             FolderAccessBroker.canonicalPath(deniedURL)) else { return }
-            Task { await loadImage() }
+            ask(.load)
         }
+        // This window re-read its document (watcher, package swap, ⌘R): a
+        // local picture looks again — the cell and its `.task(id:)` outlive
+        // the reload (`ImageLoader.picturesMayHaveChanged`). A row waiting on
+        // its Grant card stays as it is: the grant reloads it. A Grant click
+        // not yet answered is never replaced by a look (the click would be
+        // lost: the look never asks, so a declined folder stayed unasked);
+        // the look waits for the click's run instead (its retry may have
+        // read the picture before the reload), never dropped.
+        .onReceive(NotificationCenter.default.publisher(for: ImageLoader.picturesMayHaveChanged)) { note in
+            guard ImageLoader.isBaseFolder(note.object, of: documentURL),
+                  case .file? = source, accessDeniedURL == nil else { return }
+            if isAnsweringGrantClick {
+                lookHeardWhileAnswering = true
+                return
+            }
+            ask(.lookAgain)
+        }
+        #if DEBUG
+        // Tests only: the Grant card's click (`retryWithAccess`, the button's
+        // own action). A hosted SwiftUI button has no accessibility node to
+        // press until an assistive app asks for one.
+        .onReceive(NotificationCenter.default.publisher(for: Self.pressGrantForTesting)) { _ in
+            if accessDeniedURL != nil { retryWithAccess() }
+        }
+        #endif
+    }
+
+    /// The Grant button's request is pending (not taken up yet) or running
+    /// (its load or its panel not done): until it ends, a look again would
+    /// cancel it, so a look heard meanwhile waits for it
+    /// (`lookHeardWhileAnswering`).
+    private var isAnsweringGrantClick: Bool {
+        request.kind == .explicitAccess && endedSerial != request.serial
+    }
+
+    /// Hands the load task a new request (`LoadRequest`).
+    private func ask(_ kind: LoadRequest.Kind) {
+        request = LoadRequest(serial: request.serial &+ 1, kind: kind, requestedAt: ImageLoader.now())
+    }
+
+    #if DEBUG
+    /// Tests only: hears every run of the load task end — the url it ran
+    /// for, whether SwiftUI had cancelled it (its result applied nowhere),
+    /// the picture this view shows after it and the file its Grant card
+    /// names, if it shows one (`PictureViewTests`; a test awaits this
+    /// instead of sleeping, constraint 28).
+    @MainActor static var loadDidEndForTesting: ((_ url: String, _ wasCancelled: Bool, _ shown: NSImage?,
+                                                  _ grantCardFile: URL?) -> Void)?
+
+    /// Tests only: the folder-access broker pictures ask, as in the sandbox
+    /// (the test host is not sandboxed, so no unreadable picture would ever
+    /// reach the access path); its environment counts the panels.
+    @MainActor static var folderAccessForTesting: FolderAccessBroker?
+
+    /// Tests only: posted, a row showing its Grant card is clicked.
+    static let pressGrantForTesting = Notification.Name("QuickMD.PictureView.pressGrantForTesting")
+    #endif
+
+    /// Whether an unreadable picture is the sandbox's doing (a folder grant
+    /// helps) rather than a POSIX permission (`folderAccessFile`).
+    @MainActor
+    private var isSandboxed: Bool {
+        #if DEBUG
+        if Self.folderAccessForTesting != nil { return true }
+        #endif
+        return SandboxAccessManager.isSandboxed
+    }
+
+    /// The load task's body (`LoadRequest`). Cancelled before it ran (the key
+    /// moved on at once): nothing. The request is the one of this task's key
+    /// (captured with it), taken up only for the url it was made for.
+    @MainActor
+    private func runLoad(_ request: LoadRequest) async {
+        if !Task.isCancelled {
+            let kind = takenURL == url && takenSerial != request.serial ? request.kind : .load
+            if takenURL != url { takenURL = url }
+            if takenSerial != request.serial { takenSerial = request.serial }
+            switch kind {
+            case .load: await loadImage()
+            case .lookAgain: await lookAgain(requestedAt: request.requestedAt)
+            case .explicitAccess: await loadImage(explicitAccess: true)
+            }
+            if !Task.isCancelled, endedSerial != request.serial { endedSerial = request.serial }
+            // A look a reload asked for while this run answered a Grant
+            // click: now (a run that ends with the Grant card skips it, as
+            // a look on the card does; a cancelled run leaves it to the run
+            // that replaces it).
+            if !Task.isCancelled, lookHeardWhileAnswering {
+                lookHeardWhileAnswering = false
+                if accessDeniedURL == nil { ask(.lookAgain) }
+            }
+        }
+        #if DEBUG
+        Self.loadDidEndForTesting?(url, Task.isCancelled, image, accessDeniedURL)
+        #endif
     }
 
     /// What stands in for the picture until it shows (or for good).
@@ -213,7 +489,7 @@ struct PictureView: View {
                 // Unlinked: the chip asks for the folder, as the card's button does.
                 if link == nil {
                     Button {
-                        Task { await retryWithAccess() }
+                        retryWithAccess()
                     } label: {
                         chip
                     }
@@ -307,7 +583,7 @@ struct PictureView: View {
 
     private var grantAccessMenuItem: some View {
         Button("Grant Folder Access\u{2026}") {
-            Task { await retryWithAccess() }
+            retryWithAccess()
         }
     }
 
@@ -428,12 +704,13 @@ struct PictureView: View {
                 accessDeniedMessage(for: fileURL)
             }
             Button("Grant Folder Access") {
-                Task { await retryWithAccess() }
+                retryWithAccess()
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
         }
-        .frame(maxWidth: Metrics.displayWidth(fontScale: fontScale, contentWidth: contentWidth))
+        .frame(maxWidth: Metrics.displayWidth(fontScale: fontScale, contentWidth: contentWidth),
+               alignment: alignment == .right ? .trailing : .center)
         .padding(.vertical, 12)
     }
 
@@ -481,31 +758,61 @@ struct PictureView: View {
             guard await RemoteFetchGate.waitUntilStable(url) else { return }
         }
         let first = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
+        // Cancelled (another picture, a newer request, the row gone): no
+        // result applied and no folder asked for on the old picture's behalf.
+        guard !Task.isCancelled else { return }
         if case .failure(let loadFailure) = first,
-           let fileURL = loadFailure.folderAccessFile(isSandboxed: SandboxAccessManager.isSandboxed) {
-            // Sandboxed, and the file exists but couldn't be read: request
-            // access and retry. (Unsandboxed: the plain error below — no
-            // Grant affordance a folder panel could not honour.)
-            let granted = await SandboxAccessManager.shared.requestAccess(
-                forFileAt: fileURL, documentURL: documentURL, explicit: explicitAccess)
-            guard granted else {
-                guard !Task.isCancelled else { return }
-                image = nil
-                accessDeniedURL = fileURL
-                return
-            }
+           let fileURL = loadFailure.folderAccessFile(isSandboxed: isSandboxed) {
+            await resolveAccess(to: fileURL, source: source, failed: first, explicit: explicitAccess, mayAsk: true)
+            return
+        }
+        apply(first)
+    }
+
+    /// Sandboxed, and the file exists but couldn't be read: access first (a
+    /// saved grant is restored even where no panel could help), then the
+    /// picture again. Refused: the Grant card, or the plain error when no
+    /// folder a panel could grant helps (a file in a TextBundle the app
+    /// already reads) — no affordance a panel could not honour. `mayAsk`
+    /// false: never a panel (a look again); a grant there is restored and a
+    /// refusal shows the same card.
+    @MainActor
+    private func resolveAccess(to fileURL: URL, source: ImageSource, failed first: Result<NSImage, ImageLoadFailure>,
+                               explicit: Bool, mayAsk: Bool) async {
+        let access = await folderAccess(for: fileURL, explicit: explicit, mayAsk: mayAsk)
+        guard !Task.isCancelled else { return }
+        switch access {
+        case .granted:
             let retry = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel)
             guard !Task.isCancelled else { return }
             apply(retry)
-            return
+        case .grantCard:
+            image = nil
+            if failure != nil { failure = nil }
+            accessDeniedURL = fileURL
+        case .plainError:
+            apply(first)
         }
-        guard !Task.isCancelled else { return }
-        apply(first)
+    }
+
+    /// The broker's answer for `file`. `mayAsk` true: a panel unless some
+    /// window is in Source Edit (`SandboxAccessManager.mayRaisePanel`),
+    /// always for an `explicit` request. False: never a panel.
+    @MainActor
+    private func folderAccess(for file: URL, explicit: Bool, mayAsk: Bool) async -> FolderAccessBroker.PictureAccess {
+        #if DEBUG
+        let broker = Self.folderAccessForTesting
+        #else
+        let broker: FolderAccessBroker? = nil
+        #endif
+        return await SandboxAccessManager.shared.pictureAccess(forFileAt: file, documentURL: documentURL,
+                                                               explicit: explicit, mayAsk: mayAsk, broker: broker)
     }
 
     private func apply(_ result: Result<NSImage, ImageLoadFailure>) {
         switch result {
         case .success(let loaded):
+            if failure != nil { failure = nil }
             heightCache?.setImageSize(loaded.size, for: url)
             if loaded !== image { image = loaded }
         case .failure(let loadFailure):
@@ -516,12 +823,43 @@ struct PictureView: View {
         }
     }
 
-    /// The Grant button / menu item: an explicit request, which asks even
-    /// for a folder declined earlier in this session.
+    /// A local picture after a reload: the same load, but the row keeps what
+    /// it shows until the answer is in (no spinner, no placeholder height in
+    /// between) and changes only when the answer differs: an unchanged file
+    /// is one `stat` and the cached instance (nothing redrawn), a changed one
+    /// shows the new picture, a gone or broken one the error a fresh open
+    /// shows. A file the sandbox does not let us read NEVER raises a panel
+    /// here: a saved or earlier grant is used, else the row shows its Grant
+    /// card and only the reader's click asks. Why: a look is caused by a
+    /// reload, also another window's (its Source Edit save, any document in
+    /// the same folder), and an app-modal panel there took the keyboard in
+    /// the middle of that window's edit (constraint 26).
+    /// A row waiting on its Grant card stays as it is: the grant reloads it
+    /// (`folderAccessGranted`). `requestedAt`: when the reload asked (rows
+    /// that heard it together share one decode).
     @MainActor
-    private func retryWithAccess() async {
+    private func lookAgain(requestedAt: UInt64) async {
+        guard let source, case .file = source, accessDeniedURL == nil else { return }
+        let result = await ImageLoader.load(raw: url, source: source, maxPixel: ImageLoader.displayMaxPixel,
+                                            requestedAt: requestedAt)
+        guard !Task.isCancelled else { return }
+        switch result {
+        case .success:
+            apply(result)
+        case .failure(let loadFailure):
+            if let fileURL = loadFailure.folderAccessFile(isSandboxed: isSandboxed) {
+                await resolveAccess(to: fileURL, source: source, failed: result, explicit: false, mayAsk: false)
+            } else if image != nil || failure != loadFailure {
+                apply(result)
+            }
+        }
+    }
+
+    /// The Grant button / menu item: an explicit request, which asks even
+    /// for a folder declined earlier in this session (run by the load task).
+    private func retryWithAccess() {
         accessDeniedURL = nil
-        await loadImage(explicitAccess: true)
+        ask(.explicitAccess)
     }
 
     // MARK: - Error View
@@ -597,7 +935,9 @@ struct GraphicPreviewOverlay: View {
             case .image(let image, let title, let fileURL, let loadDetail):
                 VStack(spacing: 0) {
                     HStack {
-                        Text(title.isEmpty ? "Image" : title)
+                        // The title is the document's (shown as it is);
+                        // "Image" without one is ours, a key.
+                        (title.isEmpty ? Text("Image") : Text(verbatim: title))
                             .lineLimit(1)
                             .foregroundColor(theme.textColor)
                         Spacer()

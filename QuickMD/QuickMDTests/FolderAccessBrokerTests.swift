@@ -172,12 +172,164 @@ final class FolderAccessBrokerTests: XCTestCase {
         XCTAssertTrue(FolderAccessBroker.covers("/a/b", "/a/b"))
         XCTAssertFalse(FolderAccessBroker.covers("/a/b", "/a/bc/x.png"), "a prefix of a NAME is not a folder")
         XCTAssertTrue(FolderAccessBroker.covers("/", "/x"))
-        XCTAssertEqual(FolderAccessBroker.folderToAsk(forFileAt: file("docs/badges/a.svg"), documentURL: document)
+        XCTAssertEqual(FolderAccessBroker.folderToAsk(forFileAt: file("docs/badges/a.svg"), documentURL: document)?
                         .standardizedFileURL.path, file("docs").standardizedFileURL.path)
-        XCTAssertEqual(FolderAccessBroker.folderToAsk(forFileAt: file("elsewhere/a.svg"), documentURL: document)
+        XCTAssertEqual(FolderAccessBroker.folderToAsk(forFileAt: file("elsewhere/a.svg"), documentURL: document)?
                         .standardizedFileURL.path, file("elsewhere").standardizedFileURL.path)
-        XCTAssertEqual(FolderAccessBroker.folderToAsk(forFileAt: file("elsewhere/a.svg"), documentURL: nil)
+        XCTAssertEqual(FolderAccessBroker.folderToAsk(forFileAt: file("elsewhere/a.svg"), documentURL: nil)?
                         .standardizedFileURL.path, file("elsewhere").standardizedFileURL.path)
+    }
+
+    /// A TextBundle (#73) is a package: a panel shows it as a file, so it is
+    /// never the folder asked for, nor any folder inside it. A file inside a
+    /// bundle the app already reads (it opened it) asks for nothing at all.
+    func testATextBundleIsNeverTheFolderAsked() {
+        let notes = URL(fileURLWithPath: "/Users/reader/Notes", isDirectory: true)
+        let bundle = notes.appendingPathComponent("Zażółć notes.textbundle", isDirectory: true)
+        let text = bundle.appendingPathComponent("text.md")
+        let readable: (String) -> Bool = { _ in true }
+        let unreadable: (String) -> Bool = { _ in false }
+        func ask(_ file: URL, _ document: URL?, _ isReadable: @escaping (String) -> Bool) -> String? {
+            FolderAccessBroker.folderToAsk(forFileAt: file, documentURL: document, isReadable: isReadable)?
+                .standardizedFileURL.path
+        }
+        // `../x.png` beside the bundle: the folder that holds it, as for a .md there.
+        XCTAssertEqual(ask(notes.appendingPathComponent("x.png"), text, readable), notes.path)
+        XCTAssertEqual(ask(notes.appendingPathComponent("x.png"), text, unreadable), notes.path)
+        // Its own assets, the bundle opened (readable): nothing to ask.
+        XCTAssertNil(ask(bundle.appendingPathComponent("assets/a.png"), text, readable))
+        XCTAssertNil(ask(bundle.appendingPathComponent("assets/deep/b.png"), text, readable))
+        // text.md opened on its own (the app has only that file): the bundle's folder.
+        XCTAssertEqual(ask(bundle.appendingPathComponent("assets/a.png"), text, unreadable), notes.path)
+        // A picture in ANOTHER bundle: the folder that holds that one, or
+        // nothing when the app already reads it.
+        let other = URL(fileURLWithPath: "/Volumes/Disk/Other.TEXTBUNDLE/assets/c.png")
+        XCTAssertEqual(ask(other, text, unreadable), "/Volumes/Disk")
+        XCTAssertNil(ask(other, text, readable))
+        // A folder inside a bundle that is not the document's: lifted too.
+        XCTAssertEqual(ask(bundle.appendingPathComponent("assets/deep/b.png"),
+                           URL(fileURLWithPath: "/Elsewhere/doc.md"), unreadable), notes.path)
+        // Nested by mistake: the OUTERMOST, so the answer is never inside a package.
+        XCTAssertEqual(ask(bundle.appendingPathComponent("In.textbundle/assets/d.png"), nil, unreadable), notes.path)
+        // Control: plain documents ask exactly as before (no bundle on the way).
+        let doc = notes.appendingPathComponent("doc.md")
+        XCTAssertEqual(ask(notes.appendingPathComponent("img/a.png"), doc, readable), notes.path)
+        XCTAssertEqual(ask(URL(fileURLWithPath: "/Elsewhere/b.png"), doc, readable), "/Elsewhere")
+        XCTAssertEqual(ask(notes.appendingPathComponent("Y.textbundle/assets/a.png"), doc, readable), notes.path,
+                       "covered by the .md's own folder: that folder, never the bundle")
+        XCTAssertEqual(ask(URL(fileURLWithPath: "/Elsewhere/b.png"), nil, unreadable), "/Elsewhere")
+    }
+
+    /// A picture asks for access FIRST, so a saved grant
+    /// covering a picture inside a bundle the app reads (`folderToAsk` nil)
+    /// is restored; deciding the card before asking skipped it. Refused:
+    /// the plain error where no panel helps, else the card.
+    func testAPictureRestoresASavedGrantEvenWhereNoPanelCouldHelp() async throws {
+        let bundle = file("docs/Notes.textbundle")
+        try FileManager.default.createDirectory(at: bundle.appendingPathComponent("assets"),
+                                                withIntermediateDirectories: true)
+        let text = bundle.appendingPathComponent("text.md")
+        let picture = bundle.appendingPathComponent("assets/a.png")
+        XCTAssertNil(FolderAccessBroker.folderToAsk(forFileAt: picture, documentURL: text),
+                     "precondition: the test process reads the bundle, so no panel could help")
+        let world = World()
+        world.saved = [file("docs")]
+        var access = broker(world)
+        let saved = await access.pictureAccess(forFileAt: picture, documentURL: text, explicit: false)
+        XCTAssertEqual(saved, .granted)
+        XCTAssertEqual(world.restored.map(FolderAccessBroker.canonicalPath),
+                       [FolderAccessBroker.canonicalPath(file("docs"))], "the saved grant was restored")
+        XCTAssertTrue(world.prompts.isEmpty)
+
+        // Nothing saved: refused without a panel, and the plain error.
+        let bare = World()
+        access = broker(bare)
+        let plain = await access.pictureAccess(forFileAt: picture, documentURL: text, explicit: true)
+        XCTAssertEqual(plain, .plainError)
+        XCTAssertTrue(bare.prompts.isEmpty)
+        XCTAssertTrue(bare.restored.isEmpty)
+        // A picture a panel could grant, declined: the card.
+        let card = await access.pictureAccess(forFileAt: file("elsewhere/b.png"), documentURL: text, explicit: false)
+        XCTAssertEqual(card, .grantCard)
+        XCTAssertEqual(bare.prompts, [FolderAccessBroker.canonicalPath(file("elsewhere"))])
+
+        // The view asks through it, with no pre-check of its own (pinned on
+        // the source: the view cannot run in a test).
+        let view = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("QuickMD/Views/ImageBlockView.swift"),
+                              encoding: .utf8)
+        XCTAssertTrue(view.contains("SandboxAccessManager.shared.pictureAccess("))
+        XCTAssertFalse(view.contains("folderToAsk("), "the view decides nothing before asking")
+    }
+
+    /// Never a folder inside ANY package, not only a
+    /// TextBundle. On a real tree the system answers (`.isPackageKey`): an
+    /// `.app` and an `.rtfd` are packages on every Mac; a folder whose name
+    /// only has a dot is not. The lift goes to the folder holding the
+    /// OUTERMOST package, and a package the app reads asks for nothing.
+    func testAFolderInsideAnyPackageIsLiftedOutOfIt() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FolderAccessBrokerTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("Tool.app", isDirectory: true)
+        let help = app.appendingPathComponent("Contents/Resources/Help.textbundle/assets", isDirectory: true)
+        let rtfd = root.appendingPathComponent("Letter.rtfd", isDirectory: true)
+        let dotted = root.appendingPathComponent("v1.2", isDirectory: true)
+        for folder in [help, rtfd, dotted] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        XCTAssertTrue(FolderAccessBroker.isPackage(app), "precondition: the system calls an .app a package")
+        XCTAssertTrue(FolderAccessBroker.isPackage(rtfd), "precondition: and an .rtfd")
+        XCTAssertFalse(FolderAccessBroker.isPackage(dotted))
+        XCTAssertFalse(FolderAccessBroker.isPackage(root.appendingPathComponent("gone.app")), "nothing there: no")
+        let unreadable: (String) -> Bool = { _ in false }
+        let readable: (String) -> Bool = { _ in true }
+        func ask(_ file: URL, _ document: URL?, _ isReadable: @escaping (String) -> Bool) -> String? {
+            FolderAccessBroker.folderToAsk(forFileAt: file, documentURL: document, isReadable: isReadable)?
+                .standardizedFileURL.path
+        }
+        let rootPath = root.standardizedFileURL.path
+        // A picture deep in an app (through a TextBundle inside it): the
+        // folder that holds the APP, the outermost package.
+        XCTAssertEqual(ask(help.appendingPathComponent("a.png"), nil, unreadable), rootPath)
+        XCTAssertEqual(ask(app.appendingPathComponent("Contents/Resources/b.png"), nil, unreadable), rootPath)
+        XCTAssertEqual(ask(rtfd.appendingPathComponent("c.png"), nil, unreadable), rootPath)
+        // A document inside a package: its folder would be in the package too.
+        let readme = app.appendingPathComponent("Contents/Resources/README.md")
+        XCTAssertEqual(ask(app.appendingPathComponent("Contents/Resources/img/d.png"), readme, unreadable), rootPath)
+        // The app reads the package: nothing a panel could add.
+        XCTAssertNil(ask(rtfd.appendingPathComponent("c.png"), nil, readable))
+        // Control: a folder with a dot is a folder.
+        XCTAssertEqual(ask(dotted.appendingPathComponent("e.png"), nil, unreadable),
+                       dotted.standardizedFileURL.path)
+        // The walk itself, with the answer injected (no host knowledge):
+        // the first package from the root down wins.
+        let byName: (URL) -> Bool = { $0.pathExtension == "plug" }
+        XCTAssertEqual(FolderAccessBroker.folderToAsk(
+                           forFileAt: URL(fileURLWithPath: "/a/Outer.plug/b/Inner.plug/c/f.png"), documentURL: nil,
+                           isReadable: unreadable, isPackage: byName)?.path, "/a")
+        XCTAssertEqual(FolderAccessBroker.folderToAsk(
+                           forFileAt: URL(fileURLWithPath: "/a/b/f.png"), documentURL: nil,
+                           isReadable: unreadable, isPackage: byName)?.path, "/a/b")
+    }
+
+    /// Through the broker: a picture inside the bundle the window shows never
+    /// raises a panel (the test process reads the bundle, as the app reads a
+    /// package it opened); `../x.png` asks for the bundle's folder, once.
+    func testAPictureInsideTheOpenedBundleNeverAsksAndOneBesideItAsksForItsFolder() async throws {
+        let bundle = file("docs/Notes.textbundle")
+        try FileManager.default.createDirectory(at: bundle.appendingPathComponent("assets"),
+                                                withIntermediateDirectories: true)
+        let text = bundle.appendingPathComponent("text.md")
+        let world = World()
+        let access = broker(world)
+        let inside = await access.requestAccess(forFileAt: bundle.appendingPathComponent("assets/a.png"),
+                                                documentURL: text, explicit: true)
+        XCTAssertFalse(inside)
+        XCTAssertTrue(world.prompts.isEmpty, "no panel for a file in the opened bundle, not even on a click")
+        let beside = await access.requestAccess(forFileAt: file("docs/x.png"), documentURL: text, explicit: false)
+        XCTAssertFalse(beside, "declined: the World answers nil")
+        XCTAssertEqual(world.prompts, [FolderAccessBroker.canonicalPath(file("docs"))])
     }
 
     /// Source Edit (seam review S1): an automatic request may not ask —
@@ -487,5 +639,26 @@ final class FolderAccessBrokerTests: XCTestCase {
         registry.set(old, window: other, active: false)
         XCTAssertFalse(registry.isEditing(old))
         XCTAssertFalse(registry.isEditing(nil))
+    }
+
+    /// "Never while editing" is app-wide for automatic requests:
+    /// the registry answers for ANY window too, and ends by the
+    /// token like the per-document answer (a rename while editing leaves
+    /// nothing behind that would silence every picture).
+    func testSourceEditRegistryAnswersForAnyWindow() {
+        var registry = SourceEditRegistry()
+        let first = file("docs/one.md"), renamed = file("docs/uno.md"), second = file("docs/two.md")
+        let window = UUID(), other = UUID()
+        XCTAssertFalse(registry.isEditingAnywhere)
+        registry.set(first, window: window, active: true)
+        XCTAssertTrue(registry.isEditingAnywhere)
+        XCTAssertFalse(registry.isEditing(second), "control: the other document itself is not edited")
+        registry.set(second, window: other, active: true)
+        registry.set(renamed, window: window, active: false)
+        XCTAssertTrue(registry.isEditingAnywhere, "another window still edits")
+        registry.set(second, window: other, active: false)
+        XCTAssertFalse(registry.isEditingAnywhere, "the last session ended")
+        registry.set(nil, window: window, active: true)
+        XCTAssertFalse(registry.isEditingAnywhere, "no document, no session")
     }
 }
