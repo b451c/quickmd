@@ -3294,7 +3294,8 @@ struct MarkdownRenderer: Sendable {
                                            fencesAreBlocks: blockFences != nil,
                                            standIns: formulas.isEmpty ? nil : standIns,
                                            headingLine: headings ? { headingLines.insert($0) } : nil,
-                                           htmlLine: headings ? { htmlLines[$0] = $1 } : nil,
+                                           htmlLine: headings && raw.contains(where: leadsWithTag)
+                                               ? { htmlLines[$0] = $1 } : nil,
                                            definitions: definitions, tookHardBreak: nil)
         var result: [(line: QuotedBodyLine, first: Int)] = []
         result.reserveCapacity(joined.count + formulas.count)
@@ -3576,10 +3577,13 @@ struct MarkdownRenderer: Sendable {
     private static func textLines(_ raw: [String], headings: Bool, definitions: InlineDrawnWalk.Definitions,
                                   columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
         var headingLines = Set<Int>()
+        // Only a line led by `<` is ever reported (`quotedHTMLShape`): a
+        // body without one passes no callback, so it allocates none.
         var htmlLines: [Int: QuotedHTMLLine] = [:]
         let joined = joinSoftBreaksIndexed(raw, quoteBody: true,
                                            headingLine: headings ? { headingLines.insert($0) } : nil,
-                                           htmlLine: headings ? { htmlLines[$0] = $1 } : nil,
+                                           htmlLine: headings && raw.contains(where: leadsWithTag)
+                                               ? { htmlLines[$0] = $1 } : nil,
                                            definitions: definitions, tookHardBreak: nil)
         var result: [(line: QuotedBodyLine, first: Int)] = []
         result.reserveCapacity(joined.count)
