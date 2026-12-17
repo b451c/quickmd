@@ -279,6 +279,41 @@ enum WindowTabbing {
         registeredDocumentWindows.add(window)
     }
 
+    /// The windows state restoration brought back at launch. AppKit restores
+    /// a tab group as a group, and a window the reader kept apart as a window
+    /// of its own, untabbed: merged by hand, such windows ended in one group
+    /// — a layout the reader never left (issue #74 review). Weak.
+    private static let restoredWindows = NSHashTable<NSWindow>.weakObjects()
+
+    /// Marks `windows` as brought back by state restoration
+    /// (`watchRestorationAtLaunch`; the tests).
+    static func noteRestored(_ windows: [NSWindow]) {
+        windows.forEach { restoredWindows.add($0) }
+    }
+
+    /// Notes every window that exists when AppKit has finished restoring
+    /// windows. MEASURED on macOS 27.2: the restorer creates and orders in
+    /// all of them before `didFinishRestoringWindowsNotification`; a
+    /// document opened at the same launch gets its window after it; the
+    /// notification comes at every launch, also with nothing to restore
+    /// (then before `didFinishLaunching`, before any document window). The
+    /// views of restored windows attach before or after it — the ones
+    /// before it were tabs of a restored group in every run, `.tab` anyway.
+    /// Call before the first window exists (`QuickMDApp.init`). `center` and
+    /// `windows` are the tests' seams.
+    static func watchRestorationAtLaunch(center: NotificationCenter = .default,
+                                         windows: @escaping () -> [NSWindow] = { NSApplication.shared.windows }) {
+        final class TokenBox { var token: NSObjectProtocol? }
+        let box = TokenBox()
+        box.token = center.addObserver(
+            forName: NSApplication.didFinishRestoringWindowsNotification, object: nil, queue: nil
+        ) { _ in
+            noteRestored(windows())
+            if let token = box.token { center.removeObserver(token) }
+            box.token = nil
+        }
+    }
+
     /// Whether a document window other than `excluded` is open: shown, or
     /// in the Dock. A closed window is neither (it stays registered until it
     /// is freed). THE answer to "is a document still open" — the Open Folder
@@ -294,8 +329,9 @@ enum WindowTabbing {
         /// Already in a tab group: AppKit tabbed it, or the group came back
         /// with state restoration or the reader's Merge All Windows.
         case tab
-        /// A window of its own: separate windows on, no other document
-        /// window shown, or full screen on either side.
+        /// A window of its own: separate windows on, a window state
+        /// restoration brought back on its own, no other document window
+        /// shown, or full screen on either side.
         case standalone
         /// Not a tab while an ordinary window could take it as one.
         case merge
@@ -307,14 +343,16 @@ enum WindowTabbing {
     /// (checked first): it must never resize the group to the remembered size
     /// — e.g. a tab group brought back by state restoration, or one the
     /// reader made with Merge All Windows. Separate windows only rule out the
-    /// fallback merge. Merging by hand is for ordinary windows only: in full
+    /// fallback merge. A window restoration brought back on its own stays one:
+    /// the reader left it apart (`restoredWindows`). Merging by hand is for
+    /// ordinary windows only: in full
     /// screen the window already has its own Space, and moving it into
     /// another window's tab group then leaves a half-empty black full-screen
     /// Space without a menu bar.
     static func joining(_ newWindow: NSWindow, among documentWindows: [NSWindow],
                         in defaults: UserDefaults = .standard) -> Joining {
         if (newWindow.tabbedWindows?.count ?? 0) > 1 { return .tab }
-        guard !separateWindowsEnabled(in: defaults),
+        guard !separateWindowsEnabled(in: defaults), !restoredWindows.contains(newWindow),
               let host = host(for: newWindow, among: documentWindows),
               !host.styleMask.contains(.fullScreen), !newWindow.styleMask.contains(.fullScreen) else {
             return .standalone

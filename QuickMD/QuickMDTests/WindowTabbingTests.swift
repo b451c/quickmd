@@ -347,6 +347,59 @@ final class WindowTabbingTests: XCTestCase {
         }
     }
 
+    /// A restore at launch brings a window the reader kept apart back on its
+    /// own, untabbed, beside the others: it stays a window of its own — at
+    /// once, nothing waits, nothing merges. A restored tab group stays a
+    /// group, and a NEW document still joins the front window.
+    func testWindowsTheReaderKeptApartComeBackApart() {
+        let (first, last, apart) = groupOfTwoAndANewWindow()
+        WindowTabbing.noteRestored([first, last, apart])
+        let nextTurn = NextTurn()
+        var sized = 0
+        WindowConfigurator.joinAndSize(apart, among: { [first, last, apart] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule) { _ in sized += 1 }
+        XCTAssertEqual(WindowTabbing.joining(apart, among: [first, last, apart], in: defaults), .standalone)
+        XCTAssertEqual(nextTurn.pending, 0, "a restored window does not wait")
+        drainMainQueue()
+        XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty, "never merged into the restored group")
+        XCTAssertEqual(sized, 1)
+        XCTAssertEqual(WindowTabbing.joining(last, among: [first, last, apart], in: defaults), .tab,
+                       "a restored group stays a group")
+        let new = FakeWindow(width: 600)
+        new.fakeVisible = true
+        WindowConfigurator.joinAndSize(new, among: { [first, last, apart, new] }, frontToBack: { [new, first] },
+                                       appKitTabs: true, in: defaults, later: nextTurn.schedule, sized: nil)
+        nextTurn.run()
+        XCTAssertTrue(last.addedTabs.count == 1 && last.addedTabs.first === new,
+                      "a new document joins the front window, after its last tab")
+        drainMainQueue()
+        first.fakeTabs = nil
+        last.fakeTabs = nil
+    }
+
+    /// The windows that exist when AppKit says it has finished restoring are
+    /// the restored ones; later windows (a document opened at the same
+    /// launch) are not, and the note is taken once.
+    func testTheWindowsPresentWhenRestorationEndsAreTheRestoredOnes() {
+        let center = NotificationCenter()
+        let restored = FakeWindow(width: 600)
+        let later = FakeWindow(width: 600)
+        let host = FakeWindow(width: 600)
+        for window in [restored, later, host] {
+            window.fakeVisible = true
+        }
+        var present: [NSWindow] = [restored, host]
+        WindowTabbing.watchRestorationAtLaunch(center: center, windows: { present })
+        XCTAssertEqual(WindowTabbing.joining(restored, among: [host, restored], in: defaults), .merge,
+                       "nothing is restored before AppKit says so")
+        center.post(name: NSApplication.didFinishRestoringWindowsNotification, object: nil)
+        present.append(later)
+        center.post(name: NSApplication.didFinishRestoringWindowsNotification, object: nil)
+        XCTAssertEqual(WindowTabbing.joining(restored, among: [host, restored], in: defaults), .standalone)
+        XCTAssertEqual(WindowTabbing.joining(later, among: [host, later], in: defaults), .merge,
+                       "a window made after the restore is a new document")
+    }
+
     /// A document closed before its turn (the window not freed yet) does not
     /// come back as a tab of the group: no hand merge, sized as a window.
     func testADocumentClosedBeforeItsTurnDoesNotComeBackAsATab() {
