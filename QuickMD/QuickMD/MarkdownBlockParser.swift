@@ -2367,6 +2367,11 @@ struct MarkdownBlockParser: Sendable {
                             let body = inlinedBody(Self.quoteBodyKept(groupLines[...], definitions: inlineDefinitions))
                             if bodyDrawsNothing(body.body) {
                                 runDrewNothing = true
+                                // Its anchors stand before the block after
+                                // it, as a page line's that draws nothing
+                                // (`<div id="x">` alone, `anchorPositions`).
+                                let names = activeRenderer.anchorsOfQuotedBodyDrawingNothing(body.body)
+                                if !names.isEmpty { noteAnchorLine(groupSourceLine, names) }
                             } else {
                                 blocks.append(.blockquote(index: blockIndex, content: body.body, level: groupLevel,
                                                           sourceLine: groupSourceLine,

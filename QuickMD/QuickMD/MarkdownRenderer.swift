@@ -4953,6 +4953,25 @@ struct MarkdownRenderer: Sendable {
         anchorEntries(of: parsedInline(text)).flatMap(\.names)
     }
 
+    /// The anchors of a quote's or an alert's body that draws nothing
+    /// (`MarkdownBlockParser.quoteBodyDrawsNothing`), which is then no
+    /// block: the `id`s of the HTML lines the body no longer shows (v1.18
+    /// K40, `> <div id="x">`: `quotedBodyLinesIndexed(anchors:)`), then the
+    /// anchors the inline pass names in its text and they do not
+    /// (`> <a id="x"></a>`, `> <div id="x">⏎> </div>` read as a pair). The
+    /// parser gives them to the block after the quote (`anchorPositions`), as
+    /// the page gives the `id` of a line that draws nothing (`<div id="x">`
+    /// alone): a link to `#x` keeps a target while the document has a block
+    /// (rev-h12 N6). Asked only of such a body, rare and short.
+    func anchorsOfQuotedBodyDrawingNothing(_ content: String) -> [String] {
+        guard HTMLAnchors.mayHoldAnchor(content) else { return [] }
+        var names: [String] = []
+        _ = Self.quotedBodyLinesIndexed(content, definitions: inlineDefinitions, anchors: { names += $1 })
+        var read = Set(names)
+        for name in inlineAnchorNames(content) where read.insert(name).inserted { names.append(name) }
+        return names
+    }
+
     /// The anchors of a finished parse, by the node they stand at, in node
     /// order (a nested pair closes before the one around it), each with its
     /// names (`id`, then an `<a>`'s `name`), decoded; values that are empty

@@ -1133,6 +1133,44 @@ final class HTMLAnchorTests: XCTestCase {
         XCTAssertNil(landing("qcode", in: parse("> ```\n> <div id=\"qcode\">\n> ```")), "code holds no anchor")
     }
 
+    /// A quote whose body draws nothing is no block (#68 F1), yet its
+    /// anchors stay targets (rev-h12 N6: `> <div id="x">` alone left `#x`
+    /// none): as the page's line that draws nothing, they stand before the
+    /// block after it, the document's last block when none follows, and a
+    /// link lands where it lands on the page twin. Each anchor counts once
+    /// (a pair the body hides is also the inline pass's pair).
+    func testTheAnchorsOfAQuoteThatDrawsNothingGoToTheBlockAfterIt() {
+        for (quoted, page, names) in [
+            ("> <div id=\"x\">\n\ntext", "<div id=\"x\">\n\ntext", ["x"]),
+            ("text\n\n> <div id=\"x\">", "text\n\n<div id=\"x\">", ["x"]),
+            ("text\n\n> <div id=\"x\">\n\nmore", "text\n\n<div id=\"x\">\n\nmore", ["x"]),
+            ("> <div id=\"x\"><div id=\"y\">\n\ntext", "<div id=\"x\"><div id=\"y\">\n\ntext", ["x", "y"]),
+            ("> <div id=\"x\">\n> </div>\n\ntext", "<div id=\"x\">\n</div>\n\ntext", ["x"]),
+            ("> <p id=\"x\"></p>\n\ntext", "<p id=\"x\"></p>\n\ntext", ["x"]),
+            ("> <a id=\"t1\"></a>\n\ntext", "<a id=\"t1\"></a>\n\ntext", ["t1"]),
+            ("> > <div id=\"x\">\n\ntext", "<div id=\"x\">\n\ntext", ["x"]),
+            ("## H\n\n> <div id=\"x\">\n\n## K", "## H\n\n<div id=\"x\">\n\n## K", ["x"]),
+        ] {
+            let blocks = parse(quoted), twin = parse(page)
+            XCTAssertEqual(blocks.map(shown), twin.map(shown), quoted)
+            XCTAssertEqual(blocks.map(\.anchorsAbove), twin.map(\.anchorsAbove), quoted)
+            for name in names {
+                XCTAssertNotNil(landing(name, in: blocks), quoted)
+                XCTAssertEqual(landing(name, in: blocks)?.shows, landing(name, in: twin)?.shows, quoted)
+                XCTAssertEqual(landing(name, in: blocks)?.place, landing(name, in: twin)?.place, quoted)
+            }
+            let targets = HeadingAnchors.targets(of: blocks, renderer: renderer).anchors
+            let twinTargets = HeadingAnchors.targets(of: twin, renderer: renderer).anchors
+            XCTAssertEqual(targets.map(\.name), names, quoted)
+            XCTAssertEqual(targets.map(\.headingsBefore), twinTargets.map(\.headingsBefore), quoted)
+        }
+        // Alone in the document it has no block to stand before, as on the page.
+        XCTAssertTrue(parse("> <div id=\"x\">").isEmpty)
+        XCTAssertTrue(parse("<div id=\"x\">").isEmpty)
+        // A quote that draws nothing and holds no anchor gives none.
+        XCTAssertEqual(parse("> <b></b>\n\ntext").map(\.anchorsAbove), [[]])
+    }
+
     /// A quote's HTML heading keeps its id where the reader sees it: a link
     /// to `#qh` lands on the heading's line, as it did while the tags were
     /// the quote's text (the drawn heading carries the mark,
