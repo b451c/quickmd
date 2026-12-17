@@ -1296,13 +1296,19 @@ struct VirtualBlockList: NSViewRepresentable {
 
         /// The focused match's middle (document y) in `row`, from its text view
         /// — nil when the row is not the focused block or its view is not on
-        /// display.
+        /// display. A row of pictures with captions registers no text view:
+        /// the caption that holds the match says where it is
+        /// (`RowCaptionMatch`, 1.18).
         private func focusedMatchMidY(row: Int) -> CGFloat? {
             guard let tableView, row < blocks.count, !searchText.isEmpty,
-                  let occurrence = focusedOccInBlock, focusedBlockId == blocks[row].id,
-                  let textView = selection.displayedTextView(for: blocks[row].id, in: tableView),
-                  let rect = textView.searchMatchRect(term: searchText, occurrence: occurrence) else { return nil }
-            return textView.convert(rect, to: tableView).midY
+                  let occurrence = focusedOccInBlock, focusedBlockId == blocks[row].id else { return nil }
+            if let textView = selection.displayedTextView(for: blocks[row].id, in: tableView) {
+                guard let rect = textView.searchMatchRect(term: searchText, occurrence: occurrence) else { return nil }
+                return textView.convert(rect, to: tableView).midY
+            }
+            guard case .imageRow = blocks[row].content,
+                  let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) else { return nil }
+            return RowCaptionMatch.midY(in: cell, term: searchText, to: tableView)
         }
 
         /// The line a footnote link aims at in `row` (v1.17), in the

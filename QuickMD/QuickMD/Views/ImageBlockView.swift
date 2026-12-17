@@ -180,6 +180,47 @@ struct ImageRowView<Caption: View>: View {
     }
 }
 
+/// A text view that remembers Find's term and the focused occurrence it was
+/// last highlighted with (`SelfSizingTextView`: every text kind's view,
+/// a caption's too).
+protocol SearchFocusHolding: NSTextView {
+    var lastSearchTerm: String { get }
+    var lastFocusedOccurrence: Int? { get }
+}
+
+/// Where Find's focused match is drawn in a row of pictures with captions
+/// (1.18, O28): a caption joins no selection (`RowCaptionView`), so no
+/// text view is registered for its row and the list cannot ask the row's
+/// view (`displayedTextView`); ⌘G into a row taller than the window then
+/// centred the row's middle and could leave the match off screen. The
+/// caption holding the row's focused match is the one whose view was last
+/// highlighted with a focused occurrence of the current term
+/// (`ImageRowView.focusedOccurrences` gives one to that caption alone).
+enum RowCaptionMatch {
+    /// The middle, in `target`'s coordinates, of the focused match of
+    /// `term` among the caption views under `row` (the row's cell); nil
+    /// when no caption there holds it (not built yet, another term).
+    static func midY(in row: NSView, term: String, to target: NSView) -> CGFloat? {
+        guard !term.isEmpty, let caption = focusedCaption(in: row, term: term),
+              let occurrence = caption.lastFocusedOccurrence,
+              let rect = caption.searchMatchRect(term: term, occurrence: occurrence) else { return nil }
+        return caption.convert(rect, to: target).midY
+    }
+
+    /// Depth first: the first caption view highlighted with a focused
+    /// occurrence of `term`.
+    static func focusedCaption(in view: NSView, term: String) -> (any SearchFocusHolding)? {
+        if let textView = view as? any SearchFocusHolding, textView.lastFocusedOccurrence != nil,
+           textView.lastSearchTerm == term {
+            return textView
+        }
+        for subview in view.subviews {
+            if let found = focusedCaption(in: subview, term: term) { return found }
+        }
+        return nil
+    }
+}
+
 // MARK: - Picture
 
 /// One picture — loading, failed, access denied or shown — of an image

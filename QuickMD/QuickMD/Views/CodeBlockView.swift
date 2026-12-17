@@ -555,3 +555,7 @@ class SelfSizingTextView: DocumentCellTextView {
         controller.select(ranges?.first?.rangeValue ?? NSRange(location: 0, length: 0), in: self)
     }
 }
+
+/// Find's jump into a picture's caption reads the focused occurrence back
+/// (`RowCaptionMatch`).
+extension SelfSizingTextView: SearchFocusHolding {}

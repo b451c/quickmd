@@ -1234,3 +1234,65 @@ final class PictureCaptionTests: XCTestCase {
         XCTAssertTrue(PrintedLinks.units(of: bare, renderer: renderer, anchors: anchors).isEmpty)
     }
 }
+
+// MARK: - Find's jump into a caption
+
+/// A table cell's coordinates, as the list's (`NSTableView` is flipped).
+private final class FlippedRowView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// A caption's text view as the app's (`SelfSizingTextView`, not compiled
+/// here): the term and focused occurrence it was last highlighted with.
+private final class CaptionTextView: NSTextView, SearchFocusHolding {
+    var lastSearchTerm = ""
+    var lastFocusedOccurrence: Int?
+}
+
+extension PictureCaptionTests {
+
+    /// ⌘G into a row of pictures with captions taller than the window: the
+    /// focused match's place comes from the caption that holds it (the one
+    /// its row gave the focused occurrence), at that match — the second
+    /// "beta" of the second caption, on its third line, 600 pt down the
+    /// row — never the row's middle or another caption's match. No caption
+    /// holding it (none focused yet, a stale term): no place, and the jump
+    /// keeps its fallback.
+    @MainActor func testFindsFocusedMatchInACaptionIsAimedAtWhereItIsDrawn() throws {
+        let row = FlippedRowView(frame: NSRect(x: 0, y: 0, width: 300, height: 900))
+        func caption(_ text: String, y: CGFloat, focused: Int?) -> CaptionTextView {
+            let holder = NSView(frame: NSRect(x: 0, y: y, width: 300, height: 120))
+            let view = CaptionTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+            view.textContainerInset = .zero
+            view.textStorage?.setAttributedString(NSAttributedString(
+                string: text, attributes: [.font: NSFont.systemFont(ofSize: 13)]))
+            view.lastSearchTerm = "beta"
+            view.lastFocusedOccurrence = focused
+            holder.addSubview(view)
+            row.addSubview(holder)
+            return view
+        }
+        let first = caption("alpha beta", y: 0, focused: nil)
+        let second = caption("gamma\nbeta delta\nbeta", y: 600, focused: 1)
+        let mid = try XCTUnwrap(RowCaptionMatch.midY(in: row, term: "beta", to: row))
+        // Independently: the line fragment of the second caption's LAST "beta".
+        let storage = try XCTUnwrap(second.textStorage), layout = try XCTUnwrap(second.layoutManager)
+        let index = (storage.string as NSString).range(of: "beta", options: .backwards).location
+        layout.ensureLayout(for: try XCTUnwrap(second.textContainer))
+        let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: index), effectiveRange: nil)
+        let expected = second.convert(NSPoint(x: 0, y: line.midY + second.textContainerOrigin.y), to: row).y
+        XCTAssertEqual(mid, expected, accuracy: line.height / 2)
+        XCTAssertGreaterThan(mid, 600 + line.height * 2, "the third line of the caption 600 pt down")
+        XCTAssertNotEqual(first.lastFocusedOccurrence, 0)
+        // No caption holding the focused match: no place.
+        second.lastFocusedOccurrence = nil
+        XCTAssertNil(RowCaptionMatch.midY(in: row, term: "beta", to: row))
+        second.lastFocusedOccurrence = 1
+        XCTAssertNil(RowCaptionMatch.midY(in: row, term: "gamma", to: row), "a caption focused for another term")
+        // The first caption focused instead: its own match, in its own place.
+        second.lastFocusedOccurrence = nil
+        first.lastFocusedOccurrence = 0
+        let top = try XCTUnwrap(RowCaptionMatch.midY(in: row, term: "beta", to: row))
+        XCTAssertLessThan(top, 120)
+    }
+}
