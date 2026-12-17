@@ -72,7 +72,11 @@ struct WindowConfigurator: NSViewRepresentable {
             // back untabbed) would otherwise join each other, the newest in
             // front, and make a group of their own beside the reader's.
             let hosts = windows().filter { !waiting.contains($0) }
-            let merged = WindowTabbing.joinExistingTabs(window, among: hosts, in: defaults)
+            // Closed before its turn (not freed yet): never brought back as
+            // a tab — `addTabbedWindow` and `makeKeyAndOrderFront` would show
+            // it again. Sized as before; a closed window is no tab.
+            let open = window.isVisible || window.isMiniaturized
+            let merged = open && WindowTabbing.joinExistingTabs(window, among: hosts, in: defaults)
             sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
         }
     }

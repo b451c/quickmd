@@ -347,6 +347,23 @@ final class WindowTabbingTests: XCTestCase {
         }
     }
 
+    /// A document closed before its turn (the window not freed yet) does not
+    /// come back as a tab of the group: no hand merge, sized as a window.
+    func testADocumentClosedBeforeItsTurnDoesNotComeBackAsATab() {
+        let (first, last, new) = groupOfTwoAndANewWindow()
+        let nextTurn = NextTurn()
+        var sized = 0
+        WindowConfigurator.joinAndSize(new, among: { [first, last, new] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule) { _ in sized += 1 }
+        new.fakeVisible = false  // the reader closed it
+        nextTurn.run()
+        drainMainQueue()
+        XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty, "a closed window is never merged")
+        XCTAssertEqual(sized, 1, "sized as before")
+        first.fakeTabs = nil
+        last.fakeTabs = nil
+    }
+
     /// Where AppKit does not tab (a process launched with separate windows,
     /// the option switched off since), nothing else adds the window: it is
     /// merged at the attach, as before, and nothing waits.
