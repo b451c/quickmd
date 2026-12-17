@@ -255,8 +255,9 @@ final class L10nTests: XCTestCase {
     /// text is the key). T4 / T5 add "pl" / "zh-Hans" here when the language
     /// is translated and reviewed, never before; no other language may appear
     /// in a catalog (any entry compiles its `.lproj` into the app). Polish
-    /// since #69 T4 (`project.pbxproj` `knownRegions` names it too).
-    static let shippedLanguages = ["en", "pl"]
+    /// since #69 T4, Simplified Chinese since #69 T5 (`project.pbxproj`
+    /// `knownRegions` names both too).
+    static let shippedLanguages = ["en", "pl", "zh-Hans"]
 
     /// Keys the code shows that are no interface text: a measuring "H"
     /// (`PrintedText` takes print's line metrics from it), an empty `Text`, a
@@ -318,13 +319,16 @@ final class L10nTests: XCTestCase {
     /// The audit against every real key: the catalog translated into Polish
     /// and into Chinese as a translator would (plurals with the language's
     /// categories, specifiers kept, no-interface keys left alone) passes; it
-    /// fails while the language does not ship. The real catalog's own Polish
-    /// is set aside first (`withoutLanguage`), so the fabricated one is what
-    /// the audit reads, and the shipped list is English plus the fabricated
-    /// language (`["en", language]`), then English alone.
+    /// fails while the language does not ship. The real catalog's own
+    /// translations (every shipped language but English) are set aside first
+    /// (`withoutLanguage`), so the fabricated one is what the audit reads, and
+    /// the shipped list is English plus the fabricated language
+    /// (`["en", language]`), then English alone.
     func testTheRealCatalogTranslatedInFullPasses() throws {
+        let real = try Self.catalogJSON("Localizable")
+        let englishOnly = Self.shippedLanguages.filter { $0 != "en" }.reduce(real) { Self.withoutLanguage($1, $0) }
         for language in ["pl", "zh-Hans"] {
-            let json = Self.translated(Self.withoutLanguage("pl", try Self.catalogJSON("Localizable")), into: language)
+            let json = Self.translated(englishOnly, into: language)
             XCTAssertEqual(Self.audit(json, name: "L", shipped: ["en", language]), [], language)
             XCTAssertEqual(Self.audit(json, name: "L", shipped: ["en"]).count, 1, language)
         }

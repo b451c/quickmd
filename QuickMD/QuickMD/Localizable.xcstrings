@@ -13,6 +13,12 @@
             "state" : "translated",
             "value" : "Nie można bezpiecznie edytować pliku „%@”: zachowanie zmieniłoby fragmenty pliku, których nie edytowano."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法安全编辑“%@”：保存会更改文件中你未编辑的部分。"
+          }
         }
       }
     },
@@ -23,6 +29,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można odczytać pliku „%@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能读取“%@”。"
           }
         }
       }
@@ -35,6 +47,12 @@
             "state" : "translated",
             "value" : "Nie można zachować pliku „%@”: po ponownym odczycie plik nie zawierał zachowanego tekstu."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存“%@”：重新读取时，文件内容与保存的文本不符。"
+          }
         }
       }
     },
@@ -46,6 +64,12 @@
             "state" : "translated",
             "value" : "Nie można zachować pliku „%@”."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存“%@”。"
+          }
         }
       }
     },
@@ -56,6 +80,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Plik „%@” został zmieniony przez inną aplikację."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”已被其他应用程序更改。"
           }
         }
       }
@@ -74,6 +104,12 @@
             "state" : "translated",
             "value" : "Nie można bezpiecznie edytować pliku „%1$@” w pakiecie „%2$@”: zachowanie zmieniłoby fragmenty pliku, których nie edytowano."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法安全编辑“%2$@”中的“%1$@”：保存会更改文件中你未编辑的部分。"
+          }
         }
       }
     },
@@ -90,6 +126,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można odczytać pliku „%1$@” w pakiecie „%2$@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能读取“%2$@”中的“%1$@”。"
           }
         }
       }
@@ -108,6 +150,12 @@
             "state" : "translated",
             "value" : "Nie można zachować pliku „%1$@” w pakiecie „%2$@”: po ponownym odczycie plik nie zawierał zachowanego tekstu."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存“%2$@”中的“%1$@”：重新读取时，文件内容与保存的文本不符。"
+          }
         }
       }
     },
@@ -124,6 +172,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można zachować pliku „%1$@” w pakiecie „%2$@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存“%2$@”中的“%1$@”。"
           }
         }
       }
@@ -142,6 +196,12 @@
             "state" : "translated",
             "value" : "Plik „%1$@” w pakiecie „%2$@” został zmieniony przez inną aplikację."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”已被其他应用程序更改。"
+          }
         }
       }
     },
@@ -158,6 +218,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "„%1$@” w pakiecie „%2$@” nie jest zwykłym plikiem, więc nie można go zachować w tym samym miejscu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”不是常规文件，无法在原位置保存。"
           }
         }
       }
@@ -176,6 +242,12 @@
             "state" : "translated",
             "value" : "Plik „%1$@” w pakiecie „%2$@” jest tylko do odczytu."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”为只读文件。"
+          }
         }
       }
     },
@@ -192,6 +264,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Plik „%1$@” w pakiecie „%2$@” jest za duży, by go tu edytować (limit to 2 MB)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”太大，无法在此编辑（上限为2 MB）。"
           }
         }
       }
@@ -210,6 +288,12 @@
             "state" : "translated",
             "value" : "Plik „%1$@” w pakiecie „%2$@” już nie istnieje."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”已不存在。"
+          }
         }
       }
     },
@@ -227,6 +311,12 @@
             "state" : "translated",
             "value" : "Kodowanie %3$@ pliku „%1$@” w pakiecie „%2$@” nie pozwala zachować niektórych wpisanych znaków."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%2$@”中的“%1$@”使用%3$@编码，无法保存你输入的部分字符。"
+          }
         }
       }
     },
@@ -237,6 +327,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "„%@” nie jest zwykłym plikiem, więc nie można go zachować w tym samym miejscu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”不是常规文件，无法在原位置保存。"
           }
         }
       }
@@ -249,6 +345,12 @@
             "state" : "translated",
             "value" : "Plik „%@” jest tylko do odczytu."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”为只读文件。"
+          }
         }
       }
     },
@@ -259,6 +361,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Plik „%@” jest za duży, by go tu edytować (limit to 2 MB)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”太大，无法在此编辑（上限为2 MB）。"
           }
         }
       }
@@ -271,6 +379,12 @@
             "state" : "translated",
             "value" : "Folder „%@” jest za duży, by go wyświetlić"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”太大，无法列出"
+          }
         }
       }
     },
@@ -281,6 +395,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Plik „%@” już nie istnieje."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”已不存在。"
           }
         }
       }
@@ -299,6 +419,12 @@
             "state" : "translated",
             "value" : "Kodowanie %2$@ pliku „%1$@” nie pozwala zachować niektórych wpisanych znaków."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”使用%@编码，无法保存你输入的部分字符。"
+          }
         }
       }
     },
@@ -309,6 +435,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "[Obrazek: %@]"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[图像：%@]"
           }
         }
       }
@@ -321,6 +453,12 @@
             "state" : "translated",
             "value" : "[Obrazek]"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[图像]"
+          }
         }
       }
     },
@@ -331,6 +469,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ (niezainstalowana)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（未安装）"
           }
         }
       }
@@ -381,6 +525,18 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "Wyeksportowano %lld diagramu jako kod: rysowanie trwało za długo"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld个图表已导出为代码：绘制耗时过长"
                 }
               }
             }
@@ -438,6 +594,18 @@
               }
             }
           }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld个图表已打印为代码：绘制耗时过长"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -461,6 +629,12 @@
             "state" : "translated",
             "value" : "⌘E otwiera dokument w wierszu, który czytasz (%@)."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按⌘E会在你正在阅读的那一行打开文稿（适用于%@）。"
+          }
         }
       }
     },
@@ -476,6 +650,12 @@
             "state" : "translated",
             "value" : "0 wyników"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无结果"
+          }
         }
       }
     },
@@ -486,6 +666,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Podziękowania"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "致谢"
           }
         }
       }
@@ -498,6 +684,12 @@
             "state" : "translated",
             "value" : "Wielkość rzeczywista"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实际大小"
+          }
         }
       }
     },
@@ -508,6 +700,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wszystkie nagłówki"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部标题"
           }
         }
       }
@@ -520,6 +718,12 @@
             "state" : "translated",
             "value" : "Źródło jest już edytowane."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在编辑源码。"
+          }
         }
       }
     },
@@ -530,6 +734,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Także w menu kontekstowym paska bocznego."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "边栏的关联菜单中也有此选项。"
           }
         }
       }
@@ -542,6 +752,12 @@
             "state" : "translated",
             "value" : "Dotyczy dokumentu, druku i eksportu do PDF — elementy sterujące aplikacji zachowują czcionkę systemową. Własny motyw może to zmienić polami bodyFontFamily / codeFontFamily w swoim pliku JSON."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适用于文稿、打印和导出PDF；应用程序自身的控件仍使用系统字体。自定义主题可以在其JSON中用bodyFontFamily / codeFontFamily覆盖这些设置。"
+          }
         }
       }
     },
@@ -552,6 +768,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Automatyczny"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动"
           }
         }
       }
@@ -564,6 +786,12 @@
             "state" : "translated",
             "value" : "Wróć"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "返回"
+          }
         }
       }
     },
@@ -574,6 +802,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wróć do odsyłacza"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "返回引用处"
           }
         }
       }
@@ -586,6 +820,12 @@
             "state" : "translated",
             "value" : "Powiększ"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大"
+          }
         }
       }
     },
@@ -597,6 +837,12 @@
             "state" : "translated",
             "value" : "Tekst główny"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正文"
+          }
         }
       }
     },
@@ -607,6 +853,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wbudowane"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内置"
           }
         }
       }
@@ -623,6 +875,12 @@
             "state" : "translated",
             "value" : "Nie można wczytać „%@”"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载“%@”"
+          }
         }
       }
     },
@@ -633,6 +891,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można wczytać „%@” — kliknij, aby pozwolić na dostęp do folderu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载“%@”，点按以允许访问文件夹"
           }
         }
       }
@@ -645,6 +909,12 @@
             "state" : "translated",
             "value" : "Nie można odczytać tego folderu"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取此文件夹"
+          }
         }
       }
     },
@@ -655,6 +925,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Anuluj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消"
           }
         }
       }
@@ -667,6 +943,12 @@
             "state" : "translated",
             "value" : "Zmień jego uprawnienia w Finderze albo zachowaj kopię."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在“访达”中更改它的权限，或保存副本。"
+          }
         }
       }
     },
@@ -677,6 +959,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sprawdź dostępność uaktualnień…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查更新…"
           }
         }
       }
@@ -689,6 +977,12 @@
             "state" : "translated",
             "value" : "Wybierz, gdzie zachować plik PDF"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选取PDF的保存位置"
+          }
         }
       }
     },
@@ -699,6 +993,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wybierz pliki JSON z motywami QuickMD do zaimportowania."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选取要导入的一个或多个QuickMD主题JSON文件。"
           }
         }
       }
@@ -711,6 +1011,12 @@
             "state" : "translated",
             "value" : "Wybierz aplikację, w której ⌘E ma otwierać dokumenty."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选取按⌘E时用来打开文稿的应用程序。"
+          }
         }
       }
     },
@@ -721,6 +1027,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wybierz zewnętrzny edytor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选取外部编辑器"
           }
         }
       }
@@ -733,6 +1045,12 @@
             "state" : "translated",
             "value" : "Wyczyść listę"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除列表"
+          }
         }
       }
     },
@@ -743,6 +1061,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wyczyść menu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除菜单"
           }
         }
       }
@@ -755,6 +1079,12 @@
             "state" : "translated",
             "value" : "Kliknij, aby powiększyć diagram"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点按以放大图表"
+          }
         }
       }
     },
@@ -765,6 +1095,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kliknij, aby powiększyć obrazek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点按以放大图像"
           }
         }
       }
@@ -777,6 +1113,12 @@
             "state" : "translated",
             "value" : "Zamknij"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭"
+          }
         }
       }
     },
@@ -787,6 +1129,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zamknij folder"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭文件夹"
           }
         }
       }
@@ -799,6 +1147,12 @@
             "state" : "translated",
             "value" : "Zamknij wyszukiwanie (Esc)"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭搜索(Esc)"
+          }
         }
       }
     },
@@ -809,6 +1163,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zamknij kartę"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭标签页"
           }
         }
       }
@@ -821,6 +1181,12 @@
             "state" : "translated",
             "value" : "Kod"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代码"
+          }
         }
       }
     },
@@ -831,6 +1197,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zwiń"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "折叠"
           }
         }
       }
@@ -843,6 +1215,12 @@
             "state" : "translated",
             "value" : "Zwiń sekcję"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "折叠章节"
+          }
         }
       }
     },
@@ -853,6 +1231,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "zwinięte"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已折叠"
           }
         }
       }
@@ -865,6 +1249,12 @@
             "state" : "translated",
             "value" : "Swobodne"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "宽松"
+          }
         }
       }
     },
@@ -875,6 +1265,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zwarte"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "紧凑"
           }
         }
       }
@@ -887,6 +1283,12 @@
             "state" : "translated",
             "value" : "Spis treści"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录"
+          }
         }
       }
     },
@@ -897,6 +1299,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Spis treści"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录边栏"
           }
         }
       }
@@ -947,6 +1355,18 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "Skopiowano %lld znaku"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "已拷贝%lld个字符"
                 }
               }
             }
@@ -1076,6 +1496,42 @@
               }
             }
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已拷贝%#@characters@ · %#@words@"
+          },
+          "substitutions" : {
+            "characters" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg个字符"
+                    }
+                  }
+                }
+              }
+            },
+            "words" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg个词"
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1129,6 +1585,18 @@
               }
             }
           }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "已拷贝%lld条命令"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1139,6 +1607,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kopiuj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝"
           }
         }
       }
@@ -1151,6 +1625,12 @@
             "state" : "translated",
             "value" : "Kopiuj kod"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝代码"
+          }
         }
       }
     },
@@ -1161,6 +1641,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kopiuj Markdown"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝Markdown"
           }
         }
       }
@@ -1173,6 +1659,12 @@
             "state" : "translated",
             "value" : "Zachowano kopię"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存副本"
+          }
         }
       }
     },
@@ -1183,6 +1675,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kopiuj sekcję"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝章节"
           }
         }
       }
@@ -1195,6 +1693,12 @@
             "state" : "translated",
             "value" : "Automatycznie kopiuj zaznaczony tekst"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动拷贝所选文本"
+          }
         }
       }
     },
@@ -1205,6 +1709,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Kopiuj źródło"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝源码"
           }
         }
       }
@@ -1217,6 +1727,12 @@
             "state" : "translated",
             "value" : "Nie można znaleźć „%@”"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到“%@”"
+          }
         }
       }
     },
@@ -1227,6 +1743,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można otworzyć „%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能打开“%@”"
           }
         }
       }
@@ -1239,6 +1761,12 @@
             "state" : "translated",
             "value" : "Nie można otworzyć „%@” bez dostępu do folderu"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有文件夹访问权限，未能打开“%@”"
+          }
         }
       }
     },
@@ -1249,6 +1777,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można odczytać pliku"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能读取文件"
           }
         }
       }
@@ -1261,6 +1795,12 @@
             "state" : "translated",
             "value" : "Własne"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义"
+          }
         }
       }
     },
@@ -1271,6 +1811,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Własny motyw"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义主题"
           }
         }
       }
@@ -1283,6 +1829,12 @@
             "state" : "translated",
             "value" : "Domyślne powiększenie"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认缩放"
+          }
         }
       }
     },
@@ -1293,6 +1845,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Odrzuć zmiany"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃更改"
           }
         }
       }
@@ -1311,6 +1869,12 @@
             "state" : "translated",
             "value" : "Czy chcesz zachować zmiany dokonane w dokumencie „%1$@” w pakiecie „%2$@”?"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你要保存对“%2$@”中的文稿“%1$@”所做的更改吗？"
+          }
         }
       }
     },
@@ -1321,6 +1885,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Czy chcesz zachować zmiany dokonane w dokumencie „%@”?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你要保存对文稿“%@”所做的更改吗？"
           }
         }
       }
@@ -1333,6 +1903,12 @@
             "state" : "translated",
             "value" : "Dokumenty"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文稿"
+          }
         }
       }
     },
@@ -1343,6 +1919,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Już otwarte dokumenty pozostają bez zmian. Pełny efekt po ponownym uruchomieniu QuickMD."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已打开的文稿保持不变。重新启动QuickMD后完全生效。"
           }
         }
       }
@@ -1355,6 +1937,12 @@
             "state" : "translated",
             "value" : "Dokumenty otwierają się w tej wielkości. ⌘+ i ⌘− zmieniają powiększenie jednego okna; ⌘0 przywraca tę wielkość. „Swobodne” dodaje miejsca między wierszami i punktami list. Druk i eksport do PDF zawsze używają 100% i odstępów „Zwarte”."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文稿以此大小打开。⌘+和⌘−缩放单个窗口；⌘0恢复到此大小。“宽松”会增大行与列表项之间的间距。打印和导出PDF始终使用100%和“紧凑”。"
+          }
         }
       }
     },
@@ -1365,6 +1953,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie zachowuj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不保存"
           }
         }
       }
@@ -1377,6 +1971,12 @@
             "state" : "translated",
             "value" : "Gotowe"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成"
+          }
         }
       }
     },
@@ -1387,6 +1987,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zakończ edycję"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成编辑"
           }
         }
       }
@@ -1399,6 +2005,12 @@
             "state" : "translated",
             "value" : "Zakończ edycję (Esc)"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "完成编辑(Esc)"
+          }
         }
       }
     },
@@ -1409,6 +2021,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Edytuj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑"
           }
         }
       }
@@ -1421,6 +2039,12 @@
             "state" : "translated",
             "value" : "Edytuj z podglądem"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "并排编辑"
+          }
         }
       }
     },
@@ -1431,6 +2055,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Edytuj źródło"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑源码"
           }
         }
       }
@@ -1443,6 +2073,12 @@
             "state" : "translated",
             "value" : "Edytuj źródło (⌥⌘E) · kliknij z klawiszem Option, aby edytować z podglądem (⌥⇧⌘E)"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑源码(⌥⌘E) · 按住Option键点按以并排编辑(⌥⇧⌘E)"
+          }
         }
       }
     },
@@ -1454,6 +2090,12 @@
             "state" : "translated",
             "value" : "Edytor"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑器"
+          }
         }
       }
     },
@@ -1464,6 +2106,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tylko edytor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅编辑器"
           }
         }
       }
@@ -1482,6 +2130,12 @@
             "state" : "translated",
             "value" : "osadzony obrazek %1$@, %2$@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的%@图像，%@"
+          }
         }
       }
     },
@@ -1492,6 +2146,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można pokazać osadzonego obrazka"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能显示嵌入的图像"
           }
         }
       }
@@ -1504,6 +2164,12 @@
             "state" : "translated",
             "value" : "Nie można pokazać osadzonego obrazka (%@)"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能显示嵌入的图像（%@）"
+          }
         }
       }
     },
@@ -1514,6 +2180,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Osadzony obrazek jest za duży (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的图像太大（%@）"
           }
         }
       }
@@ -1526,6 +2198,12 @@
             "state" : "translated",
             "value" : "osadzony obrazek, %@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的图像，%@"
+          }
         }
       }
     },
@@ -1536,6 +2214,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "osadzone dane niebędące obrazkiem, %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的非图像数据，%@"
           }
         }
       }
@@ -1548,6 +2232,12 @@
             "state" : "translated",
             "value" : "Powiększ diagram"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大图表"
+          }
         }
       }
     },
@@ -1558,6 +2248,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Powiększ obrazek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大图像"
           }
         }
       }
@@ -1570,6 +2266,12 @@
             "state" : "translated",
             "value" : "Powiększ obrazek: %@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大图像：%@"
+          }
         }
       }
     },
@@ -1580,6 +2282,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Powiększ obrazek SVG"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大SVG图像"
           }
         }
       }
@@ -1592,6 +2300,12 @@
             "state" : "translated",
             "value" : "Opuść tryb czytania"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出阅读模式"
+          }
         }
       }
     },
@@ -1602,6 +2316,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rozwiń"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开"
           }
         }
       }
@@ -1614,6 +2334,12 @@
             "state" : "translated",
             "value" : "Rozwiń sekcję"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开章节"
+          }
         }
       }
     },
@@ -1624,6 +2350,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "rozwinięte"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已展开"
           }
         }
       }
@@ -1636,6 +2368,12 @@
             "state" : "translated",
             "value" : "Eksportuj jako PDF"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出为PDF"
+          }
         }
       }
     },
@@ -1646,6 +2384,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Eksportuj jako PDF…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出为PDF…"
           }
         }
       }
@@ -1658,6 +2402,12 @@
             "state" : "translated",
             "value" : "Błąd eksportu"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出错误"
+          }
         }
       }
     },
@@ -1668,6 +2418,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zewnętrzny edytor"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外部编辑器"
           }
         }
       }
@@ -1680,6 +2436,12 @@
             "state" : "translated",
             "value" : "Nie można utworzyć stron do druku"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能创建用于打印的PDF"
+          }
         }
       }
     },
@@ -1690,6 +2452,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można rozpocząć drukowania"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能开始打印"
           }
         }
       }
@@ -1702,6 +2470,12 @@
             "state" : "translated",
             "value" : "Nie można utworzyć pliku PDF"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能生成PDF"
+          }
         }
       }
     },
@@ -1712,6 +2486,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można przygotować dokumentu do druku"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能准备文稿以进行打印"
           }
         }
       }
@@ -1724,6 +2504,12 @@
             "state" : "translated",
             "value" : "Nie można zachować pliku PDF: %@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存PDF：%@"
+          }
         }
       }
     },
@@ -1734,6 +2520,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można odczytać pliku %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取位于%@的文件"
           }
         }
       }
@@ -1746,6 +2538,12 @@
             "state" : "translated",
             "value" : "Nie można odczytać pliku w tym miejscu"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法在此位置读取文件"
+          }
         }
       }
     },
@@ -1756,6 +2554,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Plik %@ już nie istnieje"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "位于%@的文件已不存在"
           }
         }
       }
@@ -1768,6 +2572,12 @@
             "state" : "translated",
             "value" : "Pliku nie ma już w tym miejscu"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此位置已不存在该文件"
+          }
         }
       }
     },
@@ -1778,6 +2588,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Znajdź…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查找…"
           }
         }
       }
@@ -1790,6 +2606,12 @@
             "state" : "translated",
             "value" : "Dopasuj diagram do okna"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩放图表至窗口大小"
+          }
         }
       }
     },
@@ -1800,6 +2622,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zwiń wszystkie sekcje"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "折叠所有章节"
           }
         }
       }
@@ -1812,6 +2640,12 @@
             "state" : "translated",
             "value" : "brak czcionki, zamiast niej użyto systemowej: %@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未安装字体，已改用系统字体：%@"
+          }
         }
       }
     },
@@ -1822,6 +2656,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Czcionki"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字体"
           }
         }
       }
@@ -1834,6 +2674,12 @@
             "state" : "translated",
             "value" : "Przypis %@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "脚注%@"
+          }
         }
       }
     },
@@ -1844,6 +2690,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Dalej"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前进"
           }
         }
       }
@@ -1856,6 +2708,12 @@
             "state" : "translated",
             "value" : "Ogólne"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通用"
+          }
         }
       }
     },
@@ -1866,6 +2724,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Idź"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前往"
           }
         }
       }
@@ -1878,6 +2742,12 @@
             "state" : "translated",
             "value" : "Pozwól na dostęp"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问"
+          }
         }
       }
     },
@@ -1889,6 +2759,12 @@
             "state" : "translated",
             "value" : "Pozwól na dostęp do folderu"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问文件夹"
+          }
         }
       }
     },
@@ -1899,6 +2775,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pozwól na dostęp do folderu…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问文件夹…"
           }
         }
       }
@@ -1919,6 +2801,12 @@
             "state" : "translated",
             "value" : "Ukryj ostatnie dokumenty"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏最近使用的文稿"
+          }
         }
       }
     },
@@ -1929,6 +2817,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ukryj ostatnie dokumenty (⇧⌘D)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏最近使用的文稿(⇧⌘D)"
           }
         }
       }
@@ -1941,6 +2835,12 @@
             "state" : "translated",
             "value" : "Ukryj spis treści"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏目录"
+          }
         }
       }
     },
@@ -1951,6 +2851,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ukryj spis treści (⇧⌘T)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏目录(⇧⌘T)"
           }
         }
       }
@@ -1963,6 +2869,12 @@
             "state" : "translated",
             "value" : "Obrazek"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图像"
+          }
         }
       }
     },
@@ -1973,6 +2885,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Obrazek: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图像：%@"
           }
         }
       }
@@ -1985,6 +2903,12 @@
             "state" : "translated",
             "value" : "Importuj"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入"
+          }
         }
       }
     },
@@ -1995,6 +2919,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można zaimportować: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入失败：%@"
           }
         }
       }
@@ -2007,6 +2937,12 @@
             "state" : "translated",
             "value" : "Importuj motyw…"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入主题…"
+          }
         }
       }
     },
@@ -2018,6 +2954,12 @@
             "state" : "translated",
             "value" : "nieprawidłowy kolor hex (oczekiwano 6 lub 8 cyfr szesnastkowych) w: %@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "十六进制颜色无效（应为6或8位十六进制数字），位于：%@"
+          }
         }
       }
     },
@@ -2028,6 +2970,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pozostaw moją wersję"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留我的版本"
           }
         }
       }
@@ -2044,6 +2992,12 @@
             "state" : "translated",
             "value" : "Duży napiwek"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大额打赏"
+          }
         }
       }
     },
@@ -2055,6 +3009,12 @@
             "state" : "translated",
             "value" : "Łącze"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "链接"
+          }
         }
       }
     },
@@ -2065,6 +3025,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Łącze: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "链接：%@"
           }
         }
       }
@@ -2084,6 +3050,12 @@
             "state" : "translated",
             "value" : ", "
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "、"
+          }
         }
       }
     },
@@ -2094,6 +3066,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wczytaj wersję z dysku"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加载磁盘上的版本"
           }
         }
       }
@@ -2106,6 +3084,12 @@
             "state" : "translated",
             "value" : "Wczytuję…"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载…"
+          }
         }
       }
     },
@@ -2116,6 +3100,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sprawdź „%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查询“%@”"
           }
         }
       }
@@ -2128,6 +3118,12 @@
             "state" : "translated",
             "value" : "Średni napiwek"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中额打赏"
+          }
         }
       }
     },
@@ -2138,6 +3134,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Diagram Mermaid"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mermaid图表"
           }
         }
       }
@@ -2150,6 +3152,12 @@
             "state" : "translated",
             "value" : "Następny wynik"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一个匹配项"
+          }
         }
       }
     },
@@ -2160,6 +3168,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Brak treści do eksportu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有可导出的文稿内容"
           }
         }
       }
@@ -2172,6 +3186,12 @@
             "state" : "translated",
             "value" : "Nie otwarto jeszcze żadnych dokumentów"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未打开任何文稿"
+          }
         }
       }
     },
@@ -2182,6 +3202,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Brak nagłówków do H%lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有H1至H%lld级的标题"
           }
         }
       }
@@ -2194,6 +3220,12 @@
             "state" : "translated",
             "value" : "Brak plików Markdown"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有Markdown文件"
+          }
         }
       }
     },
@@ -2204,6 +3236,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Brak plików Markdown w folderze „%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”中没有Markdown文件"
           }
         }
       }
@@ -2216,6 +3254,12 @@
             "state" : "translated",
             "value" : "OK"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "好"
+          }
         }
       }
     },
@@ -2226,6 +3270,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Otwórz"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开"
           }
         }
       }
@@ -2238,6 +3288,12 @@
             "state" : "translated",
             "value" : "Otworzyć łącze „%@:”?"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要打开“%@:”链接吗？"
+          }
         }
       }
     },
@@ -2248,6 +3304,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Otworzyć „%@”?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要打开“%@”吗？"
           }
         }
       }
@@ -2260,6 +3322,12 @@
             "state" : "translated",
             "value" : "Otwieraj dokumenty w osobnych oknach"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在单独的窗口中打开文稿"
+          }
         }
       }
     },
@@ -2270,6 +3338,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Otwórz folder…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开文件夹…"
           }
         }
       }
@@ -2282,6 +3356,12 @@
             "state" : "translated",
             "value" : "Otwórz w zewnętrznym edytorze"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在外部编辑器中打开"
+          }
         }
       }
     },
@@ -2292,6 +3372,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Otwórz w zewnętrznym edytorze (⌘E)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在外部编辑器中打开(⌘E)"
           }
         }
       }
@@ -2304,6 +3390,12 @@
             "state" : "translated",
             "value" : "Otwórz ostatnie"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开最近使用"
+          }
         }
       }
     },
@@ -2315,6 +3407,12 @@
             "state" : "translated",
             "value" : "Otwórz folder motywów"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开主题文件夹"
+          }
         }
       }
     },
@@ -2325,6 +3423,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Otwarto w aplikacji %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在“%@”中打开"
           }
         }
       }
@@ -2342,6 +3446,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Otwarto w aplikacji %1$@, wiersz %2$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已在“%@”中打开第%@行"
           }
         }
       }
@@ -2361,6 +3471,12 @@
             "state" : "translated",
             "value" : "%1$@ — %2$@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ — %@"
+          }
         }
       }
     },
@@ -2371,6 +3487,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Inny…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他…"
           }
         }
       }
@@ -2383,6 +3505,12 @@
             "state" : "translated",
             "value" : "Numery stron"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页码"
+          }
         }
       }
     },
@@ -2393,6 +3521,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wczytuję…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在读取…"
           }
         }
       }
@@ -2405,6 +3539,12 @@
             "state" : "translated",
             "value" : "Wklej"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴"
+          }
         }
       }
     },
@@ -2415,6 +3555,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Przygotowuję diagramy…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备图表…"
           }
         }
       }
@@ -2427,6 +3573,12 @@
             "state" : "translated",
             "value" : "Poprzedni wynik"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一个匹配项"
+          }
         }
       }
     },
@@ -2437,6 +3589,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Błąd drukowania"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打印错误"
           }
         }
       }
@@ -2449,6 +3607,12 @@
             "state" : "translated",
             "value" : "Drukuj…"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打印…"
+          }
         }
       }
     },
@@ -2459,6 +3623,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Przetwarzam…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在处理…"
           }
         }
       }
@@ -2471,6 +3641,12 @@
             "state" : "translated",
             "value" : "Pomoc aplikacji QuickMD"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD帮助"
+          }
         }
       }
     },
@@ -2481,6 +3657,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "QuickMD jest bezpłatny i zawsze taki będzie. Jeśli Ci się przydaje, możesz zostawić napiwek."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD永久免费。如果你觉得它有用，不妨打赏一下！"
           }
         }
       }
@@ -2493,6 +3675,12 @@
             "state" : "translated",
             "value" : "QuickMD potrzebuje dostępu do tego folderu, aby pokazywać lokalne obrazki i otwierać pliki, do których prowadzą łącza. To pytanie pojawia się raz dla każdego folderu."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD需要访问此文件夹，才能显示本地图像和打开链接的文件。每个文件夹只会询问一次。"
+          }
         }
       }
     },
@@ -2503,6 +3691,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Po naciśnięciu ⌘E QuickMD otworzy dokumenty w tej aplikacji.\nMożesz to zmienić w każdej chwili: Ustawienia → Edytor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按下⌘E时，QuickMD会在此应用程序中打开文稿。\n你可以随时在“设置”→“编辑器”中更改。"
           }
         }
       }
@@ -2515,6 +3709,12 @@
             "state" : "translated",
             "value" : "Tryb czytania"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读模式"
+          }
         }
       }
     },
@@ -2525,6 +3725,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tryb czytania (Esc, aby wyjść)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读模式（按Esc退出）"
           }
         }
       }
@@ -2537,6 +3743,12 @@
             "state" : "translated",
             "value" : "Ostatnie"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近使用"
+          }
         }
       }
     },
@@ -2547,6 +3759,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ostatnie dokumenty"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近使用的文稿"
           }
         }
       }
@@ -2559,6 +3777,12 @@
             "state" : "translated",
             "value" : "Odśwież"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新加载"
+          }
         }
       }
     },
@@ -2569,6 +3793,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Odśwież z dysku (⌘R)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从磁盘重新加载(⌘R)"
           }
         }
       }
@@ -2581,6 +3811,12 @@
             "state" : "translated",
             "value" : "Odświeżono"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已重新加载"
+          }
         }
       }
     },
@@ -2591,6 +3827,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Odświeżono · bez zmian"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已重新加载 · 无更改"
           }
         }
       }
@@ -2603,6 +3845,12 @@
             "state" : "translated",
             "value" : "Usuń z listy"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从列表中移除"
+          }
         }
       }
     },
@@ -2613,6 +3861,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Przygotowuję widok…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在排版…"
           }
         }
       }
@@ -2625,6 +3879,12 @@
             "state" : "translated",
             "value" : "Przywróć powiększenie"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还原缩放"
+          }
         }
       }
     },
@@ -2635,6 +3895,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Przywróć powiększenie do %@ (⌘0)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将缩放还原为%@(⌘0)"
           }
         }
       }
@@ -2647,6 +3913,12 @@
             "state" : "translated",
             "value" : "Zachowaj"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存"
+          }
         }
       }
     },
@@ -2657,6 +3929,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zachowaj (⌘S)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存(⌘S)"
           }
         }
       }
@@ -2669,6 +3947,12 @@
             "state" : "translated",
             "value" : "Zachowaj kopię"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存副本"
+          }
         }
       }
     },
@@ -2679,6 +3963,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zachowaj kopię, aby nie stracić zmian."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请保存副本以保留你的更改。"
           }
         }
       }
@@ -2691,6 +3981,12 @@
             "state" : "translated",
             "value" : "Zachowaj kopię…"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存副本…"
+          }
         }
       }
     },
@@ -2701,6 +3997,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zachowaj mimo to"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仍要保存"
           }
         }
       }
@@ -2713,6 +4015,12 @@
             "state" : "translated",
             "value" : "„Zachowaj mimo to” zastąpi tamtą wersję Twoją. „Wczytaj wersję z dysku” pokaże plik taki, jaki jest na dysku; Cofnij przywróci Twój tekst."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“仍要保存”会用你的版本替换另一个版本。“加载磁盘上的版本”会显示文件在磁盘上的当前内容；“撤销”可恢复你的文本。"
+          }
         }
       }
     },
@@ -2723,6 +4031,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zachowaj jako UTF-8"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存为UTF-8"
           }
         }
       }
@@ -2735,6 +4049,12 @@
             "state" : "translated",
             "value" : "Zachowano"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存"
+          }
         }
       }
     },
@@ -2745,6 +4065,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zachowano · końce wierszy ujednolicone do %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存 · 换行符已统一为%@"
           }
         }
       }
@@ -2757,6 +4083,12 @@
             "state" : "translated",
             "value" : "W UTF-8 zmieści się każdy wpisany znak."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存为UTF-8会保留你输入的每个字符。"
+          }
         }
       }
     },
@@ -2767,6 +4099,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Szukaj…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索…"
           }
         }
       }
@@ -2779,6 +4117,12 @@
             "state" : "translated",
             "value" : "Sekcja"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "章节"
+          }
         }
       }
     },
@@ -2789,6 +4133,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wybierz"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择"
           }
         }
       }
@@ -2801,6 +4151,12 @@
             "state" : "translated",
             "value" : "Zaznacz wszystko"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全选"
+          }
         }
       }
     },
@@ -2811,6 +4167,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zaznaczony tekst trafia do schowka, gdy tylko skończysz zaznaczać. Domyślnie wyłączone, bo zastępuje to, co skopiowano w innej aplikacji."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择完成后，所选文本会立即拷贝到剪贴板。默认关闭，因为它会替换你在其他应用程序中拷贝的内容。"
           }
         }
       }
@@ -2823,6 +4185,12 @@
             "state" : "translated",
             "value" : "Zaznaczanie"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选内容"
+          }
         }
       }
     },
@@ -2833,6 +4201,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pokaż"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示"
           }
         }
       }
@@ -2845,6 +4219,12 @@
             "state" : "translated",
             "value" : "Pokaż wszystkie nagłówki"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示全部标题"
+          }
         }
       }
     },
@@ -2855,6 +4235,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pokaż nagłówki"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示标题"
           }
         }
       }
@@ -2867,6 +4253,12 @@
             "state" : "translated",
             "value" : "Pokaż ostatnie dokumenty (⇧⌘D)"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示最近使用的文稿(⇧⌘D)"
+          }
         }
       }
     },
@@ -2878,6 +4270,12 @@
             "state" : "translated",
             "value" : "Pokaż tylko edytor (⌥⇧⌘E)"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅显示编辑器(⌥⇧⌘E)"
+          }
         }
       }
     },
@@ -2888,6 +4286,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pokaż podgląd dokumentu obok edytora (⌥⇧⌘E)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在编辑器旁显示文稿预览(⌥⇧⌘E)"
           }
         }
       }
@@ -2942,6 +4346,18 @@
               }
             }
           }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "仅显示前%lld个文件"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -2952,6 +4368,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Z podglądem"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "并排"
           }
         }
       }
@@ -2964,6 +4386,12 @@
             "state" : "translated",
             "value" : "Wielkość i odstępy"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "大小和间距"
+          }
         }
       }
     },
@@ -2974,6 +4402,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mały napiwek"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "小额打赏"
           }
         }
       }
@@ -2986,6 +4420,12 @@
             "state" : "translated",
             "value" : "Pomniejsz"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩小"
+          }
         }
       }
     },
@@ -2996,6 +4436,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Odstępy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "间距"
           }
         }
       }
@@ -3008,6 +4454,12 @@
             "state" : "translated",
             "value" : "Wesprzyj"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持"
+          }
         }
       }
     },
@@ -3018,6 +4470,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wesprzyj QuickMD"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持QuickMD"
           }
         }
       }
@@ -3030,6 +4488,12 @@
             "state" : "translated",
             "value" : "Wesprzyj QuickMD ☕"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持QuickMD ☕"
+          }
         }
       }
     },
@@ -3040,6 +4504,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wesprzyj rozwój QuickMD"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持QuickMD的开发"
           }
         }
       }
@@ -3052,6 +4522,12 @@
             "state" : "translated",
             "value" : "Nie można odczytać obrazka SVG"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能解码SVG图像"
+          }
         }
       }
     },
@@ -3062,6 +4538,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Systemowa (San Francisco)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统字体(San Francisco)"
           }
         }
       }
@@ -3074,6 +4556,12 @@
             "state" : "translated",
             "value" : "Systemowa (SF Mono)"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统字体(SF Mono)"
+          }
         }
       }
     },
@@ -3084,6 +4572,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Domyślna aplikacja"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统默认"
           }
         }
       }
@@ -3096,6 +4590,12 @@
             "state" : "translated",
             "value" : "Spis treści"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目录"
+          }
         }
       }
     },
@@ -3106,6 +4606,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Dziękuję za wsparcie!"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "感谢你的支持！"
           }
         }
       }
@@ -3118,6 +4624,12 @@
             "state" : "translated",
             "value" : "Nie można zachować kopii: %@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能保存副本：%@"
+          }
         }
       }
     },
@@ -3128,6 +4640,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Plik nie został zmieniony. Twoje zmiany są nadal w edytorze."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件未被更改。你的编辑内容仍在编辑器中。"
           }
         }
       }
@@ -3140,6 +4658,12 @@
             "state" : "translated",
             "value" : "Nie można przywrócić poprzedniej zawartości pliku, więc plik może być uszkodzony. Twoje zmiany są nadal w edytorze — zachowaj kopię."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能恢复文件之前的内容，文件可能已损坏。你的编辑内容仍在编辑器中，请保存副本。"
+          }
         }
       }
     },
@@ -3150,6 +4674,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Przywrócono poprzednią zawartość pliku. Twoje zmiany są nadal w edytorze."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已恢复文件之前的内容。你的编辑内容仍在编辑器中。"
           }
         }
       }
@@ -3162,6 +4692,12 @@
             "state" : "translated",
             "value" : "Pchnąć w tę łódź jeża lub ośm skrzyń fig — 0123456789"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "敏捷的棕色狐狸跳过了懒狗 · The quick brown fox — 0123456789"
+          }
         }
       }
     },
@@ -3173,6 +4709,12 @@
             "state" : "translated",
             "value" : "Motyw"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主题"
+          }
         }
       }
     },
@@ -3183,6 +4725,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "nazwa motywu „%@” jest zajęta przez motyw wbudowany — zmień ją"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主题名称“%@”与内置主题重名，请重新命名"
           }
         }
       }
@@ -3202,6 +4750,12 @@
             "state" : "translated",
             "value" : "%1$@: %2$@"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@：%@"
+          }
         }
       }
     },
@@ -3220,6 +4774,12 @@
             "state" : "translated",
             "value" : "%1$@ „%2$@”"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ “%@”"
+          }
         }
       }
     },
@@ -3230,6 +4790,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Motywy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主题"
           }
         }
       }
@@ -3242,6 +4808,12 @@
             "state" : "translated",
             "value" : "Ten dokument nie ma pliku do edycji."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文稿没有可编辑的文件。"
+          }
         }
       }
     },
@@ -3252,6 +4824,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ten plik zmienił się na dysku podczas edycji."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑期间，此文件在磁盘上发生了更改。"
           }
         }
       }
@@ -3264,6 +4842,12 @@
             "state" : "translated",
             "value" : "Ten folder jest za duży, by go wyświetlić"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件夹太大，无法列出"
+          }
         }
       }
     },
@@ -3274,6 +4858,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "To łącze otwiera program lub skrypt na Twoim Macu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此链接会打开你Mac上的程序或脚本。"
           }
         }
       }
@@ -3292,6 +4882,12 @@
             "state" : "translated",
             "value" : "To łącze otwiera program lub skrypt na Twoim Macu.\n„%1$@” wskazuje na „%2$@”."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此链接会打开你Mac上的程序或脚本。\n“%@”指向“%@”。"
+          }
         }
       }
     },
@@ -3302,6 +4898,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "To łącze otwiera inną aplikację:\n%@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此链接会打开另一个应用程序：\n%@"
           }
         }
       }
@@ -3314,6 +4916,12 @@
             "state" : "translated",
             "value" : "Tip Jar"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打赏"
+          }
         }
       }
     },
@@ -3324,6 +4932,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tip Jar 💝"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打赏 💝"
           }
         }
       }
@@ -3336,6 +4950,12 @@
             "state" : "translated",
             "value" : "Wskazówka: włącz automatyczne zachowywanie w swoim edytorze, a QuickMD stanie się podglądem na żywo — odświeży dokument, gdy tylko plik zmieni się na dysku."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提示：在编辑器中启用自动保存后，QuickMD就成了实时预览，只要磁盘上的文件有更改，它就会自动重新加载。"
+          }
         }
       }
     },
@@ -3346,6 +4966,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Napiwki to jednorazowe zakupy. Dziękuję!"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打赏为一次性购买。谢谢！"
           }
         }
       }
@@ -3358,6 +4984,12 @@
             "state" : "translated",
             "value" : "Spróbuj ponownie"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试"
+          }
         }
       }
     },
@@ -3368,6 +5000,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można wczytać napiwków"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载打赏选项"
           }
         }
       }
@@ -3380,6 +5018,12 @@
             "state" : "translated",
             "value" : "Rozwiń wszystkie sekcje"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开所有章节"
+          }
         }
       }
     },
@@ -3390,6 +5034,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "bez nazwy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未命名"
           }
         }
       }
@@ -3402,6 +5052,12 @@
             "state" : "translated",
             "value" : "Do H2"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H1至H2"
+          }
         }
       }
     },
@@ -3412,6 +5068,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Do H3"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H1至H3"
           }
         }
       }
@@ -3424,6 +5086,12 @@
             "state" : "translated",
             "value" : "Do H4"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "H1至H4"
+          }
         }
       }
     },
@@ -3434,6 +5102,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Dostępne uaktualnienie — v%@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有可用更新 — v%@"
           }
         }
       }
@@ -3446,6 +5120,12 @@
             "state" : "translated",
             "value" : "Nie można sprawdzić uaktualnień — spróbuj później"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能检查更新，请稍后再试"
+          }
         }
       }
     },
@@ -3456,6 +5136,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Użyj bieżącego motywu (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用当前主题(%@)"
           }
         }
       }
@@ -3468,6 +5154,12 @@
             "state" : "translated",
             "value" : "Użyj tego edytora"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用此编辑器"
+          }
         }
       }
     },
@@ -3478,6 +5170,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nie można zweryfikować zakupu: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "验证失败：%@"
           }
         }
       }
@@ -3490,6 +5188,12 @@
             "state" : "translated",
             "value" : "Odwiedź qmd.app"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "访问qmd.app"
+          }
         }
       }
     },
@@ -3500,6 +5204,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Okno jest za wąskie na podgląd obok edytora"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "窗口太窄，无法并排显示"
           }
         }
       }
@@ -3512,6 +5222,12 @@
             "state" : "translated",
             "value" : "Okna"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "窗口"
+          }
         }
       }
     },
@@ -3522,6 +5238,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Masz najnowszą wersję (v%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已是最新版本(v%@)"
           }
         }
       }
@@ -3534,6 +5256,12 @@
             "state" : "translated",
             "value" : "Zmiany zostaną utracone, jeśli ich nie zachowasz."
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果不保存，你更改的内容将会丢失。"
+          }
         }
       }
     },
@@ -3544,6 +5272,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Powiększenie %lld%%"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩放%lld%%"
           }
         }
       }
@@ -3556,6 +5290,12 @@
             "state" : "translated",
             "value" : "Powiększ diagram"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大图表"
+          }
         }
       }
     },
@@ -3567,6 +5307,12 @@
             "state" : "translated",
             "value" : "Powiększ"
           }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大"
+          }
         }
       }
     },
@@ -3577,6 +5323,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Pomniejsz"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩小"
           }
         }
       }
@@ -3592,6 +5344,12 @@
           }
         },
         "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld%%"
+          }
+        },
+        "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld%%"

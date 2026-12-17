@@ -352,7 +352,8 @@ final class InterfaceStringsTests: XCTestCase {
     /// The audit holds a translation of this task's plural key to the
     /// language's plural forms: Polish with one / few / many / other passes,
     /// the same text flattened into one form fails. The English entry IS a
-    /// plural (without that the audit would have nothing to hold it to).
+    /// plural (without that the audit would have nothing to hold it to). The
+    /// entry is the real one: its other shipped languages stay in.
     func testTheAuditRefusesTheFolderNoteFlattened() throws {
         let key = "Showing the first %lld files"
         let strings = try Self.catalogStrings()
@@ -371,11 +372,11 @@ final class InterfaceStringsTests: XCTestCase {
         func catalog(_ entry: [String: Any]) -> [String: Any] {
             ["sourceLanguage": "en", "version": "1.0", "strings": [key: entry]]
         }
-        XCTAssertEqual(L10nTests.audit(catalog(entry), name: "L", shipped: ["en", "pl"]), [])
+        XCTAssertEqual(L10nTests.audit(catalog(entry), name: "L", shipped: L10nTests.shippedLanguages), [])
 
         localizations["pl"] = unit("Pokazano pierwsze %lld plik\u{00F3}w")
         entry["localizations"] = localizations
-        XCTAssertEqual(L10nTests.audit(catalog(entry), name: "L", shipped: ["en", "pl"]),
+        XCTAssertEqual(L10nTests.audit(catalog(entry), name: "L", shipped: L10nTests.shippedLanguages),
                        ["L: \"\(key)\" [pl] argument 1 varies by plural in the source, not here"])
     }
 
@@ -477,6 +478,50 @@ final class InterfaceStringsTests: XCTestCase {
         let url = L10n.tablesBundle.bundleURL.deletingLastPathComponent().appendingPathComponent("pl.lproj")
         let tables = try XCTUnwrap(Bundle(url: url), "the test bundle holds pl.lproj")
         return String(localized: value, bundle: tables, locale: polishLocale)
+    }
+
+    // MARK: - Simplified Chinese (#69 T5)
+
+    /// The Chinese plural by role (the copy toast): Chinese has the one
+    /// category "other", so every count writes its number, 1 too, with the
+    /// measure word and no space (Apple's own Chinese writes none between
+    /// Chinese and digits); the toast with two counts writes both.
+    func testTheChinesePluralWritesEveryCount() throws {
+        for count in [1, 2, 5] {
+            XCTAssertEqual(try Self.chinese("Copied \(count) commands"), "\u{5DF2}\u{62F7}\u{8D1D}\(count)\u{6761}\u{547D}\u{4EE4}", "\(count)")
+            XCTAssertEqual(try Self.chinese("Copied \(count) characters"), "\u{5DF2}\u{62F7}\u{8D1D}\(count)\u{4E2A}\u{5B57}\u{7B26}", "\(count)")
+        }
+        XCTAssertEqual(try Self.chinese("Copied \(5) characters \u{00B7} \(2) words"),
+                       "\u{5DF2}\u{62F7}\u{8D1D}5\u{4E2A}\u{5B57}\u{7B26} \u{00B7} 2\u{4E2A}\u{8BCD}")
+    }
+
+    /// A Chinese sentence that names the arguments in another order than the
+    /// English (the package before the file in it): the positions
+    /// (`%2$@ … %1$@`) hold.
+    func testAChineseSentenceReordersItsArguments() throws {
+        let (name, package) = ("notes.md", "Trip.textbundle")
+        let shown = osShownAll([name, package])
+        XCTAssertEqual(try Self.chinese("\u{201C}\(name)\u{201D} in \u{201C}\(package)\u{201D} could not be read."),
+                       "\u{672A}\u{80FD}\u{8BFB}\u{53D6}\u{201C}\(shown[1])\u{201D}\u{4E2D}\u{7684}\u{201C}\(shown[0])\u{201D}\u{3002}")
+    }
+
+    /// A file-name sentence: the name in “…” with no space around it and
+    /// a full-width question mark, word for word the system's own sentence
+    /// (AppKit's Document table: "Do you want to save the changes made to the
+    /// document “%@”?").
+    func testAChineseFileNameSentenceQuotesAsTheSystemDoes() throws {
+        let name = "notes.md"
+        XCTAssertEqual(try Self.chinese("Do you want to save the changes you made to \u{201C}\(name)\u{201D}?"),
+                       "\u{4F60}\u{8981}\u{4FDD}\u{5B58}\u{5BF9}\u{6587}\u{7A3F}\u{201C}\(osShown(name))\u{201D}\u{6240}\u{505A}\u{7684}\u{66F4}\u{6539}\u{5417}\u{FF1F}")
+    }
+
+    private static let chineseLocale = Locale(identifier: "zh-Hans")
+
+    /// The test bundle's own Chinese tables, read on purpose (as `polish`).
+    private static func chinese(_ value: String.LocalizationValue) throws -> String {
+        let url = L10n.tablesBundle.bundleURL.deletingLastPathComponent().appendingPathComponent("zh-Hans.lproj")
+        let tables = try XCTUnwrap(Bundle(url: url), "the test bundle holds zh-Hans.lproj")
+        return String(localized: value, bundle: tables, locale: chineseLocale)
     }
 
     // MARK: - Helpers

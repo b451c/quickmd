@@ -1031,6 +1031,7 @@
 				en,
 				Base,
 				pl,
+				"zh-Hans",
 			);
 			mainGroup = A1B2C3D403000001;
 			productRefGroup = A1B2C3D403000003 /* Products */;
