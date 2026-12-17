@@ -140,6 +140,7 @@ feature_list.json
 docs/progress.md
 docs/architecture.md
 docs/constraints.md
+docs/e2e.md
 docs/build-and-release.md
 docs/session-log.md
 docs/post-release-followup.md
