@@ -1180,26 +1180,9 @@ struct MarkdownBlockParser: Sendable {
         // comment block (`ContainerLine.opensComment`), read here, in the
         // same turn — and a container line its last line goes on with too.
         // Returns the line after all of them.
-        // Whether a line from `start` on, while it goes on with the
-        // paragraph above (no blank line, no line led by a container or
-        // layout tag, no line of pictures: each ends it), closes a `name`
-        // tag (`withoutLoneLayoutOpeners`): `<p align="center">intro⏎more
-        // </p>`. Asked for a layout line's lone opener only; it stops at
-        // the next such line, so the lines are read once together.
+        // `Self.layoutCloserBelow` over the document's lines.
         func layoutCloserBelow(_ name: String, from start: Int) -> Bool {
-            var next = start
-            while next < lines.count {
-                let line = lines[next]
-                if MarkdownRenderer.isBlankLine(line) { return false }
-                let trimmed = line.drop { $0 == " " || $0 == "\t" }
-                if trimmed.first == "<",
-                   HTMLBlockSyntax.leadsWithContainerOrLayoutName(trimmed) || HTMLImageSyntax.scan(trimmed) != nil {
-                    return false
-                }
-                if Self.holdsClosingTag(name, in: line) { return true }
-                next += 1
-            }
-            return false
+            Self.layoutCloserBelow(name, from: start, in: lines)
         }
         func takeContainerLine(_ first: HTMLBlockSyntax.ContainerLine, at index: Int) -> Int {
             var html = first
@@ -2599,6 +2582,11 @@ struct MarkdownBlockParser: Sendable {
                             let body = inlinedBody(Self.quoteBodyKept(groupLines[...], definitions: inlineDefinitions))
                             if bodyDrawsNothing(body.body) {
                                 runDrewNothing = true
+                                // Its anchors stand before the block after
+                                // it, as a page line's that draws nothing
+                                // (`<div id="x">` alone, `anchorPositions`).
+                                let names = activeRenderer.anchorsOfQuotedBodyDrawingNothing(body.body)
+                                if !names.isEmpty { noteAnchorLine(groupSourceLine, names) }
                             } else {
                                 blocks.append(.blockquote(index: blockIndex, content: body.body, level: groupLevel,
                                                           sourceLine: groupSourceLine,
@@ -3290,18 +3278,21 @@ struct MarkdownBlockParser: Sendable {
     /// left in the text they were half of no pair (K12) and drawn raw:
     /// `<p align="center">intro` read "<p align="center">intro" (#68 T9).
     /// An opener closed below (`<p align="center">intro⏎more</p>`) stays:
-    /// the inline pass draws the pair as nothing, as before.
-    static func withoutLoneLayoutOpeners(_ text: String, closedBelow: (String) -> Bool) -> String {
+    /// the inline pass draws the pair as nothing, as before. `removed` is
+    /// told each opener taken out, in order (a quote's paragraph carries
+    /// their ids as the page's layout events do).
+    static func withoutLoneLayoutOpeners(_ text: String, closedBelow: (String) -> Bool,
+                                         removed: (HTMLTag) -> Void = { _ in }) -> String {
         guard text.utf8.first == UInt8(ascii: "<") else { return text }
         func isLayout(_ name: String) -> Bool { name == "p" || name == "div" || name == "center" }
         let placed = HTMLBlockSyntax.placedTags(in: text[...])
         guard !placed.opensComment else { return text }
-        var leading: [(name: String, range: Range<Substring.Index>)] = []
+        var leading: [(tag: HTMLTag, range: Range<Substring.Index>)] = []
         var cursor = text.startIndex
         var rest = placed.tags[...]
         while let first = rest.first, !first.tag.isClosing, isLayout(first.tag.name),
               text[cursor..<first.range.lowerBound].allSatisfy(\.isWhitespace) {
-            leading.append((first.tag.name, first.range))
+            leading.append((first.tag, first.range))
             cursor = first.range.upperBound
             rest = rest.dropFirst()
         }
@@ -3315,15 +3306,39 @@ struct MarkdownBlockParser: Sendable {
                 later[tag.name, default: 0] += 1
             } else if let count = later[tag.name], count > 0 {
                 later[tag.name] = count - 1
-            } else if let index = unclosed.lastIndex(where: { leading[$0].name == tag.name }) {
+            } else if let index = unclosed.lastIndex(where: { leading[$0].tag.name == tag.name }) {
                 unclosed.remove(at: index)
             }
         }
-        let lone = unclosed.filter { !closedBelow(leading[$0].name) }
+        let lone = unclosed.filter { !closedBelow(leading[$0].tag.name) }
         guard !lone.isEmpty else { return text }
+        for index in lone { removed(leading[index].tag) }
         var shown = text
         for index in lone.reversed() { shown.removeSubrange(leading[index].range) }
         return shown.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Whether a line of `lines` from `start` on, while it goes on with
+    /// the paragraph above (no blank line, no line led by a container or
+    /// layout tag, no line of pictures: each ends it), closes a `name` tag
+    /// (`withoutLoneLayoutOpeners`): `<p align="center">intro⏎more</p>`.
+    /// Asked for a layout line's lone opener only; it stops at the next
+    /// such line, so the lines are read once together. The page's lines,
+    /// or a quote's body (`MarkdownRenderer.withoutLoneOpeners`): one rule.
+    static func layoutCloserBelow(_ name: String, from start: Int, in lines: [String]) -> Bool {
+        var next = start
+        while next < lines.count {
+            let line = lines[next]
+            if MarkdownRenderer.isBlankLine(line) { return false }
+            let trimmed = line.drop { $0 == " " || $0 == "\t" }
+            if trimmed.first == "<",
+               HTMLBlockSyntax.leadsWithContainerOrLayoutName(trimmed) || HTMLImageSyntax.scan(trimmed) != nil {
+                return false
+            }
+            if holdsClosingTag(name, in: line) { return true }
+            next += 1
+        }
+        return false
     }
 
     /// Whether `line` holds `</name` ending the name (`>` or white space

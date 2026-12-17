@@ -523,7 +523,18 @@ enum HTMLBlockSyntax {
     /// a text of its own (`cellSegments`), so each cell is its own
     /// paragraph — every layout event flushes the text above it — with the
     /// alignment of its cell, and `<td>A</td><td>B</td>` never reads "AB".
-    /// A line without a table tag has one text, the whole line, as before.
+    ///
+    /// Blocks side by side on a line without a table tag (`<p>one</p><p>
+    /// two</p>`, v1.18): where all the line opened is closed and a layout
+    /// tag opens again, the next block starts. Two of them with text are
+    /// read as if written on two lines (`<p>one</p>⏎<p>two</p>`): each
+    /// one's text is a text event of its own, its part of the line as
+    /// written (`blockTexts`), so the close event between them ends the
+    /// paragraph and two words never run into one ("onetwo"). A line with
+    /// text after a pair inside a block (`<p align="center">x</p> tail`,
+    /// review N1) or a picture (the image path's) is read as before; so is
+    /// one with text in a single block (`<p></p><p>two</p>`: nothing runs
+    /// together there). Any other line has one text, the whole line.
     private static func layoutEvents(in pieces: [Piece], line: Substring)
         -> (events: [ContainerEvent], textAfterPair: Bool)? {
         var events: [ContainerEvent] = []
@@ -536,10 +547,20 @@ enum HTMLBlockSyntax {
         // one text is the whole line. `segment`: the one being read.
         let segments = cellSegments(of: line, pieces: pieces)
         var segment = 0
+        // Without a table tag: the blocks after the first, by the number of
+        // the tag each starts at; each text event with its block; the
+        // openers of those blocks.
+        var tagNumber = 0
+        var blocks: [Int] = []
+        var texts: [(event: Int, block: Int)] = []
+        var openers: [(event: Int, block: Int)] = []
+        var holdsPicture = false
         for piece in pieces {
             switch piece {
             case .tag(let tag):
                 if containerTags[tag.name] != nil || tag.name == summaryTag { return nil }
+                let number = tagNumber
+                tagNumber += 1
                 if let layout = layoutTag(tag) {
                     if segments != nil, tableTags.contains(tag.name) {
                         // The next cell: a new text, and a pair closed in the
@@ -549,7 +570,13 @@ enum HTMLBlockSyntax {
                         openedHere = 0
                         closedPair = false
                     } else if !layout.isClosing {
+                        if segments == nil, closedPair, openedHere == 0 {
+                            blocks.append(number)
+                            closedPair = false
+                            hasText = false
+                        }
                         openedHere += 1
+                        if !blocks.isEmpty { openers.append((events.count, blocks.count)) }
                     } else if openedHere > 0 {
                         openedHere -= 1
                         closedPair = true
@@ -557,6 +584,7 @@ enum HTMLBlockSyntax {
                     events.append(.layout(layout))
                     continue
                 }
+                if tag.name == "img" || tag.name == "picture" { holdsPicture = true }
             case .text(let text):
                 if text.allSatisfy(\.isWhitespace) { continue }
             }
@@ -564,11 +592,55 @@ enum HTMLBlockSyntax {
             // Text, or an inline tag (`<b>`, `<a href>`, `<br>`): the line's text.
             if !hasText {
                 hasText = true
-                let text = segments.map { $0[segment] } ?? line
-                events.append(.text(text.trimmingCharacters(in: .whitespaces)))
+                if let segments {
+                    events.append(.text(segments[segment].trimmingCharacters(in: .whitespaces)))
+                } else {
+                    texts.append((events.count, blocks.count))
+                    events.append(.text(texts.count == 1 ? line.trimmingCharacters(in: .whitespaces) : ""))
+                }
             }
         }
-        return (events, textAfterPair)
+        // No text after the first block: the line as it was always read.
+        guard let last = texts.last, last.block > 0 else { return (events, textAfterPair) }
+        // Text in a later block follows a closed pair: as before, unless the
+        // blocks part (above).
+        guard texts.count > 1, !textAfterPair, !holdsPicture,
+              let parts = blockTexts(of: line, blocks: blocks, texts: texts.map(\.block))
+        else { return (events, true) }
+        for (text, part) in zip(texts, parts) { events[text.event] = .text(part) }
+        // The `id` of a block after the first with text is that text's: the
+        // inline pass marks it where the block's pair closes in it, or in
+        // the lines it goes on to (`InlineAnchorAttribute`); read on the
+        // line, it would stand before the line's first block
+        // (`anchorPositions`). Never closed, it is no target, as before.
+        for opener in openers where opener.block > texts[0].block {
+            if case .layout(var tag) = events[opener.event], tag.id != nil {
+                tag.id = nil
+                events[opener.event] = .layout(tag)
+            }
+        }
+        return (events, false)
+    }
+
+    /// The texts of a layout line's blocks with text (`layoutEvents`), as
+    /// written: a block's from where the one before it with text ends — a
+    /// block between them with no text is the next one's, as a wrapper
+    /// line above it would be (and the last's, those after it) — white
+    /// space around each taken off. `blocks`: the number of the tag each
+    /// block after the first starts at; `texts`: the blocks with text, in
+    /// order. Nil if a tag is not where the first reading found it.
+    private static func blockTexts(of line: Substring, blocks: [Int], texts: [Int]) -> [String]? {
+        var places: [Range<Substring.Index>]? = []
+        _ = lex(line, tagRanges: &places)
+        guard let places, let lastTag = blocks.last, lastTag < places.count else { return nil }
+        var parts: [String] = []
+        var from = line.startIndex
+        for (k, block) in texts.enumerated() {
+            let to = k + 1 < texts.count ? places[blocks[block]].lowerBound : line.endIndex
+            parts.append(line[from..<to].trimmingCharacters(in: .whitespaces))
+            from = to
+        }
+        return parts
     }
 
     /// The texts of a layout line between its table tags (`tableTags`), as
@@ -897,7 +969,8 @@ enum HTMLBlockSyntax {
 
     /// `tags(in:)`, and — when `tagRanges` is not nil — where each tag
     /// stands in `text` (one range per `.tag` piece, in order), for a layout
-    /// line's cells (`cellSegments`), the one reader that needs the places.
+    /// line's cells (`cellSegments`) and blocks (`blockTexts`), the readers
+    /// that need the places.
     private static func lex(_ text: Substring, tagRanges: inout [Range<Substring.Index>]?)
         -> (pieces: [Piece], opensComment: Bool) {
         var pieces: [Piece] = []
