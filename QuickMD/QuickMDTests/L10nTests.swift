@@ -118,15 +118,17 @@ final class L10nTests: XCTestCase {
     /// (the resource's default) is the xctest runner here, whose missing
     /// tables would read "Copied 1 commands", and is refused.
     func testAKeyThatIsNotItsEnglishTextReadsTheSameTables() {
+        // `BundleDescription`, not the `Bundle` overload: that one needs a newer SDK than CI's.
+        let tables = LocalizedStringResource.BundleDescription.atURL(L10n.tablesBundle.bundleURL)
         XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("folder.state.open", defaultValue: "Open",
-                                                                bundle: L10n.tablesBundle,
+                                                                bundle: tables,
                                                                 comment: "Adjective: the folder is open")), "Open")
-        XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("Copied \(1) commands", bundle: L10n.tablesBundle)),
+        XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("Copied \(1) commands", bundle: tables)),
                        "Copied command")
-        XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("Copied \(1234) commands", bundle: L10n.tablesBundle)),
+        XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("Copied \(1234) commands", bundle: tables)),
                        "Copied 1,234 commands")
         XCTAssertTrue(L10n.readsTheTables(LocalizedStringResource("folder.state.open", defaultValue: "Open",
-                                                                  bundle: L10n.tablesBundle)))
+                                                                  bundle: tables)))
         XCTAssertFalse(L10n.readsTheTables(LocalizedStringResource("folder.state.open", defaultValue: "Open")),
                        "a resource of .main reads the xctest runner's (missing) tables")
     }
