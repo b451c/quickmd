@@ -633,7 +633,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "按⌘E会在你正在阅读的那一行打开文稿(%@)。"
+            "value" : "按⌘E会在你正在阅读的那一行打开文稿（适用于%@）。"
           }
         }
       }
@@ -2168,7 +2168,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未能显示嵌入的图像(%@)"
+            "value" : "未能显示嵌入的图像（%@）"
           }
         }
       }
@@ -2185,7 +2185,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "嵌入的图像太大(%@)"
+            "value" : "嵌入的图像太大（%@）"
           }
         }
       }
