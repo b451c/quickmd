@@ -392,6 +392,27 @@ final class FontTests: XCTestCase {
         }
     }
 
+    /// A table cell with a script keeps its row's height: the measurer's
+    /// table stack (`TableTextBuilder.height`) lays the cells out with the
+    /// line rule as `TableTextView` does (the micromatch README's
+    /// "`(pattern)` <sup>*</sup>" cell measured 1 pt taller than drawn).
+    func testATableCellWithAScriptKeepsItsRowHeight() {
+        func heights(_ cell: String, _ spacing: BodySpacing) -> [CGFloat] {
+            let theme = theme(body: nil).withSpacing(spacing)
+            let blocks = MarkdownBlockParser(theme: theme)
+                .parse("| pattern | regex |\n| --- | --- |\n| `@(pattern)` | " + cell + " |\n| x | y |")
+            return [600, 900, 1400].map { width in
+                let table = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                        math: Self.noMath).table
+                return blocks.indices.reduce(0) { $0 + table.rowHeight($1) }
+            }
+        }
+        for spacing in [BodySpacing.compact, .comfortable] {
+            XCTAssertEqual(heights("`(pattern)` <sup>*</sup>", spacing), heights("`(pattern)` *", spacing), "\(spacing)")
+            XCTAssertEqual(heights("<sub>i</sub> and H<sub>2</sub>", spacing), heights("i and H2", spacing), "\(spacing)")
+        }
+    }
+
     // MARK: - Task boxes keep the plain item's line
 
     private static let boxes: [Character] = ["☐", "☑"]

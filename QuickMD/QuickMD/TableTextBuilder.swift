@@ -669,9 +669,13 @@ enum TableTextBuilder {
     /// Height of `string` laid out at `width` by a standalone TextKit 1 stack,
     /// configured as `BlockHeightMeasurer.exactHeight` is (and as
     /// `SelfSizingTextView`'s measuring stack is), measured with `tableHeight`.
+    /// The document's line rule too (`TaskBoxLine`): `TableTextView` lays its
+    /// cells out with it, and a cell's sub- or superscript (1.18) keeps the
+    /// line's pitch there; measured without it, the row came out 1 pt taller.
     static func height(of string: NSAttributedString, width: CGFloat) -> CGFloat {
         let storage = NSTextStorage(attributedString: string)
         let layoutManager = NSLayoutManager()
+        layoutManager.delegate = TaskBoxLine.rule(for: string)
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
