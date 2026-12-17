@@ -332,8 +332,10 @@ final class FontTests: XCTestCase {
     /// #68 T2: a line holding scripts (`<sup>`, `<sub>`, two steps deep,
     /// code in a script) is exactly as tall as the paragraph's plain lines,
     /// with the baseline in the same place, as a well-set book keeps its
-    /// pitch: in a five-line paragraph broken by hand with the scripts on
-    /// the middle line, in both Spacing looks, with the system font, a serif
+    /// pitch: in a paragraph broken by hand with the scripts on its middle
+    /// line, on a line they start and on a line they end (where the line's
+    /// first or last glyph is a script: `NSLayoutManager.lineBaseline`), in
+    /// both Spacing looks, with the system font, a serif
     /// and a CJK family at 50 % and at every zoom step, with every other
     /// shipped family at 100 %. In Comfortable a script's place adds to the
     /// line's raise (`raiseLines`), never replaces it.
@@ -345,13 +347,15 @@ final class FontTests: XCTestCase {
         }
         let markdown = ["Plain words on the first line", "Plain words on the second line",
                         "E = mc<sup>2</sup>, H<sub>2</sub>O, 2<sup>2<sup>n</sup></sup>, x<sub>i<sub>j</sub></sub>, T<sup>`c`</sup>",
-                        "Plain words on the fourth line", "Plain words on the fifth line"].joined(separator: "  \n")
+                        "<sup>*</sup> A line a script starts", "A line a script ends<sup>2</sup>",
+                        "<sub>i</sub> and a lowered end x<sub>j</sub>",
+                        "Plain words on the seventh line", "Plain words on the eighth line"].joined(separator: "  \n")
         var failures: [String] = []
         for (family, scale) in cases {
             for spacing in [BodySpacing.compact, .comfortable] {
                 let lines = lineBoxes(documentView(markdown, theme: theme(body: family).withSpacing(spacing),
                                                    fontScale: scale, width: 600 * scale))
-                if lines.count != 5 || lines.contains(where: { !$0.matches(lines[0]) }) {
+                if lines.count != 8 || lines.contains(where: { !$0.matches(lines[0]) }) {
                     failures.append("\(label(family)) @\(scale) \(spacing): \(lines)")
                 }
             }
@@ -366,6 +370,26 @@ final class FontTests: XCTestCase {
         let raise = try XCTUnwrap((text.attribute(.baselineOffset, at: 0, effectiveRange: nil) as? NSNumber)?.doubleValue)
         XCTAssertGreaterThan(raise, 0, "Comfortable raises the line")
         XCTAssertEqual((text.attribute(.baselineOffset, at: 1, effectiveRange: nil) as? NSNumber)?.doubleValue, raise + 5)
+    }
+
+    /// A paragraph whose first or last glyph is a script keeps the gaps
+    /// around it (the rhythm reads its first and last baselines,
+    /// `BlockHeightMeasurer.textInk`): the same as with a plain glyph there,
+    /// in both Spacing looks. (Before `lineBaseline`, a raised first glyph
+    /// moved the next heading 5 pt down and its own line with it.)
+    func testAScriptAtAParagraphsEdgeMovesNoGap() {
+        func gaps(_ middle: String, _ spacing: BodySpacing) -> [CGFloat] {
+            let theme = theme(body: nil).withSpacing(spacing)
+            let blocks = MarkdownBlockParser(theme: theme).parse("Text above.\n\n" + middle + "\n\n### Braces\n\nText below.")
+            let table = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: 600,
+                                                    math: Self.noMath).table
+            return blocks.indices.map { table.spacing($0) } + blocks.indices.map { table.rowHeight($0) }
+        }
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let plain = gaps("A note that x, then 2.", spacing)
+            XCTAssertEqual(gaps("<sup>*</sup> note that x, then 2<sup>10</sup>", spacing), plain, "\(spacing) raised")
+            XCTAssertEqual(gaps("<sub>A</sub> note that x, then H<sub>2</sub>", spacing), plain, "\(spacing) lowered")
+        }
     }
 
     // MARK: - Task boxes keep the plain item's line
@@ -419,7 +443,7 @@ final class FontTests: XCTestCase {
         var lines: [LineBox] = []
         layoutManager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs)) {
             rect, _, _, glyphs, _ in
-            lines.append(LineBox(height: rect.height, baseline: layoutManager.location(forGlyphAt: glyphs.location).y))
+            lines.append(LineBox(height: rect.height, baseline: layoutManager.lineBaseline(atGlyph: glyphs.location)))
         }
         return lines
     }
