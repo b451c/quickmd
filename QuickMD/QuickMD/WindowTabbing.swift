@@ -56,14 +56,28 @@ struct WindowConfigurator: NSViewRepresentable {
     /// documents went into the back window as often as the front one
     /// (measured, issue #74); every tab of a group reports `isVisible`, so
     /// visibility alone picks no group.
+    ///
+    /// A window AppKit left alone waits further while the group it would
+    /// join is not on screen. At a launch that restores a tab group and opens
+    /// a document, the document's window comes in through Quick Look's
+    /// opening animation while the window server does not show the restored
+    /// group yet; merged then, the group's front tab came back on screen on
+    /// its own when the animation ended — a second window under the group,
+    /// showing a tab that was no longer selected (measured on macOS 27.2,
+    /// whenever AppKit did not tab that window itself). The merge waits
+    /// until a window of that group is on screen (`WindowTabbing.isShown`),
+    /// checked again at every change of a window's occlusion.
     /// `windows` (the registered document windows), `ordered` (AppKit's
-    /// front-to-back list), `appKitTabs` and `later` are the tests' seams.
+    /// front-to-back list), `appKitTabs`, `later`, `shown` and `whenShown`
+    /// are the tests' seams.
     static func joinAndSize(_ window: NSWindow,
                             among registered: @escaping () -> [NSWindow] = { WindowTabbing.documentWindows },
                             frontToBack ordered: @escaping () -> [NSWindow] = { NSApplication.shared.orderedWindows },
                             appKitTabs: Bool? = nil,
                             in defaults: UserDefaults = .standard,
                             later: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+                            shown: @escaping (NSWindow) -> Bool = WindowTabbing.isShown,
+                            whenShown: @escaping (@escaping () -> Void) -> Void = WindowTabbing.atNextOcclusionChange,
                             sized: ((NSWindow) -> Void)?) {
         let windows = { WindowTabbing.frontToBack(registered(), ordered: ordered()) }
         let candidates = windows()
@@ -77,19 +91,39 @@ struct WindowConfigurator: NSViewRepresentable {
         waiting.add(window)
         later { [weak window] in
             guard let window else { return }
-            waiting.remove(window)
-            // A window still waiting for its own turn is no host: windows
-            // AppKit leaves alone at once (a restore at launch brings them
-            // back untabbed) would otherwise join each other, the newest in
-            // front, and make a group of their own beside the reader's.
-            let hosts = windows().filter { !waiting.contains($0) }
-            // Closed before its turn (not freed yet): never brought back as
-            // a tab — `addTabbedWindow` and `makeKeyAndOrderFront` would show
-            // it again. Sized as before; a closed window is no tab.
-            let open = window.isVisible || window.isMiniaturized
-            let merged = open && WindowTabbing.joinExistingTabs(window, among: hosts, in: defaults)
-            sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
+            settle(window, among: windows, shown: shown, whenShown: whenShown, in: defaults, sized: sized)
         }
+    }
+
+    /// The deferred step of `joinAndSize`: merges the window by hand if it
+    /// is still not a tab, then sizes it — or, while the group it would join
+    /// is not on screen, waits for the next change and comes back here.
+    private static func settle(_ window: NSWindow,
+                               among windows: @escaping () -> [NSWindow],
+                               shown: @escaping (NSWindow) -> Bool,
+                               whenShown: @escaping (@escaping () -> Void) -> Void,
+                               in defaults: UserDefaults,
+                               sized: ((NSWindow) -> Void)?) {
+        // A window still waiting (for its own turn or for its group) is no
+        // host: windows AppKit leaves alone at once (seen when a restore at
+        // launch brought windows back untabbed) would otherwise join each
+        // other, the newest in front, and make a group of their own beside
+        // the reader's.
+        let hosts = windows().filter { $0 === window || !waiting.contains($0) }
+        // Closed before its turn (not freed yet): never brought back as
+        // a tab — `addTabbedWindow` and `makeKeyAndOrderFront` would show
+        // it again. Sized as before; a closed window is no tab.
+        let open = window.isVisible || window.isMiniaturized
+        if open, let host = WindowTabbing.mergeHost(for: window, among: hosts, in: defaults), !shown(host) {
+            whenShown { [weak window] in
+                guard let window else { return }
+                settle(window, among: windows, shown: shown, whenShown: whenShown, in: defaults, sized: sized)
+            }
+            return
+        }
+        waiting.remove(window)
+        let merged = open && WindowTabbing.joinExistingTabs(window, among: hosts, in: defaults)
+        sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
     }
 
     /// The windows `joinAndSize` left for the next turn, until their turn
@@ -368,6 +402,38 @@ enum WindowTabbing {
             return .standalone
         }
         return .merge
+    }
+
+    /// The window `joinExistingTabs` would merge `newWindow` into by hand,
+    /// or nil when it would not merge it.
+    static func mergeHost(for newWindow: NSWindow, among documentWindows: [NSWindow],
+                          in defaults: UserDefaults = .standard) -> NSWindow? {
+        guard joining(newWindow, among: documentWindows, in: defaults) == .merge else { return nil }
+        return host(for: newWindow, among: documentWindows)
+    }
+
+    /// Whether the window server shows `host` or another tab of its group:
+    /// in front or covered, on any Space. A group AppKit counts as visible
+    /// can be off screen for a while (`WindowConfigurator.joinAndSize`).
+    static func isShown(_ host: NSWindow) -> Bool {
+        let onScreen = Set((NSWindow.windowNumbers(options: [.allSpaces]) ?? []).map(\.intValue))
+        return (host.tabGroup?.windows ?? [host]).contains { onScreen.contains($0.windowNumber) }
+    }
+
+    /// Runs `block` once, at the next change of any window's occlusion — when
+    /// a window comes on screen or goes off it.
+    static func atNextOcclusionChange(_ block: @escaping () -> Void) {
+        let center = NotificationCenter.default
+        final class TokenBox { var token: NSObjectProtocol? }
+        let box = TokenBox()
+        box.token = center.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: nil
+        ) { _ in
+            guard let token = box.token else { return }
+            center.removeObserver(token)
+            box.token = nil
+            block()
+        }
     }
 
     /// The fallback's host: the first visible document window of the list
