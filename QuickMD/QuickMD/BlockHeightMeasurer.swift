@@ -768,6 +768,10 @@ enum BlockLayout {
         static func titleLines(_ title: NSAttributedString, wrapWidth: CGFloat) -> TitleLines {
             let storage = NSTextStorage(attributedString: title)
             let layoutManager = NSLayoutManager()
+            // The title's line rule, as its text view has it: a line holding
+            // a sub- or superscript stays the face's (#68 T2), so a centred
+            // title's last baseline is where it is drawn.
+            layoutManager.delegate = TaskBoxLine.rule(for: title)
             let container = NSTextContainer(size: NSSize(width: max(0, wrapWidth),
                                                         height: CGFloat.greatestFiniteMagnitude))
             container.lineFragmentPadding = 0

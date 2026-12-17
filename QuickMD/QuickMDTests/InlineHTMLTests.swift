@@ -508,6 +508,14 @@ final class InlineHTMLTests: XCTestCase {
         XCTAssertEqual(entries.first?.shownTitle(renderer: renderer), "Hello World and run")
     }
 
+    /// #68 T2: the Contents panel, the fold chevron's name and the PDF
+    /// outline list a scripted title as its plain text ("H2O"), never its
+    /// tags; a centred HTML heading's too.
+    func testContentsListsAScriptedTitleWithoutTags() {
+        let entries = ToCEntry.entries(of: parse("## H<sub>2</sub>O and x<sup>2</sup>\n\n<h3 align=\"center\">The 2<sup>nd</sup> one</h3>"))
+        XCTAssertEqual(entries.map { $0.shownTitle(renderer: renderer) }, ["H2O and x2", "The 2nd one"])
+    }
+
     // MARK: - Linear
 
     /// The shapes whose cost the work pins measure, each at a size `count`:

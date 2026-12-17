@@ -413,6 +413,39 @@ final class FontTests: XCTestCase {
         }
     }
 
+    /// Every other kind the window draws text in keeps its rows' heights
+    /// with scripts (#68 T2): a quote, an alert, footnote definitions, a
+    /// `<details>` summary, a quoted table, an HTML table, a captioned
+    /// picture of a layout table, a heading of two lines, a list item — row
+    /// by row and gap by gap the same as with the plain text, in both
+    /// Spacing looks and at three widths.
+    func testEveryKindWithAScriptKeepsItsRowHeights() {
+        func rows(_ a: String, _ b: String, _ spacing: BodySpacing) -> [CGFloat] {
+            let markdown = [
+                "> A quote with \(a) in it", "> [!NOTE]\n> An alert with \(b) in it",
+                "<details>\n<summary>A summary with \(a)</summary>\n\nInside.\n\n</details>",
+                "> | Formula | Value |\n> |---|---|\n> | \(a) | \(b) |",
+                "<table><tr><th>F</th><th>V</th></tr><tr><td>\(a)</td><td>\(b)</td></tr></table>",
+                "<table><tr><td align=\"center\"><img src=\"none.png\" width=\"64\" alt=\"\"/><br />\(a)</td></tr></table>",
+                "## A heading with \(a)<br>and \(b)", "- An item with \(a)\n- An item with \(b)",
+                "Text with a note[^n].", "[^n]: A note with \(a) and \(b) in it.",
+            ].joined(separator: "\n\n")
+            let theme = theme(body: nil).withSpacing(spacing)
+            let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+            return [600, 900, 1400].flatMap { width -> [CGFloat] in
+                let table = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1, contentWidth: width,
+                                                        math: Self.noMath).table
+                return blocks.indices.flatMap { [table.spacing($0), table.rowHeight($0)] }
+            }
+        }
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let plain = rows("H2O and x2", "the 1st one", spacing)
+            XCTAssertGreaterThan(plain.count, 30, "every kind is a row")
+            XCTAssertEqual(rows("H<sub>2</sub>O and x<sup>2</sup>", "the 1<sup>st</sup> one", spacing), plain,
+                           "\(spacing)")
+        }
+    }
+
     // MARK: - Task boxes keep the plain item's line
 
     private static let boxes: [Character] = ["☐", "☑"]
