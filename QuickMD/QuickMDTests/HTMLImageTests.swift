@@ -160,6 +160,38 @@ final class HTMLImageTests: XCTestCase {
                        [Found(url: "g.png", alt: "", width: nil, line: 0)])
     }
 
+    /// The all-contributors generator writes every avatar `width="100px;"`
+    /// (CSS-like): read as 100, as a browser reads it, the avatar is drawn
+    /// 100 pt wide, never at its file's own size. One `;` at the end is
+    /// read past whatever stands before it; a `%` and anything that is no
+    /// width read as before.
+    func testAnAvatarsWidthWithASemicolonIsItsWidth() {
+        let cases: [(String, ImageWidth?)] = [
+            ("100px;", .points(100)),
+            ("100px", .points(100)),
+            ("100 ", .points(100)),
+            ("100;", .points(100)),
+            (" 80PX ; ", .points(80)),
+            ("50%;", .fraction(0.5)),
+            ("50%", .fraction(0.5)),
+            (";", nil),
+            ("px;", nil),
+            ("%;", nil),
+            ("100px;;", nil),
+            ("auto;", nil),
+            ("10em;", nil),
+            ("-5;", nil),
+            ("0;", nil),
+            ("100;px", nil),
+        ]
+        for (raw, expected) in cases {
+            XCTAssertEqual(HTMLImageSyntax.width(from: raw), expected, "width=\(raw)")
+        }
+        let avatar = #"<a href="https://a.example/ana"><img src="https://avatars.example/u/1?v=4" "#
+            + #"width="100px;" alt="Ana"/></a>"#
+        XCTAssertEqual(images(parse(avatar)).map(\.width), [.points(100)])
+    }
+
     func testImageWidthDisplayRule() {
         // Points scale with zoom and never exceed the column; a percentage is
         // a fraction of the (already zoomed) cap, clamped to 100 %.

@@ -299,8 +299,16 @@ enum HTMLImageSyntax {
     /// zoom; `50%` → half the column cap. Decimals are accepted; zero,
     /// negative, empty or any other unit/garbage → nil (the attribute is
     /// ignored and the image's own width applies, like a Markdown image).
+    /// One `;` at the end is read past (`100px;`, as the all-contributors
+    /// generator writes every avatar's width, CSS-like): a browser reads the
+    /// number before it; ignored here, an avatar was drawn at its file's
+    /// own size (GitHub serves 460 px) instead of 100.
     static func width(from raw: String) -> ImageWidth? {
         var text = Substring(raw.trimmingCharacters(in: .whitespaces))
+        if text.hasSuffix(";") {
+            text = text.dropLast()
+            while text.last?.isWhitespace == true { text = text.dropLast() }
+        }
         var isPercent = false
         if text.hasSuffix("%") {
             isPercent = true
