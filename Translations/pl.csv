@@ -1,0 +1,319 @@
+No,English,Polski,Where it appears,Key
+1,“%@” can’t be edited safely: saving would change parts of the file you did not edit.,"Nie można bezpiecznie edytować pliku „%@”: zachowanie zmieniłoby fragmenty pliku, których nie edytowano.",Source Edit cannot start: the file's text would not survive a save unchanged (an encoding or bytes the editor cannot keep). %@ is the file's name; put your language's quotation marks around it.,“%@” can’t be edited safely: saving would change parts of the file you did not edit.
+2,“%@” could not be read.,Nie można odczytać pliku „%@”.,Source Edit cannot start: the file could not be read. %@ is the file's name; put your language's quotation marks around it.,“%@” could not be read.
+3,“%@” could not be saved: the file did not contain the saved text when read back.,Nie można zachować pliku „%@”: po ponownym odczycie plik nie zawierał zachowanego tekstu.,Source Edit save failed: reading the file back after the save gave other text. %@ is the file's name; put your language's quotation marks around it.,“%@” could not be saved: the file did not contain the saved text when read back.
+4,“%@” could not be saved.,Nie można zachować pliku „%@”.,Source Edit save failed (title of the alert). %@ is the file's name; put your language's quotation marks around it.,“%@” could not be saved.
+5,“%@” has been changed by another application.,Plik „%@” został zmieniony przez inną aplikację.,Alert title when Source Edit saves over a file another app changed meanwhile. %@ is the file's name; put your language's quotation marks around it.,“%@” has been changed by another application.
+6,“%1$@” in “%2$@” can’t be edited safely: saving would change parts of the file you did not edit.,"Nie można bezpiecznie edytować pliku „%1$@” w pakiecie „%2$@”: zachowanie zmieniłoby fragmenty pliku, których nie edytowano.","As ""“%@” can’t be edited safely…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” can’t be edited safely: saving would change parts of the file you did not edit.
+7,“%1$@” in “%2$@” could not be read.,Nie można odczytać pliku „%1$@” w pakiecie „%2$@”.,"As ""“%@” could not be read."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” could not be read.
+8,“%1$@” in “%2$@” could not be saved: the file did not contain the saved text when read back.,Nie można zachować pliku „%1$@” w pakiecie „%2$@”: po ponownym odczycie plik nie zawierał zachowanego tekstu.,"As ""“%@” could not be saved: the file did not contain…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” could not be saved: the file did not contain the saved text when read back.
+9,“%1$@” in “%2$@” could not be saved.,Nie można zachować pliku „%1$@” w pakiecie „%2$@”.,"As ""“%@” could not be saved."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” could not be saved.
+10,“%1$@” in “%2$@” has been changed by another application.,Plik „%1$@” w pakiecie „%2$@” został zmieniony przez inną aplikację.,"As ""“%@” has been changed by another application."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” has been changed by another application.
+11,“%1$@” in “%2$@” is not a regular file and cannot be saved in place.,"„%1$@” w pakiecie „%2$@” nie jest zwykłym plikiem, więc nie można go zachować w tym samym miejscu.","As ""“%@” is not a regular file…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” is not a regular file and cannot be saved in place.
+12,“%1$@” in “%2$@” is read-only.,Plik „%1$@” w pakiecie „%2$@” jest tylko do odczytu.,"As ""“%@” is read-only."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” is read-only.
+13,“%1$@” in “%2$@” is too large to edit here (the limit is 2 MB).,"Plik „%1$@” w pakiecie „%2$@” jest za duży, by go tu edytować (limit to 2 MB).","As ""“%@” is too large to edit here…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” is too large to edit here (the limit is 2 MB).
+14,“%1$@” in “%2$@” no longer exists.,Plik „%1$@” w pakiecie „%2$@” już nie istnieje.,"As ""“%@” no longer exists."" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",“%@” in “%@” no longer exists.
+15,"“%1$@” in “%2$@” uses %3$@, which cannot store some of the characters you typed.",Kodowanie %3$@ pliku „%1$@” w pakiecie „%2$@” nie pozwala zachować niektórych wpisanych znaków.,"As ""“%@” uses %@, which cannot store…"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's (put your language's quotation marks around it), the third the encoding's name (keep it).","“%@” in “%@” uses %@, which cannot store some of the characters you typed."
+16,“%@” is not a regular file and cannot be saved in place.,"„%@” nie jest zwykłym plikiem, więc nie można go zachować w tym samym miejscu.","Source Edit save failed: the path is no plain file (a folder, a device). %@ is the file's name; put your language's quotation marks around it.",“%@” is not a regular file and cannot be saved in place.
+17,“%@” is read-only.,Plik „%@” jest tylko do odczytu.,Source Edit cannot start or save: the file may not be written. %@ is the file's name; put your language's quotation marks around it.,“%@” is read-only.
+18,“%@” is too large to edit here (the limit is 2 MB).,"Plik „%@” jest za duży, by go tu edytować (limit to 2 MB).",Source Edit cannot start: the file is over the editor's size limit. %@ is the file's name; put your language's quotation marks around it.,“%@” is too large to edit here (the limit is 2 MB).
+19,“%@” is too large to list,"Folder „%@” jest za duży, by go wyświetlić",Alert after File ▸ Open Folder… stopped at a limit with nothing to open: %@ is the folder's name; put your language's quotation marks around it.,“%@” is too large to list
+20,“%@” no longer exists.,Plik „%@” już nie istnieje.,Source Edit cannot start or save: the file was deleted or moved. %@ is the file's name; put your language's quotation marks around it.,“%@” no longer exists.
+21,"“%1$@” uses %2$@, which cannot store some of the characters you typed.",Kodowanie %2$@ pliku „%1$@” nie pozwala zachować niektórych wpisanych znaków.,"Alert title when the file's text encoding cannot hold what was typed: the first %@ is the file's name (put your language's quotation marks around it), the second the encoding's name (UTF-16, ISO Latin 1; keep it).","“%@” uses %@, which cannot store some of the characters you typed."
+22,[Image: %@],[Obrazek: %@],"Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it: the picture is not drawn there, only this word in square brackets with %@, its description (alt text) from the document, as the author wrote it (keep the brackets and the colon or your language's own). Use the same word for a picture as in ""Image"".",[Image: %@]
+23,[Image],[Obrazek],"Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it that has no description: the picture is not drawn there, only this word in square brackets (keep the brackets). Use the same word for a picture as in ""Image"".",[Image]
+24,%@ (not installed),%@ (niezainstalowana),"Settings ▸ Fonts, a row of the font menu: %@ is a font family the settings still name but this Mac no longer has.",%@ (not installed)
+25,%lld diagrams exported as code: drawing them took too long,Wyeksportowano %lld diagramy jako kod: rysowanie trwało za długo,"(for a few, as 3) Toast after Export as PDF when some diagrams were exported as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram exported as code: drawing it took too long"").",%lld diagrams exported as code: drawing them took too long [few]
+26,%lld diagrams exported as code: drawing them took too long,Wyeksportowano %lld diagramów jako kod: rysowanie trwało za długo,"(for many, as 5) Toast after Export as PDF when some diagrams were exported as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram exported as code: drawing it took too long"").",%lld diagrams exported as code: drawing them took too long [many]
+27,%lld diagram exported as code: drawing it took too long,Wyeksportowano diagram jako kod: rysowanie trwało za długo,"(for 1) Toast after Export as PDF when some diagrams were exported as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram exported as code: drawing it took too long"").",%lld diagrams exported as code: drawing them took too long [one]
+28,%lld diagrams exported as code: drawing them took too long,Wyeksportowano %lld diagramu jako kod: rysowanie trwało za długo,"(for other numbers) Toast after Export as PDF when some diagrams were exported as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram exported as code: drawing it took too long"").",%lld diagrams exported as code: drawing them took too long [other]
+29,%lld diagrams printed as code: drawing them took too long,Wydrukowano %lld diagramy jako kod: rysowanie trwało za długo,"(for a few, as 3) Toast after Print when some diagrams were printed as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram printed as code: drawing it took too long"").",%lld diagrams printed as code: drawing them took too long [few]
+30,%lld diagrams printed as code: drawing them took too long,Wydrukowano %lld diagramów jako kod: rysowanie trwało za długo,"(for many, as 5) Toast after Print when some diagrams were printed as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram printed as code: drawing it took too long"").",%lld diagrams printed as code: drawing them took too long [many]
+31,%lld diagram printed as code: drawing it took too long,Wydrukowano diagram jako kod: rysowanie trwało za długo,"(for 1) Toast after Print when some diagrams were printed as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram printed as code: drawing it took too long"").",%lld diagrams printed as code: drawing them took too long [one]
+32,%lld diagrams printed as code: drawing them took too long,Wydrukowano %lld diagramu jako kod: rysowanie trwało za długo,"(for other numbers) Toast after Print when some diagrams were printed as their source text because drawing them took too long. One key that varies by plural on %lld (English ""one"": ""1 diagram printed as code: drawing it took too long"").",%lld diagrams printed as code: drawing them took too long [other]
+33,⌘E opens the document at the line you are reading (%@).,"⌘E otwiera dokument w wierszu, który czytasz (%@).","Settings ▸ Editor, small print: %@ is a list of editor names (keep them).",⌘E opens the document at the line you are reading (%@).
+34,0 results,0 wyników,"Search bar, in place of the match counter when nothing matches.",0 results
+35,Acknowledgements,Podziękowania,Help menu item: opens the notices of the components that ship inside QuickMD.,Acknowledgements
+36,Actual Size,Wielkość rzeczywista,View menu item (⌘0): zooms the document back to the default size.,Actual Size
+37,All Headings,Wszystkie nagłówki,"Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list every heading.",All Headings
+38,Already editing the source.,Źródło jest już edytowane.,Source Edit cannot start: the document is already being edited.,Already editing the source.
+39,Also in the sidebar's context menu.,Także w menu kontekstowym paska bocznego.,"Settings ▸ General ▸ Contents Sidebar, small print under the Show menu: the same choice is in the Contents sidebar's right-click menu.",Also in the sidebar's context menu.
+40,"Applies to the document, print and PDF export — the app's own controls keep the system font. A custom theme can override these with bodyFontFamily / codeFontFamily in its JSON.","Dotyczy dokumentu, druku i eksportu do PDF — elementy sterujące aplikacji zachowują czcionkę systemową. Własny motyw może to zmienić polami bodyFontFamily / codeFontFamily w swoim pliku JSON.","Settings ▸ Fonts, small print under the Code section. bodyFontFamily / codeFontFamily are field names in a theme's JSON file: keep them.","Applies to the document, print and PDF export — the app's own controls keep the system font. A custom theme can override these with bodyFontFamily / codeFontFamily in its JSON."
+41,Auto,Automatyczny,Settings ▸ Themes: the name of the built-in theme that follows the system's Light / Dark appearance (a theme name in a list).,Auto
+42,Back,Wróć,"Go menu item (⌘[): back to the previous place in the document, as in a browser.",Back
+43,Back to reference,Wróć do odsyłacza,Spoken by VoiceOver for the arrow after a footnote that jumps back to where it is cited.,Back to reference
+44,Bigger,Powiększ,View menu item (⌘+): zooms the document in.,Bigger
+45,Body text,Tekst główny,"Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of the document's body text.",Body text
+46,Built-in,Wbudowane,Settings ▸ Themes: title of the section listing the themes that come with QuickMD.,Built-in
+47,Can’t load “%@”,Nie można wczytać „%@”,In a picture's place when the folder that holds it may not be read: %@ is the picture's file name; put your language's quotation marks around it.,Can’t load “%@”
+48,Can’t load “%@” — click to grant folder access,"Nie można wczytać „%@” — kliknij, aby pozwolić na dostęp do folderu",Tooltip over a picture the app may not read: %@ is its file name (put your language's quotation marks around it); a click asks for access to its folder.,Can’t load “%@” — click to grant folder access
+49,Can’t read this folder,Nie można odczytać tego folderu,"Sidebar, under an open folder QuickMD cannot read (no permission, or it is gone).",Can’t read this folder
+50,Cancel,Anuluj,"Button that closes an alert without doing what it asks: the close guard (""Do you want to save…""), the first-use editor chooser, the confirmations before a link opens a program or another app, and Source Edit's save-conflict and encoding alerts.",Cancel
+51,"Change its permissions in the Finder, or save a copy.",Zmień jego uprawnienia w Finderze albo zachowaj kopię.,"Source Edit save failed, the advice under the message: the file is read-only.","Change its permissions in the Finder, or save a copy."
+52,Check for Updates…,Sprawdź dostępność uaktualnień…,Help menu item (GitHub build): asks GitHub whether a newer version exists.,Check for Updates…
+53,Choose a location to save the PDF,"Wybierz, gdzie zachować plik PDF",Message of the save panel of File ▸ Export as PDF…,Choose a location to save the PDF
+54,Choose one or more QuickMD theme JSON files to import.,Wybierz pliki JSON z motywami QuickMD do zaimportowania.,Message at the top of the file chooser of Settings ▸ Themes ▸ Import Theme….,Choose one or more QuickMD theme JSON files to import.
+55,Choose the application ⌘E should open documents in.,"Wybierz aplikację, w której ⌘E ma otwierać dokumenty.","Message at the top of the app chooser (Settings ▸ Editor ▸ Other…, or Other… in the first-use alert).",Choose the application ⌘E should open documents in.
+56,Choose Your External Editor,Wybierz zewnętrzny edytor,Title of the alert shown the first time ⌘E (Open in External Editor) is used.,Choose Your External Editor
+57,Clear list,Wyczyść listę,"Sidebar, Recent section: tooltip and spoken label of the trash button that empties the list of recent documents.",Clear list
+58,Clear Menu,Wyczyść menu,"File ▸ Open Recent, last item: empties the list (keep the system's own wording in your language).",Clear Menu
+59,Click to enlarge diagram,"Kliknij, aby powiększyć diagram",Tooltip over a Mermaid diagram in the document.,Click to enlarge diagram
+60,Click to enlarge image,"Kliknij, aby powiększyć obrazek",Tooltip over a picture or an SVG image in the document.,Click to enlarge image
+61,Close,Zamknij,File menu item (⌘W): closes the document's tab or window.,Close
+62,Close Folder,Zamknij folder,Sidebar: tooltip and spoken label of the x button that takes the open folder out of the sidebar.,Close Folder
+63,Close search (Esc),Zamknij wyszukiwanie (Esc),Search bar: tooltip of the x button.,Close search (Esc)
+64,Close Tab,Zamknij kartę,Banner over a document whose file is gone: closes the tab.,Close Tab
+65,Code,Kod,"Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of code.",Code
+66,Collapse,Zwiń,Tooltip of the disclosure triangle of a folding block (a <details> block): folds it.,Collapse
+67,Collapse section,Zwiń sekcję,Spoken hint and tooltip of the chevron beside a heading whose section is open: pressing it folds (hides) the section.,Collapse section
+68,collapsed,zwinięte,"Spoken value of a fold chevron or a <details> disclosure: the section is folded (a state; lowercase, as it is read after the name).",collapsed
+69,Comfortable,Swobodne,"Settings ▸ Fonts ▸ Spacing: one of two segments, the roomier line spacing (the other is Compact).",Comfortable
+70,Compact,Zwarte,"Settings ▸ Fonts ▸ Spacing: one of two segments, the tighter line spacing (the other is Comfortable).",Compact
+71,Contents,Spis treści,Title of the Contents sidebar (the document's table of contents).,Contents
+72,Contents Sidebar,Spis treści,Settings ▸ General: section title (the Contents sidebar's settings).,Contents Sidebar
+73,Copied %lld characters,Skopiowano %lld znaki,"(for a few, as 3) Toast after a copy of selected text: how many characters were copied (fewer than two words). One key that varies by plural on %lld.",Copied %lld characters [few]
+74,Copied %lld characters,Skopiowano %lld znaków,"(for many, as 5) Toast after a copy of selected text: how many characters were copied (fewer than two words). One key that varies by plural on %lld.",Copied %lld characters [many]
+75,Copied %lld character,Skopiowano %lld znak,(for 1) Toast after a copy of selected text: how many characters were copied (fewer than two words). One key that varies by plural on %lld.,Copied %lld characters [one]
+76,Copied %lld characters,Skopiowano %lld znaku,(for other numbers) Toast after a copy of selected text: how many characters were copied (fewer than two words). One key that varies by plural on %lld.,Copied %lld characters [other]
+77,Copied %#@characters@ · %#@words@,Skopiowano %#@characters@ · %#@words@,"Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words
+78,%arg characters,%arg znaki,"(for a few, as 3) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [characters.few]
+79,%arg characters,%arg znaków,"(for many, as 5) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [characters.many]
+80,%arg character,%arg znak,"(for 1) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [characters.one]
+81,%arg characters,%arg znaku,"(for other numbers) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [characters.other]
+82,%arg words,%arg słowa,"(for a few, as 3) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [words.few]
+83,%arg words,%arg słów,"(for many, as 5) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [words.many]
+84,%arg word,%arg słowo,"(for 1) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [words.one]
+85,%arg words,%arg słowa,"(for other numbers) Toast after a copy of selected text of two words or more: the characters, then the words (both at least 2). Vary by plural on both numbers where your language needs it.",Copied %lld characters · %lld words [words.other]
+86,Copied %lld commands,Skopiowano %lld polecenia,"(for a few, as 3) Toast after a copy of a code block of shell commands: how many commands were copied (the prompts left out). One key that varies by plural on %lld; the English ""one"" form leaves the number out.",Copied %lld commands [few]
+87,Copied %lld commands,Skopiowano %lld poleceń,"(for many, as 5) Toast after a copy of a code block of shell commands: how many commands were copied (the prompts left out). One key that varies by plural on %lld; the English ""one"" form leaves the number out.",Copied %lld commands [many]
+88,Copied command,Skopiowano polecenie,"(for 1) Toast after a copy of a code block of shell commands: how many commands were copied (the prompts left out). One key that varies by plural on %lld; the English ""one"" form leaves the number out.",Copied %lld commands [one]
+89,Copied %lld commands,Skopiowano %lld polecenia,"(for other numbers) Toast after a copy of a code block of shell commands: how many commands were copied (the prompts left out). One key that varies by plural on %lld; the English ""one"" form leaves the number out.",Copied %lld commands [other]
+90,Copy,Kopiuj,Document's context menu (right-click in the text): copies the selected text.,Copy
+91,Copy code,Kopiuj kod,Tooltip and spoken label of the copy button on a code block.,Copy code
+92,Copy Markdown,Kopiuj Markdown,Edit menu item (⇧⌘C): copies the whole document's Markdown source.,Copy Markdown
+93,Copy saved,Zachowano kopię,Toast after Source Edit's Save a Copy.,Copy saved
+94,Copy section,Kopiuj sekcję,Tooltip of the copy button beside a heading and on a row of the Contents sidebar: copies that section's Markdown.,Copy section
+95,Copy selected text automatically,Automatycznie kopiuj zaznaczony tekst,Settings ▸ General ▸ Selection: checkbox.,Copy selected text automatically
+96,Copy source,Kopiuj źródło,Document's top-right pill (its text shows on hover) and its tooltip: copies the whole Markdown source.,Copy source
+97,Couldn’t find “%@”,Nie można znaleźć „%@”,Toast or alert when a link to a local file points to nothing. %@ is the file's name; put your language's quotation marks around it.,Couldn’t find “%@”
+98,Couldn’t open “%@”,Nie można otworzyć „%@”,Toast or alert when a link to a local file cannot open. %@ is the file's name; put your language's quotation marks around it.,Couldn’t open “%@”
+99,Couldn’t open “%@” without folder access,Nie można otworzyć „%@” bez dostępu do folderu,Toast or alert when a link to a local file cannot open: the folder may not be read. %@ is the file's name; put your language's quotation marks around it.,Couldn’t open “%@” without folder access
+100,Couldn't read the file,Nie można odczytać pliku,Toast after View ▸ Reload when the file could not be read.,Couldn't read the file
+101,Custom,Własne,Settings ▸ Themes: title of the section listing the reader's own themes.,Custom
+102,Custom theme,Własny motyw,Settings ▸ Themes: spoken label of the list of custom themes (hidden on screen).,Custom theme
+103,Default zoom,Domyślne powiększenie,Settings ▸ Fonts: label of the menu that picks the size documents open at (percentages).,Default zoom
+104,Discard Changes,Odrzuć zmiany,File menu item while editing the source: throws away the unsaved edits.,Discard Changes
+105,Do you want to save the changes you made to “%1$@” in “%2$@”?,Czy chcesz zachować zmiany dokonane w dokumencie „%1$@” w pakiecie „%2$@”?,"As ""Do you want to save the changes you made to “%@”?"" for the text file inside a TextBundle: the first %@ is the text file's name, the second the bundle's; put your language's quotation marks around it.",Do you want to save the changes you made to “%@” in “%@”?
+106,Do you want to save the changes you made to “%@”?,Czy chcesz zachować zmiany dokonane w dokumencie „%@”?,Alert when a window with unsaved Source Edit changes closes (as the system asks in other apps). %@ is the file's name; put your language's quotation marks around it.,Do you want to save the changes you made to “%@”?
+107,Documents,Dokumenty,Title of the document sidebar (recent documents and the open folder).,Documents
+108,Documents already open stay as they are. Takes full effect after restarting QuickMD.,Już otwarte dokumenty pozostają bez zmian. Pełny efekt po ponownym uruchomieniu QuickMD.,"Settings ▸ General ▸ Windows, small print under the checkbox.",Documents already open stay as they are. Takes full effect after restarting QuickMD.
+109,Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact.,Dokumenty otwierają się w tej wielkości. ⌘+ i ⌘− zmieniają powiększenie jednego okna; ⌘0 przywraca tę wielkość. „Swobodne” dodaje miejsca między wierszami i punktami list. Druk i eksport do PDF zawsze używają 100% i odstępów „Zwarte”.,"Settings ▸ Fonts, small print under Default zoom and Spacing. ""Comfortable"" and ""Compact"" are the two Spacing segments: use the same words as there.",Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact.
+110,Don’t Save,Nie zachowuj,"Button of the alert ""Do you want to save the changes…"": closes without saving (as the system writes it in other apps).",Don’t Save
+111,Done,Gotowe,"Button that ends a mode: the Done pill of Source Edit (finish editing), and the button that closes an enlarged diagram or picture.",Done
+112,Done Editing,Zakończ edycję,"File menu item while editing the source (⌥⌘E): leaves Source Edit (the other state of ""Edit Source"").",Done Editing
+113,Done editing (Esc),Zakończ edycję (Esc),Tooltip of the Done pill in Source Edit.,Done editing (Esc)
+114,Edit,Edytuj,Document's top-right pill (its text shows on hover): edit the Markdown source in place (verb).,Edit
+115,Edit Side by Side,Edytuj z podglądem,"File menu item (⌥⇧⌘E): edits the Markdown source with the rendered document beside it (the other state of ""Editor Only"").",Edit Side by Side
+116,Edit Source,Edytuj źródło,"File menu item (⌥⌘E): edit the Markdown source in place (the other state of ""Done Editing"").",Edit Source
+117,Edit source (⌥⌘E) · Option-click to edit side by side (⌥⇧⌘E),"Edytuj źródło (⌥⌘E) · kliknij z klawiszem Option, aby edytować z podglądem (⌥⇧⌘E)",Tooltip of the Edit pill.,Edit source (⌥⌘E) · Option-click to edit side by side (⌥⇧⌘E)
+118,Editor,Edytor,Settings tab title: the external editor's settings.,Editor
+119,Editor Only,Tylko edytor,"Source Edit pill and File menu item: turns side by side off, only the source editor shows (the other state of ""Side by Side"" / ""Edit Side by Side"").",Editor Only
+120,"embedded %1$@ image, %2$@","osadzony obrazek %1$@, %2$@","Inside ""Embedded image could not be shown (…)"": the first %@ is the picture's type as its data names it (PNG, SVG), the second its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.","embedded %@ image, %@"
+121,Embedded image could not be shown,Nie można pokazać osadzonego obrazka,In the place of a picture embedded in the document (a data: address) that could not be shown.,Embedded image could not be shown
+122,Embedded image could not be shown (%@),Nie można pokazać osadzonego obrazka (%@),"In the place of a picture embedded in the document that could not be shown: %@ is what it is, e.g. ""embedded PNG image, 3 KB"".",Embedded image could not be shown (%@)
+123,Embedded image too large (%@),Osadzony obrazek jest za duży (%@),"In the place of a picture embedded in the document that is too large to show: %@ is what it is, e.g. ""embedded PNG image, 30 MB"".",Embedded image too large (%@)
+124,"embedded image, %@","osadzony obrazek, %@","Inside ""Embedded image could not be shown (…)"" when the picture's type is not known: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.","embedded image, %@"
+125,"embedded non-image data, %@","osadzone dane niebędące obrazkiem, %@","Inside ""Embedded image could not be shown (…)"" when the embedded data is no picture: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.","embedded non-image data, %@"
+126,Enlarge diagram,Powiększ diagram,Spoken label of a Mermaid diagram in the document (pressing it enlarges it).,Enlarge diagram
+127,Enlarge image,Powiększ obrazek,"Tooltip of a picture's enlarge button, and the spoken label of a picture without a description: opens it enlarged.",Enlarge image
+128,Enlarge image: %@,Powiększ obrazek: %@,Spoken label (VoiceOver) of a picture: opens it enlarged. %@ is its description (alt text) from the document.,Enlarge image: %@
+129,Enlarge SVG image,Powiększ obrazek SVG,Spoken label of an SVG image in the document (pressing it enlarges it). SVG is a format's name.,Enlarge SVG image
+130,Exit Reading Mode,Opuść tryb czytania,"View menu item (⇧⌘R) while Reading Mode is on (the other state of ""Reading Mode"").",Exit Reading Mode
+131,Expand,Rozwiń,Tooltip of the disclosure triangle of a folding block (a <details> block): unfolds it.,Expand
+132,Expand section,Rozwiń sekcję,Spoken hint and tooltip of the chevron beside a heading whose section is folded: pressing it shows the section again.,Expand section
+133,expanded,rozwinięte,"Spoken value of a fold chevron or a <details> disclosure: the section is open (a state; lowercase, as it is read after the name).",expanded
+134,Export as PDF,Eksportuj jako PDF,Title of the save panel of File ▸ Export as PDF…,Export as PDF
+135,Export as PDF…,Eksportuj jako PDF…,File menu item: exports the document as a PDF file.,Export as PDF…
+136,Export Error,Błąd eksportu,Title of the alert when Export as PDF failed.,Export Error
+137,External editor,Zewnętrzny edytor,Settings ▸ Editor: label of the menu that picks the app ⌘E opens documents in.,External editor
+138,Failed to create PDF for printing,Nie można utworzyć stron do druku,Alert of File ▸ Print… when the pages could not be made.,Failed to create PDF for printing
+139,Failed to create print operation,Nie można rozpocząć drukowania,Alert of File ▸ Print… when the system's print job could not start.,Failed to create print operation
+140,Failed to generate PDF,Nie można utworzyć pliku PDF,Alert of Export as PDF when the PDF could not be made.,Failed to generate PDF
+141,Failed to render document for printing,Nie można przygotować dokumentu do druku,Alert of File ▸ Print… when the document could not be laid out for print.,Failed to render document for printing
+142,Failed to save PDF: %@,Nie można zachować pliku PDF: %@,Alert of Export as PDF when the file could not be written: %@ is the system's reason.,Failed to save PDF: %@
+143,File can’t be read at %@,Nie można odczytać pliku %@,Banner over a document whose file can no longer be read: %@ is the file's path.,File can’t be read at %@
+144,File can’t be read at this location,Nie można odczytać pliku w tym miejscu,"Banner over a document whose file can no longer be read, when its path is unknown.",File can’t be read at this location
+145,File no longer exists at %@,Plik %@ już nie istnieje,Banner over a document whose file was deleted or moved: %@ is the file's path.,File no longer exists at %@
+146,File no longer exists at this location,Pliku nie ma już w tym miejscu,"Banner over a document whose file was deleted or moved, when its path is unknown.",File no longer exists at this location
+147,Find…,Znajdź…,Edit menu item (⌘F): search the document.,Find…
+148,Fit diagram to window,Dopasuj diagram do okna,Tooltip of a button in the enlarged diagram view.,Fit diagram to window
+149,Fold All Sections,Zwiń wszystkie sekcje,View menu item: folds (hides) the sections under their headings.,Fold All Sections
+150,"font not installed, using the system font instead: %@","brak czcionki, zamiast niej użyto systemowej: %@","Settings ▸ Themes, after a theme file's name: %@ is a list of missing fonts, each ""field “family”"" (the field names stay English).","font not installed, using the system font instead: %@"
+151,Fonts,Czcionki,Settings tab title.,Fonts
+152,Footnote %@,Przypis %@,Spoken by VoiceOver for a footnote reference in the text: %@ is the footnote's number.,Footnote %@
+153,Forward,Dalej,"Go menu item (⌘]): forward again after Back, as in a browser.",Forward
+154,General,Ogólne,Settings tab title.,General
+155,Go,Idź,"Title of the Go menu in the menu bar (Back, Forward), as in the Finder.",Go
+156,Grant Access,Pozwól na dostęp,Button of the folder chooser that asks for access to the document's folder (App Store build).,Grant Access
+157,Grant Folder Access,Pozwól na dostęp do folderu,Button in a picture's place when the folder that holds it may not be read: asks for access to that folder.,Grant Folder Access
+158,Grant Folder Access…,Pozwól na dostęp do folderu…,Context menu of a picture the app may not read: asks for access to its folder.,Grant Folder Access…
+159,Hide recent documents,Ukryj ostatnie dokumenty,Sidebar: spoken label of the button that hides the document sidebar.,Hide recent documents
+160,Hide recent documents (⇧⌘D),Ukryj ostatnie dokumenty (⇧⌘D),Sidebar: tooltip of the button that hides the document sidebar.,Hide recent documents (⇧⌘D)
+161,Hide table of contents,Ukryj spis treści,Contents sidebar: spoken label of the button that hides it.,Hide table of contents
+162,Hide table of contents (⇧⌘T),Ukryj spis treści (⇧⌘T),Contents sidebar: tooltip of the button that hides it.,Hide table of contents (⇧⌘T)
+163,Image,Obrazek,"A picture without a description: the label of its chip in a row of pictures, and the title of the window that shows it enlarged.",Image
+164,Image: %@,Obrazek: %@,"In a picture's place when it cannot be shown: %@ is its description (alt text) from the document, or its address.",Image: %@
+165,Import,Importuj,Button of the file chooser of Settings ▸ Themes ▸ Import Theme… (verb).,Import
+166,Import failed: %@,Nie można zaimportować: %@,"Settings ▸ Themes, under the theme list: %@ says why a theme file could not be imported (our sentence or the system's).",Import failed: %@
+167,Import Theme…,Importuj motyw…,Settings ▸ Themes: button that opens a file chooser for theme files.,Import Theme…
+168,invalid hex color (expected 6 or 8 hex digits) in: %@,nieprawidłowy kolor hex (oczekiwano 6 lub 8 cyfr szesnastkowych) w: %@,"Settings ▸ Themes, after a theme file's name: %@ lists the theme's JSON fields with a bad colour (textColor, linkColor, …; they stay English).",invalid hex color (expected 6 or 8 hex digits) in: %@
+169,Keep My Version,Pozostaw moją wersję,"Button of the Source Edit banner ""This file changed on disk…"": keeps the text in the editor.",Keep My Version
+170,Large Tip,Duży napiwek,Tip Jar (App Store build): the name of the largest of three tips.,Large Tip
+171,Link,Łącze,Spoken label (VoiceOver) of a picture without a description that is a link.,Link
+172,Link: %@,Łącze: %@,Spoken label (VoiceOver) of a picture that is a link: %@ is its description (alt text) from the document.,Link: %@
+173,", ",", ","Between two names in a list inside a sentence (editor names, theme field names, font names).",list.separator
+174,Load Disk Version,Wczytaj wersję z dysku,"Button of the alert ""… has been changed by another application"" and of the Source Edit banner ""This file changed on disk…"": shows the file as it is on disk (Undo brings the edits back).",Load Disk Version
+175,Loading…,Wczytuję…,Tip Jar (App Store build): shown while the tips are fetched from the App Store.,Loading…
+176,Look Up “%@”,Sprawdź „%@”,Document's context menu: looks up the word under the pointer in the dictionary. %@ is that word from the document; put your language's quotation marks around it.,Look Up “%@”
+177,Medium Tip,Średni napiwek,Tip Jar (App Store build): the name of the middle tip.,Medium Tip
+178,Mermaid Diagram,Diagram Mermaid,Title of the enlarged diagram view. Mermaid is the diagram language's name: keep it.,Mermaid Diagram
+179,Next match,Następny wynik,Search bar: tooltip of the down-arrow button.,Next match
+180,No document content to export,Brak treści do eksportu,Alert of Export as PDF when the document is empty.,No document content to export
+181,No documents opened yet,Nie otwarto jeszcze żadnych dokumentów,"Sidebar, Recent section, when the list is empty.",No documents opened yet
+182,No headings up to H%lld,Brak nagłówków do H%lld,"Contents sidebar, when the chosen depth hides every heading: %lld is a heading level, 2 to 4 (H2 = a second-level heading).",No headings up to H%lld
+183,No Markdown files,Brak plików Markdown,"Sidebar, under an open folder that holds no Markdown file.",No Markdown files
+184,No Markdown files in “%@”,Brak plików Markdown w folderze „%@”,Alert after File ▸ Open Folder… found nothing to open: %@ is the folder's name; put your language's quotation marks around it.,No Markdown files in “%@”
+185,OK,OK,"Button that acknowledges an alert with one message: Export and Print errors, File ▸ Open Folder… and opening failures, and the alert after a failed save in Source Edit.",OK
+186,Open,Otwórz,"Button that goes ahead and opens (verb): the folder chooser of File ▸ Open Folder…, and the confirmations before a link opens a program or another app.",Open
+187,Open “%@:” link?,Otworzyć łącze „%@:”?,"Title of the alert before a link opens another app (mailto:, a custom scheme): %@ is the scheme (mailto); put your language's quotation marks around it, keep the colon.",Open “%@:” link?
+188,Open “%@”?,Otworzyć „%@”?,Title of the alert before a link opens a program or a script on this Mac: %@ is the file's name; put your language's quotation marks around it.,Open “%@”?
+189,Open documents in separate windows,Otwieraj dokumenty w osobnych oknach,Settings ▸ General ▸ Windows: checkbox (windows instead of tabs).,Open documents in separate windows
+190,Open Folder…,Otwórz folder…,File menu item (⇧⌘O): choose a folder whose Markdown files the sidebar lists.,Open Folder…
+191,Open in External Editor,Otwórz w zewnętrznym edytorze,File menu item (⌘E): opens the document in another app.,Open in External Editor
+192,Open in External Editor (⌘E),Otwórz w zewnętrznym edytorze (⌘E),Settings ▸ Editor: section title.,Open in External Editor (⌘E)
+193,Open Recent,Otwórz ostatnie,"File menu: the system's Open Recent submenu, written back when the system leaves it blank (keep the system's own wording in your language).",Open Recent
+194,Open Themes Folder,Otwórz folder motywów,Settings ▸ Themes: button that shows the custom themes folder in the Finder.,Open Themes Folder
+195,Opened in %@,Otwarto w aplikacji %@,Toast after ⌘E: %@ is the app's name.,Opened in %@
+196,Opened in %1$@ at line %2$@,"Otwarto w aplikacji %1$@, wiersz %2$@","Toast after ⌘E: the first %@ is the app's name, the second the line number the app was sent to (digits).",Opened in %@ at line %@
+197,%1$@ — %2$@,%1$@ — %2$@,"File ▸ Open Recent: an entry whose file name another entry shares, as the system menu writes it. The first %@ is the file's name, the second its folder's name.",openRecent.sharedName
+198,Other…,Inny…,"Last item of the editor menu in the first-use alert, and a Settings ▸ Editor button: choose another app.",Other…
+199,Page numbers,Numery stron,Export as PDF's options under the save panel: a check box that prints page numbers.,Page numbers
+200,Parsing…,Wczytuję…,In the document's place while a large document is being read.,Parsing…
+201,Paste,Wklej,"Edit ▸ Undo / Redo in the source editor names the step: ""Undo Paste"" (the system adds Undo / Redo).",Paste
+202,Preparing diagrams…,Przygotowuję diagramy…,Toast while Print or Export as PDF draws the document's diagrams.,Preparing diagrams…
+203,Previous match,Poprzedni wynik,Search bar: tooltip of the up-arrow button.,Previous match
+204,Print Error,Błąd drukowania,Title of the alert when Print failed.,Print Error
+205,Print…,Drukuj…,File menu item (⌘P): prints the document.,Print…
+206,Processing…,Przetwarzam…,Tip Jar (App Store build): shown while a purchase is in progress.,Processing…
+207,QuickMD Help,Pomoc aplikacji QuickMD,Help menu item: opens QuickMD's page on GitHub.,QuickMD Help
+208,"QuickMD is free and always will be. If you find it useful, consider leaving a tip!","QuickMD jest bezpłatny i zawsze taki będzie. Jeśli Ci się przydaje, możesz zostawić napiwek.",Tip Jar (App Store build): the sentence under the title.,"QuickMD is free and always will be. If you find it useful, consider leaving a tip!"
+209,QuickMD needs access to this folder to display local images and open linked files. This is a one-time prompt per folder.,"QuickMD potrzebuje dostępu do tego folderu, aby pokazywać lokalne obrazki i otwierać pliki, do których prowadzą łącza. To pytanie pojawia się raz dla każdego folderu.",Message of the folder chooser that asks for access to the document's folder (App Store build).,QuickMD needs access to this folder to display local images and open linked files. This is a one-time prompt per folder.
+210,"QuickMD will open documents in this app when you press ⌘E.
+You can change it anytime in Settings → Editor.","Po naciśnięciu ⌘E QuickMD otworzy dokumenty w tej aplikacji.
+Możesz to zmienić w każdej chwili: Ustawienia → Edytor.","Text of the first-use ""Choose Your External Editor"" alert, two lines; ""Settings → Editor"" names the Settings tab: use the same words as there.","QuickMD will open documents in this app when you press ⌘E.
+You can change it anytime in Settings → Editor."
+211,Reading Mode,Tryb czytania,View menu item (⇧⌘R): a narrower column without distractions; also the toast when it turns on while Source Edit owns Esc.,Reading Mode
+212,Reading Mode (Esc to exit),"Tryb czytania (Esc, aby wyjść)",Toast when Reading Mode turns on: Esc turns it off again.,Reading Mode (Esc to exit)
+213,Recent,Ostatnie,Sidebar: title of the recent documents section.,Recent
+214,Recent Documents,Ostatnie dokumenty,View menu item (⇧⌘D): shows or hides the document sidebar.,Recent Documents
+215,Reload,Odśwież,Re-read from disk (verb): View menu item (⌘R) and the document's top-right pill re-read the document; the Settings ▸ Themes button re-reads the themes folder.,Reload
+216,Reload from disk (⌘R),Odśwież z dysku (⌘R),Tooltip of the Reload pill.,Reload from disk (⌘R)
+217,Reloaded,Odświeżono,Toast after View ▸ Reload: the document was read again and changed.,Reloaded
+218,Reloaded · no changes,Odświeżono · bez zmian,Toast after View ▸ Reload: the document was read again and nothing had changed.,Reloaded · no changes
+219,Remove from list,Usuń z listy,"Sidebar, Recent section: tooltip and spoken label of the x on a recent document.",Remove from list
+220,Rendering…,Przygotowuję widok…,In the document's place while a large document is being laid out.,Rendering…
+221,Reset zoom,Przywróć powiększenie,"Document's top-right pill (it shows the zoom percentage, this text on hover): back to the default zoom.",Reset zoom
+222,Reset zoom to %@ (⌘0),Przywróć powiększenie do %@ (⌘0),"Tooltip of the zoom pill: %@ is the default zoom as a percentage (""100%"").",Reset zoom to %@ (⌘0)
+223,Save,Zachowaj,"Saves the edited source (verb): File menu item (⌘S), the Source Edit pill, and the button of the alert ""Do you want to save the changes…"".",Save
+224,Save (⌘S),Zachowaj (⌘S),Tooltip of the Save pill.,Save (⌘S)
+225,Save a Copy,Zachowaj kopię,Title of the save panel of Source Edit's Save a Copy.,Save a Copy
+226,Save a copy to keep your changes.,"Zachowaj kopię, aby nie stracić zmian.","Source Edit save failed, the advice under the message: the file is gone, a copy keeps the edits.",Save a copy to keep your changes.
+227,Save a Copy…,Zachowaj kopię…,Button of the alert after a failed save in Source Edit: saves the edited text to another file.,Save a Copy…
+228,Save Anyway,Zachowaj mimo to,"Button of the alert ""… has been changed by another application"": saves the edited text over the other version.",Save Anyway
+229,Save Anyway replaces the other version with yours. Load Disk Version shows the file as it is on disk; Undo brings your text back.,"„Zachowaj mimo to” zastąpi tamtą wersję Twoją. „Wczytaj wersję z dysku” pokaże plik taki, jaki jest na dysku; Cofnij przywróci Twój tekst.","Text of the alert ""… has been changed by another application"": what its buttons do (Save Anyway and Load Disk Version are the buttons' names: write them as you translate those keys).",Save Anyway replaces the other version with yours. Load Disk Version shows the file as it is on disk; Undo brings your text back.
+230,Save as UTF-8,Zachowaj jako UTF-8,"Button of the alert ""… uses …, which cannot store some of the characters you typed"": saves the file as UTF-8 (keep UTF-8).",Save as UTF-8
+231,Saved,Zachowano,Toast after a save in Source Edit.,Saved
+232,Saved · line endings unified to %@,Zachowano · końce wierszy ujednolicone do %@,"Toast after a save in Source Edit that made all line endings the same: %@ is their name (LF, CRLF or CR; keep it).",Saved · line endings unified to %@
+233,Saving as UTF-8 keeps every character you typed.,W UTF-8 zmieści się każdy wpisany znak.,"Text of the alert ""… uses …, which cannot store some of the characters you typed"".",Saving as UTF-8 keeps every character you typed.
+234,Search…,Szukaj…,Placeholder of the search field.,Search…
+235,Section,Sekcja,Spoken name of a heading's fold chevron when the heading has no text (noun: a section of the document).,Section
+236,Select,Wybierz,Button of the app chooser (Settings ▸ Editor ▸ Other…): takes the selected app.,Select
+237,Select All,Zaznacz wszystko,Document's context menu (right-click in the text): selects the whole document.,Select All
+238,Selected text is copied to the clipboard as soon as you finish selecting. Off by default because it replaces whatever you copied in another app.,"Zaznaczony tekst trafia do schowka, gdy tylko skończysz zaznaczać. Domyślnie wyłączone, bo zastępuje to, co skopiowano w innej aplikacji.","Settings ▸ General ▸ Selection, small print under the checkbox.",Selected text is copied to the clipboard as soon as you finish selecting. Off by default because it replaces whatever you copied in another app.
+239,Selection,Zaznaczanie,Settings ▸ General: section title.,Selection
+240,Show,Pokaż,"Settings ▸ General ▸ Contents Sidebar: label of the menu that picks which heading levels the sidebar lists (All Headings, Up to H2, …).",Show
+241,Show All Headings,Pokaż wszystkie nagłówki,Contents sidebar: link button shown when the chosen depth hides every heading.,Show All Headings
+242,Show Headings,Pokaż nagłówki,Contents sidebar's right-click menu: submenu that picks which heading levels are listed.,Show Headings
+243,Show recent documents (⇧⌘D),Pokaż ostatnie dokumenty (⇧⌘D),Tooltip of the document's top-left sidebar button: shows the sidebar with recent documents.,Show recent documents (⇧⌘D)
+244,Show the editor only (⌥⇧⌘E),Pokaż tylko edytor (⌥⇧⌘E),Tooltip of the Editor Only pill.,Show the editor only (⌥⇧⌘E)
+245,Show the rendered document beside the editor (⌥⇧⌘E),Pokaż podgląd dokumentu obok edytora (⌥⇧⌘E),Tooltip of the Side by Side pill.,Show the rendered document beside the editor (⌥⇧⌘E)
+246,Showing the first %lld files,Pokazano pierwsze %lld pliki,"(for a few, as 3) Sidebar, under a folder too large to list in full: %lld is the number of files listed (a plural).",Showing the first %lld files [few]
+247,Showing the first %lld files,Pokazano pierwszych %lld plików,"(for many, as 5) Sidebar, under a folder too large to list in full: %lld is the number of files listed (a plural).",Showing the first %lld files [many]
+248,Showing the first %lld file,Pokazano pierwszy plik,"(for 1) Sidebar, under a folder too large to list in full: %lld is the number of files listed (a plural).",Showing the first %lld files [one]
+249,Showing the first %lld files,Pokazano pierwsze %lld pliku,"(for other numbers) Sidebar, under a folder too large to list in full: %lld is the number of files listed (a plural).",Showing the first %lld files [other]
+250,Side by Side,Z podglądem,Source Edit pill (and the Edit pill while Option is held): shows the rendered document beside the source editor.,Side by Side
+251,Size and spacing,Wielkość i odstępy,Settings ▸ Fonts: section title.,Size and spacing
+252,Small Tip,Mały napiwek,Tip Jar (App Store build): the name of the smallest of three tips.,Small Tip
+253,Smaller,Pomniejsz,View menu item (⌘−): zooms the document out.,Smaller
+254,Spacing,Odstępy,Settings ▸ Fonts: label of the Compact / Comfortable choice (line spacing).,Spacing
+255,Support,Wesprzyj,Document's top-right pill (GitHub build) and its spoken label: opens a menu of ways to support the developer.,Support
+256,Support QuickMD,Wesprzyj QuickMD,"Title line of the Tip Jar window, and the tooltip of the Tip Jar pill (App Store build).",Support QuickMD
+257,Support QuickMD ☕,Wesprzyj QuickMD ☕,Help menu submenu with the donation links (GitHub build).,Support QuickMD ☕
+258,Support QuickMD development,Wesprzyj rozwój QuickMD,Tooltip of the Support pill (GitHub build).,Support QuickMD development
+259,SVG could not be decoded,Nie można odczytać obrazka SVG,Shown in place of an SVG image that cannot be drawn. SVG is a format's name.,SVG could not be decoded
+260,System (San Francisco),Systemowa (San Francisco),"Settings ▸ Fonts ▸ Body text: first row of the font menu, the system font (San Francisco is its name).",System (San Francisco)
+261,System (SF Mono),Systemowa (SF Mono),"Settings ▸ Fonts ▸ Code: first row of the font menu, the system's monospaced font (SF Mono is its name).",System (SF Mono)
+262,System Default,Domyślna aplikacja,"Settings ▸ Editor: first row of the editor menu, the app the system opens Markdown files with.",System Default
+263,Table of Contents,Spis treści,View menu item (⇧⌘T): shows or hides the Contents sidebar.,Table of Contents
+264,Thank you for your support!,Dziękuję za wsparcie!,Tip Jar (App Store build): shown after a tip was bought.,Thank you for your support!
+265,The copy could not be saved: %@,Nie można zachować kopii: %@,Toast when Source Edit's Save a Copy failed: %@ is the system's reason.,The copy could not be saved: %@
+266,The file was not changed. Your edits are still in the editor.,Plik nie został zmieniony. Twoje zmiany są nadal w edytorze.,"Source Edit save failed, the advice under the message: nothing was written.",The file was not changed. Your edits are still in the editor.
+267,"The file's previous content could not be restored, so it may be damaged. Your edits are still in the editor — save a copy.","Nie można przywrócić poprzedniej zawartości pliku, więc plik może być uszkodzony. Twoje zmiany są nadal w edytorze — zachowaj kopię.","Source Edit save failed, the advice under the message: the write failed and the old text could not be put back.","The file's previous content could not be restored, so it may be damaged. Your edits are still in the editor — save a copy."
+268,The file's previous content was restored. Your edits are still in the editor.,Przywrócono poprzednią zawartość pliku. Twoje zmiany są nadal w edytorze.,"Source Edit save failed, the advice under the message: the write failed and the old text was put back.",The file's previous content was restored. Your edits are still in the editor.
+269,The quick brown fox jumps over the lazy dog — 0123456789,Pchnąć w tę łódź jeża lub ośm skrzyń fig — 0123456789,"Settings ▸ Fonts: a sample line set in the chosen body font; any short line that shows your language's letters, and the digits, will do.",The quick brown fox jumps over the lazy dog — 0123456789
+270,Theme,Motyw,Settings ▸ Themes: spoken label of the list of built-in themes (hidden on screen).,Theme
+271,theme name “%@” collides with a built-in theme — rename it,nazwa motywu „%@” jest zajęta przez motyw wbudowany — zmień ją,"Settings ▸ Themes, after a theme file's name: %@ is the name of a built-in theme (keep it); put your language's quotation marks around it.",theme name “%@” collides with a built-in theme — rename it
+272,%1$@: %2$@,%1$@: %2$@,"Settings ▸ Themes, one line per faulty theme file under the theme list: the first %@ is the file's name, the second what is wrong with it (our sentence or the system's).",theme.fileProblem
+273,%1$@ “%2$@”,%1$@ „%2$@”,"Settings ▸ Themes, one item of a theme file's list of missing fonts: the first %@ is the theme's JSON field (bodyFontFamily or codeFontFamily, keep it), the second the font family it names; put your language's quotation marks around it.",theme.missingFont
+274,Themes,Motywy,Settings tab title.,Themes
+275,This document has no file to edit.,Ten dokument nie ma pliku do edycji.,Source Edit cannot start: the document was not opened from a file.,This document has no file to edit.
+276,This file changed on disk while you were editing.,Ten plik zmienił się na dysku podczas edycji.,Banner in Source Edit: another app changed the file meanwhile.,This file changed on disk while you were editing.
+277,This folder is too large to list,"Ten folder jest za duży, by go wyświetlić","Sidebar, under an open folder whose listing stopped at a limit before any Markdown file was found.",This folder is too large to list
+278,This link opens a program or script on your Mac.,To łącze otwiera program lub skrypt na Twoim Macu.,"Text of the alert ""Open “…”?"" before a link opens a program or a script.",This link opens a program or script on your Mac.
+279,"This link opens a program or script on your Mac.
+“%1$@” points to “%2$@”.","To łącze otwiera program lub skrypt na Twoim Macu.
+„%1$@” wskazuje na „%2$@”.","Text of the alert ""Open “…”?"" when the link is an alias or symbolic link: the first %@ is the link's name, the second the program it points to; put your language's quotation marks around it. Keep the line break.","This link opens a program or script on your Mac.
+“%@” points to “%@”."
+280,"This link opens another application:
+%@","To łącze otwiera inną aplikację:
+%@","Text of the alert ""Open “…:” link?"": %@ is the link's address on the next line. Keep the line break.","This link opens another application:
+%@"
+281,Tip Jar,Tip Jar,"Title of the Tip Jar window, and the document's pill that opens it (App Store build).",Tip Jar
+282,Tip Jar 💝,Tip Jar 💝,Help menu item that opens the Tip Jar (App Store build).,Tip Jar 💝
+283,Tip: enable auto-save in your editor and QuickMD becomes a live preview — it reloads automatically whenever the file changes on disk.,"Wskazówka: włącz automatyczne zachowywanie w swoim edytorze, a QuickMD stanie się podglądem na żywo — odświeży dokument, gdy tylko plik zmieni się na dysku.","Settings ▸ Editor, small print.",Tip: enable auto-save in your editor and QuickMD becomes a live preview — it reloads automatically whenever the file changes on disk.
+284,Tips are one-time purchases. Thank you!,Napiwki to jednorazowe zakupy. Dziękuję!,Tip Jar (App Store build): small print at the bottom.,Tips are one-time purchases. Thank you!
+285,Try Again,Spróbuj ponownie,Tip Jar (App Store build): button after the tips could not be loaded.,Try Again
+286,Unable to load tip options,Nie można wczytać napiwków,Tip Jar (App Store build): shown when the App Store did not answer.,Unable to load tip options
+287,Unfold All Sections,Rozwiń wszystkie sekcje,View menu item: shows every folded section again.,Unfold All Sections
+288,Untitled,bez nazwy,The name Source Edit uses for a document without a file name.,Untitled
+289,Up to H2,Do H2,"Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 and 2 (keep H2).",Up to H2
+290,Up to H3,Do H3,"Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 3 (keep H3).",Up to H3
+291,Up to H4,Do H4,"Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 4 (keep H4).",Up to H4
+292,Update Available — v%@,Dostępne uaktualnienie — v%@,"Help menu item (GitHub build): %@ is the newer version's number (""1.19""); choosing it opens the download page.",Update Available — v%@
+293,Update check failed — try again later,Nie można sprawdzić uaktualnień — spróbuj później,"Help menu item, greyed out for 3 seconds after Check for Updates… could not reach GitHub (GitHub build).",Update check failed — try again later
+294,Use the current theme (%@),Użyj bieżącego motywu (%@),Export as PDF's options under the save panel: a check box that exports in the window's theme instead of the light print look. %@ is that theme's name as Settings ▸ Themes shows it.,Use the current theme (%@)
+295,Use This Editor,Użyj tego edytora,"Default button of the ""Choose Your External Editor"" alert.",Use This Editor
+296,Verification failed: %@,Nie można zweryfikować zakupu: %@,Tip Jar (App Store build): %@ is the App Store's own reason why a purchase could not be verified.,Verification failed: %@
+297,Visit qmd.app,Odwiedź qmd.app,Help menu item and an item of the Support pill's menu (GitHub build): opens the website qmd.app (keep the address).,Visit qmd.app
+298,Window too narrow for side by side,Okno jest za wąskie na podgląd obok edytora,Toast when side by side is asked for in a window too narrow for two columns.,Window too narrow for side by side
+299,Windows,Okna,Settings ▸ General: section title (document windows and tabs).,Windows
+300,You're up to date (v%@),Masz najnowszą wersję (v%@),"Help menu item, greyed out for 3 seconds after Check for Updates… (GitHub build): %@ is this app's version number (""1.18"").",You're up to date (v%@)
+301,Your changes will be lost if you don’t save them.,"Zmiany zostaną utracone, jeśli ich nie zachowasz.","Text of the alert ""Do you want to save the changes…"" (as the system writes it in other apps).",Your changes will be lost if you don’t save them.
+302,Zoom %lld%%,Powiększenie %lld%%,"Toast after a zoom change: the new zoom as a percentage (%lld is the number, 125 for 125%; %% is the percent sign: keep it or write your language's own).",Zoom %lld%%
+303,Zoom diagram,Powiększ diagram,Tooltip of the enlarge button over a Mermaid diagram.,Zoom diagram
+304,Zoom in,Powiększ,Tooltip of a button in the enlarged diagram view.,Zoom in
+305,Zoom out,Pomniejsz,Tooltip of a button in the enlarged diagram view.,Zoom out
+306,%lld%%,%lld%%,"A zoom as a percentage: the zoom pill's text, the items of Settings ▸ Fonts ▸ Default zoom and the zoom inside the pill's tooltip. %lld is the number (125 for 125%).",zoom.percent
+307,Markdown Document,Dokument Markdown,"Document type name (CFBundleTypeName and UTTypeDescription of .md files): Finder's Kind column, Get Info.",Markdown Document
+308,Copyright © 2026 Bartosz Sroczyński. All rights reserved.,Copyright © 2026 Bartosz Sroczyński. All rights reserved.,The copyright line in the About window. Keep the holder's name as it is.,NSHumanReadableCopyright
+309,Plain Text,Tekst zwykły,Document type name (CFBundleTypeName of plain text files QuickMD opens).,Plain Text

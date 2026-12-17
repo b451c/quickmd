@@ -291,6 +291,16 @@ Donations help renew the qmd.app domain - [see the goal on qmd.app](https://qmd.
 
 What has shipped, release by release, is in the [CHANGELOG](QuickMD/CHANGELOG.md). What is planned for the next version is listed in [this issue](https://github.com/b451c/quickmd/issues/71): comment there, or open a new issue if something is missing for you.
 
+## Translations
+
+QuickMD's interface follows the language of your Mac: English, Polish or Simplified Chinese.
+
+Simplified Chinese is a first edition. It was translated with Claude, follows the terms macOS itself uses, and has not been proofread by a native speaker yet. If a wording reads unnaturally, please suggest a better one in [#69](https://github.com/b451c/quickmd/issues/69).
+
+简体中文界面为首个版本，由 Claude 协助翻译，尚未经母语者审校。如有不自然之处，欢迎在 [#69](https://github.com/b451c/quickmd/issues/69) 中提出建议。
+
+Every text, its translation and the place where it appears is listed in one table per language: [Translations](Translations/README.md). A few corrections fit in a comment; for more, edit the table right on GitHub, or download it and send it back. New languages are welcome the same way.
+
 ## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request. Everyone who has contributed code or a report is credited in the [CHANGELOG](QuickMD/CHANGELOG.md).
