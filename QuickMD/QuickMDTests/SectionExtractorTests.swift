@@ -1323,3 +1323,22 @@ final class HTMLAnchorTests: XCTestCase {
         XCTAssertTrue(body.contains("linkTargets.removeAll()"), "the close lets the targets go")
     }
 }
+
+// MARK: - Read-on ids with a reference definition
+
+extension HTMLAnchorTests {
+    /// The id of a layout opener on a quote's line read on into a paragraph
+    /// left open (K12) is a target with a reference definition in the
+    /// document as without one (`ReferenceLinks.inlined` keeps the line's
+    /// openers when it writes the line back).
+    func testAReadOnOpenersIdInAQuoteIsATargetWithAReferenceDefinition() {
+        for markdown in ["> <p id=\"a\">one\n> <p id=\"b\">two [x]",
+                         "> <p id=\"a\">one\n> <p id=\"b\">two [x]\n\n[x]: http://u"] {
+            guard case .anchor(let anchor) = target("b", in: parse(markdown)) else {
+                XCTFail(markdown)
+                continue
+            }
+            XCTAssertEqual(anchor.place, .inText, markdown)
+        }
+    }
+}
