@@ -1533,7 +1533,7 @@ struct TextKitParagraph {
     private static func baseline(of glyphs: NSRange, in manager: NSLayoutManager, storage: NSTextStorage) -> CGFloat {
         var first: (y: CGFloat, box: CGRect)?
         for glyph in glyphs.location..<NSMaxRange(glyphs) {
-            let y = manager.location(forGlyphAt: glyph).y
+            let y = manager.lineBaseline(atGlyph: glyph)
             let character = manager.characterIndexForGlyph(at: glyph)
             guard let picture = storage.attribute(.attachment, at: character, effectiveRange: nil) as? Picture else {
                 return y

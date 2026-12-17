@@ -215,14 +215,14 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
                                            lineFragment: lineFragment, container: container)
         // The box shares its font with the text (the system font has "☑"):
         // it adds nothing; neither does a line with no script on it.
-        guard runs.box >= 0 || runs.runs.contains(where: { $0.scriptOffset != nil }) else { return .zero }
+        guard runs.box >= 0 || runs.runs.contains(where: { $0.script != nil }) else { return .zero }
         if let known = cache.change(for: runs) { return known }
         let with = NSMutableAttributedString(), without = NSMutableAttributedString()
         for (index, run) in runs.runs.enumerated() {
             let character = text.substring(with: text.rangeOfComposedCharacterSequence(at: starts[index]))
             let piece = run.probe(character)
             with.append(piece)
-            if index != runs.box { without.append(run.scriptOffset == nil ? piece : run.onBaseline.probe(character)) }
+            if index != runs.box { without.append(run.script == nil ? piece : run.onBaseline.probe(character)) }
         }
         if runs.minimumHeight > 0 {
             // Both probes at the line's minimum height: what the box adds is
@@ -249,15 +249,15 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         var attachment: AttachmentBox?
         /// A sub- or superscript's own offset (`ScriptRun`), part of
         /// `baselineOffset`.
-        var scriptOffset: CGFloat?
+        var script: ScriptRun?
 
         /// The run with its script's move taken off: on the line's baseline.
         var onBaseline: RunMetrics {
             var metrics = self
-            if let scriptOffset {
-                let rest = (baselineOffset ?? 0) - scriptOffset
+            if let script {
+                let rest = (baselineOffset ?? 0) - script.offset
                 metrics.baselineOffset = rest == 0 ? nil : rest
-                metrics.scriptOffset = nil
+                metrics.script = nil
             }
             return metrics
         }
@@ -270,6 +270,8 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
             if let baselineOffset { attributes[.baselineOffset] = baselineOffset }
             if let superscript { attributes[.superscript] = superscript }
             if let attachment { attributes[.attachment] = StandInAttachment(attachment.rect) }
+            // The mark too: the probe's baseline is read past the script's own move (`lineBaseline`).
+            if let script { attributes[.script] = script }
             return NSAttributedString(string: character, attributes: attributes)
         }
     }
@@ -342,7 +344,7 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
                 var metrics = RunMetrics(font: attributes[.font] as? NSFont)
                 metrics.baselineOffset = (attributes[.baselineOffset] as? NSNumber).map { CGFloat($0.doubleValue) }
                 metrics.superscript = (attributes[.superscript] as? NSNumber)?.intValue
-                metrics.scriptOffset = (attributes[.script] as? ScriptRun)?.offset
+                metrics.script = attributes[.script] as? ScriptRun
                 if let attachment = attributes[.attachment] as? NSTextAttachment {
                     metrics.attachment = AttachmentBox(attachment.attachmentBounds(
                         for: container, proposedLineFragment: lineFragment, glyphPosition: .zero,
@@ -392,7 +394,7 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
             layoutManager.ensureLayout(for: container)
             guard layoutManager.numberOfGlyphs > 0 else { return (0, 0) }
             return (layoutManager.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: nil).height,
-                    layoutManager.location(forGlyphAt: 0).y)
+                    layoutManager.lineBaseline(atGlyph: 0))
         }
     }
 

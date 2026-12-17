@@ -511,3 +511,23 @@ extension NSAttributedString.Key {
     /// `ScriptAttribute` in a text view's string.
     static let script = NSAttributedString.Key(ScriptAttribute.name)
 }
+
+extension NSLayoutManager {
+    /// The baseline of the line `glyph` stands on, from its line fragment's
+    /// top. A glyph's location is on that baseline, moved by the glyph's
+    /// `baselineOffset`; a sub- or superscript's own move (`ScriptRun`) is
+    /// taken off, so a line that starts or ends with a script reads the
+    /// line's baseline, not the script's. Settings ▸ Spacing's raise stays
+    /// in it: it moves the whole line's text. Every reader of "the line's
+    /// baseline" through a glyph asks this (the line rule's probes, a
+    /// text's ink for the rhythm, heading lines, print).
+    func lineBaseline(atGlyph glyph: Int) -> CGFloat {
+        let y = location(forGlyphAt: glyph).y
+        guard let storage = textStorage else { return y }
+        let character = characterIndexForGlyph(at: glyph)
+        guard character < storage.length,
+              let script = storage.attribute(.script, at: character, effectiveRange: nil) as? ScriptRun
+        else { return y }
+        return y + script.offset
+    }
+}

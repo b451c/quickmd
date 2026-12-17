@@ -787,7 +787,7 @@ enum BlockLayout {
                 last = usedRect.maxX
                 // A glyph's location is on its line's baseline, from the
                 // fragment's top.
-                lastBaseline = rect.minY + layoutManager.location(forGlyphAt: glyphs.location).y
+                lastBaseline = rect.minY + layoutManager.lineBaseline(atGlyph: glyphs.location)
                 if firstBaseline == nil { firstBaseline = lastBaseline }
             }
             return TitleLines(widest: ceil(widest), last: last,
@@ -6627,7 +6627,7 @@ enum BlockHeightMeasurer {
             }
             func baseline(ofGlyph glyph: Int) -> CGFloat {
                 layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
-                    + layoutManager.location(forGlyphAt: glyph).y
+                    + layoutManager.lineBaseline(atGlyph: glyph)
             }
             var firstLine = NSRange()
             _ = layoutManager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstLine)
