@@ -15,7 +15,7 @@
 
 [![Donation goal](https://qmd.app/api/donation-goal.svg)](https://qmd.app/#support-goal)
 
-**QuickMD is free. Donations help renew the qmd.app domain - [Buy Me a Coffee or Ko-fi](#support-development).**
+**QuickMD is free. Donations help pay for the qmd.app server - [Buy Me a Coffee or Ko-fi](#support-development).**
 
 </div>
 
@@ -287,7 +287,7 @@ CI runs the test suite plus Release builds of both flavors on every push and pul
 
 QuickMD is **free and open source**. If you find it useful, consider supporting development.
 
-Donations help renew the qmd.app domain - [see the goal on qmd.app](https://qmd.app/#support-goal).
+Donations help pay for the qmd.app server - [see the goal on qmd.app](https://qmd.app/#support-goal).
 
 [![Donation goal](https://qmd.app/api/donation-goal.svg)](https://qmd.app/#support-goal)
 
