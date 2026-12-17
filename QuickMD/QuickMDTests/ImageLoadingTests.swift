@@ -1325,6 +1325,101 @@ final class SVGMarkupRepairTests: XCTestCase {
                        ##"<svg><g href="a.png" x="1"/><g xlink:href="b.png"></g></svg>"##)
     }
 
+    /// draw.io writes every label in HTML as a `<switch>`: a `<foreignObject>`
+    /// (which CoreSVG cannot draw) and then a plain `<text>` or `<image>` for
+    /// a renderer without one. CoreSVG drew no switch at all, so a diagram
+    /// lost all its labels; now the fallback text is drawn, and the note draw.io
+    /// adds at the bottom for such renderers ("Text is not SVG - cannot
+    /// display", a switch whose first child is an empty `<g>`) stays undrawn.
+    func testDrawioLabelsAreDrawn() throws {
+        // The shape of a current draw.io export (diagrams.net), the label box outlined in light grey.
+        let label = ##"""
+            <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" \##
+            width="200px" height="100px" viewBox="-0.5 -0.5 200 100"><defs/><g><rect x="0" y="0" width="200" \##
+            height="100" fill="#fff"/><rect x="20" y="10" width="120" height="40" rx="6" ry="6" \##
+            fill="rgb(255, 255, 255)" stroke="rgb(200, 200, 200)" pointer-events="all"/><g \##
+            transform="translate(-0.5 -0.5)"><switch><foreignObject pointer-events="none" width="100%" \##
+            height="100%" requiredFeatures="http://www.w3.org/TR/SVG11/feature#Extensibility" \##
+            style="overflow: visible; text-align: left;"><div xmlns="http://www.w3.org/1999/xhtml" \##
+            style="display: flex; align-items: unsafe center; justify-content: unsafe center; width: 118px; \##
+            height: 1px; padding-top: 30px; margin-left: 21px;"><div data-drawio-colors="color: rgb(0, 0, 0); " \##
+            style="box-sizing: border-box; font-size: 0px; text-align: center;"><div style="display: \##
+            inline-block; font-size: 12px; font-family: Helvetica; color: rgb(0, 0, 0); line-height: 1.2; \##
+            pointer-events: all; white-space: normal; overflow-wrap: normal;">Lamp doesn&apos;t \##
+            work</div></div></div></foreignObject><text x="80" y="34" fill="rgb(0, 0, 0)" \##
+            font-family="Helvetica" font-size="12px" text-anchor="middle">Lamp doesn't \##
+            work</text></switch></g></g><switch><g \##
+            requiredFeatures="http://www.w3.org/TR/SVG11/feature#Extensibility"/><a transform="translate(0,-5)" \##
+            xlink:href="https://www.diagrams.net/doc/faq/svg-export-text-problems" target="_blank"><text \##
+            text-anchor="middle" font-size="10px" x="50%" y="100%">Text is not SVG - cannot \##
+            display</text></a></switch></svg>
+            """##
+        let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(label)))
+        // Everything dark is the label, inside its box: not missing, and no note at the bottom.
+        let text = try XCTUnwrap(drawn.box(xs: 0...199, Self.dark), "the label is not drawn")
+        XCTAssertGreaterThanOrEqual(text.minX, 22, "\(text)")
+        XCTAssertLessThanOrEqual(text.maxX, 138, "\(text)")
+        XCTAssertGreaterThanOrEqual(text.maxX - text.minX, 60, "only part of the label: \(text)")
+        XCTAssertGreaterThanOrEqual(text.minY, 18, "\(text)")
+        XCTAssertLessThanOrEqual(text.maxY, 42, "drawn below the label box (the note?): \(text)")
+    }
+
+    /// A draw.io label whose fallback is a picture (`<image>` with a `data:`
+    /// PNG) is drawn too.
+    func testDrawioPictureFallbackIsDrawn() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.setColor(NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1), atX: 0, y: 0)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).base64EncodedString()
+        let picture = svg(##"<switch><foreignObject width="100%" height="100%" "##
+            + ##"requiredFeatures="http://www.w3.org/TR/SVG11/feature#Extensibility"><div "##
+            + ##"xmlns="http://www.w3.org/1999/xhtml">Label</div></foreignObject><image x="150" y="60" width="30" "##
+            + ##"height="30" xlink:href="data:image/png;base64,\##(png)"/></switch>"##)
+            .replacingOccurrences(of: "<svg ", with: "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\" ")
+        let shown = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(picture)))
+        let red = try XCTUnwrap(shown.box(xs: 0...199) { r, g, b in r > 180 && g < 100 && b < 100 },
+                                "the picture fallback is not drawn")
+        XCTAssertEqual(red.minX, 150, accuracy: 1)
+        XCTAssertEqual(red.maxY, 90, accuracy: 1)
+    }
+
+    /// The switch rewrite, byte for byte, and every switch it leaves as it is
+    /// (CoreSVG then draws nothing of it, as before): older draw.io's
+    /// placeholder and HTML source as text, a fallback with conditions of its
+    /// own, anything but foreignObjects and then one `<text>` / `<image>`.
+    func testSwitchRewriteChangesOnlyWhatItMust() {
+        let foreign = ##"<foreignObject requiredFeatures="f"><div xmlns="h">A &amp; <b>B</b></div></foreignObject>"##
+        XCTAssertEqual(repaired("<svg><switch>\(foreign)<text x=\"1\" y=\"2\">A</text></switch></svg>"),
+                       "<svg><g><text x=\"1\" y=\"2\">A</text></g></svg>")
+        XCTAssertEqual(repaired(##"<svg><switch transform="translate(1 2)"> <foreignObject/> <!-- c -->"##
+                                + "\(foreign)\n<image href=\"data:image/png;base64,AA\"/> </switch></svg>"),
+                       ##"<svg><g transform="translate(1 2)">  <!-- c -->"##
+                        + "\n<image href=\"data:image/png;base64,AA\"/> </g></svg>")
+        XCTAssertEqual(repaired("<svg><switch>\(foreign)<text>a &lt; b</text></switch></svg>"),
+                       "<svg><g><text>a &lt; b</text></g></svg>", "a less-than sign is no markup")
+        for markup in [
+            "<svg><switch>\(foreign)<text>[Not supported by viewer]</text></switch></svg>",
+            "<svg><switch>\(foreign)<text>Schema&lt;br&gt;1</text></switch></svg>",
+            "<svg><switch>\(foreign)<text>&lt;/b&gt;</text></switch></svg>",
+            "<svg><switch>\(foreign)<text systemLanguage=\"pl\">A</text></switch></svg>",
+            "<svg><switch>\(foreign)<text>A</text><text>B</text></switch></svg>",
+            "<svg><switch>\(foreign)<g><text>A</text></g></switch></svg>",
+            "<svg><switch><text>A</text>\(foreign)</switch></svg>",
+            "<svg><switch><text>A</text></switch></svg>",
+            "<svg><switch>\(foreign)</switch></svg>",
+            "<svg><switch>x\(foreign)<text>A</text></switch></svg>",
+            "<svg><switch>\(foreign)<![CDATA[x]]><text>A</text></switch></svg>",
+            "<svg><switch>\(foreign)<text>A<switch/></text></switch></svg>",
+            "<svg><switch><g requiredFeatures=\"f\"/><text>Text is not SVG - cannot display</text></switch></svg>",
+            "<svg><text>A<switch>\(foreign)<tspan>B</tspan></switch></text></svg>",
+            "<svg><switch>\(foreign)<text>A</text></svg>",
+            "<svg><switch>\(foreign)<text>A</text></switch>",
+        ] {
+            XCTAssertEqual(repaired(markup), markup)
+        }
+    }
+
     // MARK: The rewrite
 
     /// What changes, byte for byte: the position moves onto `<text>`, each
@@ -1409,6 +1504,14 @@ final class SVGMarkupRepairTests: XCTestCase {
             ("deep nesting", { n in
                 self.svg(String(repeating: "<g>", count: n) + ##"<text><tspan x="1" y="2">a</tspan></text>"##
                     + String(repeating: "</g>", count: n))
+            }),
+            ("draw.io labels, one entity at the end", { n in
+                self.svg(String(repeating: "<switch><foreignObject><p>x</p></foreignObject><text>label</text></switch>",
+                                count: n) + "<text>&amp;</text>")
+            }),
+            ("nested switches", { n in
+                self.svg(String(repeating: "<switch>", count: n) + "<foreignObject/><text>a</text>"
+                    + String(repeating: "</switch>", count: n))
             }),
         ]
         for (name, build) in inputs {

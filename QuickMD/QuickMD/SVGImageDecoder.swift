@@ -159,13 +159,20 @@ enum SVGImageDecoder {
 ///   carries such an empty, hidden logo). Browsers draw nothing there, and so
 ///   does a `<g>`, which such an `<image>` becomes; one with a `data:`
 ///   picture stays.
+/// - It draws nothing of a `<switch>`, so a draw.io diagram lost every label
+///   written in HTML: draw.io puts it in a `<foreignObject>` (which CoreSVG
+///   cannot draw) followed by a plain `<text>` or `<image>` for a renderer
+///   without one — and CoreSVG is such a renderer. That switch becomes a
+///   `<g>` holding only the fallback (`switchFallsBack`): what the switch
+///   itself picks where `foreignObject` is not supported.
 ///
 /// Rules (anything else = the original bytes): a cheap test first, so markup
 /// without the shapes reaches NSImage byte-identical, as does markup the
 /// rewrite leaves alone; bytes that are not UTF-8 are never scanned; one
-/// linear pass (each `<text>` is looked ahead once); attribute values,
-/// comments, CDATA, processing instructions and the content of `<style>`,
-/// `<script>` and `<foreignObject>` are copied, never changed; whatever the
+/// linear pass (each `<text>` and `<switch>` is looked ahead once);
+/// attribute values, comments, CDATA, processing instructions and the content
+/// of `<style>`, `<script>` and `<foreignObject>` are copied, never changed
+/// (only the foreignObject of such a switch is left out whole); whatever the
 /// scanner does not understand (an unclosed or mismatched tag, an unquoted
 /// value, a DOCTYPE with an internal subset, a `<text>` inside a `<text>`)
 /// leaves the whole markup as it came.
@@ -182,13 +189,15 @@ enum SVGMarkupRepair {
         return result ?? data
     }
 
-    /// The cheap test: a `<tspan`, an `<image`, an `<a`, or a `<text` and a
-    /// `fill-opacity` somewhere. Markup without them is never scanned.
+    /// The cheap test: a `<tspan`, an `<image`, a `<switch`, an `<a`, or a
+    /// `<text` and a `fill-opacity` somewhere. Markup without them is never
+    /// scanned.
     static func mayNeedRepair(_ b: UnsafeBufferPointer<UInt8>) -> Bool {
         var sawText = false
         var i = 0
         while let open = Bytes.index(of: UInt8(ascii: "<"), in: b, from: i) {
-            if Bytes.has(Name.tspan, in: b, at: open + 1) || Bytes.has(Name.image, in: b, at: open + 1) {
+            if Bytes.has(Name.tspan, in: b, at: open + 1) || Bytes.has(Name.image, in: b, at: open + 1)
+                || Bytes.has(Name.switch, in: b, at: open + 1) {
                 return true
             }
             if open + 2 < b.count, b[open + 1] == UInt8(ascii: "a"),
@@ -256,6 +265,12 @@ enum SVGMarkupRepair {
         static let none = Array("none".utf8)
         static let xmlSpace = Array("xml:space".utf8)
         static let preserve = Array("preserve".utf8)
+        static let `switch` = Array("switch".utf8)
+        static let requiredFeatures = Array("requiredFeatures".utf8)
+        static let requiredExtensions = Array("requiredExtensions".utf8)
+        static let systemLanguage = Array("systemLanguage".utf8)
+        /// What draw.io writes for a label it cannot put into plain text.
+        static let notSupported = Array("[Not supported by viewer]".utf8)
     }
 
     // MARK: Bytes
@@ -476,6 +491,15 @@ enum SVGMarkupRepair {
 
         mutating func startTag(at i: Int) -> Int? {
             guard let tag = parseStartTag(at: i) else { return nil }
+            if let parent = stack.last, parent.renamed, Bytes.equal(parent.name, Name.switch, in: b),
+               Bytes.equal(tag.name, Name.foreignObject, in: b) {
+                // The alternative CoreSVG cannot draw, of a `<switch>` that
+                // became a `<g>` (`switchFallsBack`): left out, content and all.
+                guard !tag.selfClosing else { return tag.end }
+                guard let close = rawContentEnd(tag.name, from: tag.end),
+                      let end = parseEndTag(at: close) else { return nil }
+                return end.end
+            }
             let inText = stack.last?.inText ?? false
             var preserve = stack.last?.preserve ?? false
             if let space = attribute(Name.xmlSpace, in: attributes) {
@@ -490,8 +514,10 @@ enum SVGMarkupRepair {
                 guard !inText else { return nil }
                 if !tag.selfClosing { return textStart(at: i, tag: tag, preserve: preserve) }
             }
-            let renamed = (!inText && Bytes.equal(tag.name, Name.a, in: b))
-                || (Bytes.equal(tag.name, Name.image, in: b) && imageDrawsNothing(attributes))
+            let renamed = Bytes.equal(tag.name, Name.switch, in: b)
+                ? !inText && !tag.selfClosing && switchFallsBack(from: tag.end)
+                : (!inText && Bytes.equal(tag.name, Name.a, in: b))
+                    || (Bytes.equal(tag.name, Name.image, in: b) && imageDrawsNothing(attributes))
             if renamed {
                 out.append(contentsOf: Array("<g".utf8))
                 out.append(contentsOf: b[tag.name.upperBound..<tag.end])
@@ -527,6 +553,102 @@ enum SVGMarkupRepair {
                 let byte = b[start + k]
                 let lower = (0x41...0x5A).contains(byte) ? byte + 32 : byte
                 if lower != Name.data[k] { return true }
+            }
+            return false
+        }
+
+        /// The content of a `<switch>` (from `start`, after its start tag) is
+        /// one or more `<foreignObject>` children and then one `<text>` or
+        /// `<image>` — draw.io's shape for every label written in HTML — with
+        /// nothing else but white space and comments: CoreSVG, which draws no
+        /// `foreignObject`, should draw that fallback, as the switch says for a
+        /// renderer without it; it draws no switch at all. Then the switch
+        /// becomes a `<g>` without the foreignObjects. Not when the fallback has
+        /// conditions of its own or the content holds another switch, and not
+        /// for what older draw.io wrote as a fallback when the label was more
+        /// than plain text: its `[Not supported by viewer]` placeholder, or the
+        /// label's HTML source as text (`&lt;div&gt;…`, `Schema&lt;br&gt;1`)
+        /// — a reader would see the tags; nothing is drawn there, as before.
+        /// Linear: the look stops at the closing tag or at a nested `<switch`,
+        /// which looks on its own from there.
+        mutating func switchFallsBack(from start: Int) -> Bool {
+            var j = start
+            var depth = 0
+            var foreignObjects = 0
+            var fallback: StartTag?
+            while j < b.count {
+                guard b[j] == UInt8(ascii: "<") else {
+                    let end = Bytes.index(of: UInt8(ascii: "<"), in: b, from: j) ?? b.count
+                    if depth == 0, b[j..<end].contains(where: { !Bytes.isSpace($0) }) { return false }
+                    if depth > 0, let text = fallback, Bytes.equal(text.name, Name.text, in: b),
+                       Bytes.equal(j..<end, Name.notSupported, in: b) || holdsMarkupSource(j..<end) {
+                        return false
+                    }
+                    j = end
+                    continue
+                }
+                if let end = skipNonElement(at: j) {
+                    guard end > j, depth > 0 || Bytes.has(Array("<!--".utf8), in: b, at: j) else { return false }
+                    j = end
+                    continue
+                }
+                if j + 1 < b.count, b[j + 1] == UInt8(ascii: "/") {
+                    guard let tag = parseEndTag(at: j) else { return false }
+                    if depth == 0 {
+                        return Bytes.equal(tag.name, Name.switch, in: b) && foreignObjects > 0 && fallback != nil
+                    }
+                    depth -= 1
+                    j = tag.end
+                    continue
+                }
+                guard let tag = parseStartTag(at: j), !Bytes.equal(tag.name, Name.switch, in: b) else { return false }
+                if depth == 0 {
+                    if Bytes.equal(tag.name, Name.foreignObject, in: b) {
+                        guard fallback == nil else { return false }
+                        foreignObjects += 1
+                    } else {
+                        guard foreignObjects > 0, fallback == nil,
+                              Bytes.equal(tag.name, Name.text, in: b) || Bytes.equal(tag.name, Name.image, in: b),
+                              !attributes.contains(where: {
+                                  Bytes.equal($0.name, Name.requiredFeatures, in: b)
+                                      || Bytes.equal($0.name, Name.requiredExtensions, in: b)
+                                      || Bytes.equal($0.name, Name.systemLanguage, in: b)
+                              }) else { return false }
+                        fallback = tag
+                    }
+                }
+                if tag.selfClosing {
+                    j = tag.end
+                } else if isRawContent(tag.name) {
+                    guard let close = rawContentEnd(tag.name, from: tag.end),
+                          let end = parseEndTag(at: close) else { return false }
+                    j = end.end
+                } else {
+                    depth += 1
+                    j = tag.end
+                }
+            }
+            return false
+        }
+
+        /// Escaped markup in character data: `&lt;` and then a letter or `/`
+        /// (`&lt;br&gt;`, `&lt;/span&gt;`); `a &lt; b` is no markup.
+        func holdsMarkupSource(_ range: Range<Int>) -> Bool {
+            let entity = Array("&lt;".utf8)
+            guard let base = b.baseAddress else { return false }
+            var j = range.lowerBound
+            // memchr bounded by the range: never past it, so the look stays linear.
+            while j < range.upperBound,
+                  let hit = memchr(base + j, Int32(UInt8(ascii: "&")), range.upperBound - j) {
+                let amp = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit))
+                let after = amp + entity.count
+                if after < range.upperBound, Bytes.has(entity, in: b, at: amp) {
+                    let byte = b[after] | 0x20
+                    if (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte) || b[after] == UInt8(ascii: "/") {
+                        return true
+                    }
+                }
+                j = amp + 1
             }
             return false
         }
