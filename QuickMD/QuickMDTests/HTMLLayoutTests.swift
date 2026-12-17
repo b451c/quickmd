@@ -769,6 +769,49 @@ extension HTMLLayoutTests {
         XCTAssertEqual(drawn("> <p>one</p><p>two</p>"), ["quote1 \"one\n \ntwo\""])
     }
 
+    /// Blocks side by side on a line a quote reads as before (an item owns
+    /// it; or a layout paragraph left open above takes it in, its tags
+    /// pairing in that text, K12) read as the same blocks written one per
+    /// line there: more of that paragraph, a space apart, "one two" — never
+    /// run into one word, "onetwo", as until 1.18.
+    func testBlocksSideBySideOnALineReadAsBeforeAreASpaceApart() throws {
+        let pairs: [(String, String)] = [
+            ("> - delta\n>   <p>one</p><p>two</p>", "> - delta\n>   <p>one</p>\n>   <p>two</p>"),
+            ("> 1. delta\n>    <div>one</div><div>two</div>", "> 1. delta\n>    <div>one</div>\n>    <div>two</div>"),
+            ("> [!NOTE]\n> - delta\n>   <p>one</p><p>two</p>", "> [!NOTE]\n> - delta\n>   <p>one</p>\n>   <p>two</p>"),
+            ("> - delta\n>\n>   <p>one</p> <p>two</p>", "> - delta\n>\n>   <p>one</p>\n>   <p>two</p>"),
+            ("> - delta\n>   <p>a</p><p>b</p><p>c</p>", "> - delta\n>   <p>a</p>\n>   <p>b</p>\n>   <p>c</p>"),
+            ("> - delta\n>   <p>one</p><p>two\n>   more</p>", "> - delta\n>   <p>one</p>\n>   <p>two\n>   more</p>"),
+            ("> - delta\n>   <p></p><p>one</p><p>two</p>", "> - delta\n>   <p></p><p>one</p>\n>   <p>two</p>"),
+            ("> <p>delta\n> <p>one</p><p>two</p>\n> </p>", "> <p>delta\n> <p>one</p>\n> <p>two</p>\n> </p>"),
+            ("> <div>delta\n> <p>one</p><p>two</p>\n> </div>", "> <div>delta\n> <p>one</p>\n> <p>two</p>\n> </div>"),
+        ]
+        for (oneLine, twin) in pairs {
+            try assertReadsAsItsTwin(oneLine, twin)
+        }
+        XCTAssertEqual(drawn("> - delta\n>   <p>one</p><p>two</p>"), ["quote1 \"• delta one two\""])
+        XCTAssertEqual(drawn("> <p>delta\n> <p>one</p><p>two</p>\n> </p>"), ["quote1 \"delta one two\""])
+        // Their ids are marked where each block's text is, as on the twin.
+        let marked = try XCTUnwrap(quotedBody("> - delta\n>   <p id=\"a\">one</p><p id=\"b\">two</p>"))
+        let markedTwin = try XCTUnwrap(quotedBody("> - delta\n>   <p id=\"a\">one</p>\n>   <p id=\"b\">two</p>"))
+        XCTAssertEqual(InlineAnchorAttribute.names(in: renderer.renderQuotedBody(marked)), ["a", "b"])
+        XCTAssertEqual(renderer.renderQuotedBody(marked), renderer.renderQuotedBody(markedTwin))
+        // A line that is no blocks side by side stays as written.
+        XCTAssertEqual(MarkdownRenderer.spacingBlocks("  <p>one</p>x", leading: ["<p>two</p>"]), "  <p>one</p>x")
+        #if DEBUG
+        // An item's other tag lines are never lexed for it (a byte test,
+        // `mayHoldBlocksSideBySide`); its blocks side by side once each.
+        let others = (0..<20).map { "- item \($0)\n  <div>text \($0)</div>\n  <p>open \($0)" }.joined(separator: "\n")
+        let before = MarkdownRenderer.quotedHTMLLexingsForTesting.count
+        _ = MarkdownRenderer.quotedBodyLines(others, definitions: .none)
+        XCTAssertEqual(MarkdownRenderer.quotedHTMLLexingsForTesting.count - before, 0)
+        let sideBySide = (0..<20).map { "- item \($0)\n  <p>one</p><p>two</p>" }.joined(separator: "\n")
+        let sideBefore = MarkdownRenderer.quotedHTMLLexingsForTesting.count
+        _ = MarkdownRenderer.quotedBodyLines(sideBySide, definitions: .none)
+        XCTAssertEqual(MarkdownRenderer.quotedHTMLLexingsForTesting.count - sideBefore, 20)
+        #endif
+    }
+
     /// `oneLine` reads on the page as `twoLines`, the same blocks written
     /// on lines of their own: each row's role, stamp and drawn string with
     /// every attribute, how its paragraphs are drawn, the anchors above it,

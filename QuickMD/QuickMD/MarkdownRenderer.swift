@@ -820,6 +820,45 @@ struct MarkdownRenderer: Sendable {
         return nil
     }
 
+    /// Whether `line` may hold blocks side by side (`spacingBlocks`): a
+    /// closing tag (`</`) and an opening one (`<` and a letter) after it,
+    /// which a block's end and the next block's start take. A byte scan:
+    /// an item's other tag lines (`<div>text</div>`, `<p>text`) are never
+    /// lexed for it (a quote of 2000 such items cost 7.6 % more with them).
+    private static func mayHoldBlocksSideBySide(_ line: String) -> Bool {
+        var closed = false
+        var previous: UInt8 = 0
+        for byte in line.utf8 {
+            if previous == UInt8(ascii: "<") {
+                if byte == UInt8(ascii: "/") {
+                    closed = true
+                } else if closed, (byte | 0x20) >= UInt8(ascii: "a"), (byte | 0x20) <= UInt8(ascii: "z") {
+                    return true
+                }
+            }
+            previous = byte
+        }
+        return false
+    }
+
+    /// `line`, a layout line with blocks side by side that a quote reads as
+    /// before (an item owns it, or it is inside a layout paragraph left
+    /// open: its tags pair in that text, K12), with one space after each of
+    /// the blocks before its last (`leading`, as the page parts the line,
+    /// `QuotedHTMLShape.layoutText`): it reads as its twin written one block
+    /// per line in that paragraph, "one two", never "onetwo". As written
+    /// when the line does not start with those blocks.
+    static func spacingBlocks(_ line: String, leading: [String]) -> String {
+        var rest = line.drop { $0 == " " || $0 == "\t" }
+        var spaced = String(line[..<rest.startIndex])
+        for block in leading {
+            guard rest.hasPrefix(block) else { return line }
+            spaced += block + " "
+            rest = rest.dropFirst(block.count).drop { $0 == " " || $0 == "\t" }
+        }
+        return spaced + rest
+    }
+
     /// A line end a join pass joined over that may be inside a code span:
     /// the joined line it continues (`entry`), the UTF-8 offset in it where
     /// the line end stands (`offset`: the `hardBreakJoin` of a hard break,
@@ -1043,6 +1082,10 @@ struct MarkdownRenderer: Sendable {
             var brokeAbove = htmlBroke
             htmlBroke = false
             var shape: QuotedHTMLShape?
+            // A layout line read as before (an item owns it, or it is inside
+            // a layout paragraph left open): the blocks before its last the
+            // page parts it into (`spacingBlocks`).
+            var asBeforeLeading: [String] = []
             if readsHTML {
                 if let tag = rawTextTag {
                     if MarkdownBlockParser.closesRawText(line, tag: tag) { rawTextTag = nil }
@@ -1055,6 +1098,9 @@ struct MarkdownRenderer: Sendable {
                         rawTextTag = tag
                     } else if nesting.contentColumn(owning: line) == 0 {
                         shape = quotedHTMLShape(lines, at: index)
+                    } else if Self.mayHoldBlocksSideBySide(line),
+                              case .layoutText(_, let leading)? = quotedHTMLShape(lines, at: index) {
+                        asBeforeLeading = leading
                     }
                 }
                 if shape != nil, shape != .closingWrapper, openParagraph || inParagraph,
@@ -1062,6 +1108,7 @@ struct MarkdownRenderer: Sendable {
                     // Inside the text a layout line opened and did not close
                     // (`<p>Hello⏎<h2>T</h2>⏎</p>`): read as before, so its
                     // tags keep their partners (K12) — parted, both showed.
+                    if case .layoutText(_, let leading)? = shape { asBeforeLeading = leading }
                     shape = nil
                 }
                 if let lead = wrapperLead {
@@ -1254,7 +1301,8 @@ struct MarkdownRenderer: Sendable {
             }
 
             let hardBreak = !endInCode && endsWithHardBreak(line)
-            var text = line
+            let read = asBeforeLeading.isEmpty ? line : Self.spacingBlocks(line, leading: asBeforeLeading)
+            var text = read
             while !endInCode, text.last == " " || text.last == "\t" { text.removeLast() }
             // The break is the backslash itself (the line ends in it, no white
             // space after): kept until a line of the paragraph follows. After
@@ -1359,7 +1407,7 @@ struct MarkdownRenderer: Sendable {
             openParagraph = !hardBreak && !endsHTMLBlock
             backslashBreak = endsInBackslashBreak && !endsHTMLBlock
             if endsHTMLBlock { inPlainParagraph = false }
-            droppedWhiteSpace = openParagraph && text.utf8.count < line.utf8.count ? index : nil
+            droppedWhiteSpace = openParagraph && text.utf8.count < read.utf8.count ? index : nil
             if let endsAfter = layoutParagraphEndsAfter {
                 if endsAfter {
                     // Its tags close all it opened (`<p>one</p>`): the page's
