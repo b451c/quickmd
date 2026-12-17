@@ -1253,6 +1253,35 @@ final class SVGMarkupRepairTests: XCTestCase {
         }
     }
 
+    // MARK: Pictures it cannot show
+
+    /// An `<image>` CoreSVG cannot show (a file or web reference, an empty or
+    /// a hidden one — pepy.tech's badge) draws nothing, as in a browser,
+    /// instead of a red crossed box; one with a `data:` picture stays as it is.
+    func testImagesItCannotShowDrawNoPlaceholder() throws {
+        func red(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool { r > 180 && g < 100 && b < 100 }
+        for image in [
+            ##"<image x="10" y="10" width="40" height="40" href=""/>"##,
+            ##"<image x="10" y="10" width="40" height="40" xlink:href="https://example.com/logo.png"></image>"##,
+            ##"<image x="10" y="10" width="40" height="40" href="logo.png"/>"##,
+            ##"<image visibility="hidden" x="10" y="10" width="40" height="40" xlink:href=""/>"##,
+            ##"<image display="none" x="10" y="10" width="40" height="40" href=""/>"##,
+        ] {
+            let markup = svg(image).replacingOccurrences(of: "<svg ", with: "<svg xmlns:xlink=\"http://www.w3.org/1999/xlink\" ")
+            let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(markup), image))
+            XCTAssertNil(drawn.box(xs: 0...200, red), "a placeholder drawn for \(image)")
+        }
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        for shown in [
+            svg(##"<image x="10" y="10" width="40" height="40" href="data:image/png;base64,\##(png)"/>"##),
+            svg(##"<image x="10" y="10" width="40" height="40" href=" DATA:image/png;base64,\##(png)"/>"##),
+        ] {
+            XCTAssertEqual(SVGMarkupRepair.repaired(Data(shown.utf8)), Data(shown.utf8), shown)
+        }
+        XCTAssertEqual(repaired(##"<svg><image href="a.png" x="1"/><image xlink:href="b.png"></image></svg>"##),
+                       ##"<svg><g href="a.png" x="1"/><g xlink:href="b.png"></g></svg>"##)
+    }
+
     // MARK: The rewrite
 
     /// What changes, byte for byte: the position moves onto `<text>`, each

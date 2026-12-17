@@ -152,6 +152,13 @@ enum SVGImageDecoder {
 ///   badge with a link (`?style=social`, `&link=`) lost its text. A picture
 ///   is never clicked inside, so an `<a>` outside text becomes a `<g>` with
 ///   the same attributes.
+/// - It draws a red crossed box for an `<image>` it cannot show: one that
+///   refers to a file or the web (an SVG decoded from bytes has no folder and
+///   never loads anything), one without a picture, one hidden by
+///   `visibility="hidden"` / `display="none"` (pepy.tech's download badge
+///   carries such an empty, hidden logo). Browsers draw nothing there, and so
+///   does a `<g>`, which such an `<image>` becomes; one with a `data:`
+///   picture stays.
 ///
 /// Rules (anything else = the original bytes): a cheap test first, so markup
 /// without the shapes reaches NSImage byte-identical, as does markup the
@@ -175,13 +182,15 @@ enum SVGMarkupRepair {
         return result ?? data
     }
 
-    /// The cheap test: a `<tspan`, an `<a`, or a `<text` and a
+    /// The cheap test: a `<tspan`, an `<image`, an `<a`, or a `<text` and a
     /// `fill-opacity` somewhere. Markup without them is never scanned.
     static func mayNeedRepair(_ b: UnsafeBufferPointer<UInt8>) -> Bool {
         var sawText = false
         var i = 0
         while let open = Bytes.index(of: UInt8(ascii: "<"), in: b, from: i) {
-            if Bytes.has(Name.tspan, in: b, at: open + 1) { return true }
+            if Bytes.has(Name.tspan, in: b, at: open + 1) || Bytes.has(Name.image, in: b, at: open + 1) {
+                return true
+            }
             if open + 2 < b.count, b[open + 1] == UInt8(ascii: "a"),
                Bytes.isSpace(b[open + 2]) || b[open + 2] == UInt8(ascii: ">") || b[open + 2] == UInt8(ascii: "/") {
                 return true
@@ -224,6 +233,13 @@ enum SVGMarkupRepair {
         static let text = Array("text".utf8)
         static let tspan = Array("tspan".utf8)
         static let a = Array("a".utf8)
+        static let image = Array("image".utf8)
+        static let href = Array("href".utf8)
+        static let xlinkHref = Array(":href".utf8)
+        static let data = Array("data:".utf8)
+        static let visibility = Array("visibility".utf8)
+        static let hidden = Array("hidden".utf8)
+        static let display = Array("display".utf8)
         static let style = Array("style".utf8)
         static let script = Array("script".utf8)
         static let foreignObject = Array("foreignObject".utf8)
@@ -474,7 +490,8 @@ enum SVGMarkupRepair {
                 guard !inText else { return nil }
                 if !tag.selfClosing { return textStart(at: i, tag: tag, preserve: preserve) }
             }
-            let renamed = !inText && Bytes.equal(tag.name, Name.a, in: b)
+            let renamed = (!inText && Bytes.equal(tag.name, Name.a, in: b))
+                || (Bytes.equal(tag.name, Name.image, in: b) && imageDrawsNothing(attributes))
             if renamed {
                 out.append(contentsOf: Array("<g".utf8))
                 out.append(contentsOf: b[tag.name.upperBound..<tag.end])
@@ -488,6 +505,30 @@ enum SVGMarkupRepair {
             guard let close = rawContentEnd(tag.name, from: tag.end) else { return nil }
             out.append(contentsOf: b[tag.end..<close])
             return close
+        }
+
+        /// An `<image>` (with `list` its attributes) that a browser draws
+        /// nothing for and CoreSVG a red crossed box: hidden, or without a
+        /// `data:` picture.
+        func imageDrawsNothing(_ list: [Attribute]) -> Bool {
+            if let visibility = attribute(Name.visibility, in: list),
+               Bytes.equal(visibility.value, Name.hidden, in: b) { return true }
+            if let display = attribute(Name.display, in: list),
+               Bytes.equal(display.value, Name.none, in: b) { return true }
+            let reference = list.first {
+                Bytes.equal($0.name, Name.href, in: b)
+                    || ($0.name.count > Name.xlinkHref.count
+                        && Bytes.has(Name.xlinkHref, in: b, at: $0.name.upperBound - Name.xlinkHref.count))
+            }
+            guard var start = reference?.value.lowerBound, let end = reference?.value.upperBound else { return true }
+            while start < end, Bytes.isSpace(b[start]) { start += 1 }
+            guard end - start >= Name.data.count else { return true }
+            for k in 0..<Name.data.count {
+                let byte = b[start + k]
+                let lower = (0x41...0x5A).contains(byte) ? byte + 32 : byte
+                if lower != Name.data[k] { return true }
+            }
+            return false
         }
 
         // MARK: Text
