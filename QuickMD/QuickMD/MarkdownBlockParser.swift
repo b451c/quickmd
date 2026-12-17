@@ -1732,7 +1732,8 @@ struct MarkdownBlockParser: Sendable {
                     }
                 }
                 blocks.append(.table(index: blockIndex, headers: headers, rows: rows, alignments: table.alignments,
-                                     style: table.style, sourceLine: sourceLine, bodySourceLines: table.bandLines))
+                                     style: table.style, sourceLine: sourceLine,
+                                     bodySourceLines: table.bandLines + [table.end]))
                 blockIndex += 1
                 applyLayout(HTMLBlockSyntax.LayoutTag(name: "table", isClosing: true, alignment: nil), ownedByItem: false)
                 i = last + 1
@@ -9710,8 +9711,10 @@ extension MarkdownBlockParser {
         let end: Int
         /// The source line each of its rows starts on (its `<tr>`, or its
         /// first cell's tag when no `<tr>` opens it), the header row first
-        /// when it has one: `MarkdownBlock.bodySourceLines`, what Source
-        /// Edit's hint reads a band's lines from.
+        /// when it has one. The block's `bodySourceLines` are these and then
+        /// `end`, so the last row ends at its `</table>` line, never at the
+        /// next block's (a definition or a comment between them has no
+        /// block): what Source Edit's hint reads a band's lines from.
         let bandLines: [Int]
     }
 

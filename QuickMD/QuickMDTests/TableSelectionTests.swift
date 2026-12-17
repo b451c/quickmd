@@ -563,6 +563,29 @@ final class TableSelectionTests: XCTestCase {
         XCTAssertEqual(found.line, "<tr><td>1</td><td>b</td></tr>\n")
     }
 
+    /// The LAST row of an HTML table ends at its `</table>` line (rev-join
+    /// F1): at the end of the document its cell is found, and a definition
+    /// or a comment the parser takes out between the table and the next
+    /// block is never searched (it holds the cell's text literally; the row
+    /// holds it as an entity).
+    func testWholeCellHintInAnHTMLTablesLastRowEndsAtItsCloser() throws {
+        let last = "Intro.\n\n<table>\n<tr>\n<th>K</th>\n</tr>\n<tr>\n<td>last</td>\n</tr>\n</table>"
+        let found = try sourceSelection(ofCell: 1, 0, in: last)
+        XCTAssertEqual(found.text, "last")
+        XCTAssertEqual(found.line, "<td>last</td>\n")
+        let source = "<table>\n<tr><th>A</th><th>B</th></tr>\n<tr><td>A &amp; B</td><td>x</td></tr>\n</table>\n\n"
+        for between in ["[r]: https://x.org \"A & B\"", "<!-- A & B -->"] {
+            let blocks = parse(source + between + "\n\nNext paragraph.")
+            let row = try XCTUnwrap(blocks.firstIndex { if case .table = $0.content { return true } else { return false } })
+            XCTAssertEqual(blocks[row].bodySourceLines, [1, 2, 4], between)
+            let cell = table(blocks[row])!.layout.cellRanges[1][0]
+            let selection = DocumentSelection(anchor: SelectionPoint(row: row, offset: cell.location),
+                                              focus: SelectionPoint(row: row, offset: NSMaxRange(cell) + 1))
+            let h = try XCTUnwrap(hint(selection, blocks))
+            XCTAssertEqual(h.lines, 2..<4, between)
+        }
+    }
+
     func testBandSourceLines() {
         let header = TableTextBuilder.build(headers: ["A"], rows: [["1"], ["2"]], alignments: [],
                                             style: .grid, theme: theme, fontScale: 1).layout

@@ -314,9 +314,10 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// (`QuotedHeadings.of`; constraint 15: parser-assigned, never
     /// re-derived). Set for every quote and alert the parser
     /// builds. An HTML table's (#68): the source line each of its rows
-    /// starts on, its header row first when it has one — its rows are no
-    /// line each, as a Markdown table's are (`SelectionRows
-    /// .sourceLines(ofBand:in:block:nextLine:)`). nil for every other block.
+    /// starts on, its header row first when it has one, then the line after
+    /// its `</table>` — its rows are no line each, as a Markdown table's are
+    /// (`SelectionRows.sourceLines(ofBand:in:block:)`). nil for every other
+    /// block.
     let bodySourceLines: [Int]?
     /// How the HTML layout containers around this block line it up
     /// (`<p align="center">`, `<div align="right">`, `<center>`; #68 T3):
