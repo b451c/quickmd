@@ -4283,6 +4283,8 @@ struct MarkdownRenderer: Sendable {
         // Bytes the tag lexer looked at (`HTMLInlineTag.scan`): linear, no
         // scan reaches past the next `<`.
         var tagReach = 0
+        // Whether text stands before a `<sub>` / `<sup>` on its line.
+        var lineText = HTMLInlineTag.LineText(text)
 
         while let byte = remaining.utf8.first {
             var plainLimit = remaining.endIndex
@@ -4390,7 +4392,13 @@ struct MarkdownRenderer: Sendable {
                     // text), and where it would hold the start of a formula
                     // (an `&#36;` delimiter in a value), the formula being
                     // decided first (constraint 23).
-                    if !escapesDisabled, tag.end <= plainLimit, tag.mayPair {
+                    // A `<sub>` / `<sup>` after text on its line is no
+                    // markup: drawn flat, `2<sup>10</sup>` would read "210"
+                    // (`HTMLInlineTag.LineText`); its closer then closes
+                    // nothing, so both stay as written, as in 1.17.
+                    let readAsWritten = !tag.isClosing && (tag.name == .sub || tag.name == .sup)
+                        && lineText.standsBefore(remaining.startIndex, in: text)
+                    if !escapesDisabled, tag.end <= plainLimit, tag.mayPair, !readAsWritten {
                         if !tag.isClosing {
                             parse.openTag(tag, at: remaining.startIndex)
                             remaining = rest

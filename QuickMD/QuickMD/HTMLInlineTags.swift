@@ -43,10 +43,12 @@ struct HTMLInlineTag {
         /// `<a>`: a link when it has an `href`, else nothing (an anchor).
         case link
         /// `<span>`: nothing, its content as it is. `<sub>` and `<sup>`
-        /// too (#68 T9, D2): their content drawn as plain text — the
-        /// all-contributors table's `<sub><b>Name</b></sub>`, `H<sub>2</sub>O`
-        /// — never raised or lowered (a look the owner has not been shown),
-        /// and never the raw tags.
+        /// too (#68 T9, D2), but only where no text stands before the
+        /// opener on its line (`LineText`): the all-contributors table's
+        /// `<sub><b>Name</b></sub>` reads "Name". After text they stay as
+        /// written, as in 1.17: drawn flat, `2<sup>10</sup>` would read
+        /// "210" and `H<sub>2</sub>O` "H2O" — a meaning the page never had.
+        /// Never raised or lowered (a look the owner has not been shown).
         case span
         /// `<br>`, `</br>`: one line break (`MarkdownRenderer.lineBreak`).
         case lineBreak
@@ -314,6 +316,50 @@ struct HTMLInlineTag {
             return true
         default:
             return false
+        }
+    }
+}
+
+extension HTMLInlineTag {
+
+    /// Whether text stands before a place on its line, for a `<sub>` /
+    /// `<sup>` opener (`Meaning.span`): a pair after text stays as written
+    /// (`x<sup>2</sup>`, `2<sup>10</sup>`, `H<sub>2</sub>O`), a pair with
+    /// only white space and tags of the vocabulary before it on its line
+    /// draws its content (`<img …/><br /><sub><b>Name</b></sub>`). Anything
+    /// else is text: a character, an escape, a backtick, an entity, a `<`
+    /// that is no tag of the vocabulary. A line ends at a `\n` of the text
+    /// (a `<br>` is a tag, so it ends none).
+    ///
+    /// Asked at places in order (the inline pass walks forward): each byte
+    /// is looked at once more at most — linear, never a search back from
+    /// every opener (constraint 23).
+    struct LineText {
+        private var checked: String.Index
+        private var hasText = false
+
+        init(_ text: String) { checked = text.startIndex }
+
+        mutating func standsBefore(_ place: String.Index, in text: String) -> Bool {
+            let bytes = text.utf8
+            var i = checked
+            while i < place {
+                let byte = bytes[i]
+                if byte == UInt8(ascii: "\n") {
+                    hasText = false
+                } else if !hasText, byte != UInt8(ascii: " "), byte != UInt8(ascii: "\t") {
+                    // A tag of the vocabulary draws no character; it is
+                    // skipped whole (lexed up to `place` at most).
+                    if byte == UInt8(ascii: "<"), let tag = HTMLInlineTag.scan(text[i..<place]) {
+                        i = tag.end
+                        continue
+                    }
+                    hasText = true
+                }
+                i = bytes.index(after: i)
+            }
+            if place > checked { checked = place }
+            return hasText
         }
     }
 }
