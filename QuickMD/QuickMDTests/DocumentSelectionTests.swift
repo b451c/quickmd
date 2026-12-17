@@ -388,8 +388,8 @@ final class DocumentSelectionTests: XCTestCase {
         XCTAssertEqual(copied(water), "H₂O")
 
         let cell = "    <td align=\"center\"><img src=\"a.png\" width=\"64\" alt=\"\"/><br />"
-        let captions = "<table>\n  <tr>\n" + cell + "H<sub>2</sub>O and x<sup>2</sup></td>\n" + cell
-            + "the 1<sup>st</sup> one</td>\n  </tr>\n</table>"
+        let captions = ["<table>", "  <tr>", cell + "H<sub>2</sub>O and x<sup>2</sup></td>",
+                        cell + "the 1<sup>st</sup> one</td>", "  </tr>", "</table>"].joined(separator: "\n")
         let blocks = MarkdownBlockParser(theme: theme).parse(captions)
         guard case .imageRow(let images)? = blocks.first?.content else { return XCTFail("a row of pictures") }
         XCTAssertEqual(images.compactMap(\.caption).count, 2)
