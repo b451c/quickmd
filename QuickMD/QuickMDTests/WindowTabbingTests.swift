@@ -15,6 +15,7 @@ final class WindowTabbingTests: XCTestCase {
         var fakeFullScreen = false
         var fakeVisible = false
         var fakeTabs: [NSWindow]?
+        var fakeController: NSWindowController?
         private(set) var addedTabs: [NSWindow] = []
 
         convenience init(width: CGFloat = 600, height: CGFloat = 400) {
@@ -29,6 +30,9 @@ final class WindowTabbingTests: XCTestCase {
         }
         override var isVisible: Bool { fakeVisible }
         override var tabbedWindows: [NSWindow]? { fakeTabs }
+        override var windowController: NSWindowController? {
+            get { fakeController ?? super.windowController } set { super.windowController = newValue }
+        }
         override func addTabbedWindow(_ window: NSWindow, ordered: NSWindow.OrderingMode) {
             addedTabs.append(window)
         }
@@ -467,6 +471,39 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertEqual(WindowTabbing.joining(restored, among: [host, restored], in: defaults), .standalone)
         XCTAssertEqual(WindowTabbing.joining(later, among: [host, later], in: defaults), .merge,
                        "a window made after the restore is a new document")
+    }
+
+    /// A launch document's view can attach BEFORE the view of a window state
+    /// restoration brought back (macOS 27.2, 2 of 14 launches): that window is
+    /// a host all the same while it shows a document, and the new document
+    /// joins it instead of staying a window of its own; a restored window
+    /// without a document (Settings) is never a host.
+    func testANewDocumentJoinsARestoredWindowWhoseViewAttachesLater() {
+        let restored = FakeWindow(width: 600)
+        restored.fakeVisible = true
+        restored.fakeController = ShowingDocument(window: nil)
+        let settings = FakeWindow(width: 600)
+        settings.fakeVisible = true
+        WindowTabbing.noteRestored([restored, settings])
+        XCTAssertTrue(WindowTabbing.hostCandidates.contains { $0 === restored }, "its view still to come")
+        XCTAssertFalse(WindowTabbing.hostCandidates.contains { $0 === settings }, "no document, no host")
+        let new = FakeWindow(width: 600)
+        new.fakeVisible = true
+        let nextTurn = NextTurn()
+        WindowConfigurator.joinAndSize(new, frontToBack: { [settings, restored] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule, shown: { _ in true }, sized: nil)
+        nextTurn.run()
+        XCTAssertTrue(restored.addedTabs.count == 1 && restored.addedTabs.first === new,
+                      "joins the restored window, not a window of its own")
+        XCTAssertTrue(settings.addedTabs.isEmpty)
+        drainMainQueue()
+    }
+
+    /// A window controller that shows a document, without AppKit's document
+    /// machinery (a real `NSDocument` reaches `NSDocumentController.shared`).
+    private final class ShowingDocument: NSWindowController {
+        private let shownDocument = NSObject()
+        override var document: AnyObject? { get { shownDocument } set {} }
     }
 
     /// A document closed before its turn (the window not freed yet) does not

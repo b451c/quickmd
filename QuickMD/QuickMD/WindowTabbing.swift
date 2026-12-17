@@ -67,11 +67,11 @@ struct WindowConfigurator: NSViewRepresentable {
     /// whenever AppKit did not tab that window itself). The merge waits
     /// until a window of that group is on screen (`WindowTabbing.isShown`),
     /// checked again at every change of a window's occlusion.
-    /// `windows` (the registered document windows), `ordered` (AppKit's
+    /// `windows` (the document windows, `WindowTabbing.hostCandidates`), `ordered` (AppKit's
     /// front-to-back list), `appKitTabs`, `later`, `shown` and `whenShown`
     /// are the tests' seams.
     static func joinAndSize(_ window: NSWindow,
-                            among registered: @escaping () -> [NSWindow] = { WindowTabbing.documentWindows },
+                            among registered: @escaping () -> [NSWindow] = { WindowTabbing.hostCandidates },
                             frontToBack ordered: @escaping () -> [NSWindow] = { NSApplication.shared.orderedWindows },
                             appKitTabs: Bool? = nil,
                             in defaults: UserDefaults = .standard,
@@ -323,6 +323,20 @@ enum WindowTabbing {
     /// of its own, untabbed: merged by hand, such windows ended in one group
     /// — a layout the reader never left (issue #74 review). Weak.
     private static let restoredWindows = NSHashTable<NSWindow>.weakObjects()
+
+    /// The windows a new document may join: the registered document windows
+    /// and the restored ones whose view has not attached yet. At a launch
+    /// that restores a window and opens a document, the document's view can
+    /// attach BEFORE the restored window's (measured on macOS 27.2, 2 of 14
+    /// launches): with the registry alone it found no host and stayed a
+    /// window of its own beside the restored one. A restored window counts
+    /// only while it shows a document (`windowController?.document`): never
+    /// a restored Settings window; nil there on some macOS = as before.
+    static var hostCandidates: [NSWindow] {
+        documentWindows + restoredWindows.allObjects.filter { window in
+            !registeredDocumentWindows.contains(window) && window.windowController?.document != nil
+        }
+    }
 
     /// Whether state restoration brought `window` back at launch.
     static func wasRestored(_ window: NSWindow) -> Bool {
