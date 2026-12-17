@@ -1570,9 +1570,14 @@ extension HTMLLayoutTests {
         for y in 0..<bitmap.pixelsHigh {
             for x in 0..<bitmap.pixelsWide {
                 let index = y * bitmap.bytesPerRow + x * 4
-                let (r, g, b, a) = (Int(pixels[index]), Int(pixels[index + 1]), Int(pixels[index + 2]), Int(pixels[index + 3]))
-                guard a > 100 else { continue }
-                if b > 200, r < 80, g > 40, g < 120 { widen(&picture, x) } else { widen(&other, x) }
+                let (r, b, a) = (Int(pixels[index]), Int(pixels[index + 2]), Int(pixels[index + 3]))
+                // The picture's blue by its hue, however soft an enlarged
+                // picture's edge is (macOS 15 fades it over two pixels).
+                if a > 12, b * 10 > a * 8, r * 10 < a * 3 {
+                    widen(&picture, x)
+                } else if a > 100 {
+                    widen(&other, x)
+                }
             }
         }
         result.picture = picture.map { CGFloat($0.0) / scale...CGFloat($0.1 + 1) / scale }

@@ -2079,18 +2079,26 @@ final class PrintedFormulaTests: XCTestCase {
                                                     background: options.palette.formulaPage),
                                       "\(label): the formula's ink")
                     // Box by box, in the box's own columns: a line cut short of a
-                    // glyph is clear of it, however low it runs beside it.
+                    // glyph is clear of it, however low it runs beside it. Only
+                    // the box's columns are PDFKit's; its top is the next line's
+                    // own ink there, in its colour (macOS 15 makes the boxes a
+                    // line high, 1.5 pt above the glyphs).
+                    var compared = 0
                     for box in boxes {
                         let minX = max(formula.minX - 1, box.minX), maxX = min(formula.maxX + 1, box.maxX)
                         guard maxX > minX else { continue }
                         let columns = CGRect(x: minX, y: bottom, width: maxX - minX, height: formula.maxY + 2 - bottom)
                         guard let ink = try inkExtent(on: page, in: columns, colour: linked ? link : plain,
-                                                      background: options.palette.formulaPage) else { continue }
-                        XCTAssertGreaterThanOrEqual(ink.bottom, box.maxY,
+                                                      background: options.palette.formulaPage),
+                              let glyph = try inkExtent(on: page, in: columns, colour: linked ? plain : link,
+                                                        background: options.palette.formulaPage) else { continue }
+                        compared += 1
+                        XCTAssertGreaterThanOrEqual(ink.bottom, glyph.top,
                                                     "\(label): the formula's ink over x \(minX)..<\(maxX) ends at y "
-                                                    + "\(ink.bottom), the next line's glyph box there reaches y \(box.maxY)",
-                                                    file: file, line: line)
+                                                    + "\(ink.bottom), the next line's ink there reaches y \(glyph.top) "
+                                                    + "(its box \(box))", file: file, line: line)
                     }
+                    XCTAssertGreaterThan(compared, 0, "\(label): a glyph of the next line under the formula's ink")
                 }
             }
         }
