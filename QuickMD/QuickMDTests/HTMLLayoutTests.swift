@@ -643,7 +643,10 @@ extension HTMLLayoutTests {
     /// `html` reads as its Markdown twin in every reader of a quote: the
     /// drawn string with every attribute, print's lines, the rows' heights
     /// in both spacings at two widths, Contents, link ids and fold sections.
-    private func assertReadsAsItsTwin(_ html: String, _ twin: String,
+    /// `marks`: the anchors the HTML version's drawn body carries beyond its
+    /// twin (`<h2 id="x">`: the heading's own id, `InlineAnchorAttribute`),
+    /// in order; with them set aside, the two are equal.
+    private func assertReadsAsItsTwin(_ html: String, _ twin: String, marks: [String] = [],
                                       file: StaticString = #filePath, line: UInt = #line) throws {
         let label = "\(html.debugDescription) vs \(twin.debugDescription)"
         let body = try XCTUnwrap(quotedBody(html), label, file: file, line: line)
@@ -657,8 +660,29 @@ extension HTMLLayoutTests {
             for range in ranges { text[range][QuotedTableSourceAttribute.self] = nil }
             return text
         }
-        XCTAssertEqual(drawnString(body), drawnString(twinBody), label, file: file, line: line)
-        XCTAssertEqual(renderer.printedQuotedBody(body), renderer.printedQuotedBody(twinBody), label, file: file, line: line)
+        var drawn = drawnString(body)
+        XCTAssertEqual(InlineAnchorAttribute.names(in: drawn), marks, label, file: file, line: line)
+        if !marks.isEmpty { drawn[InlineAnchorAttribute.self] = nil }
+        XCTAssertEqual(drawn, drawnString(twinBody), label, file: file, line: line)
+        /// Print's lines, its text's marks set aside with `marks` (print
+        /// reads none: they come with the window's rows).
+        func printed(_ body: String, setAside: Bool) -> [MarkdownRenderer.PrintedQuoteLine] {
+            renderer.printedQuotedBody(body).map { line in
+                guard setAside else { return line }
+                switch line {
+                case .text(var text):
+                    text[InlineAnchorAttribute.self] = nil
+                    return .text(text)
+                case .heading(var text, let level):
+                    text[InlineAnchorAttribute.self] = nil
+                    return .heading(text, level: level)
+                default:
+                    return line
+                }
+            }
+        }
+        XCTAssertEqual(printed(body, setAside: !marks.isEmpty), printed(twinBody, setAside: false), label,
+                       file: file, line: line)
         for spacing in [BodySpacing.comfortable, .compact] {
             for width in [CGFloat(320), 700] {
                 XCTAssertEqual(heights(html, spacing: spacing, width: width), heights(twin, spacing: spacing, width: width),
@@ -716,7 +740,6 @@ extension HTMLLayoutTests {
         let pairs: [(String, String)] = [
             ("> [!TIP]\n> <h3>Tip</h3>\n> body", "> [!TIP]\n> ### Tip\n> body"),
             ("> <h2 align=\"center\">Title</h2>", "> ## Title"),
-            ("> <H2 id=\"x\">Title</H2>", "> ## Title"),
             ("> <h2>*Title* `code`</h2>\n> text", "> ## *Title* `code`\n> text"),
             ("> <h2>Title</h2>\n> <h3>Sub</h3>", "> ## Title\n> ### Sub"),
             ("> <p>one</p>\n> <h2>Title</h2>\n> <p>two</p>", "> one\n> ## Title\n> two"),
@@ -726,6 +749,8 @@ extension HTMLLayoutTests {
         for (html, twin) in pairs {
             try assertReadsAsItsTwin(html, twin)
         }
+        // Its own id marked on it (a link lands on its line), all else the twin's.
+        try assertReadsAsItsTwin("> <H2 id=\"x\">Title</H2>", "> ## Title", marks: ["x"])
         XCTAssertEqual(drawn("> <h2>Title</h2>\n> text"), ["quote1 \"Title\ntext\""])
         // In Contents and as a link's target.
         let markdown = "# Top\n\n> <h2>Title</h2>\n> text\n\n> [!TIP]\n> <h3>Tip</h3>\n> body"

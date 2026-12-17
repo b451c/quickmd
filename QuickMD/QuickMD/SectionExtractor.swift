@@ -361,7 +361,23 @@ enum HeadingAnchors {
                 let quoted = QuotedHeadings.of(block)
                 var next = 0
                 if withAnchors, HTMLAnchors.mayHoldAnchor(content) {
-                    for entry in MarkdownRenderer.quotedBodyLinesIndexed(content, definitions: .none).lines {
+                    // The ids of the HTML lines the body no longer shows
+                    // (v1.18 K40: `> <div id="box">` hidden, `> <h2
+                    // id="qh">T</h2>` a heading), each before the line its
+                    // source line comes before — a heading's own id before
+                    // the heading, as the page's `anchorsAbove`.
+                    var carried: [(line: Int, names: [String])] = []
+                    let body = MarkdownRenderer.quotedBodyLinesIndexed(content, definitions: .none,
+                                                                       anchors: { carried.append(($0, $1)) })
+                    var nextCarried = 0
+                    func carriedAnchors(through line: Int) {
+                        while nextCarried < carried.count, carried[nextCarried].line <= line {
+                            anchor(carried[nextCarried].names, row: row, place: .inText)
+                            nextCarried += 1
+                        }
+                    }
+                    for entry in body.lines {
+                        if nextCarried < carried.count { carriedAnchors(through: entry.first) }
                         switch entry.line {
                         case .heading(_, let title, _):
                             if HTMLAnchors.mayHoldAnchor(title) {
@@ -393,6 +409,7 @@ enum HeadingAnchors {
                             break
                         }
                     }
+                    carriedAnchors(through: Int.max)
                 }
                 // The headings of a body read for none (no anchor in it).
                 while next < quoted.count {

@@ -1110,18 +1110,62 @@ final class HTMLAnchorTests: XCTestCase {
     /// An id on a quote's or an alert's layout line of its own (`> <div
     /// id="box">` above the quote's text: no pair, no mark) is a target on
     /// the quote, as the page's wrapper line is; a pair on one line is read
-    /// once, however many readers see it.
+    /// once, however many readers see it. Since the body draws such a line
+    /// as its Markdown twin (v1.18 K40: a hidden line, a heading, a
+    /// paragraph without its lone wrapper), the ids it no longer shows are
+    /// carried through that reading (`QuotedHTMLLine`).
     func testAnIdOnAQuotedLayoutLineIsATarget() {
         for (markdown, name) in [("> <div id=\"inq\">\n>\n> quoted\n>\n> </div>", "inq"),
                                  ("> [!NOTE]\n> <div id=\"inal\">\n>\n> body\n>\n> </div>", "inal"),
                                  ("> <p id=\"qp\" align=\"center\">\n>\n> para\n>\n> </p>", "qp"),
-                                 ("> <div id=\"x1\"></div>\n>\n> after", "x1")] {
+                                 ("> <div id=\"x1\"></div>\n>\n> after", "x1"),
+                                 ("> <h2 id=\"qh\">Quoted</h2>", "qh"),
+                                 ("> [!TIP]\n> <h3 id=\"ah\">In an alert</h3>\n> text", "ah"),
+                                 ("> <div id=\"a1\"><div id=\"a2\">\n>\n> two", "a1"),
+                                 ("> <div id=\"a1\"><div id=\"a2\">\n>\n> two", "a2"),
+                                 ("> <div id=\"led\">\n> led text", "led"),
+                                 ("> <div id=\"kept\">\n> text\n> </div>", "kept")] {
             let blocks = parse(markdown)
             XCTAssertEqual(landing(name, in: blocks)?.place, .inText, markdown)
             XCTAssertEqual(HeadingAnchors.targets(of: blocks, renderer: renderer).anchors.filter { $0.name == name }.count, 1,
                            markdown)
         }
         XCTAssertNil(landing("qcode", in: parse("> ```\n> <div id=\"qcode\">\n> ```")), "code holds no anchor")
+    }
+
+    /// A quote's HTML heading keeps its id where the reader sees it: a link
+    /// to `#qh` lands on the heading's line, as it did while the tags were
+    /// the quote's text (the drawn heading carries the mark,
+    /// `InlineAnchorAttribute`), and the id stands before the heading, as
+    /// the page's `<h2 id>` does (`anchorsAbove`). So does a lone wrapper's
+    /// id on the paragraph it leads.
+    func testAQuotedHTMLHeadingsIdLandsOnTheHeading() throws {
+        for (markdown, name, from) in [("> intro\n>\n> <h2 id=\"qh\">Quoted</h2>\n> after", "qh", "Quoted"),
+                                       ("> [!NOTE]\n> <h3 id=\"ah\"><a id=\"z\"></a>Title</h3>", "ah", "Title"),
+                                       ("> [!NOTE]\n> <h3 id=\"ah\"><a id=\"z\"></a>Title</h3>", "z", "Title"),
+                                       ("> before\n>\n> <div id=\"led\">\n> led text", "led", "led text")] {
+            let blocks = parse(markdown)
+            guard case .anchor(let anchor) = target(name, in: blocks) else { return XCTFail(markdown) }
+            let content: String
+            switch blocks[anchor.row].content {
+            case .blockquote(let body, _), .alert(_, let body): content = body
+            default: return XCTFail(markdown)
+            }
+            let drawn = try NSAttributedString(renderer.renderQuotedBody(content), including: \.documentText)
+            let location = try XCTUnwrap(InlineAnchorAttribute.location(of: name, in: drawn), markdown)
+            XCTAssertTrue((drawn.string as NSString).substring(from: location).hasPrefix(from), markdown)
+        }
+        // The heading's own id first, then the anchors of its title (GitHub's tree), then the heading.
+        let alert = parse("> [!NOTE]\n> <h3 id=\"ah\"><a id=\"z\"></a>Title</h3>")
+        let targets = HeadingAnchors.targets(of: alert, renderer: renderer)
+        XCTAssertEqual(targets.anchors.map(\.name), ["ah", "z"])
+        XCTAssertEqual(targets.anchors.map(\.headingsBefore), [0, 0])
+        XCTAssertEqual(targets.headings.map(\.text), ["Title"])
+        // The mark is all that differs from its Markdown twin.
+        var marked = renderer.renderQuotedBody("<h3 id=\"ah\">Title</h3>\ntext")
+        XCTAssertEqual(InlineAnchorAttribute.names(in: marked), ["ah"])
+        marked[InlineAnchorAttribute.self] = nil
+        XCTAssertEqual(marked, renderer.renderQuotedBody("### Title\ntext"))
     }
 
     /// `QuickMD/QuickMD`, the app's sources.
