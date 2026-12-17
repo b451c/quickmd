@@ -499,6 +499,30 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertEqual(sized, [640, 450], "each sized once")
     }
 
+    /// A window restoration brought back whose view attached BEFORE AppKit
+    /// said it had finished restoring (not yet noted at the attach) keeps
+    /// the frame restoration gave it too: the second `apply` runs after the
+    /// note, and the remembered size is by then the last restored window's
+    /// (measured on macOS 27.2: two windows left at 700 and 900 both came
+    /// back at 900).
+    func testARestoredWindowNotedAfterItsViewAttachedKeepsItsRestoredFrame() {
+        defaults.set(450.0, forKey: "lastWindowFrameWidth")
+        defaults.set(400.0, forKey: "lastWindowFrameHeight")
+        let window = FakeWindow(width: 800, height: 400)
+        window.fakeVisible = true
+        var sized: [CGFloat] = []
+        WindowConfigurator.sizeOnAttach(window, merged: false, in: defaults) { sized.append($0.frame.width) }
+        XCTAssertEqual(window.frame.width, 450, "not known as restored yet: the remembered size first")
+        // Restoration sets the frame the reader left, another restored
+        // window is remembered, then AppKit says it has finished.
+        window.setFrame(NSRect(x: 0, y: 0, width: 700, height: 480), display: false)
+        defaults.set(900.0, forKey: "lastWindowFrameWidth")
+        WindowTabbing.noteRestored([window])
+        drainMainQueue()
+        XCTAssertEqual(window.frame.width, 700, "the frame restoration gave it")
+        XCTAssertEqual(sized, [700], "sized once")
+    }
+
     /// The windows that exist when AppKit says it has finished restoring are
     /// the restored ones; later windows (a document opened at the same
     /// launch) are not, and the note is taken once.
@@ -968,6 +992,109 @@ final class WindowTabbingTests: XCTestCase {
         XCTAssertEqual(window.frame.width, 847, "the window's true minimum")
         XCTAssertFalse(isGrown(window), "the growth is forgotten")
         XCTAssertEqual(WindowSizeMemory.sizeToRemember(window)?.width, 847)
+    }
+
+    // MARK: - Side by side's growth across a relaunch
+
+    /// What `window`'s own view (`TabAwareView`) writes into the window's
+    /// restorable state.
+    private func savedState(of window: NSWindow) -> Data {
+        let view = TabAwareView()
+        window.contentView = view
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        view.encodeRestorableState(with: archiver)
+        archiver.finishEncoding()
+        return archiver.encodedData
+    }
+
+    /// A relaunch: the window state restoration brings back `width` wide,
+    /// its view handed `state`.
+    private func restore(_ state: Data, width: CGFloat) throws -> FakeWindow {
+        let window = FakeWindow(width: width, height: 600)
+        let view = TabAwareView()
+        window.contentView = view
+        let unarchiver = try NSKeyedUnarchiver(forReadingFrom: state)
+        view.restoreState(with: unarchiver)
+        unarchiver.finishDecoding()
+        return window
+    }
+
+    private func owesWidth(_ state: Data) throws -> Bool {
+        try NSKeyedUnarchiver(forReadingFrom: state).containsValue(forKey: WindowSizeMemory.widthToGiveBackKey)
+    }
+
+    /// The window closes: the growth state (process-wide) forgets it.
+    private func close(_ window: NSWindow) {
+        WindowSizeMemory.track(window)
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
+    }
+
+    /// The reader quit while side by side had grown the window (800 → 926).
+    /// ⌘Q closes no window and AppKit saves the grown frame before any quit
+    /// hook could change it, so the window came back 926 wide without side
+    /// by side. The width it owed travels in its view's restorable state: the
+    /// window restored at 926, in a process that knows no growth, gets 800
+    /// back, and 800 is remembered again (the restorer's resize had
+    /// remembered 926).
+    func testAWindowQuitWhileSideBySideHadGrownItComesBackAtTheWidthFromBefore() throws {
+        let window = windowSideBySideGrew()
+        let state = savedState(of: window)
+        XCTAssertEqual(window.contentView?.identifier, TabAwareView.restorationIdentifier,
+                       "AppKit saves the state of a view with an identifier only")
+        close(window)
+        UserDefaults.standard.set(926.0, forKey: "lastWindowFrameWidth")
+        let restored = try restore(state, width: 926)
+        XCTAssertEqual(restored.frame.width, 800, "the width the reader had before the growth")
+        XCTAssertEqual(UserDefaults.standard.double(forKey: "lastWindowFrameWidth"), 800, "and the size remembered")
+    }
+
+    /// Only the width side by side's growth owes is written, and only while
+    /// the growth is in effect.
+    func testOnlyAWindowSideBySideHasGrownWritesAWidthToGiveBack() throws {
+        XCTAssertFalse(try owesWidth(savedState(of: FakeWindow(width: 926, height: 600))), "never grown")
+        let resized = windowSideBySideGrew()
+        setWidth(1000, of: resized)
+        XCTAssertFalse(try owesWidth(savedState(of: resized)), "resized by hand since")
+        let fullScreen = windowSideBySideGrew()
+        fullScreen.fakeFullScreen = true
+        XCTAssertFalse(try owesWidth(savedState(of: fullScreen)), "in full screen")
+        let givenBack = windowSideBySideGrew()
+        WindowSizeMemory.sideBySideDidEnd(givenBack)
+        lowerTheMinimum(of: givenBack)
+        drainMainQueue()
+        XCTAssertEqual(givenBack.frame.width, 800)
+        XCTAssertFalse(try owesWidth(savedState(of: givenBack)), "given back")
+        let grown = windowSideBySideGrew()
+        XCTAssertTrue(try owesWidth(savedState(of: grown)), "grown")
+        for window in [resized, fullScreen, givenBack, grown] {
+            close(window)
+        }
+    }
+
+    /// Nothing saved, a width that is no width, or one not narrower than the
+    /// restored window: it keeps the frame it was restored with. Full
+    /// screen too.
+    func testARestoredWindowIgnoresAWidthMissingNonsenseOrNotNarrower() throws {
+        let nothingSaved = try restore(savedState(of: FakeWindow(width: 926, height: 600)), width: 926)
+        XCTAssertEqual(nothingSaved.frame.width, 926, "nothing saved")
+        for width in [Double.nan, .infinity, -800, 0, 120, 926, 1200] {
+            let window = FakeWindow(width: 926, height: 600)
+            WindowSizeMemory.giveBackAfterRelaunch(window, width: width)
+            XCTAssertEqual(window.frame.width, 926, "\(width)")
+        }
+        let fullScreen = FakeWindow(width: 926, height: 600)
+        fullScreen.fakeFullScreen = true
+        WindowSizeMemory.giveBackAfterRelaunch(fullScreen, width: 800)
+        XCTAssertEqual(fullScreen.frame.width, 926, "full screen")
+    }
+
+    /// A window side by side has grown in this process (its side by side
+    /// came back) keeps the width it grew to.
+    func testAWindowWhoseSideBySideShowsAgainKeepsTheGrownWidth() {
+        let window = windowSideBySideGrew()
+        WindowSizeMemory.giveBackAfterRelaunch(window, width: 800)
+        XCTAssertEqual(window.frame.width, 926)
+        close(window)
     }
 
     // MARK: - WindowSizeMemory in full screen
