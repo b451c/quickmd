@@ -95,7 +95,8 @@ struct HeadingBlockView: View {
         // baseline and the spoken title are read from (and cached by
         // `titleKey`, which knows no alignment): alignment moves no line
         // break and no baseline.
-        let drawnAttr = alignment == .natural ? headingAttr : MarkdownRenderer.aligned(headingAttr, alignment)
+        let drawnAttr = BlockTextConverter.scriptRoomTitle(
+            alignment == .natural ? headingAttr : MarkdownRenderer.aligned(headingAttr, alignment))
         let insets = alignment == .natural
             ? (leading: CGFloat(0), trailing: Metrics.titleTrailingPadding(isReadingMode: isReadingMode))
             : Metrics.titleInsets(alignment: alignment)

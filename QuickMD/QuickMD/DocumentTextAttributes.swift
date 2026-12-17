@@ -52,6 +52,10 @@ extension AttributeScopes {
         /// A sub- or superscript's run (`ScriptAttribute`, v1.18): its place
         /// and size, which the raise and the line rule read.
         let script: ScriptAttribute
+        /// A heading row's whole title holding a script
+        /// (`TitleScriptRoomAttribute`, 1.18): its first line takes the
+        /// room of all its scripts.
+        let titleScriptRoom: TitleScriptRoomAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
@@ -510,9 +514,24 @@ struct ScriptRun: Hashable, Sendable {
     var offset: CGFloat { place.offset(base: base) }
 }
 
+/// On the whole of a heading row's title that holds a sub- or superscript
+/// (`BlockTextConverter.scriptRoomTitle`, 1.18): the line rule gives the
+/// title's FIRST line the room every script in the title needs above it
+/// (`TaskBoxLine.wholeTextScriptRoom`), not only its own line's — the room
+/// the copy button, the fold chevron and the title's inset read from the
+/// whole title, width-independent
+/// (`BlockLayout.Heading.titleFirstBaseline(of:headerFont:shown:)`). A
+/// script on a later line of a wrapped title leaves them on its first line.
+enum TitleScriptRoomAttribute: AttributedStringKey {
+    typealias Value = Bool
+    static let name = "qmdTitleScriptRoom"
+}
+
 extension NSAttributedString.Key {
     /// `ScriptAttribute` in a text view's string.
     static let script = NSAttributedString.Key(ScriptAttribute.name)
+    /// `TitleScriptRoomAttribute` in a text view's string.
+    static let titleScriptRoom = NSAttributedString.Key(TitleScriptRoomAttribute.name)
     /// On a copied script's characters whose whole run has Unicode forms
     /// (`ScriptPlainText.cut`): the innermost step's raw value, so plain
     /// text writes them in their forms. A copy's own key: never in a

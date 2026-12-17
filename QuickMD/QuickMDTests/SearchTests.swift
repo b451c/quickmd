@@ -976,6 +976,50 @@ extension SearchTests {
         }
     }
 
+    /// A script whose ink needs room above its text's top
+    /// (`TaskBoxLine.scriptInkAbove`, 1.18) moves the first line down and
+    /// leaves its box alone: a word's band on that line (a Find match's, a
+    /// selection's) is the plain line's height, one room lower, as the room
+    /// below leaves the last line's band alone (`scriptInkBelow`). Both
+    /// looks, 100 and 200 %. Control: in Compact the scripted text is taller
+    /// than the plain one (the room is there; Comfortable's line may hold
+    /// the accent already).
+    func testAScriptsRoomAboveKeepsTheFirstLinesBand() throws {
+        var checked = 0
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+            for zoom in [CGFloat(1), 2] {
+                func laidOut(_ markdown: String) throws -> (band: NSRect, height: CGFloat) {
+                    let block = try XCTUnwrap(MarkdownBlockParser(theme: theme, fontScale: zoom).parse(markdown).first)
+                    let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 600, height: 10))
+                    view.configureForSelfSizing()
+                    view.installDocumentSelectionLayoutManager()
+                    view.textStorage?.setAttributedString(try XCTUnwrap(viewString(of: block, theme: theme,
+                                                                                    fontScale: zoom)))
+                    let (layoutManager, container) = (try XCTUnwrap(view.layoutManager), try XCTUnwrap(view.textContainer))
+                    layoutManager.ensureLayout(for: container)
+                    let word = (view.string as NSString).range(of: "word")
+                    var count = 0
+                    let rects = layoutManager.rectArray(forCharacterRange: word,
+                                                        withinSelectedCharacterRange: NSRange(location: NSNotFound,
+                                                                                              length: 0),
+                                                        in: container, rectCount: &count)
+                    let band = try XCTUnwrap(count == 1 ? rects?[0] : nil, "one band")
+                    return (band, TableTextBuilder.textHeight(layoutManager: layoutManager, container: container))
+                }
+                let label = "\(spacing) @\(zoom)"
+                let scripted = try laidOut("x<sup>(Á)</sup> word and `code` here.")
+                let plain = try laidOut("x(Á) word and `code` here.")
+                let room = scripted.height - plain.height
+                if spacing == .compact { XCTAssertGreaterThan(room, 0, "\(label): the room above is there") }
+                XCTAssertEqual(scripted.band.height, plain.band.height, "\(label): the band is the line's")
+                XCTAssertEqual(scripted.band.minY, plain.band.minY + room, "\(label): one room lower")
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 4)
+    }
+
     /// #68 T2, what VoiceOver reads: a scripted paragraph's text view gives
     /// its text without tags as its value (the characters drawn, "H2O",
     /// "210"), the same string for any range, and reports no superscript

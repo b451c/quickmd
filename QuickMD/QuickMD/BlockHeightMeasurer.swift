@@ -933,16 +933,28 @@ enum BlockLayout {
         /// natural size — width-independent, so the view and the measurer
         /// agree before layout; it differs from the laid-out first line only
         /// when a tall formula sits on a later line or is shrunk to fit.
+        /// A sub- or superscript whose ink reaches above the title's top
+        /// moves the first line down by as much, in whole points
+        /// (`TaskBoxLine.scriptInkAbove`, 1.18), so the baseline read moves
+        /// with it (`TaskBoxLine.firstBaselineForScriptInk`), from the whole
+        /// title the same way: the button and the fold chevron stay on the
+        /// line, and a small heading's title inset takes the room first.
         static func titleFirstBaseline(of title: AttributedString, headerFont: NSFont,
                                        shown: () -> NSAttributedString) -> CGFloat {
             let fonts = titleFirstBaseline(of: title, headerFont: headerFont)
-            guard BlockTextConverter.needsMath(title) else { return fonts }
+            let (math, scripts) = BlockTextConverter.mathAndScripts(title)
+            guard math || scripts else { return fonts }
             let string = shown()
-            var ascent: CGFloat = 0
-            string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
-                if let attachment = value as? NSTextAttachment { ascent = max(ascent, attachment.bounds.maxY) }
+            var baseline = fonts
+            if math {
+                string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
+                    if let attachment = value as? NSTextAttachment { baseline = max(baseline, attachment.bounds.maxY) }
+                }
             }
-            return max(fonts, ascent)
+            if scripts {
+                baseline = TaskBoxLine.firstBaselineForScriptInk(of: string, baseline: baseline)
+            }
+            return baseline
         }
 
         // MARK: Folding (v1.17)
@@ -4951,8 +4963,18 @@ enum BlockTextConverter {
     /// (`attributed`) through `makeMathString`, formulas at the heading's size.
     static func headingTitle(_ attributed: AttributedString, level: Int, renderer: MarkdownRenderer,
                              math: MathRendering) -> NSAttributedString {
-        makeMathString(from: attributed, mathFontSize: renderer.headerFontSize(level: level),
+        makeMathString(from: scriptRoomTitle(attributed), mathFontSize: renderer.headerFontSize(level: level),
                        theme: renderer.theme, fontScale: renderer.fontScale, math: math)
+    }
+
+    /// A heading row's title as its text view and the measurer lay it out:
+    /// marked whole (`TitleScriptRoomAttribute`) when it holds a sub- or
+    /// superscript, so its first line takes the whole title's script room.
+    static func scriptRoomTitle(_ attributed: AttributedString) -> AttributedString {
+        guard attributed.runs[ScriptAttribute.self].contains(where: { $0.0 != nil }) else { return attributed }
+        var marked = attributed
+        marked[TitleScriptRoomAttribute.self] = true
+        return marked
     }
 
     /// The size a display formula in text is typeset at: the `$$` block's
@@ -6635,12 +6657,17 @@ enum BlockHeightMeasurer {
     /// every stack it lays out, and one measure pass lays out every text row —
     /// thousands in a prose document, whose peak memory grew with the row
     /// count (5000 paragraphs: 37.7 MB → 26.1 MB, no time cost).
-    static func textInk(text ns: NSAttributedString, width: CGFloat) -> BlockLayout.Spacing.TextInk {
-        autoreleasepool { textInkInPool(text: ns, width: width) }
+    ///
+    /// `printed`: laid out as print lays it out (`TaskBoxLine.printRule`:
+    /// no room for a script's ink at the text's ends), for `PrintRhythm`.
+    static func textInk(text ns: NSAttributedString, width: CGFloat,
+                        printed: Bool = false) -> BlockLayout.Spacing.TextInk {
+        autoreleasepool { textInkInPool(text: ns, width: width, printed: printed) }
     }
 
-    private static func textInkInPool(text ns: NSAttributedString, width: CGFloat) -> BlockLayout.Spacing.TextInk {
-        let (layoutManager, container, storage) = laidOut(ns, width: width)
+    private static func textInkInPool(text ns: NSAttributedString, width: CGFloat,
+                                      printed: Bool) -> BlockLayout.Spacing.TextInk {
+        let (layoutManager, container, storage) = laidOut(ns, width: width, printed: printed)
         return withExtendedLifetime(storage) {
             let height = TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
             let glyphCount = layoutManager.numberOfGlyphs
@@ -6666,12 +6693,13 @@ enum BlockHeightMeasurer {
     /// The TextKit 1 stack both functions above lay `ns` out on. The storage
     /// is returned too, and the caller must keep it alive while it reads the
     /// layout: the layout manager does not retain it.
-    private static func laidOut(_ ns: NSAttributedString, width: CGFloat)
+    private static func laidOut(_ ns: NSAttributedString, width: CGFloat, printed: Bool = false)
         -> (NSLayoutManager, NSTextContainer, NSTextStorage) {
         let storage = NSTextStorage(attributedString: ns)
         let layoutManager = NSLayoutManager()
-        // The text views' line rule, for a string that needs it (`TaskBoxLine.needsRule`).
-        layoutManager.delegate = TaskBoxLine.rule(for: ns)
+        // The text views' line rule, for a string that needs it (`TaskBoxLine.needsRule`);
+        // print's for print's ink (`textInk(printed:)`).
+        layoutManager.delegate = printed ? TaskBoxLine.printRule(for: ns) : TaskBoxLine.rule(for: ns)
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
