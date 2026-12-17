@@ -364,6 +364,9 @@ final class QuoteListTests: XCTestCase {
             case .code(let lines, let language):
                 // A fenced block (1.17): its lines, as the renderer draws them.
                 result.append(renderer.quotedCode(lines, language: language))
+            case .table(let headers, let rows, let alignments):
+                // A table (v1.18): its stand-in, as the renderer draws it.
+                result.append(renderer.quotedTable(headers, rows, alignments))
             case .rule(let source), .heading(_, _, let source):
                 // As 1.16 drew it: its characters.
                 result.append(renderer.renderInline(source))
@@ -397,6 +400,7 @@ final class QuoteListTests: XCTestCase {
                     return "<$$\(latex)$$ \(air)\(indent > 0 ? " under an item" : "")>"
                 case .code(let code, _, _): return "<code \(code)>"
                 case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
+                case .table(let headers, _, _, _): return "<table \(headers)>"
                 }
             }
         }
@@ -1673,7 +1677,14 @@ final class QuoteListTests: XCTestCase {
     /// columns in stays the paragraph's.
     func testAQuoteThatAlternatesLoneTagsAndTextReadsATagOnlyWhereALaterLineNeedsIt() {
         let savedReads = MarkdownBlockParser.quoteBodyItemLinesReadForTesting
-        defer { MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedReads }
+        let savedWhole = MarkdownBlockParser.quoteBodyReadWholeForTesting
+        defer {
+            MarkdownBlockParser.quoteBodyItemLinesReadForTesting = savedReads
+            MarkdownBlockParser.quoteBodyReadWholeForTesting = savedWhole
+        }
+        // The items read lazily (the shipping setting), whatever another
+        // test left the switch at.
+        MarkdownBlockParser.quoteBodyReadWholeForTesting = false
         let renderer = MarkdownRenderer(theme: theme)
         func linesRead(_ lines: [String]) -> Int {
             MarkdownBlockParser.quoteBodyItemLinesReadForTesting = 0

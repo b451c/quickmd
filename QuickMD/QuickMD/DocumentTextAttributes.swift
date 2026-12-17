@@ -39,9 +39,16 @@ extension AttributeScopes {
         /// A heading of a quote's or an alert's body (1.17,
         /// `QuotedHeadingAttribute`): its place among the body's headings.
         let quotedHeading: QuotedHeadingAttribute
+        /// The stand-in line of a table in a quote's or an alert's body
+        /// (`QuotedTableSourceAttribute`, v1.18): the converter puts the
+        /// table there.
+        let quotedTableSource: QuotedTableSourceAttribute
         /// A hanging paragraph's text that runs right to left inside its
         /// left-to-right paragraph (`TextDirectionAttribute`, 1.17).
         let textDirection: TextDirectionAttribute
+        /// The run holding an HTML anchor (`InlineAnchorAttribute`, v1.18):
+        /// where a link to its `id` / `name` lands.
+        let inlineAnchor: InlineAnchorAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
@@ -246,6 +253,32 @@ enum QuotedCodeAttribute: AttributedStringKey {
     static let name = "qmdQuotedCode"
 }
 
+/// On every character of the stand-in line of a table in a quote's or an
+/// alert's body (`MarkdownRenderer.quotedTable`, v1.18): what the table is
+/// built from. The converter replaces the line by the table — the page's
+/// own string (`TableTextBuilder.build`) — at the end of every conversion
+/// of a body (`BlockTextConverter.splicingQuotedTables`), so the view, the
+/// measurer, search and copy read one string.
+enum QuotedTableSourceAttribute: AttributedStringKey {
+    typealias Value = QuotedTableSource
+    static let name = "qmdQuotedTableSource"
+}
+
+extension NSAttributedString.Key {
+    /// `QuotedTableSourceAttribute` in a converted string, before the
+    /// table took its place.
+    static let quotedTableSource = NSAttributedString.Key(QuotedTableSourceAttribute.name)
+    /// On every character of a table in a quote's or an alert's body once
+    /// it took its stand-in's place (`BlockTextConverter
+    /// .splicingQuotedTables`): its `QuotedTableBox` — what the text view
+    /// draws around and between the cells (`drawQuotedTables`).
+    static let quotedTable = NSAttributedString.Key("qmdQuotedTable")
+    /// On a quoted table's cell's "\n" when another cell follows it in its
+    /// band: copy writes a tab there (`SelectionRows.quotedTablesAsText`),
+    /// as a table's copy separates its cells.
+    static let quotedTableCellEnd = NSAttributedString.Key("qmdQuotedTableCellEnd")
+}
+
 extension NSAttributedString.Key {
     /// `QuotedCodeAttribute` in a text view's string.
     static let quotedCode = NSAttributedString.Key(QuotedCodeAttribute.name)
@@ -260,6 +293,76 @@ extension NSAttributedString.Key {
 enum QuotedHeadingAttribute: AttributedStringKey {
     typealias Value = Int
     static let name = "qmdQuotedHeading"
+}
+
+extension NSAttributedString.Key {
+    /// `InlineAnchorAttribute` in a text view's string.
+    static let qmdInlineAnchor = NSAttributedString.Key(InlineAnchorAttribute.name)
+}
+
+/// Where the HTML anchors of a drawn text stand (v1.18, #68): `<a id="x">`,
+/// `<a name="x">` and the `id` of any tag pair the inline pass makes
+/// (`MarkdownRenderer.inlineAnchorNames`) — the targets of `#x` links
+/// (`HTMLAnchors`, `FootnoteAim.anchor`). Set by the inline pass on the
+/// WHOLE run (characters of one look) that holds the anchor's position, so
+/// it adds no run boundary: nothing laid out, drawn, copied or searched
+/// changes. The value lists each anchor of the run as its offset from the
+/// run's start (UTF-16) and its names; a run is marked once with all of
+/// its anchors. Draws and lays out nothing; print and PDF never read it.
+enum InlineAnchorAttribute: AttributedStringKey {
+    typealias Value = String
+    static let name = "qmdInlineAnchor"
+
+    /// Between two anchors of a run, and between an anchor's offset and
+    /// each of its names, in the value.
+    private static let entrySeparator: Unicode.Scalar = "\u{1E}"
+    private static let fieldSeparator: Unicode.Scalar = "\u{1F}"
+
+    /// Whether `value` can be an anchor's name here: not empty, and none of
+    /// the value's two separators (no HTML author writes those).
+    static func isName(_ value: String) -> Bool {
+        !value.isEmpty && !value.unicodeScalars.contains { $0 == entrySeparator || $0 == fieldSeparator }
+    }
+
+    /// The value of a run holding `entries` (offsets from the run's start).
+    static func value(_ entries: [(offset: Int, names: [String])]) -> String {
+        entries.map { entry in
+            ([String(entry.offset)] + entry.names).joined(separator: String(Character(fieldSeparator)))
+        }.joined(separator: String(Character(entrySeparator)))
+    }
+
+    /// The anchors a run's `value` holds.
+    static func entries(_ value: String) -> [(offset: Int, names: [String])] {
+        value.unicodeScalars.split(separator: entrySeparator).compactMap { entry in
+            let fields = entry.split(separator: fieldSeparator, omittingEmptySubsequences: false)
+            guard let first = fields.first, let offset = Int(String(String.UnicodeScalarView(first))) else {
+                return nil
+            }
+            return (offset, fields.dropFirst().map { String(String.UnicodeScalarView($0)) })
+        }
+    }
+
+    /// Where the first anchor named `name` stands in `text` (a text view's
+    /// string, or a block's converted with `\.documentText`): the index of
+    /// its character, the run's last one when it stands after it. Nil when
+    /// no anchor of `text` has that name.
+    static func location(of name: String, in text: NSAttributedString) -> Int? {
+        var found: Int?
+        text.enumerateAttribute(.qmdInlineAnchor, in: NSRange(location: 0, length: text.length)) { value, range, stop in
+            guard let value = value as? String,
+                  let entry = entries(value).first(where: { $0.names.contains(name) }) else { return }
+            found = range.location + min(max(entry.offset, 0), max(range.length - 1, 0))
+            stop.pointee = true
+        }
+        return found
+    }
+
+    /// The names of every anchor of `text`, in order.
+    static func names(in text: AttributedString) -> [String] {
+        text.runs[InlineAnchorAttribute.self].flatMap { value, _ in
+            value.map { entries($0).flatMap(\.names) } ?? []
+        }
+    }
 }
 
 /// How a quoted fenced block's box looks and where it stands, all at the

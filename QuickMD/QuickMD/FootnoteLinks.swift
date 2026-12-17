@@ -51,11 +51,18 @@ enum FootnoteAim: Equatable, Sendable {
     /// its line at the top of the content area, as a heading lands. No
     /// landing mark (`marksLanding`): a heading is found without one.
     case heading(Int)
+    /// The HTML anchor of that name in the block's drawn text (v1.18,
+    /// `InlineAnchorAttribute`: a paragraph's, an item's, a quote's, a
+    /// cell's): its line at the top of the content area, as a heading
+    /// lands. No landing mark, as for a heading.
+    case anchor(String)
 
     /// Whether a jump to this aim shows the landing mark.
     var marksLanding: Bool {
-        if case .heading = self { return false }
-        return true
+        switch self {
+        case .heading, .anchor: return false
+        case .note, .reference: return true
+        }
     }
 
     /// Where the content top goes for this aim in the row at `rowRect`
@@ -68,7 +75,7 @@ enum FootnoteAim: Equatable, Sendable {
     func contentTop(rowRect: NSRect, spacingAbove: CGFloat, visibleHeight: CGFloat,
                     line: NSRect?, noteShare: CGFloat? = nil) -> (target: CGFloat, needsAim: Bool) {
         switch self {
-        case .note, .heading:
+        case .note, .heading, .anchor:
             if let line { return (line.minY, false) }
             let block = RowGeometry.contentRect(rowRect: rowRect, spacingAbove: spacingAbove)
             return (block.minY + min(max(noteShare ?? 0, 0), 1) * block.height, true)
@@ -181,8 +188,9 @@ enum FootnoteLinks {
     /// What a block's view draws that may hold a reference: a paragraph's
     /// string, a heading's, quote's or alert's body and a grid table's cells
     /// rendered as their views render them, for the blocks whose source
-    /// holds a `[^` at all (nothing else can draw one). Nothing for the
-    /// kinds that draw no inline text (code, pictures, display math).
+    /// holds a `[^` at all (nothing else can draw one), a picture row's
+    /// captions. Nothing for the kinds that draw no inline text (code,
+    /// pictures, display math).
     private static func drawnTexts(of block: MarkdownBlock, renderer: MarkdownRenderer) -> [AttributedString] {
         switch block.content {
         case .text(let text):
@@ -193,9 +201,13 @@ enum FootnoteLinks {
             return content.contains("[^") ? [renderer.renderQuotedBody(content)] : []
         case .table(let headers, let rows, _, let style):
             // A front-matter value is never inlined with the notes.
-            guard style == .grid else { return [] }
+            guard style.hasGridCells else { return [] }
             return (headers + rows.joined()).filter { $0.contains("[^") }.map { renderer.renderInline($0) }
-        case .codeBlock, .image, .imageRow, .mathBlock, .mermaidDiagram, .svgImage:
+        case .imageRow(let images):
+            // A table row's captions under its pictures (1.18, O28): the
+            // paragraphs their cells drew, rendered by the parse.
+            return images.compactMap { $0.caption?.text }
+        case .codeBlock, .image, .mathBlock, .mermaidDiagram, .svgImage:
             return []
         }
     }
@@ -370,7 +382,7 @@ enum FootnoteLinks {
             return (row, aim)
         case .reference(let number):
             return firstReferenceRow(to: number, in: blocks, renderer: renderer).map { ($0, aim) }
-        case .heading:
+        case .heading, .anchor:
             return nil   // never a footnote fragment's (`aim(forFragment:)`)
         }
     }
@@ -417,8 +429,8 @@ enum FootnoteLandingMark {
             guard reach == .word else { return reference }
             let start = wordStart(before: reference.location, in: text.string as NSString)
             return NSRange(location: start, length: NSMaxRange(reference) - start)
-        case .heading:
-            return nil   // a heading is landed on without a mark (`marksLanding`)
+        case .heading, .anchor:
+            return nil   // a heading or an anchor is landed on without a mark (`marksLanding`)
         }
     }
 

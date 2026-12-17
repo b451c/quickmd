@@ -687,6 +687,7 @@ final class QuoteHardBreakTests: XCTestCase {
             case .formula(let latex, _, _, _): return "<$$\(latex)$$>"
             case .code(let code, let indent, let box): return "<code \(box) \(indent > 0 ? "item" : "margin") \(code)>"
             case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
+            case .table(let headers, _, _, let indent): return "<table \(indent > 0 ? "item" : "margin") \(headers)>"
             }
         }
         XCTAssertEqual(printed, ["Run:\(ls)then\(ls)go", "<code 0 margin echo \"a  b\"  \nls<br>>", "after\(ls)more", rule,
@@ -736,6 +737,7 @@ final class HeadingsInQuotesTests: XCTestCase {
                 case .code(let lines, _): return "code:" + lines.joined(separator: "/")
                 case .displayMath(let latex): return "math:" + latex
                 case .emptyLines(let count): return "empty:\(count)"
+                case .table(let headers, let rows, _): return "table:\(headers)\(rows)"
                 case .heading(let level, let title, let source):
                     return "h\(level):" + title + (MarkdownRenderer.isListItem(source) ? "@" + source : "")
                 }
@@ -872,14 +874,16 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// EMPTY heading for `> <br>⏎> ===`, "<br>" and "text <br>" in
     /// Contents). A `<br>` line inside the paragraph an underline does make
     /// a heading of is the line's break, folded as the page folds it: "text
-    /// more" in Contents, never the tag.
+    /// more" in Contents, never the tag. Since 1.18 (K40) a wrapper line
+    /// (`<div>`, `</div>`) in a quote is the page's too: hidden, the
+    /// underline below it the page's ("===" text, `---` the rule).
     func testATagLineAboveAnUnderlineMakesNoHeadingInAQuote() throws {
         let cases: [(String, [[String]])] = [
             ("> $$x$$\n> <br>\n> ===", [["math:x", "text:==="]]),
             ("> text\n> <br>\n> ===", [["text:text <br> ==="]]),
             ("> <br>\n> ===", [["text:==="]]),
-            ("> <div>\n> ===", [["text:<div> ==="]]),
-            ("> </div>\n> ---", [["text:</div>", "rule"]]),
+            ("> <div>\n> ===", [["text:==="]]),
+            ("> </div>\n> ---", [["rule"]]),
         ]
         for (markdown, expected) in cases {
             XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
@@ -928,39 +932,55 @@ final class HeadingsInQuotesTests: XCTestCase {
     /// goes on with it (`text⏎<span>⏎===` stays the heading, CommonMark).
     /// A line the page TAKES (a picture, a wrapper, `<details>`) is no
     /// HTML block's text, on the page or in a quote: what follows it is
-    /// Markdown, as before.
+    /// Markdown, as before. Since 1.18 a line that is only `<hr>` is drawn
+    /// as the rule on the page and in an item (#68 T3), and what follows it
+    /// is still that HTML block's text: `<hr>⏎===` is the rule and "===".
     func testAnHTMLBlockLineAboveAnUnderlineMakesNoHeading() throws {
+        let rule = pageKinds("---").first ?? "?"
         let page: [(String, [String])] = [
-            ("<hr>\n===", ["text:<hr> ==="]),
-            ("text\n<hr>\n===", ["text:text", "text:<hr> ==="]),
-            ("<hr/>\n===", ["text:<hr/> ==="]),
-            ("   <hr>\n===", ["text:<hr> ==="]),
-            ("<table>\n===", ["text:<table> ==="]),
+            ("<hr>\n===", [rule, "text:==="]),
+            ("text\n<hr>\n===", ["text:text", rule, "text:==="]),
+            ("<hr/>\n===", [rule, "text:==="]),
+            ("   <hr>\n===", [rule, "text:==="]),
+            // Since #68 T9 `<table>` is a layout wrapper the page takes (like
+            // `<div>`): never drawn, and "===" below it is plain text.
+            ("<table>\n===", ["text:==="]),
+            ("<section>\n===", ["text:<section> ==="]),
             ("</section>\n===", ["text:</section> ==="]),
             ("<pre>\n===", ["text:<pre> ==="]),
             ("text\n<pre>\n===", ["text:text", "text:<pre> ==="]),
             ("<span>\n===", ["text:<span> ==="]),
             ("<custom-tag>\n===", ["text:<custom-tag> ==="]),
-            ("<hr>\ntext\n===", ["text:<hr> text ==="]),
+            ("<hr>\ntext\n===", [rule, "text:text ==="]),
             ("<span>\ntext\n===", ["text:<span> text ==="]),
-            ("<hr>\n===\nmore", ["text:<hr> === more"]),
+            ("<hr>\n===\nmore", [rule, "text:=== more"]),
         ]
         for (markdown, expected) in page {
             XCTAssertEqual(pageKinds(markdown), expected, markdown.debugDescription)
             XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [], markdown.debugDescription)
         }
         // `---` after it is a rule, the line above it text.
-        for markdown in ["<hr>\n---", "text\n<hr>\n---", "<table>\n---"] {
+        for markdown in ["<hr>\n---", "text\n<hr>\n---", "<section>\n---"] {
             XCTAssertEqual(pageKinds(markdown).filter { $0.hasPrefix("h") }, [], markdown.debugDescription)
             XCTAssertEqual(pageKinds(markdown).count, markdown.hasPrefix("text") ? 3 : 2, markdown.debugDescription)
         }
+        // A `<table>` line draws nothing (#68 T9): only the rule.
+        XCTAssertEqual(pageKinds("<table>\n---"), [rule])
         // In an item, after its text or a blank line, and as its first text.
         for markdown in ["- a\n  <hr>\n  ===", "- a\n\n  <hr>\n  ===", "-\n  <hr>\n  ===", "- a\n\n  <span>\n  ===",
                          "- <hr>\n  ==="] {
             XCTAssertEqual(pageKinds(markdown).filter { $0.hasPrefix("h") }, [], markdown.debugDescription)
             XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [], markdown.debugDescription)
-            XCTAssertTrue(pageKinds(markdown).last?.hasSuffix("<hr> ===") == true
-                              || pageKinds(markdown).last?.hasSuffix("<span> ===") == true, markdown.debugDescription)
+            // An `<hr>` line in an item is the item's rule (1.18), its
+            // text item text; `- <hr>` is the item's own text, as before.
+            let kinds = pageKinds(markdown)
+            if markdown.contains("\n  <hr>") {
+                XCTAssertEqual(kinds.suffix(2).map { $0.replacingOccurrences(of: " ", with: "") },
+                               [rule, "text:==="], markdown.debugDescription)
+            } else {
+                XCTAssertTrue(kinds.last?.hasSuffix("<hr> ===") == true || kinds.last?.hasSuffix("<span> ===") == true,
+                              markdown.debugDescription)
+            }
         }
         // Still headings: a kind-7 line after text, an underline after a
         // line the page takes (a picture, a wrapper, a container).
@@ -1025,21 +1045,26 @@ final class HeadingsInQuotesTests: XCTestCase {
         // Not closed on its line: the block runs on, its text (above).
         XCTAssertEqual(kinds("> <pre>x\n> </pre>\n> ==="), [["text:<pre>x </pre> ==="]])
 
+        // Since 1.18 (K40) an `<hr>` line in a quote is the rule the
+        // page's is, the underline after it the HTML block's text there as
+        // on the page; on an item's line it stays the item's text.
         let quoted: [(String, [[String]])] = [
-            ("> text\n> <hr>\n> ===", [["text:text <hr> ==="]]),
-            ("> text\n> <hr>\n> ---", [["text:text <hr>", "rule"]]),
-            ("> <hr>\n> ===", [["text:<hr> ==="]]),
-            ("> text\n> <table>\n> ===", [["text:text <table> ==="]]),
+            ("> text\n> <hr>\n> ===", [["text:text", "rule", "text:==="]]),
+            ("> text\n> <hr>\n> ---", [["text:text", "rule", "rule"]]),
+            ("> <hr>\n> ===", [["rule", "text:==="]]),
+            // Since #68 T9 a `<table>` line is a layout wrapper the quote
+            // takes as the page does (K40): hidden, like `<div>` / `<p>`.
+            ("> text\n> <table>\n> ===", [["text:text", "blank", "text:==="]]),
             ("> text\n> <section>\n> ===", [["text:text <section> ==="]]),
             ("> text\n> <pre>\n> ===", [["text:text <pre> ==="]]),
-            ("> <table>\n> ===", [["text:<table> ==="]]),
+            ("> <table>\n> ===", [["text:==="]]),
             ("> <pre>\n> ---", [["text:<pre>", "rule"]]),
             ("> <span>\n> ===", [["text:<span> ==="]]),
-            ("> <hr>\n> text\n> ===", [["text:<hr> text ==="]]),
+            ("> <hr>\n> text\n> ===", [["rule", "text:text ==="]]),
             ("> - a\n>   <hr>\n>   ===", [["text:- a <hr> ==="]]),
             ("> - <hr>\n>   ===", [["text:- <hr> ==="]]),
-            ("> [!NOTE]\n> <hr>\n> ===", [["text:<hr> ==="]]),
-            ("> [!NOTE]\n> text\n> <hr>\n> ===", [["text:text <hr> ==="]]),
+            ("> [!NOTE]\n> <hr>\n> ===", [["rule", "text:==="]]),
+            ("> [!NOTE]\n> text\n> <hr>\n> ===", [["text:text", "rule", "text:==="]]),
         ]
         for (markdown, expected) in quoted {
             XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
@@ -1051,19 +1076,21 @@ final class HeadingsInQuotesTests: XCTestCase {
         // Still headings in a quote: a kind-7 line after text (`</pre>` is
         // one there: kind 1 starts only at the opening tag; markdown-it
         // `<h2>text\n</pre></h2>`), and text after a line the page takes (a
-        // picture, a wrapper), which the quote draws as text and reads as
-        // the page does (`<div>⏎text⏎===` is the heading "text" there).
+        // picture, a wrapper), which the quote reads as the page does
+        // (`<div>⏎text⏎===` is the heading "text" there; since 1.18 the
+        // wrapper line is hidden in a quote too, no line of the title).
         let quotedHeadings: [(String, [[String]])] = [
             ("> text\n> <span>\n> ===", [["h1:text\n<span>"]]),
             ("> text\n> </pre>\n> ---", [["h2:text\n</pre>"]]),
             ("> <img src=\"x.png\">\n> text\n> ===", [["h1:<img src=\"x.png\">\ntext"]]),
-            ("> <div>\n> text\n> ===", [["h1:<div>\ntext"]]),
-            ("> </div>\n> text\n> ---", [["h2:</div>\ntext"]]),
+            ("> <div>\n> text\n> ===", [["h1:text"]]),
+            ("> </div>\n> text\n> ---", [["h2:text"]]),
         ]
         for (markdown, expected) in quotedHeadings {
             XCTAssertEqual(kinds(markdown), expected, markdown.debugDescription)
         }
-        XCTAssertEqual(kinds("> text\n> <p>\n> ==="), [["text:text <p> ==="]])
+        XCTAssertEqual(kinds("> text\n> <p>\n> ==="), [["text:text", "blank", "text:==="]])
+        XCTAssertEqual(pageKinds("text\n<p>\n==="), ["text:text", "text:==="])
 
         // A definition after such an underline is the block's text too, in
         // both passes: `[a][r]` stays as written; after a heading it is one.
@@ -1104,12 +1131,19 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("> - a\n> </pre>\n>   ===", ["a </pre>"]),
             ("> - a\n> <span>\n>   ===", ["a <span>"]),
             ("> 1. one\n> </pre>\n>    ===", ["one </pre>"]),
-            ("> </div>\n ===\n> deep\n> ---", ["</div> === deep"]),
-            ("> text\n> </div>\n ===\n> ---", ["text </div> ==="]),
+            // Since 1.18 (K40) a `</div>` line in a quote is hidden as on
+            // the page, the lines after it a new paragraph: the page's titles.
+            ("> </div>\n ===\n> deep\n> ---", ["=== deep"]),
+            ("> text\n> </div>\n ===\n> ---", ["==="]),
             ("> text\n> <span>\n ===\n> ---", ["text <span> ==="]),
         ]
         for (markdown, titles) in headings {
             XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), titles, markdown.debugDescription)
+        }
+        for (quote, page) in [("> </div>\n ===\n> deep\n> ---", "</div>\n===\ndeep\n---"),
+                              ("> text\n> </div>\n ===\n> ---", "text\n</div>\n===\n---")] {
+            XCTAssertEqual(ToCEntry.entries(of: parse(quote)).map(\.title), ToCEntry.entries(of: parse(page)).map(\.title),
+                           quote.debugDescription)
         }
         for markdown in ["> - a\n> <hr>\n>   ===", "- a\n<span>\n  ===", "> <span>\n ===\n> ---",
                          "> <span>\n> ===\n> ---", "> text\n> <hr>\n ===\n> ---"] {
@@ -1202,9 +1236,10 @@ final class HeadingsInQuotesTests: XCTestCase {
         // note's label as its number, `numberedFootnoteMarker`); no rule.
         let note = "[^\(MarkdownRenderer.numberedFootnoteMarker)1]"
         let reviewed: [(String, String, String, String)] = [
-            ("> <div>\n> t[a][r]\n> ---", "[r]: /u", "<div> t[a][r]", "<div> t[a](</u>)"),
-            ("> <div>\n> t[^1]\n> ---", "[^1]: fn", "<div> t[^1]", "<div> t" + note),
-            ("> <div>\n> t[^1]\n> ===", "[^1]: fn", "<div> t[^1]", "<div> t" + note),
+            // The `<div>` line hidden (1.18, K40): no line of the title.
+            ("> <div>\n> t[a][r]\n> ---", "[r]: /u", "t[a][r]", "t[a](</u>)"),
+            ("> <div>\n> t[^1]\n> ---", "[^1]: fn", "t[^1]", "t" + note),
+            ("> <div>\n> t[^1]\n> ===", "[^1]: fn", "t[^1]", "t" + note),
         ]
         for (quote, definition, title, definedTitle) in reviewed {
             let defined = quote + "\n\n" + definition
@@ -1236,21 +1271,23 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertEqual(differing, [], "\(differing.count) bodies read otherwise with a definition")
     }
 
-    /// A body draws a table as its text (it has no table reader), so an
-    /// underline under a paragraph a table starts in (header over
-    /// separator, as the block loop reads one) makes no heading: `---` is
-    /// a rule, `===` text — never a heading of the
-    /// whole table with a Contents entry (markdown-it: a table
-    /// and a rule). A title with no table above it stays a heading: a pipe
-    /// alone, or a lazy line between header and separator (no table on
-    /// the page either; markdown-it: a heading).
+    /// An underline under a quoted table (header over separator, as the
+    /// block loop reads one) makes no heading: since v1.18 the body draws
+    /// the table (`QuotedBodyLine.table`), and the line under its rows is
+    /// what it is under a page table — `---` a rule, `===` text; never a
+    /// heading of the whole table with a Contents entry (markdown-it: a
+    /// table and a rule). Until v1.18 the body drew the table as its text,
+    /// with the same no-heading rule. A title with no table above it stays
+    /// a heading: a pipe alone, or a lazy line between header and separator
+    /// (no table on the page either; markdown-it: a heading).
     func testAnUnderlineUnderAQuotedTableMakesNoHeading() {
         let table = "> | a | b |\n> |---|---|\n> | c | d |"
+        let drawn = "table:[\"a\", \"b\"][[\"c\", \"d\"]]"
         let cases: [(String, [[String]], [String])] = [
-            (table + "\n> ---", [["text:| a | b | |---|---| | c | d |", "rule"]], []),
-            ("> text\n" + table + "\n> ---", [["text:text | a | b | |---|---| | c | d |", "rule"]], []),
-            ("> [!NOTE]\n" + table + "\n> ---", [["text:| a | b | |---|---| | c | d |", "rule"]], []),
-            (table + "\n> ===", [["text:| a | b | |---|---| | c | d | ==="]], []),
+            (table + "\n> ---", [[drawn, "rule"]], []),
+            ("> text\n" + table + "\n> ---", [["text:text", drawn, "rule"]], []),
+            ("> [!NOTE]\n" + table + "\n> ---", [[drawn, "rule"]], []),
+            (table + "\n> ===", [[drawn, "text:==="]], []),
             ("> Title\n> ---", [["h2:Title"]], ["Title"]),
             ("> a | b\n> ---", [["h2:a | b"]], ["a | b"]),
             ("> | a | b |\nlazy\n> |---|---|\n> Title\n> ---",
@@ -1266,10 +1303,19 @@ final class HeadingsInQuotesTests: XCTestCase {
             }
             XCTAssertEqual(printedHeadings.count, toc.count, "printed: " + markdown.debugDescription)
         }
-        // With a definition and a note (fuzz pl1 #5178): no heading either.
+        // With a definition and a note (fuzz pl1 #5178): no heading of the
+        // table. The line without a pipe ends its rows (the page's
+        // `tableEnd`), so "Title" is a paragraph of its own and `===` makes
+        // IT a heading — as its page twin reads (a table, then a heading).
+        // The cell's note is cited and numbered (v1.18 review, F4): its
+        // reference carries the number (`numberedFootnoteMarker`).
         let defined = "> | h |\n> | - |\n> | c [^1] |\n> Title [a][r]\n> ===\n\n[r]: https://example.com/r\n[^1]: n"
-        XCTAssertFalse(kinds(defined).joined().contains { $0.hasPrefix("h") }, "\(kinds(defined))")
-        XCTAssertEqual(ToCEntry.entries(of: parse(defined)).map(\.title), [], defined.debugDescription)
+        let numbered = "c [^\(MarkdownRenderer.numberedFootnoteMarker)1]"
+        XCTAssertEqual(kinds(defined), [["table:[\"h\"][[\"\(numbered)\"]]", "h1:Title [a](<https://example.com/r>)"]])
+        XCTAssertEqual(ToCEntry.entries(of: parse(defined)).map(\.title), ["Title [a](<https://example.com/r>)"],
+                       defined.debugDescription)
+        let twin = parse("| h |\n| - |\n| c [^1] |\nTitle [a][r]\n===\n\n[r]: https://example.com/r\n[^1]: n")
+        XCTAssertEqual(ToCEntry.entries(of: twin).map(\.title), ["Title [a](<https://example.com/r>)"])
     }
 
     /// A paragraph after a quoted list item and a display formula is the
@@ -1507,6 +1553,11 @@ final class HeadingsInQuotesTests: XCTestCase {
         XCTAssertFalse(QuotedHeadings.mayHoldHeading("plain\n- item\n\ntext"))
         XCTAssertTrue(QuotedHeadings.mayHoldHeading("a\n==="))
         XCTAssertTrue(QuotedHeadings.mayHoldHeading("- ## h"))
+        // An HTML heading (1.18, K40), either case; not `<hr>`, `<h7>`, `<p>`.
+        XCTAssertTrue(QuotedHeadings.mayHoldHeading("a\n<h2>Title</h2>"))
+        XCTAssertTrue(QuotedHeadings.mayHoldHeading("<H6 id=\"x\">T</H6>"))
+        XCTAssertTrue(QuotedHeadings.mayHoldHeading("<<h1>T</h1>"))
+        XCTAssertFalse(QuotedHeadings.mayHoldHeading("<hr>\n<h7>T</h7>\n<p>x</p>\n<h>"))
     }
 
     /// A quoted heading's line is the parser's (constraint 15): the line its
@@ -1878,6 +1929,7 @@ final class HeadingsInQuotesTests: XCTestCase {
                 case .heading(let text, let level): return "<h\(level) \(String(MarkdownRenderer.printedLines(text).characters))>"
                 case .formula: return "<formula>"
                 case .code: return "<code>"
+                case .table: return "<table>"
                 }
             }
         }
@@ -2134,6 +2186,7 @@ final class HeadingsInQuotesTests: XCTestCase {
                     return "h\(level):\(String(text.characters)) \(air.top)/\(air.bottom)"
                 case .formula: return "formula"
                 case .code: return "code"
+                case .table: return "table"
                 }
             }
         }

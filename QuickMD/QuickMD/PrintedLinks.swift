@@ -78,6 +78,8 @@ enum PrintedLinks {
     /// follows them.
     struct Anchors {
         let headings: [(id: String, text: String)]
+        /// The HTML anchors (v1.18, `HTMLAnchors`), with the headings.
+        let htmlAnchors: [HTMLAnchors.Anchor]
         let firstBlockID: String?
         /// The numbers of the notes the footnote list prints.
         let notes: Set<Int>
@@ -97,7 +99,9 @@ enum PrintedLinks {
             #if DEBUG
             PrintedLinks.anchorsBuilt.record()
             #endif
-            headings = HeadingAnchors.headings(of: blocks, renderer: renderer)
+            let targets = HeadingAnchors.targets(of: blocks, renderer: renderer)
+            headings = targets.headings
+            htmlAnchors = targets.anchors
             firstBlockID = blocks.first?.id
             var notes: Set<Int> = []
             for block in blocks where block.isFootnoteList {
@@ -145,11 +149,14 @@ enum PrintedLinks {
                 switch aim {
                 case .note(let number): return anchors.notes.contains(number) ? .note(number) : nil
                 case .reference(let number): return anchors.notes.contains(number) ? .reference(number) : nil
-                case .heading: return nil   // never a fragment's
+                case .heading, .anchor: return nil   // never a fragment's
                 }
             }
-            switch HeadingAnchors.target(forFragment: fragment, in: anchors.headings) {
+            switch HeadingAnchors.target(forFragment: fragment, in: anchors.headings, anchors: anchors.htmlAnchors) {
             case .heading(let id): return .block(id)
+            // An HTML anchor (v1.18): the top of the block that holds it,
+            // or of the block it stands right before.
+            case .anchor(let anchor): return .block(anchor.blockId)
             case .top: return anchors.firstBlockID.map(PrintedLinkTarget.block)
             case .none: return nil
             }
@@ -395,7 +402,10 @@ enum PrintedLinks {
         case .image(_, _, _, let link):
             return mayBe(link)
         case .imageRow(let images):
-            return images.contains { mayBe($0.link) }
+            // A picture's link, a link in a caption under it (O28).
+            return images.contains { image in
+                mayBe(image.link) || (image.caption?.text.runs[\.link].contains { mayBe($0.0) } ?? false)
+            }
         case .codeBlock, .mathBlock, .mermaidDiagram, .svgImage:
             return false
         }
@@ -477,11 +487,19 @@ enum PrintedLinks {
             // reading order, never left unplaced or placed in the code.
             var title: [(AttributedString, Unit.Band?)] = []
             if case .alert(let kind, _) = block.content { title = [(AttributedString(kind.title), nil)] }
-            strings = title + PrintedText.quoteRuns(renderer.printedQuotedBody(content)).compactMap { line in
+            // A table (v1.18) is its cells, each a unit, in the order the
+            // printed table reads them (`PrintedQuotedTable`), as a table
+            // block's below — no band: a quote is never cut between rows.
+            strings = title + PrintedText.quoteRuns(renderer.printedQuotedBody(content)).flatMap {
+                line -> [(AttributedString, Unit.Band?)] in
                 switch line {
-                case .text(let text), .heading(let text, _): return (text, nil)
-                case .code(let code, _, _): return (AttributedString(code), nil)
-                case .blank, .formula: return nil
+                case .text(let text), .heading(let text, _): return [(text, nil)]
+                case .code(let code, _, _): return [(AttributedString(code), nil)]
+                case .table(let headers, let rows, _, _):
+                    let showsHeader = headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                    return ((showsHeader ? headers : []) + rows.flatMap { $0 })
+                        .map { (renderer.renderInline($0), nil) }
+                case .blank, .formula: return []
                 }
             }
         case .table(let headers, let rows, _, let style):
@@ -494,7 +512,11 @@ enum PrintedLinks {
                 strings = (showsHeader ? headers : []).map { (renderer.renderInline($0), .header) }
                     + rows.enumerated().flatMap { index, row in row.map { (renderer.renderInline($0), .row(index)) } }
             }
-        case .codeBlock, .image, .imageRow, .mathBlock, .mermaidDiagram, .svgImage:
+        case .imageRow(let images):
+            // The captions under the pictures (O28), each the `Text` of its
+            // printed paragraph (`PrintableImageRowView`), in reading order.
+            strings = images.compactMap { image in image.caption.map { ($0.text, nil) } }
+        case .codeBlock, .image, .mathBlock, .mermaidDiagram, .svgImage:
             strings = []
         }
         let units = strings.enumerated().map { index, string in

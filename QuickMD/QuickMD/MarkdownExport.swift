@@ -257,7 +257,9 @@ extension TableAlignmentProvider {
 /// `.properties` (front matter) prints as the screen draws it: no header band,
 /// keys literal in the secondary colour (`TableTextBuilder.keyCell`), the key
 /// column as wide as the widest key (capped at 40 % — `PropertiesRowLayout`,
-/// which reads the width it is offered, no GeometryReader).
+/// which reads the width it is offered, no GeometryReader). A
+/// `.headerlessGrid` (O29) prints as the window draws it too: a grid with no
+/// header band, its first column as wide as its widest cell (same cap).
 ///
 /// Colours: the cells' runs from the options' theme (the renderer), the
 /// outline, rules, header band and background from its palette.
@@ -283,6 +285,11 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// the export font, plus the cell's horizontal paddings); nil for `.grid`.
     private let keyColumnWidth: CGFloat?
 
+    /// `.headerlessGrid` (O29): the first column's natural width (its widest
+    /// printable cell in the export font, plus the paddings), as the window
+    /// fits it; nil: equal columns.
+    private let firstColumnWidth: CGFloat?
+
     /// The printed column the table is laid out in (see `init`).
     private let column: CGFloat
 
@@ -304,7 +311,7 @@ struct PrintableTableView: View, TableAlignmentProvider {
         self.alignments = alignments
         self.style = style
         self.column = column
-        self.slice = style == .grid ? slice : nil
+        self.slice = style.hasGridCells ? slice : nil
         self.palette = options.palette
         let renderer = MarkdownRenderer(theme: options.theme)
         self.renderer = renderer
@@ -313,6 +320,10 @@ struct PrintableTableView: View, TableAlignmentProvider {
         keyColumnWidth = style == .properties
             ? TableTextBuilder.printableKeyColumnWidth(keys: rows.map { $0.first ?? "" }, renderer: renderer,
                                                        horizontalPadding: Self.horizontalPadding)
+            : nil
+        firstColumnWidth = style == .headerlessGrid && columnCount > 1
+            ? TableTextBuilder.printableFirstColumnWidth(cells: rows.map { $0.first ?? "" }, renderer: renderer,
+                                                         horizontalPadding: Self.horizontalPadding)
             : nil
     }
 
@@ -372,10 +383,10 @@ struct PrintableTableView: View, TableAlignmentProvider {
     /// front-matter table is drawn whole and clipped, as any block.
     var slicesByRows: Bool { slice != nil }
 
-    /// A grid cell's text width in print (`PrintedGrid.cellTextWidth`): a
-    /// formula in a cell fits this.
-    private var printedCellWidth: CGFloat {
-        PrintedGrid<Text>.cellTextWidth(width: column, columns: columnCount)
+    /// Each grid column's text width in print (`PrintedGrid.cellTextWidths`):
+    /// a formula in a cell fits its column's.
+    private var printedCellWidths: [CGFloat] {
+        PrintedGrid<Text>.cellTextWidths(width: column, columns: columnCount, firstColumn: firstColumnWidth)
     }
 
     /// The grid (`PrintedGrid`: equal columns that add up to `column`, rules,
@@ -392,13 +403,14 @@ struct PrintableTableView: View, TableAlignmentProvider {
                     alignment: { alignmentFor($0) }, leadingRule: slice?.leadingRule ?? false,
                     trailingRule: slice?.trailingRule ?? false, roundsTop: slice?.roundsTop ?? true,
                     roundsBottom: slice?.roundsBottom ?? true,
-                    topAlignedRows: slice?.topAlignedRows ?? [], airBelowHeader: slice?.air ?? 0) { row, column in
+                    topAlignedRows: slice?.topAlignedRows ?? [], airBelowHeader: slice?.air ?? 0,
+                    firstColumn: firstColumnWidth) { row, column in
             cellText(row: row, column: column)
         }
     }
 
     /// A cell's printable text (`row` nil: the header), formulas fitted to
-    /// the cell (`printedCellWidth`).
+    /// the cell's column (`printedCellWidths`).
     private func cellText(row: Int?, column index: Int) -> some View {
         let source: String
         if let row {
@@ -415,7 +427,8 @@ struct PrintableTableView: View, TableAlignmentProvider {
         // (micromatch's options table, rows noextglob and posix).
         let cell = PrintedText.naturalLines(TableTextBuilder.printableCell(source, isHeader: row == nil,
                                                                            renderer: renderer))
-        return PrintableMath.text(from: cell, palette: palette, maxWidth: printedCellWidth,
+        let widths = printedCellWidths
+        return PrintableMath.text(from: cell, palette: palette, maxWidth: widths[min(index, widths.count - 1)],
                                   ground: row == nil ? palette.formulaTableHeader : nil, inWindowsBox: false)
             .foregroundColor(palette.text)
             .multilineTextAlignment(textAlignmentFor(index))
@@ -491,6 +504,10 @@ struct PrintableImageView: View {
     var column: CGFloat = PrintableMath.columnWidth
     /// The placeholder's and the caption's colours (`ExportOptions.palette`).
     let palette: PrintPalette
+    /// How the picture and its caption are lined up in the column, as in the
+    /// window (`MarkdownBlock.drawnAlignment`, #68 T6); natural in a row
+    /// (the row lines up its lines, `PrintableImageRowView`).
+    var alignment: MarkdownBlock.Alignment = .natural
 
     /// The image width rule applies as on screen (`PrintImageLayout.displayWidth`, the
     /// page cap, the column): an image is never drawn wider than its own
@@ -499,7 +516,7 @@ struct PrintableImageView: View {
 
     var body: some View {
         let source = ImageSource.resolve(url, documentURL: documentURL)
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: alignment.horizontal, spacing: 4) {
             if let source, let nsImage = Self.load(raw: url, source: source) {
                 Image(nsImage: nsImage)
                     .resizable()
@@ -529,6 +546,7 @@ struct PrintableImageView: View {
                     .italic()
             }
         }
+        .printedAligned(alignment, column: column)
     }
 
     /// Local files first get the folder's SAVED bookmark restored, silently:
@@ -558,16 +576,44 @@ struct PrintableImageRowView: View {
     var column: CGFloat = PrintableMath.columnWidth
     /// As `PrintableImageView.palette`.
     let palette: PrintPalette
+    /// As the window's row (`ImageRowView.alignment`): each line of pictures
+    /// at that side of the column, broken where a natural row breaks.
+    var alignment: MarkdownBlock.Alignment = .natural
 
     var body: some View {
-        ImageFlowLayout(separators: images.map(\.separator), fontScale: 1) {
+        // Captions under the pictures (1.18, O28): each a printed paragraph's
+        // lines, under its picture as in the window (`ImageFlowLayout`'s
+        // columns), lined up as its cell said; a row without one: as before.
+        let captioned = images.contains { $0.caption != nil }
+        ImageFlowLayout(separators: images.map(\.separator), fontScale: 1, alignment: alignment,
+                        captions: captioned ? .asked(images.map { $0.caption != nil }) : nil) {
             ForEach(images.indices, id: \.self) { index in
                 // The row's `<img width>` too, as the screen and a lone image honour it.
                 PrintableImageView(url: images[index].url, alt: images[index].alt, width: images[index].width,
                                    documentURL: documentURL, showsCaption: false, column: column,
                                    palette: palette)
+                if captioned {
+                    if let caption = images[index].caption {
+                        // One `Text` (no `column`), lined up by the frame the
+                        // layout gives it: its picture's column, never the
+                        // page's. Not `PrintedTextBlock`: it prints a centred
+                        // paragraph in a frame as wide as the page's column
+                        // (`printedAligned`), which no layout can narrow.
+                        PrintableMath.text(from: PrintedText.naturalLines(caption.text), palette: palette,
+                                           maxWidth: column, column: nil)
+                        .foregroundColor(palette.text)
+                        .multilineTextAlignment(caption.alignment.textAlignment)
+                        .frame(maxWidth: .infinity, alignment: Alignment(horizontal: caption.alignment.horizontal,
+                                                                         vertical: .top))
+                    } else {
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
             }
         }
+        // Lined up in the column itself (the flow places its lines in its
+        // bounds); natural: as before.
+        .printedAligned(alignment, column: column)
     }
 }
 
@@ -670,11 +716,13 @@ struct MarkdownPrintableBlockView: View {
 
             case .image(let url, let alt, let width, _):
                 PrintableImageView(url: url, alt: alt, width: width, documentURL: documentURL,
-                                   column: PrintableMath.columnWidth - listIndent, palette: palette)
+                                   column: PrintableMath.columnWidth - listIndent, palette: palette,
+                                   alignment: block.drawnAlignment)
 
             case .imageRow(let images):
                 PrintableImageRowView(images: images, documentURL: documentURL,
-                                      column: PrintableMath.columnWidth - listIndent, palette: palette)
+                                      column: PrintableMath.columnWidth - listIndent, palette: palette,
+                                      alignment: block.drawnAlignment)
 
             case .blockquote(let content, let level):
                 PrintableBlockquoteView(content: content, level: level, options: options, listIndent: listIndent,
@@ -699,11 +747,14 @@ struct MarkdownPrintableBlockView: View {
                     .foregroundColor(palette.text)
                 } else {
                     // Its lines after a hard break read as the window's do.
+                    // Lined up as the window draws it (`drawnAlignment`): its
+                    // lines centred on the column or ending at its edge.
                     PrintableMath.text(from: PrintedText.naturalLines(renderer.renderHeading(title, level: level,
                                                                                              row: nil)),
                                        palette: palette, fontSize: renderer.headerFontSize(level: level),
                                        column: PrintableMath.columnWidth - listIndent)
                         .foregroundColor(palette.text)
+                        .printedAligned(block.drawnAlignment, column: PrintableMath.columnWidth - listIndent)
                 }
 
             case .mathBlock(let latex):
@@ -869,6 +920,10 @@ struct PrintableBlockquoteView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
+                case .table(let headers, let rows, let alignments, let indent):
+                    // A table (v1.18): printed as a table block, in the body's column.
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
+                                       column: maxWidth, options: options)
                 }
             }
         }
@@ -972,6 +1027,11 @@ struct PrintableAlertView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
+                case .table(let headers, let rows, let alignments, let indent):
+                    // A table (v1.18): printed as a table block, in the body's column.
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
+                                       column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
+                                       options: options)
                 }
             }
         }

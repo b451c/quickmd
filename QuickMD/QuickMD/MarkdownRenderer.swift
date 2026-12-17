@@ -129,11 +129,6 @@ enum DefaultZoom {
         return best
     }
 
-    /// "125%" — the Picker label and the zoom pill's help text.
-    static func title(for scale: Double) -> String {
-        "\(Int((scale * 100).rounded()))%"
-    }
-
     /// The stored default from `defaults`, normalized (missing key → 1.0).
     /// Separate from `current` so tests can use their own suite.
     static func stored(in defaults: UserDefaults) -> Double {
@@ -179,6 +174,11 @@ struct MarkdownRenderer: Sendable {
     /// <!-- old -->` is `install-`). Everywhere else a comment collapses
     /// them as a browser does (`renderInlineFormatting`).
     private var commentSpacesKept = false
+    /// The words of an inline image's placeholder (`tryParseImage`): nil,
+    /// always in the app, is the reader's language
+    /// (`ImagePlaceholderWords.shown`); another language's words only
+    /// through `withImagePlaceholderWords`, for the tests that read them.
+    private var imagePlaceholderWords: ImagePlaceholderWords?
     /// What the theme's spacing gives body lines (`BodySpacing`): nil when
     /// compact, the default — then no line gets anything.
     let leading: BodyLeading?
@@ -244,19 +244,30 @@ struct MarkdownRenderer: Sendable {
     /// drawn as it is, not laid out twice. `levels[i]` (when given) is item
     /// line `i`'s list level — its depth in the nesting — which the walk
     /// counted it at (`orderedMarkers(levels:)`).
+    ///
+    /// `alignment`: the row's layout containers' (`MarkdownBlock.alignment`,
+    /// #68 T3). Only a plain paragraph's line is drawn so (`aligned`): an
+    /// item's line, an item's paragraph or rule, and a rule keep their
+    /// side (lists are never drawn centred).
     func render(joined lines: [String], markers: [OrderedMarker?], itemColumns: [ListItemColumn?] = [],
                 parents: [ListItemColumn?] = [], layouts: [ItemLineLayout?] = [],
-                levels: [Int?] = []) -> AttributedString {
+                levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural) -> AttributedString {
         var result = AttributedString()
         for (index, line) in lines.enumerated() {
             if index < itemColumns.count, let column = itemColumns[index] {
                 result.append(Self.isThematicBreak(line) ? renderItemRule(column: column)
                                                          : renderItemParagraph(line, column: column))
             } else {
-                result.append(renderLine(line, marker: index < markers.count ? markers[index] : nil,
-                                         parent: index < parents.count ? parents[index] : nil,
-                                         layout: index < layouts.count ? layouts[index] : nil,
-                                         level: index < levels.count ? levels[index] : nil))
+                let marker = index < markers.count ? markers[index] : nil
+                let rendered = renderLine(line, marker: marker,
+                                          parent: index < parents.count ? parents[index] : nil,
+                                          layout: index < layouts.count ? layouts[index] : nil,
+                                          level: index < levels.count ? levels[index] : nil)
+                if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
+                    result.append(Self.aligned(rendered, alignment))
+                } else {
+                    result.append(rendered)
+                }
             }
             result.append(AttributedString("\n"))
         }
@@ -549,6 +560,14 @@ struct MarkdownRenderer: Sendable {
     /// and ends the paragraph. Nil (a footnote's text, a paragraph outside a
     /// quote): no heading is read here.
     ///
+    /// `htmlLine`: told what the join made of each line of a quote's or an
+    /// alert's body that the page's HTML readers take (v1.18, K40;
+    /// `QuotedHTMLLine`): a layout line, a wrapper line, `<hr>`, a one-line
+    /// `<hN>` heading. Such a body (`quoteBody` with `fencesAreBlocks` or
+    /// `headingLine`, so the parser's joins of the body read it as the
+    /// renderer's does) reads them whether told or not; a footnote's text
+    /// does not read them.
+    ///
     /// A line end INSIDE a code span is no hard break (CommonMark 6.1: a
     /// line ending in a code span is a space, a backslash there a
     /// character): the backslash or the white space ending the line are
@@ -574,13 +593,14 @@ struct MarkdownRenderer: Sendable {
                                       fencesAreBlocks: Bool = false,
                                       standIns: [Bool]? = nil,
                                       headingLine: ((Int) -> Void)? = nil,
+                                      htmlLine: ((Int, QuotedHTMLLine) -> Void)? = nil,
                                       definitions: InlineDrawnWalk.Definitions,
                                       lineJoined: ((_ entry: Int, _ offset: Int, _ line: Int) -> Void)? = nil,
                                       tookHardBreak: ((Int) -> Void)?)
         -> [(line: String, first: Int)] {
         joinReadingCodeSpans(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
-                             standIns: standIns, headingLine: headingLine, definitions: definitions,
-                             lineJoined: lineJoined, tookHardBreak: tookHardBreak).joined
+                             standIns: standIns, headingLine: headingLine, htmlLine: htmlLine,
+                             definitions: definitions, lineJoined: lineJoined, tookHardBreak: tookHardBreak).joined
     }
 
     /// `joinSoftBreaksIndexed`, also giving the lines whose end lies inside
@@ -610,6 +630,7 @@ struct MarkdownRenderer: Sendable {
                                      fencesAreBlocks: Bool = false,
                                      standIns: [Bool]? = nil,
                                      headingLine: ((Int) -> Void)? = nil,
+                                     htmlLine: ((Int, QuotedHTMLLine) -> Void)? = nil,
                                      definitions: InlineDrawnWalk.Definitions,
                                      lineJoined: ((_ entry: Int, _ offset: Int, _ line: Int) -> Void)? = nil,
                                      tookHardBreak: ((Int) -> Void)?)
@@ -618,11 +639,14 @@ struct MarkdownRenderer: Sendable {
         var ends: [JoinedLineEnd] = []
         let listens = tookHardBreak != nil
         let recordHeading: ((Int) -> Void)? = headingLine.map { _ in { index in events.append(.heading(index)) } }
+        let recordHTML: ((Int, QuotedHTMLLine) -> Void)? = htmlLine.map { _ in
+            { index, kind in events.append(.html(index, kind)) }
+        }
         let recordJoint: ((Int, Int, Int) -> Void)? = lineJoined.map { _ in
             { entry, offset, line in events.append(.joined(entry: entry, offset: offset, line: line)) }
         }
         let first = joinPass(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
-                             standIns: standIns, headingLine: recordHeading, codeLineEnds: [],
+                             standIns: standIns, headingLine: recordHeading, htmlLine: recordHTML, codeLineEnds: [],
                              lineJoined: recordJoint,
                              lineEnd: { end in
                                  ends.append(end)
@@ -633,6 +657,7 @@ struct MarkdownRenderer: Sendable {
             for event in events {
                 switch event {
                 case .heading(let index): headingLine?(index)
+                case .html(let index, let kind): htmlLine?(index, kind)
                 case .tookBreak(let index): tookHardBreak?(index)
                 case .joined(let entry, let offset, let line): lineJoined?(entry, offset, line)
                 }
@@ -640,7 +665,7 @@ struct MarkdownRenderer: Sendable {
             return (first, [])
         }
         let second = joinPass(lines, quoteBody: quoteBody, bodyFences: bodyFences, fencesAreBlocks: fencesAreBlocks,
-                              standIns: standIns, headingLine: headingLine, codeLineEnds: inCode,
+                              standIns: standIns, headingLine: headingLine, htmlLine: htmlLine, codeLineEnds: inCode,
                               lineJoined: lineJoined,
                               lineEnd: { end in if end.isBreak { tookHardBreak?(end.line) } })
         return (second, inCode)
@@ -649,8 +674,228 @@ struct MarkdownRenderer: Sendable {
     /// A call of the join's first pass, kept until it is known to count.
     private enum JoinEvent {
         case heading(Int)
+        case html(Int, QuotedHTMLLine)
         case tookBreak(Int)
         case joined(entry: Int, offset: Int, line: Int)
+    }
+
+    /// What the join of a quote's or an alert's body made of a line the
+    /// page's HTML readers take (v1.18, K40: until then such lines were
+    /// joined into the paragraph around them, so `> <p>one</p>⏎> <p>two</p>`
+    /// read "one two" and `> <h2>Title</h2>⏎> text` "Title text"), told by
+    /// the line's index (`joinSoftBreaksIndexed(htmlLine:)`) to `bodyLine`,
+    /// which makes each the line its Markdown twin is. Read as the page reads
+    /// a line no item owns (`QuotedHTMLShape`); a line an item of the body
+    /// owns is read as before.
+    ///
+    /// `ids` / `id`: the `id`s of the tags a line no longer shows (v1.18,
+    /// `HTMLAnchors`) — read by the page's readers with the line, so a link
+    /// to `#box` still finds `> <div id="box">` once the line draws nothing,
+    /// and `#qh` the heading `> <h2 id="qh">T</h2>` makes
+    /// (`quotedBodyLinesIndexed(anchors:)`).
+    enum QuotedHTMLLine: Equatable {
+        /// Layout tags alone that join no paragraph (`<div align="center">`
+        /// over a table, a `</div>` after one): no line, as on the page.
+        case hidden(ids: [String])
+        /// The first line of a paragraph that an HTML boundary parted from
+        /// the paragraph above (`two` under `<p>one</p>`; a layout line's
+        /// own is `parted`): a paragraph break before it, as between `one`
+        /// and `two` written with a blank line.
+        case breaksBefore
+        /// A layout line with text (`QuotedHTMLShape.layoutText`), as
+        /// `breaksBefore`. Of blocks side by side (`<p>one</p><p>two</p>`,
+        /// `HTMLBlockSyntax.layoutEvents`), each block before its last a
+        /// paragraph of its own: `leading` their texts as the page reads
+        /// them, the line's first part. As the twin written on two lines
+        /// (`<p>one</p>⏎<p>two</p>`) is read, the two words never run into
+        /// one. The layout openers its last block starts with that nothing
+        /// closes are its layout, never its text, as on the page (#68 T9,
+        /// `withoutLoneOpeners`): `<center>Hello⏎world` is "Hello world".
+        /// `laterIds`: the ids of such openers on the layout lines read on
+        /// into its paragraph (K12), which the page reads as lines of their
+        /// own, each `id` at its line.
+        case parted(leading: [String], laterIds: [String])
+        /// An opening wrapper line (`<div>`, `<p align="center">`) that the
+        /// paragraph under it joins, so the closer below pairs with it (K12:
+        /// a tag is markup only as half of a pair in its own text). It is no
+        /// line of a Setext heading's title (`<div>⏎text⏎===` is "text").
+        /// A boundary too: a paragraph break before it, as `breaksBefore`.
+        case wrapperLead(ids: [String])
+        /// `<hr>` alone: the rule `---` is.
+        case rule
+        /// `<hN>title</hN>` on one line: the heading `## title` is.
+        case heading(level: Int, title: String, id: String?)
+    }
+
+    /// The page's reading of a line of a quote's or an alert's body that no
+    /// item owns (`QuotedHTMLLine`), from the page's own readers — no second
+    /// table of names: `MarkdownBlockParser.htmlHeading` (one line, no
+    /// picture, a title that draws), `HTMLBlockSyntax.containerLine` (`<hr>`,
+    /// a layout line with text) and `HTMLImageSyntax.scan` (a line of layout
+    /// tags alone, which the page's image path takes).
+    enum QuotedHTMLShape: Equatable {
+        /// `<hN>title</hN>` on its line; `id` its own (`HTMLHeading.id`).
+        case heading(level: Int, title: String, id: String?)
+        /// `<hr>` alone.
+        case rule
+        /// A layout line with text that starts with an opening layout tag
+        /// (`<p>one</p>`, `<p align="center">Hello`): a paragraph starts on
+        /// it. `endsAfter`: its layout tags after the text close all it
+        /// opened (`<p>one</p>`), so the paragraph ends with it, as the
+        /// page's close event ends it; else the next line goes on with it.
+        /// `leading`: the texts of the blocks before its last when it holds
+        /// blocks side by side (`<p>one</p><p>two</p>`), each a paragraph
+        /// (`QuotedHTMLLine.parted`); else none.
+        case layoutText(endsAfter: Bool, leading: [String])
+        /// Opening layout tags alone (`<div>`, `<p align="center">`);
+        /// `ids` theirs (`HTMLBlockSyntax.LayoutTag.id`), in order.
+        case openingWrapper(ids: [String])
+        /// Closing layout tags alone (`</div>`, `</p></div>`).
+        case closingWrapper
+    }
+
+    #if DEBUG
+    /// Tag-led lines of a body the join tested for a raw-text opener and
+    /// an owning item, per thread: none in a body no line of which may be
+    /// an HTML block line (`mayLeadHTMLBlock`).
+    static let quotedHTMLLineTestsForTesting = MarkdownBlockParser.ThreadCounter()
+    /// Lines of a body `quotedHTMLShape` handed to the page's lexers
+    /// (`containerLine`, `HTMLImageSyntax.scan`), per thread: none for a
+    /// line led by any other tag (`<br>`, `<span>`).
+    static let quotedHTMLLexingsForTesting = MarkdownBlockParser.ThreadCounter()
+    #endif
+
+    /// `QuotedHTMLShape` of `lines[index]`, nil for a line the page does
+    /// not read so (or reads in a way a quote does not draw: a container
+    /// line, pictures, a heading over several lines, a mixed wrapper line
+    /// such as `</div><div>`, a layout line that starts with a closing tag):
+    /// that line is read as before. Asked only of a line that starts with
+    /// `<` within three columns, outside every item and raw-text block.
+    /// `align` is read by the page's readers and not applied: a quote draws
+    /// no alignment (its Markdown twin has none either).
+    static func quotedHTMLShape(_ lines: [String], at index: Int) -> QuotedHTMLShape? {
+        let line = lines[index]
+        if MarkdownBlockParser.leadsWithHeadingTag(line) {
+            guard let heading = MarkdownBlockParser.htmlHeading(lines, at: index), heading.end == index + 1,
+                  heading.pictures.isEmpty, !heading.title.isEmpty else { return nil }
+            // A title that may draw nothing (`<h2><b></b></h2>`) is asked
+            // as the page asks it (`drawnHTMLHeading`); one with a letter
+            // outside its tags draws without the render.
+            if MarkdownBlockParser.mayDrawNothing([heading.title]),
+               !MarkdownBlockParser.setextTitleSurelyDraws(heading.title) {
+                var verdicts = MarkdownBlockParser.SetextTitleVerdicts()
+                guard MarkdownBlockParser.drawnHTMLHeading(heading, renderer: MarkdownRenderer(theme: .cached(for: .light)),
+                                                           verdicts: &verdicts) != nil else { return nil }
+            }
+            return .heading(level: heading.level, title: heading.title, id: heading.id)
+        }
+        // Every other shape starts with a layout tag or `<hr>`: the page's
+        // name test (a few characters, one lookup) turns away the other tag
+        // lines (`<br>`, `<span>`, `<b>`) before the lexers read them.
+        guard HTMLBlockSyntax.leadsWithContainerOrLayoutName(line.drop(while: { $0 == " " || $0 == "\t" }))
+        else { return nil }
+        #if DEBUG
+        quotedHTMLLexingsForTesting.add()
+        #endif
+        if let html = HTMLBlockSyntax.containerLine(in: lines, at: index) {
+            guard html.end == index + 1, !html.opensComment else { return nil }
+            if html.events == [.rule] { return .rule }
+            guard html.isLayoutLine, case .layout(let first)? = html.events.first, !first.isClosing else { return nil }
+            var open = 0
+            var texts: [String] = []
+            var lastText = 0
+            for (index, event) in html.events.enumerated() {
+                switch event {
+                case .layout(let tag): open += tag.isClosing ? -1 : 1
+                case .text(let text):
+                    texts.append(text)
+                    lastText = index
+                default: break
+                }
+            }
+            guard !texts.isEmpty else { return nil }
+            return .layoutText(endsAfter: open == 0 && lastText < html.events.count - 1, leading: texts.dropLast())
+        }
+        guard case .tags(let tags)? = HTMLImageSyntax.scan(line[...]), tags.images.isEmpty, !tags.lineBreakOnly,
+              !tags.endsWithBreak, !tags.layout.isEmpty, tags.leadsWithLayout, !tags.opensLink,
+              !tags.closesLinkAbove else { return nil }
+        if tags.layout.allSatisfy({ !$0.tag.isClosing }) {
+            return .openingWrapper(ids: tags.layout.compactMap(\.tag.id))
+        }
+        if tags.layout.allSatisfy(\.tag.isClosing) { return .closingWrapper }
+        return nil
+    }
+
+    /// Whether `line` may hold blocks side by side (`spacingBlocks`): a
+    /// closing tag (`</`) and an opening one (`<` and a letter) after it,
+    /// which a block's end and the next block's start take. A byte scan:
+    /// an item's other tag lines (`<div>text</div>`, `<p>text`) are never
+    /// lexed for it (a quote of 2000 such items cost 7.6 % more with them).
+    private static func mayHoldBlocksSideBySide(_ line: String) -> Bool {
+        var closed = false
+        var previous: UInt8 = 0
+        for byte in line.utf8 {
+            if previous == UInt8(ascii: "<") {
+                if byte == UInt8(ascii: "/") {
+                    closed = true
+                } else if closed, (byte | 0x20) >= UInt8(ascii: "a"), (byte | 0x20) <= UInt8(ascii: "z") {
+                    return true
+                }
+            }
+            previous = byte
+        }
+        return false
+    }
+
+    /// `line`, a layout line with blocks side by side that a quote reads as
+    /// before (an item owns it, or it is inside a layout paragraph left
+    /// open: its tags pair in that text, K12), with one space after each of
+    /// the blocks before its last (`leading`, as the page parts the line,
+    /// `QuotedHTMLShape.layoutText`): it reads as its twin written one block
+    /// per line in that paragraph, "one two", never "onetwo". As written
+    /// when the line does not start with those blocks.
+    static func spacingBlocks(_ line: String, leading: [String]) -> String {
+        var rest = line.drop { $0 == " " || $0 == "\t" }
+        var spaced = String(line[..<rest.startIndex])
+        for block in leading {
+            guard rest.hasPrefix(block) else { return line }
+            spaced += block + " "
+            rest = rest.dropFirst(block.count).drop { $0 == " " || $0 == "\t" }
+        }
+        return spaced + rest
+    }
+
+    /// `line`, a layout line's text no item owns, without the layout
+    /// openers its last block starts with (after `leading`, the blocks
+    /// before it, `QuotedHTMLShape.layoutText`) that nothing closes: not
+    /// in `line`, nor below it (`closedBelow`, asked once per name) — the
+    /// page's rule (#68 T9, `MarkdownBlockParser.withoutLoneLayoutOpeners`),
+    /// so `> <center>Hello⏎> world` reads "Hello world" as its twin.
+    /// `removed` is told each one. Its trailing white space stays (a hard
+    /// break); as written when a block is not where the page read it.
+    static func withoutLoneOpeners(_ line: String, leading: [String], closedBelow: (String) -> Bool,
+                                   removed: (HTMLTag) -> Void) -> String {
+        var rest = line.drop { $0 == " " || $0 == "\t" }
+        for block in leading {
+            guard rest.hasPrefix(block) else { return line }
+            rest = rest.dropFirst(block.count).drop { $0 == " " || $0 == "\t" }
+        }
+        guard rest.first == "<" else { return line }
+        var end = rest.endIndex
+        while end > rest.startIndex, rest[rest.index(before: end)] == " " || rest[rest.index(before: end)] == "\t" {
+            end = rest.index(before: end)
+        }
+        // Each name asked once (`<div><div>⏎…` over many lines).
+        var answers: [String: Bool] = [:]
+        let text = String(rest[..<end])
+        let shown = MarkdownBlockParser.withoutLoneLayoutOpeners(text, closedBelow: { name in
+            if let known = answers[name] { return known }
+            let found = closedBelow(name)
+            answers[name] = found
+            return found
+        }, removed: removed)
+        guard shown.utf8.count != text.utf8.count else { return line }
+        return String(line[..<rest.startIndex]) + shown + rest[end...]
     }
 
     /// A line end a join pass joined over that may be inside a code span:
@@ -703,6 +948,7 @@ struct MarkdownRenderer: Sendable {
                                  fencesAreBlocks: Bool,
                                  standIns: [Bool]?,
                                  headingLine: ((Int) -> Void)?,
+                                 htmlLine: ((Int, QuotedHTMLLine) -> Void)?,
                                  codeLineEnds: Set<Int>,
                                  lineJoined: ((Int, Int, Int) -> Void)?,
                                  lineEnd: (JoinedLineEnd) -> Void)
@@ -767,6 +1013,69 @@ struct MarkdownRenderer: Sendable {
         // that line end may be inside a code span (`lineEnd`), where the
         // white space is code.
         var droppedWhiteSpace: Int?
+        // A quote's or an alert's body (the renderer's join, `headingLine`,
+        // or the parser's, `fencesAreBlocks`; never a footnote's text): its
+        // HTML lines no item owns are read as the page reads them
+        // (`QuotedHTMLShape`, v1.18 K40) — each a paragraph boundary, a
+        // heading or a rule, never more text of the paragraph above. A body
+        // none of whose lines may be one (`mayLeadHTMLBlock`: `<br>`,
+        // `<span>` lines) reads nothing, so its lines pay no raw-text and
+        // item tests.
+        let readsHTML = quoteBody && (fencesAreBlocks || headingLine != nil)
+            && lines.contains(where: Self.mayLeadHTMLBlock)
+        // Inside a raw-text HTML block (`<pre>` up to `</pre>`): no tag is
+        // read there, as on the page (`ListNesting.lineIsRawText`).
+        var rawTextTag: String?
+        // An HTML line came right above the next line, a boundary on the
+        // page: if that line starts a paragraph, it is told `breaksBefore`
+        // (the body reader stands a blank line only where its twin needs
+        // one: `breaksAfter`).
+        var htmlBroke = false
+        // An opening wrapper line that started the last joined line, nothing
+        // joined to it yet: the next line decides whether it leads a
+        // paragraph or is hidden; `ids` its tags' (`QuotedHTMLLine`).
+        var wrapperLead: (index: Int, ids: [String])?
+        // The last paragraph a layout line with text started (`parted`):
+        // a layout line read on into it gives it its lone openers' ids.
+        var partedParagraph: (index: Int, leading: [String], laterIds: [String])?
+        // A layout line read on into a paragraph (K12) is no line of its
+        // own as on the page: its paragraph runs on, and a closer in it
+        // pairs with the line's opener, so an opener with one on a line
+        // below before the next blank line stays (dropped, the closer
+        // would draw). Each name's last scan: from where, the closer it
+        // found or the blank line it stopped at — each line read once per
+        // name however many such lines ask (`<center>x` × n: no n²).
+        var closerScans: [String: (from: Int, closer: Int?, stop: Int)] = [:]
+        func closerAbove(blankLine name: String, from start: Int) -> Bool {
+            if let scan = closerScans[name], scan.from <= start {
+                if let closer = scan.closer {
+                    if closer >= start { return true }
+                } else if start <= scan.stop {
+                    return false
+                }
+            }
+            var next = start
+            while next < lines.count, !Self.isBlankLine(lines[next]) {
+                if MarkdownBlockParser.holdsClosingTag(name, in: lines[next]) {
+                    closerScans[name] = (start, next, next)
+                    return true
+                }
+                next += 1
+            }
+            closerScans[name] = (start, nil, next)
+            return false
+        }
+        // The joined line of the paragraph a wrapper or a layout line led:
+        // a closing wrapper under it joins it, so its tags pair there (K12)
+        // as they did when the lines were one paragraph. `ledByLayoutText`:
+        // a layout line with text led it (`<p align="center">Hello`).
+        var ledByHTML: Int?
+        var ledByLayoutText = false
+        // The joined line a paragraph starting right after a closer that
+        // ended a layout line's paragraph takes (`<p>a⏎</p>⏎b`): the page
+        // reads it as that HTML block's text, which no underline makes a
+        // heading (`<p>a⏎</p>⏎b⏎---` is "a", "b" and a rule there).
+        var afterLayoutCloser: Int?
         /// The next line (`next`) joins the last joined line after a soft
         /// break; `dropped`: that line's `droppedWhiteSpace`.
         func joinSoftly(_ text: String, of next: Int, dropped: Int?) {
@@ -837,12 +1146,73 @@ struct MarkdownRenderer: Sendable {
                       MarkdownBlockParser.atxHeading(line) != nil {
                 headingLine(index)
             }
+            // The page's reading of an HTML line (`readsHTML`): asked of a
+            // paragraph line that starts with `<` within three columns, that
+            // no item owns, outside every raw-text block and every block of
+            // the body. A line an item owns is read as before: the page goes
+            // on with the item's text across most of them (review F3), and
+            // parted there, a wrapper's tag lost its partner (`> - a⏎>
+            // <div>⏎>   text⏎>   </div>` drew "</div>").
+            var brokeAbove = htmlBroke
+            htmlBroke = false
+            var shape: QuotedHTMLShape?
+            // A layout line read as before (an item owns it, or it is inside
+            // a layout paragraph left open): the blocks before its last the
+            // page parts it into (`spacingBlocks`).
+            var asBeforeLeading: [String] = []
+            // A layout line no item owns read on into the paragraph above
+            // (K12): its lone openers go, as the page's (`withoutLoneOpeners`).
+            var layoutLineReadOn = false
+            if readsHTML {
+                if let tag = rawTextTag {
+                    if MarkdownBlockParser.closesRawText(line, tag: tag) { rawTextTag = nil }
+                } else if kind == .paragraph, !(quoteBody && fences.opens[index]), standIns?[index] != true,
+                          Self.leadsWithTag(line) {
+                    #if DEBUG
+                    quotedHTMLLineTestsForTesting.add()
+                    #endif
+                    if let tag = MarkdownBlockParser.rawTextOpener(line) {
+                        rawTextTag = tag
+                    } else if nesting.contentColumn(owning: line) == 0 {
+                        shape = quotedHTMLShape(lines, at: index)
+                    } else if Self.mayHoldBlocksSideBySide(line),
+                              case .layoutText(_, let leading)? = quotedHTMLShape(lines, at: index) {
+                        asBeforeLeading = leading
+                    }
+                }
+                if shape != nil, shape != .closingWrapper, openParagraph || inParagraph,
+                   ledByHTML == joined.count - 1, ledByLayoutText {
+                    // Inside the text a layout line opened and did not close
+                    // (`<p>Hello⏎<h2>T</h2>⏎</p>`): read as before, so its
+                    // tags keep their partners (K12) — parted, both showed.
+                    if case .layoutText(_, let leading)? = shape {
+                        asBeforeLeading = leading
+                        layoutLineReadOn = true
+                    }
+                    shape = nil
+                }
+                if let lead = wrapperLead {
+                    wrapperLead = nil
+                    if kind == .paragraph, shape == nil, !(quoteBody && fences.opens[index]), standIns?[index] != true {
+                        // Paragraph text joins it below: the wrapper leads it.
+                        htmlLine?(lead.index, .wrapperLead(ids: lead.ids))
+                    } else {
+                        // Nothing joins it (a blank line, a block, an item,
+                        // another HTML line): no line, as on the page.
+                        htmlLine?(lead.index, .hidden(ids: lead.ids))
+                        brokeAbove = true
+                        openParagraph = false
+                        inParagraph = false
+                        inPlainParagraph = false
+                    }
+                }
+            }
             let markers = kind == .listItem ? itemMarkers(line) : []
             let leavesParagraph = kind == .listItem && nesting.itemLeavesParagraph(line)
             if let headingLine, inParagraph, emptyItemColumn == nil, !(quoteBody && fences.opens[index]),
                standIns?[index] != true, let underline = MarkdownBlockParser.SetextUnderline(line),
                underline.underlines(ownerColumn: nesting.openParagraphColumn),
-               !nesting.paragraphIsHTML,
+               !nesting.paragraphIsHTML, !(inPlainParagraph && afterLayoutCloser == joined.count - 1),
                !MarkdownBlockParser.takesHTMLLine(lines, at: index - 1),
                !(joined.last.map { holdsTable(from: $0.first, to: index) } ?? false) {
                 // A Setext underline under the open paragraph: a line of its
@@ -915,7 +1285,73 @@ struct MarkdownRenderer: Sendable {
                 inPlainParagraph = false
                 continue
             }
-            if kind != .structural {
+            // A layout line with text: a paragraph starts on it (below),
+            // parted from the one above; true, it ends with the line.
+            // `layoutLeading`: the blocks before its last (`parted`).
+            var layoutParagraphEndsAfter: Bool?
+            var layoutLeading: [String] = []
+            if let shape {
+                // Each ends the paragraph above, as on the page (a container
+                // line, a heading or the image path's wrapper is a row
+                // boundary there), and the nesting reads it as the page's.
+                let paragraphWasOpen = openParagraph || inParagraph
+                openParagraph = false
+                inParagraph = false
+                inPlainParagraph = false
+                emptyItemColumn = nil
+                var text = line
+                while text.last == " " || text.last == "\t" { text.removeLast() }
+                switch shape {
+                case .layoutText(let endsAfter, let leading):
+                    _ = nesting.containerLine(line, sourceLine: index, endsInText: true, isLayoutLine: true)
+                    layoutParagraphEndsAfter = endsAfter
+                    layoutLeading = leading
+                case .heading(let level, let title, let id):
+                    nesting.block(startingAt: line)
+                    htmlLine?(index, .heading(level: level, title: title, id: id))
+                    joined.append((line, index))
+                    continue
+                case .rule:
+                    // `endsInText`: the HTML block `<hr>` opens goes on to the
+                    // blank line, so no underline below it makes a heading
+                    // (`<hr>⏎text⏎===` is the rule and "text ===").
+                    _ = nesting.containerLine(line, sourceLine: index, endsInText: true, isLayoutLine: false)
+                    htmlLine?(index, .rule)
+                    joined.append((line, index))
+                    continue
+                case .openingWrapper(let ids):
+                    // It starts the next paragraph, which a closing wrapper
+                    // below may end with its partner; hidden if nothing joins
+                    // it (`wrapperLead`). Its line end is no hard break: the
+                    // page draws none after a wrapper.
+                    nesting.block(startingAt: line)
+                    joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
+                    wrapperLead = (index, ids)
+                    ledByHTML = joined.count - 1
+                    ledByLayoutText = false
+                    openParagraph = true
+                    inParagraph = true
+                    inPlainParagraph = true
+                    continue
+                case .closingWrapper:
+                    // The end of a paragraph a wrapper or a layout line led:
+                    // more of it, so the pair closes in its text, then the
+                    // paragraph ends. Any other: no line.
+                    nesting.block(startingAt: line)
+                    if paragraphWasOpen, ledByHTML == joined.count - 1 {
+                        joinSoftly(text, of: index, dropped: droppedBefore)
+                        if ledByLayoutText { afterLayoutCloser = joined.count }
+                    } else {
+                        htmlLine?(index, .hidden(ids: []))
+                        joined.append((line, index))
+                    }
+                    htmlBroke = true
+                    continue
+                }
+            }
+            if layoutParagraphEndsAfter != nil {
+                // The nesting has read it (`ListNesting.containerLine`).
+            } else if kind != .structural {
                 _ = nesting.text(line, sourceLine: index, isRule: false, markers: markers)
             } else if isBlankLine(line) {
                 nesting.blank()
@@ -946,7 +1382,26 @@ struct MarkdownRenderer: Sendable {
             }
 
             let hardBreak = !endInCode && endsWithHardBreak(line)
-            var text = line
+            var read = asBeforeLeading.isEmpty ? line : Self.spacingBlocks(line, leading: asBeforeLeading)
+            // Not where a code span from the line above goes on: there it is
+            // code (the page's HTML block would have ended the paragraph).
+            // Not for a reader writing the lines back (`lineJoined`,
+            // `ReferenceLinks.inlined`): a line written back without its
+            // openers lost them, and their ids, for every later reader.
+            if layoutLineReadOn, lineJoined == nil, !codeLineEnds.contains(index - 1) {
+                var ids: [String] = []
+                // A later block's `id` is no target on the page either.
+                read = Self.withoutLoneOpeners(read, leading: asBeforeLeading,
+                                               closedBelow: { closerAbove(blankLine: $0, from: index + 1) }) {
+                    if asBeforeLeading.isEmpty, let id = HTMLBlockSyntax.layoutTag($0)?.id { ids.append(id) }
+                }
+                if !ids.isEmpty, var parted = partedParagraph, parted.index == joined[joined.count - 1].first {
+                    parted.laterIds += ids
+                    partedParagraph = parted
+                    htmlLine?(parted.index, .parted(leading: parted.leading, laterIds: parted.laterIds))
+                }
+            }
+            var text = read
             while !endInCode, text.last == " " || text.last == "\t" { text.removeLast() }
             // The break is the backslash itself (the line ends in it, no white
             // space after): kept until a line of the paragraph follows. After
@@ -1042,15 +1497,66 @@ struct MarkdownRenderer: Sendable {
                 // A paragraph's leading white space is not its text.
                 joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
                 inPlainParagraph = true
+                // Parted from the paragraph above by an HTML boundary.
+                if layoutParagraphEndsAfter != nil {
+                    partedParagraph = (index, layoutLeading, [])
+                    htmlLine?(index, .parted(leading: layoutLeading, laterIds: []))
+                } else if brokeAbove {
+                    htmlLine?(index, .breaksBefore)
+                }
             }
             inParagraph = !endsHTMLBlock
             openParagraph = !hardBreak && !endsHTMLBlock
             backslashBreak = endsInBackslashBreak && !endsHTMLBlock
             if endsHTMLBlock { inPlainParagraph = false }
-            droppedWhiteSpace = openParagraph && text.utf8.count < line.utf8.count ? index : nil
+            droppedWhiteSpace = openParagraph && text.utf8.count < read.utf8.count ? index : nil
+            if let endsAfter = layoutParagraphEndsAfter {
+                if endsAfter {
+                    // Its tags close all it opened (`<p>one</p>`): the page's
+                    // close event ends the paragraph, the next line starts one.
+                    openParagraph = false
+                    inParagraph = false
+                    inPlainParagraph = false
+                    backslashBreak = false
+                    droppedWhiteSpace = nil
+                    htmlBroke = true
+                } else {
+                    // A closing wrapper below may end it with its partner.
+                    ledByHTML = joined.count - 1
+                    ledByLayoutText = true
+                }
+            }
         }
+        // An opening wrapper at the body's end leads nothing.
+        if let lead = wrapperLead { htmlLine?(lead.index, .hidden(ids: lead.ids)) }
 
         return joined
+    }
+
+    /// Whether `line` may be a line `quotedHTMLShape` reads: `<` within
+    /// three columns (`leadsWithTag`), then a heading tag or a container,
+    /// layout or `<hr>` name — the page's own tests, a few bytes and one
+    /// lookup, never a lexer.
+    private static func mayLeadHTMLBlock(_ line: String) -> Bool {
+        leadsWithTag(line) && (MarkdownBlockParser.leadsWithHeadingTag(line)
+            || HTMLBlockSyntax.leadsWithContainerOrLayoutName(line.drop(while: { $0 == " " || $0 == "\t" })))
+    }
+
+    /// Whether `line` starts with `<` within three columns (spaces and tabs
+    /// before it): the byte test every line of a quote's body pays before
+    /// the page's HTML readers are asked (`quotedHTMLShape`).
+    private static func leadsWithTag(_ line: String) -> Bool {
+        var columns = 0
+        for byte in line.utf8 {
+            switch byte {
+            case UInt8(ascii: " "): columns += 1
+            case UInt8(ascii: "\t"): columns += 4 - columns % 4
+            case UInt8(ascii: "<"): return true
+            default: return false
+            }
+            if columns > 3 { return false }
+        }
+        return false
     }
 
     /// Whether an EMPTY item line (`ListMarker.isEmpty`), indented `indent`
@@ -1501,6 +2007,8 @@ struct MarkdownRenderer: Sendable {
         var githubText = self
         githubText.formulasDisabled = true
         githubText.commentSpacesKept = true
+        // A heading's id never depends on the interface language.
+        githubText.imagePlaceholderWords = ImagePlaceholderWords.anchorText
         let attributed = githubText.renderInlineFormatting(title)
         var text = ""
         for run in attributed.runs {
@@ -1623,9 +2131,15 @@ struct MarkdownRenderer: Sendable {
     /// one: a list line is drawn as a list line outside a quote (1.17), a
     /// fenced block as its code lines on a box (`quotedCode`, 1.17), a
     /// thematic break as the dash rule (`QuotedBodyLine.rule`, 1.17).
-    func renderQuotedBody(_ content: String) -> AttributedString {
+    ///
+    /// `tables`: what a table's stand-in line holds (`QuotedTableStandIn`):
+    /// its cells for a reader of the rendered body (Find, footnote links),
+    /// one carrier character for a body that goes straight into the
+    /// converter (`BlockTextConverter.quotedBody`), whose splice replaces the
+    /// stand-in whole — the converted string is the same either way.
+    func renderQuotedBody(_ content: String, tables: QuotedTableStandIn = .cells) -> AttributedString {
         var result = AttributedString()
-        let lines = renderedQuotedBodyLines(content)
+        let lines = quotedBodyRows(content, tables: tables)
         for (index, line) in lines.enumerated() {
             result.append(line.text)
             if index < lines.count - 1 {
@@ -1667,9 +2181,18 @@ struct MarkdownRenderer: Sendable {
     /// fitted to and centred in that column; print indents it by the item's
     /// characters (`printedQuotedBody`). Until then it was centred on the
     /// quote's whole body.
-    private func quotedBodyRows(_ content: String)
+    private func quotedBodyRows(_ content: String, tables standIn: QuotedTableStandIn = .cells)
         -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
-        let body = Self.quotedBodyLinesIndexed(content, definitions: inlineDefinitions)
+        // The ids of HTML lines the body no longer shows (v1.18 K40), by
+        // source line: those standing on a line it draws — a heading's own
+        // (`> <h2 id="qh">T</h2>`), a wrapper's dropped from the paragraph
+        // it leads — are marked there (`markingAnchors`), as the inline pass
+        // marked them while the tags were the line's text, so a link lands
+        // on that line, not on the quote's top.
+        var carried: [Int: [String]] = [:]
+        let body = Self.quotedBodyLinesIndexed(content, definitions: inlineDefinitions,
+                                               anchors: HTMLAnchors.mayHoldAnchor(content)
+                                                   ? { carried[$0, default: []] += $1 } : nil)
         let hasItem = body.lines.contains { entry in
             switch entry.line {
             case .text(let text), .heading(_, _, let text): return Self.isListItem(text)
@@ -1687,6 +2210,7 @@ struct MarkdownRenderer: Sendable {
         // drawn with its kind.
         var headings = 0
         var formulas = 0
+        var tables = 0
         var rows: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]
         let paragraphBreak = body.lines.contains { $0.line == .blank } ? quotedParagraphBreak() : AttributedString()
         rows = body.lines.enumerated().map { row, entry in
@@ -1694,7 +2218,9 @@ struct MarkdownRenderer: Sendable {
             case .blank:
                 return (entry.line, paragraphBreak, nil)
             case .text(let text):
-                return (entry.line, lists?.render(row: row, text, renderer: self) ?? quoteTextLine(text), nil)
+                var shown = lists?.render(row: row, text, renderer: self) ?? quoteTextLine(text)
+                if let names = carried[entry.first] { Self.markingAnchors(names, atStartOf: &shown) }
+                return (entry.line, shown, nil)
             case .emptyLines(let count):
                 return (entry.line, emptyLines(count), nil)
             case .displayMath(let latex):
@@ -1706,6 +2232,17 @@ struct MarkdownRenderer: Sendable {
                 // stands at the item's text, as its later paragraph does.
                 let column = lists?.column(ofRow: row)
                 return (entry.line, quotedCode(lines, language: language, under: column), column)
+            case .table(let headers, let cells, let alignments):
+                // As a code box: at an owning item's text, the box's air
+                // between it and the body's lines, none at the body's edge
+                // — which the splice decides from what is drawn above and
+                // below it (`BlockTextConverter.splicingQuotedTables`), not
+                // from the row's index: a row that draws nothing is no line.
+                tables += 1
+                let column = lists?.column(ofRow: row)
+                let air = scaled(BlockLayout.QuotedCode.air)
+                return (entry.line, quotedTable(headers, cells, alignments, under: column,
+                                                airAbove: air, airBelow: air, standIn: standIn), column)
             case .rule:
                 // A rule an item of the body owns runs from the item's text,
                 // as outside a quote (`renderItemRule`); else the body's.
@@ -1719,12 +2256,25 @@ struct MarkdownRenderer: Sendable {
                 if let lists, var shown = lists.renderHeading(row: row, level: level, title: title, source: source,
                                                               renderer: self) {
                     shown.text[QuotedHeadingAttribute.self] = headings
+                    if let names = carried[entry.first] { Self.markingAnchors(names, atStartOf: &shown.text) }
                     return (entry.line, shown.text, shown.column)
                 }
                 var heading = quotedHeading(renderHeader(title, level: level), level: level)
                 heading[QuotedHeadingAttribute.self] = headings
+                if let names = carried[entry.first] { Self.markingAnchors(names, atStartOf: &heading) }
                 return (entry.line, heading, nil)
             }
+        }
+        if tables > 0 { Self.droppingTablesWithoutCells(&rows, paragraphBreak: quotedParagraphBreak) }
+        // A paragraph that draws nothing (#68 F1: `> <b></b>`) is no line,
+        // nor is the paragraph break before it (after it, when it opens
+        // the body): the body draws as with a comment there, whose lines
+        // the parser leaves out of it.
+        if rows.contains(where: { row in
+            if case .text = row.line { return Self.drawsNothing(row.text) }
+            return false
+        }) {
+            rows = Self.droppingParagraphsThatDrawNothing(rows)
         }
         // A display formula's air first: a heading's reads it.
         if formulas > 0 { spacingQuotedFormulas(&rows) }
@@ -1732,6 +2282,90 @@ struct MarkdownRenderer: Sendable {
         // line keeps the air below, not a Comfortable line).
         if headings > 0 { spacingQuotedHeadings(&rows) }
         return rows
+    }
+
+    /// `text` with the anchors `names` marked at its start
+    /// (`InlineAnchorAttribute`): on its first run, as the inline pass marks
+    /// one — the whole run, so no boundary changes — before the anchors
+    /// already marked there.
+    private static func markingAnchors(_ names: [String], atStartOf text: inout AttributedString) {
+        guard let first = text.runs.first else { return }
+        let marked = first[InlineAnchorAttribute.self].map(InlineAnchorAttribute.entries) ?? []
+        text[first.range][InlineAnchorAttribute.self] = InlineAnchorAttribute.value([(0, names)] + marked)
+    }
+
+    /// `rows` without each text line that draws nothing (`drawsNothing`)
+    /// and the paragraph break before it — the one after it when nothing
+    /// is kept before it — so a body of `a`, an empty paragraph and `b`
+    /// draws `a`, one break, `b`, and one that is only such paragraphs
+    /// draws no line at all.
+    private static func droppingParagraphsThatDrawNothing(
+        _ rows: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)]
+    ) -> [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] {
+        var kept: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] = []
+        kept.reserveCapacity(rows.count)
+        var dropsNextBreak = false
+        for row in rows {
+            if case .text = row.line, drawsNothing(row.text) {
+                if kept.last?.line == .blank {
+                    kept.removeLast()
+                } else {
+                    dropsNextBreak = true
+                }
+                continue
+            }
+            if dropsNextBreak {
+                dropsNextBreak = false
+                if row.line == .blank { continue }
+            }
+            kept.append(row)
+        }
+        return kept
+    }
+
+    /// `rows` without the tables that show no cell (blank headers and no
+    /// rows, `TableTextBuilder.shownCells` empty): such a table draws
+    /// nothing and adds no height, in the window and in print — a body's
+    /// table is carried by its cells' characters, and this one has none
+    /// (the page draws an empty 16 pt box: a box of no band would need a
+    /// carrier and a drawing of its own). Where it stood between two lines
+    /// it reads as the paragraph break it is on the page (the lines above
+    /// and below it stay two paragraphs, `> before⏎> | | |⏎> |---|---|⏎>
+    /// after` draws as `> before⏎>⏎> after`); next to a paragraph break or
+    /// at the body's first or last line, as nothing. Its line stays in the
+    /// body's lines (`quotedBodyLines`), so the lines around it are read as
+    /// the page reads them (its nesting: a block on its header line).
+    private static func droppingTablesWithoutCells(
+        _ rows: inout [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)],
+        paragraphBreak: () -> AttributedString) {
+        func showsNoCell(_ line: QuotedBodyLine) -> Bool {
+            guard case .table(let headers, let cells, _) = line else { return false }
+            return cells.isEmpty && !headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        }
+        guard rows.contains(where: { showsNoCell($0.line) }) else { return }
+        var kept: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] = []
+        kept.reserveCapacity(rows.count + 1)
+        // A table was just left out.
+        var leftOut = false
+        for row in rows {
+            if showsNoCell(row.line) {
+                leftOut = true
+                continue
+            }
+            if leftOut {
+                leftOut = false
+                if row.line == .blank {
+                    // A second paragraph break in a row, or the body's first line.
+                    if kept.isEmpty || kept.last?.line == .blank { continue }
+                } else if let last = kept.last, last.line != .blank {
+                    kept.append((.blank, paragraphBreak(), nil))
+                }
+            }
+            kept.append(row)
+        }
+        // Nor the body's last line.
+        if leftOut, kept.last?.line == .blank { kept.removeLast() }
+        rows = kept
     }
 
     /// Each display formula's air in a quote's or an alert's body (1.17):
@@ -1850,7 +2484,7 @@ struct MarkdownRenderer: Sendable {
             case .heading(let level, _, _):
                 let font = headerAppKitFont(level: level)
                 return (.heading(level: level), below ? descent(font) : overCap(font))
-            case .code:
+            case .code, .table:
                 return (.box, scaled(BlockLayout.QuotedCode.air))
             case .displayMath:
                 // Its air on the heading's side (`spacingQuotedFormulas`).
@@ -2007,6 +2641,11 @@ struct MarkdownRenderer: Sendable {
         /// (`BlockLayout.QuotedHeading.printedPadding`); `level`:
         /// the size its formulas are typeset at.
         case heading(AttributedString, level: Int)
+        /// A table of the body (v1.18): its cells, printed as a table row
+        /// prints (`PrintableTableView`: print's table look, rules and
+        /// page cuts); `indent`: where it starts, the window's (the owning
+        /// item's text x, 0 at the body's margin).
+        case table(headers: [String], rows: [[String]], alignments: [TextAlignment], indent: CGFloat)
     }
 
     /// What print and PDF draw for a quote's or an alert's body, line by
@@ -2079,6 +2718,9 @@ struct MarkdownRenderer: Sendable {
                 // block's, none of the window's attributes.
                 defer { boxes += 1 }
                 return .code(String(line.text.characters), indent: line.column?.textIndent ?? 0, box: boxes)
+            case .table(let headers, let cells, let alignments):
+                return .table(headers: headers, rows: cells, alignments: alignments,
+                              indent: line.column?.textIndent ?? 0)
             case .rule:
                 // The window's rule line, printed as a rule outside a quote
                 // prints (its text; under an item, hung at the item's text).
@@ -2152,7 +2794,17 @@ struct MarkdownRenderer: Sendable {
             // The body's fenced blocks: the opening line starts a block, the
             // lines after it, its closing one included, are its code.
             let read = MarkdownBlockParser.quoteBodyFences(body.raw)
-            let (opensFence, inFence) = (read.opens, read.inside)
+            var (opensFence, inFence) = (read.opens, read.inside)
+            // A table (v1.18) as the page's definitions pre-pass reports one
+            // to its nesting: a block starting on its header line, its other
+            // lines no line of the nesting (`MarkdownBlockParser.tableEnd`).
+            for entry in body.lines {
+                guard case .table(_, let rows, _) = entry.line else { continue }
+                opensFence[entry.first] = true
+                for line in (entry.first + 1)..<min(body.raw.count, entry.first + 2 + rows.count) {
+                    inFence[line] = true
+                }
+            }
             // Who owns each source line, and how deep each item line is drawn
             // and under which item: the document's nesting, read line by line
             // as the definitions pre-pass reads a document. (`itemDepth` and
@@ -2187,9 +2839,10 @@ struct MarkdownRenderer: Sendable {
                     lines.append("")
                     lineOwners.append(nil)
                     roles.append(.text)
-                case .displayMath, .code, .emptyLines:
+                case .displayMath, .code, .emptyLines, .table:
                     // A display formula, a fenced block (`entry.first`: its
-                    // opening line) or a line of space stands in for its
+                    // opening line), a table (its header line) or a line of
+                    // space stands in for its
                     // block or paragraph, owned as the document's
                     // (`MarkdownBlockParser`); under the item that owns it, a
                     // formula or a fenced block is drawn in its column.
@@ -2503,6 +3156,94 @@ struct MarkdownRenderer: Sendable {
         return shown
     }
 
+    /// A table of a quote's or an alert's body (`QuotedBodyLine.table`,
+    /// v1.18, list item 16) as its line: a STAND-IN that the converter
+    /// replaces by the table row's own string (`BlockTextConverter
+    /// .splicingQuotedTables`, `TableTextBuilder.build`: one table renderer,
+    /// the page's), carrying what the table is built from
+    /// (`QuotedTableSource`: the cells, where its columns start — `column`'s
+    /// text x for a table a list item of the body owns, else the body's
+    /// margin — and its air above and below). Its characters are the cells'
+    /// inline Markdown in the table's reading order, one cell per line —
+    /// the table's own characters, so a body's search counts the same
+    /// before and after the converter (a formula's source stays its
+    /// characters: a cell with one marks the body as needing the math
+    /// engine, `QuotedTableSource.needsMath`, whose conversion search
+    /// reads), and its footnote references stay where the body's are read
+    /// (`FootnoteLinks`). Its formulas carry no formula mark: the converter
+    /// never reads the stand-in's lines as text with formulas.
+    ///
+    /// `standIn: .carrier` (a body that goes straight into the converter):
+    /// one space carries the source instead of the cells — the splice
+    /// throws the stand-in's characters away and builds the cells itself,
+    /// so rendering them here too was the same work twice, and the larger
+    /// part of what a quote's table cost over its page twin (a 10-column,
+    /// 2 000-row table opened in 1.9× the page's instructions). Whether
+    /// the table needs the math engine is then the page table's own gate
+    /// (`TableTextBuilder.needsMath`: only a cell with a `$` or a `&#`
+    /// reference can hold a formula, `formulaAtom`), which renders just
+    /// those cells.
+    func quotedTable(_ headers: [String], _ rows: [[String]], _ alignments: [TextAlignment],
+                     under column: ListItemColumn? = nil, airAbove: CGFloat = 0,
+                     airBelow: CGFloat = 0, standIn: QuotedTableStandIn = .cells) -> AttributedString {
+        if standIn == .carrier {
+            var carrier = AttributedString(" ")
+            carrier[QuotedTableSourceAttribute.self] = QuotedTableSource(
+                headers: headers, rows: rows, alignments: alignments, leading: column?.textIndent ?? 0,
+                airAbove: airAbove, airBelow: airBelow,
+                needsMath: TableTextBuilder.needsMath(headers: headers, rows: rows, style: .grid, renderer: self))
+            return carrier
+        }
+        var result = AttributedString()
+        var needsMath = false
+        for (index, cell) in TableTextBuilder.shownCells(headers: headers, rows: rows, alignments: alignments)
+            .enumerated() {
+            if index > 0 { result.append(AttributedString("\n")) }
+            #if DEBUG
+            Self.standInCellRenders.add()
+            #endif
+            var shown = renderInline(cell)
+            if BlockTextConverter.needsMath(shown) {
+                needsMath = true
+                shown[InlineFormulaAttribute.self] = nil
+            }
+            // One line per cell, as the table's (`TableTextBuilder.renderedCell`).
+            while let newline = shown.characters.firstIndex(of: "\n") {
+                shown.characters.replaceSubrange(newline...newline, with: " ")
+            }
+            result.append(shown)
+        }
+        // A table of one empty cell still needs a character to carry it.
+        if result.characters.isEmpty { result = AttributedString(" ") }
+        result[QuotedTableSourceAttribute.self] = QuotedTableSource(
+            headers: headers, rows: rows, alignments: alignments, leading: column?.textIndent ?? 0,
+            airAbove: airAbove, airBelow: airBelow, needsMath: needsMath)
+        return result
+    }
+
+    /// What a table's stand-in line in a rendered body holds (`quotedTable`,
+    /// `renderQuotedBody(_:tables:)`).
+    enum QuotedTableStandIn {
+        /// The cells' inline Markdown, one cell per line: for whoever reads
+        /// the rendered body itself — Find before the converter
+        /// (`DocumentSearch`), the footnote links (`FootnoteLinks`), print's
+        /// lines, the tests.
+        case cells
+        /// One carrier character: for a body that goes straight into the
+        /// converter (`BlockTextConverter.quotedBody` — the measurer, the
+        /// quote and alert views, the selection's strings), whose splice
+        /// replaces the stand-in whole (`splicingQuotedTables`): the same
+        /// converted string, its cells rendered once.
+        case carrier
+    }
+
+    #if DEBUG
+    /// Unit tests only: the cells rendered into a table's stand-in line
+    /// (`quotedTable` with `.cells`) — none while a body is measured or
+    /// converted for its view, whose stand-in is a carrier.
+    static let standInCellRenders = MarkdownBlockParser.ThreadCounter()
+    #endif
+
     /// One shown line of a quote or alert body.
     enum QuotedBodyLine: Equatable {
         /// A blank source line (a paragraph break).
@@ -2533,6 +3274,12 @@ struct MarkdownRenderer: Sendable {
         /// the item's first content (`> - ## h`, `> - a⏎>   ---`: a heading
         /// row, drawn with the item's marker).
         case heading(level: Int, title: String, source: String)
+        /// A table of the body (v1.18, list item 16; until then its lines
+        /// were joined into one line of text, "| a | b | |---|---| …"): its
+        /// cells as the page's table branch reads them
+        /// (`MarkdownBlockParser.tableCells`), drawn as the page draws a
+        /// table (`quotedTable`, one string with the body's text).
+        case table(headers: [String], rows: [[String]], alignments: [TextAlignment])
     }
 
     /// The lines a quote or alert body shows — screen (`renderQuotedBody`)
@@ -2581,8 +3328,15 @@ struct MarkdownRenderer: Sendable {
     /// shown line, the source line it starts on (`first`; a paragraph's
     /// formulas all name its first line, a fenced block its opening line):
     /// how the list lines of a body are read (`renderedQuotedBodyLines`).
+    ///
+    /// `anchors` (v1.18, `HTMLAnchors`): told, by source line, the `id`s of
+    /// the tags a quote's or an alert's HTML line no longer shows
+    /// (`QuotedHTMLLine`), in the body's order — the link targets
+    /// (`HeadingAnchors.targets`) and the drawn text's marks
+    /// (`quotedBodyRows`) read them; nil (every other reader) pays nothing.
     static func quotedBodyLinesIndexed(_ content: String, codeBlocks: Bool = true,
-                                       definitions: InlineDrawnWalk.Definitions)
+                                       definitions: InlineDrawnWalk.Definitions,
+                                       anchors: ((_ line: Int, _ names: [String]) -> Void)? = nil)
         -> (raw: [String], lines: [(line: QuotedBodyLine, first: Int)]) {
         let raw = content.components(separatedBy: "\n")
         // Read only if a line asks (`isQuotedRule`).
@@ -2599,18 +3353,123 @@ struct MarkdownRenderer: Sendable {
                                                                &columns), raw: raw))
         }
         let fences = bodyCodeBlocks(raw, content)
-        guard fences != nil || hasDollars else {
+        let tables = bodyTables(raw, content, fences: fences, hasDollars: hasDollars)
+        guard fences != nil || hasDollars || tables != nil else {
             // No block of its own: the body is its soft-break join.
             return (raw, standingLineBreaks(textLines(raw, headings: true, definitions: definitions,
-                                                      columns: &columns), raw: raw))
+                                                      anchors: anchors, columns: &columns), raw: raw))
         }
         let none = [Bool](repeating: false, count: raw.count)
         // A paragraph of `<br>` tags alone is read over the WHOLE body: a
         // fenced block next to it is no blank line (as at the top level).
         let zeros = [Int](repeating: 0, count: raw.count)
-        return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none, zeros), headings: true,
-                                                           definitions: definitions, &columns),
+        return (raw, standingLineBreaks(joinedAroundBlocks(raw, fences ?? (none, none, zeros), tables: tables,
+                                                           headings: true, definitions: definitions,
+                                                           anchors: anchors, &columns),
                                         raw: raw))
+    }
+
+    /// A table of a quote's or an alert's body (`bodyTables`): the line
+    /// after its last row (`end`) and its cells.
+    struct BodyTable {
+        let end: Int
+        let headers: [String]
+        let rows: [[String]]
+        let alignments: [TextAlignment]
+    }
+
+    #if DEBUG
+    /// Unit tests only: the lines `bodyTables` looked at — none in a body
+    /// without a `|`, at most one per line of a body (its cost is linear).
+    static let bodyTableReads = PrintedLayout.Count()
+    #endif
+
+    /// The tables of a body (`raw`, its lines; `content`, them joined), by
+    /// their header line (v1.18, list item 16) — read by the page's ONE
+    /// reader of a table's lines and cells (`MarkdownBlockParser.tableEnd`,
+    /// `tableCells`), on the lines that are no code and no formula: the
+    /// fenced blocks (`fences`) and the formula paragraphs
+    /// (`formulaParagraphs`, `hasDollars`) are read first, as the page reads
+    /// code, then `$$`, then tables (constraint 5). As on the page a table
+    /// starts on a header row over its separator row, whatever is above it
+    /// (it interrupts a paragraph), and its rows run on while they hold a
+    /// `|` and start no block. Not read as a table, as in 1.17: a header row
+    /// that is an ATX heading (the page takes the heading first), and a list
+    /// item whose first content is the header row (`> - | a |⏎>   |---|`,
+    /// `MarkdownBlockParser.markerTable`: the page's item-then-table reading,
+    /// which the body's line kinds have no place for). Nil — and nothing
+    /// but one scan for a `|` (`holdsByte`) — for a body without a pipe.
+    private static func bodyTables(_ raw: [String], _ content: String, fences: MarkdownBlockParser.QuoteBodyFences?,
+                                   hasDollars: Bool) -> [Int: BodyTable]? {
+        guard raw.count > 1, holdsByte(UInt8(ascii: "|"), in: content) else { return nil }
+        var standIns: [Bool]?
+        var tables: [Int: BodyTable] = [:]
+        var index = 0
+        while index + 1 < raw.count {
+            #if DEBUG
+            bodyTableReads.record()
+            #endif
+            let line = raw[index]
+            if fences?.opens[index] == true || fences?.inside[index] == true
+                || !line.utf8.contains(UInt8(ascii: "|")) {
+                index += 1
+                continue
+            }
+            guard mayBeTableSeparator(raw[index + 1]), let end = MarkdownBlockParser.bodyTableEnd(raw, at: index) else {
+                index += 1
+                continue
+            }
+            // Read only once a table is found: the formula paragraphs.
+            if hasDollars, standIns == nil {
+                let none = [Bool](repeating: false, count: raw.count)
+                standIns = formulaParagraphs(raw, fences ?? (none, none, [Int](repeating: 0, count: raw.count)))
+                    .standIns
+            }
+            guard standIns?[index] != true, standIns?[index + 1] != true else {
+                index += 1
+                continue
+            }
+            // A formula paragraph or a fenced block below ends the rows.
+            var last = index + 2
+            while last < end, standIns?[last] != true, fences?.opens[last] != true { last += 1 }
+            let cells = MarkdownBlockParser.tableCells(header: line, separator: raw[index + 1],
+                                                       rows: raw[(index + 2)..<last])
+            tables[index] = BodyTable(end: last, headers: cells.headers, rows: cells.rows,
+                                      alignments: cells.alignments)
+            index = last
+        }
+        return tables.isEmpty ? nil : tables
+    }
+
+    /// Whether `text` holds `byte`: `memchr` over its UTF-8 when it is
+    /// contiguous (a body's content is: joined lines), else a loop. The
+    /// gate `bodyTables` asks of EVERY body, so a quote without a `|` pays
+    /// a vectorized scan, not a loop over its bytes (measured on a 600 KB
+    /// body: 0.015 ms against 0.9 ms).
+    private static func holdsByte(_ byte: UInt8, in text: String) -> Bool {
+        text.utf8.withContiguousStorageIfAvailable { bytes -> Bool in
+            guard let base = bytes.baseAddress else { return false }
+            return memchr(base, Int32(byte), bytes.count) != nil
+        } ?? text.utf8.contains(byte)
+    }
+
+    /// Can `line` be a table's separator row: only `|`, `:`, `-`, spaces
+    /// and tabs, at least one `-` — what `MarkdownTheme
+    /// .tableSeparatorPattern` allows after `markerLine`, read over bytes.
+    /// A necessary condition only (`tableEnd` decides), so a body line with
+    /// pipes over a line of text costs no regular expression (and so does
+    /// a quote's lazy underline over one, `MarkdownBlockParser
+    /// .foldingLazyUnderlines`).
+    static func mayBeTableSeparator(_ line: String) -> Bool {
+        var dash = false
+        for byte in line.utf8 {
+            switch byte {
+            case UInt8(ascii: "-"): dash = true
+            case UInt8(ascii: "|"), UInt8(ascii: ":"), UInt8(ascii: " "), UInt8(ascii: "\t"): continue
+            default: return false
+            }
+        }
+        return dash
     }
 
     /// The blocks of code of a body (`raw`, its lines; `content`, them
@@ -2644,17 +3503,36 @@ struct MarkdownRenderer: Sendable {
     /// `fences` nil: a footnote's text, whose fences are no blocks of its
     /// own — the join reads them as it reads a body without blocks
     /// (`textLines`), and only blank lines end a formula paragraph.
+    ///
+    /// `tables` (v1.18): the body's tables by header line (`bodyTables`),
+    /// each a block of the join as a fenced block is — its header line
+    /// stands for it, its other lines are no line of the join — that
+    /// becomes its `.table` line.
     private static func joinedAroundBlocks(_ raw: [String], _ blockFences: MarkdownBlockParser.QuoteBodyFences?,
+                                           tables: [Int: BodyTable]? = nil,
                                            headings: Bool, definitions: InlineDrawnWalk.Definitions,
+                                           anchors: ((Int, [String]) -> Void)? = nil,
                                            _ columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
         let none = [Bool](repeating: false, count: raw.count)
         let fences = blockFences ?? (none, none, [Int](repeating: 0, count: raw.count))
         let (standIns, formulas) = formulaParagraphs(raw, blockFences)
+        // The join's blocks: the fenced blocks and the tables.
+        var blocks = blockFences
+        if let tables, var withTables = blocks {
+            for (header, table) in tables {
+                withTables.opens[header] = true
+                for line in (header + 1)..<table.end { withTables.inside[line] = true }
+            }
+            blocks = withTables
+        }
         var headingLines = Set<Int>()
-        let joined = joinSoftBreaksIndexed(raw, quoteBody: true, bodyFences: blockFences.map(fenceEdges),
+        var htmlLines: [Int: QuotedHTMLLine] = [:]
+        let joined = joinSoftBreaksIndexed(raw, quoteBody: true, bodyFences: blocks.map(fenceEdges),
                                            fencesAreBlocks: blockFences != nil,
                                            standIns: formulas.isEmpty ? nil : standIns,
                                            headingLine: headings ? { headingLines.insert($0) } : nil,
+                                           htmlLine: headings && raw.contains(where: leadsWithTag)
+                                               ? { htmlLines[$0] = $1 } : nil,
                                            definitions: definitions, tookHardBreak: nil)
         var result: [(line: QuotedBodyLine, first: Int)] = []
         result.reserveCapacity(joined.count + formulas.count)
@@ -2671,6 +3549,12 @@ struct MarkdownRenderer: Sendable {
         }
         for entry in joined {
             placeFormulas(before: entry.first)
+            if let table = tables?[entry.first] {
+                result.append((.table(headers: table.headers, rows: table.rows, alignments: table.alignments),
+                               entry.first))
+                previous = nil
+                continue
+            }
             if fences.opens[entry.first] {
                 var end = entry.first + 1
                 while end < raw.count, fences.inside[end] { end += 1 }
@@ -2680,7 +3564,8 @@ struct MarkdownRenderer: Sendable {
                 continue
             }
             bodyLine(entry, under: previous, raw: raw, headingLines: headings ? headingLines : nil,
-                     definitions: definitions, columns: &columns, into: &result)
+                     htmlLines: htmlLines, anchors: anchors, definitions: definitions, columns: &columns,
+                     into: &result)
             previous = entry
         }
         placeFormulas(before: raw.count)
@@ -2704,11 +3589,102 @@ struct MarkdownRenderer: Sendable {
     /// own). Every other dashed line there is a rule. Nil (a footnote's
     /// text): no heading; a dashed line is a rule unless it underlines a
     /// line of text (`isQuotedRule`), which stays its text.
+    ///
+    /// `htmlLines` (a quote's or an alert's body, v1.18 K40): what the join
+    /// made of its HTML lines (`QuotedHTMLLine`), each the line its Markdown
+    /// twin is — `<hr>` the rule `---` is, `<h2>T</h2>` the heading `## T`
+    /// is, a hidden wrapper no line, and a paragraph an HTML boundary parted
+    /// from a paragraph or a table right above it a blank line's paragraph
+    /// break after that one (`breaksAfter`; none after a heading, a rule,
+    /// code or a formula, as the twin needs no blank line there).
+    ///
+    /// `anchors` (`quotedBodyLinesIndexed(anchors:)`): told the `id`s of
+    /// the tags an HTML line no longer shows, by the line's index — a hidden
+    /// line's, a heading's own, a wrapper's dropped from the paragraph it
+    /// leads (one kept in it is the paragraph's, read with its text).
     private static func bodyLine(_ entry: (line: String, first: Int), under previous: (line: String, first: Int)?,
-                                 raw: [String], headingLines: Set<Int>?, definitions: InlineDrawnWalk.Definitions,
+                                 raw: [String], headingLines: Set<Int>?, htmlLines: [Int: QuotedHTMLLine] = [:],
+                                 anchors: ((Int, [String]) -> Void)? = nil,
+                                 definitions: InlineDrawnWalk.Definitions,
                                  columns: inout ParagraphColumns,
                                  into result: inout [(line: QuotedBodyLine, first: Int)]) {
         let line = entry.line
+        if !htmlLines.isEmpty, let html = htmlLines[entry.first] {
+            switch html {
+            case .hidden(let ids):
+                if !ids.isEmpty { anchors?(entry.first, ids) }
+                return
+            case .rule:
+                result.append((.rule(source: line), entry.first))
+                return
+            case .heading(let level, let title, let id):
+                if let id { anchors?(entry.first, [id]) }
+                result.append((.heading(level: level, title: title, source: line), entry.first))
+                return
+            case .breaksBefore:
+                if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
+            case .parted(let leading, let laterIds):
+                if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
+                // Each block before the last, as the page read it at the
+                // line's start: its paragraph and the break after it. The
+                // last block, and what joins it, reads on as a paragraph.
+                var rest = Substring(line)
+                var parted = true
+                for block in leading {
+                    guard rest.hasPrefix(block) else {
+                        parted = false
+                        break
+                    }
+                    rest = rest.dropFirst(block.count).drop { $0 == " " || $0 == "\t" }
+                }
+                if parted {
+                    for block in leading {
+                        result.append((.text(block), entry.first))
+                        result.append((.blank, entry.first))
+                    }
+                } else {
+                    rest = Substring(line)
+                }
+                // Its lone openers go, their ids standing for them as the
+                // page's layout events' do (a later block's `id` is no
+                // target there: `HTMLBlockSyntax.layoutEvents`).
+                let firstBlock = leading.isEmpty || !parted
+                var ids: [String] = []
+                // `rest` holds its whole paragraph; below it, the page's
+                // reach (`layoutCloserBelow`).
+                let shown = Self.withoutLoneOpeners(String(rest), leading: [], closedBelow: {
+                    MarkdownBlockParser.layoutCloserBelow($0, from: entry.first + 1, in: raw)
+                }) {
+                    if firstBlock, let id = HTMLBlockSyntax.layoutTag($0)?.id { ids.append(id) }
+                }
+                // Without its openers the paragraph must still be text: the
+                // page draws `<center>---` as the text "---" and `<p>- a` as
+                // "- a", which a body line reads as a rule or an item (a task
+                // box). Such a paragraph keeps its openers, as 1.17 drew it.
+                if shown.utf8.count != rest.utf8.count, isThematicBreak(shown) || ListMarker.read(shown) != nil {
+                    if !laterIds.isEmpty { anchors?(entry.first, laterIds) }
+                    bodyLine((String(rest), entry.first), under: previous, raw: raw, headingLines: headingLines,
+                             definitions: definitions, columns: &columns, into: &result)
+                    return
+                }
+                ids += laterIds
+                if !ids.isEmpty { anchors?(entry.first, ids) }
+                bodyLine((shown, entry.first), under: previous, raw: raw, headingLines: headingLines,
+                         definitions: definitions, columns: &columns, into: &result)
+                return
+            case .wrapperLead(let ids):
+                if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
+                // The paragraph's drawn text: without the wrapper unless its
+                // tags pair in it (`withoutLoneLead`).
+                let text = withoutLoneLead(line, lead: raw[entry.first])
+                if text.utf8.count != line.utf8.count {
+                    if !ids.isEmpty { anchors?(entry.first, ids) }
+                    bodyLine((text, entry.first), under: previous, raw: raw, headingLines: headingLines,
+                             definitions: definitions, columns: &columns, into: &result)
+                    return
+                }
+            }
+        }
         if isBlankLine(line) {
             result.append((.blank, entry.first))
             return
@@ -2721,8 +3697,12 @@ struct MarkdownRenderer: Sendable {
         if headingLines.contains(entry.first) {
             if let underline = MarkdownBlockParser.SetextUnderline(line) {
                 if let paragraph = result.last, case .text(let source) = paragraph.line {
+                    // A wrapper that leads the paragraph is no line of its
+                    // title: `<div>⏎text⏎===` is "text", as on the page.
+                    var titleFirst = paragraph.first
+                    if case .wrapperLead? = htmlLines[titleFirst], titleFirst + 1 < entry.first { titleFirst += 1 }
                     result[result.count - 1] = (setextHeading(level: underline.level, source: source,
-                                                              lines: raw[paragraph.first..<entry.first],
+                                                              lines: raw[titleFirst..<entry.first],
                                                               definitions: definitions),
                                                 paragraph.first)
                     return
@@ -2733,6 +3713,54 @@ struct MarkdownRenderer: Sendable {
             }
         }
         result.append((isThematicBreak(line) ? .rule(source: line) : .text(line), entry.first))
+    }
+
+    /// Whether a paragraph an HTML boundary starts under `line` stands a
+    /// blank line below it, as in its Markdown twin: under text (else one
+    /// paragraph) and under a table (else a row of it); never under a
+    /// heading, a rule, code or a formula, which a twin's next line follows
+    /// directly.
+    private static func breaksAfter(_ line: QuotedBodyLine?) -> Bool {
+        switch line {
+        case .text?, .table?: return true
+        default: return false
+        }
+    }
+
+    /// `line`, a paragraph of a body that the wrapper line `lead` leads
+    /// (`QuotedHTMLLine.wrapperLead`), as it is drawn: without the wrapper's
+    /// text when none of the layout tags it opens is closed in the rest.
+    /// Alone, they would show their characters where the page draws no
+    /// wrapper (`<div>⏎===` is "===", `<div>⏎text⏎<h2>T</h2>⏎</div>` the
+    /// text "text"). With a closer there (`</div>` on a line of its text, or
+    /// the closing wrapper the join gave it) the pair hides both (K12) and
+    /// the line is kept as written, as before 1.18 (also when only some of
+    /// its tags are closed: dropped, the others' closers would show).
+    private static func withoutLoneLead(_ line: String, lead: String) -> String {
+        var trimmed = lead
+        while trimmed.last == " " || trimmed.last == "\t" { trimmed.removeLast() }
+        let prefix = paragraphLine(trimmed, first: true, quoteBody: true)
+        guard line.hasPrefix(prefix), case .tags(let tags)? = HTMLImageSyntax.scan(lead[...]) else { return line }
+        let rest = line.dropFirst(prefix.count).drop { $0 == " " }
+        let lowered = rest.lowercased()
+        /// Whether `</name` followed by `>` or white space is in the rest.
+        func closes(_ name: String) -> Bool {
+            var from = lowered.startIndex
+            while let found = lowered.range(of: "</" + name, range: from..<lowered.endIndex) {
+                if found.upperBound == lowered.endIndex || [">", " ", "\t"].contains(lowered[found.upperBound]) {
+                    return true
+                }
+                from = found.upperBound
+            }
+            return false
+        }
+        // Each NAME is looked for once: the names are only the layout ones
+        // (`HTMLBlockSyntax.layoutTags`, a handful), so a lead of a thousand
+        // `<div>`s scans the rest a few times, never its tags times its
+        // length (rev-h12: `> ` + `<div>` x 4000 over 4000 lines took 8 s
+        // to open).
+        var asked = Set<String>()
+        return tags.layout.contains { asked.insert($0.tag.name).inserted && closes($0.tag.name) } ? line : String(rest)
     }
 
     /// The ATX heading a body line the join read as one stands for: the
@@ -2849,17 +3877,23 @@ struct MarkdownRenderer: Sendable {
     /// `isQuotedRule`. A body with a block or a formula is read by
     /// `joinedAroundBlocks`.
     private static func textLines(_ raw: [String], headings: Bool, definitions: InlineDrawnWalk.Definitions,
+                                  anchors: ((Int, [String]) -> Void)? = nil,
                                   columns: inout ParagraphColumns) -> [(line: QuotedBodyLine, first: Int)] {
         var headingLines = Set<Int>()
+        // Only a line led by `<` is ever reported (`quotedHTMLShape`): a
+        // body without one passes no callback, so it allocates none.
+        var htmlLines: [Int: QuotedHTMLLine] = [:]
         let joined = joinSoftBreaksIndexed(raw, quoteBody: true,
                                            headingLine: headings ? { headingLines.insert($0) } : nil,
+                                           htmlLine: headings && raw.contains(where: leadsWithTag)
+                                               ? { htmlLines[$0] = $1 } : nil,
                                            definitions: definitions, tookHardBreak: nil)
         var result: [(line: QuotedBodyLine, first: Int)] = []
         result.reserveCapacity(joined.count)
         for index in joined.indices {
             bodyLine(joined[index], under: index > 0 ? joined[index - 1] : nil, raw: raw,
-                     headingLines: headings ? headingLines : nil, definitions: definitions, columns: &columns,
-                     into: &result)
+                     headingLines: headings ? headingLines : nil, htmlLines: htmlLines, anchors: anchors,
+                     definitions: definitions, columns: &columns, into: &result)
         }
         return result
     }
@@ -3901,6 +4935,12 @@ struct MarkdownRenderer: Sendable {
     /// Linear in the line, no recursion (a link's text is part of the same
     /// pass), so 10 000 `[` or `*` cannot overflow the parse task's stack.
     private func renderInlineFormatting(_ text: String) -> AttributedString {
+        draw(parsedInline(text))
+    }
+
+    /// The pass of `renderInlineFormatting` up to its drawing: the nodes,
+    /// their spans and the anchors (`inlineAnchorNames` reads only those).
+    private func parsedInline(_ text: String) -> InlineParse {
         // Native contiguous UTF-8 storage up front (a no-op unless the line is
         // a lazily bridged NSString, e.g. from `components(separatedBy:)`):
         // `InlineSyntaxScanner` reads that storage directly, and would
@@ -3923,6 +4963,8 @@ struct MarkdownRenderer: Sendable {
         // Bytes the tag lexer looked at (`HTMLInlineTag.scan`): linear, no
         // scan reaches past the next `<`.
         var tagReach = 0
+        // Whether text stands before a `<sub>` / `<sup>` on its line.
+        var lineText = HTMLInlineTag.LineText(text)
 
         while let byte = remaining.utf8.first {
             var plainLimit = remaining.endIndex
@@ -4015,6 +5057,13 @@ struct MarkdownRenderer: Sendable {
                         remaining = rest
                         continue
                     }
+                    // A table's tags draw nothing, alone or paired (`Meaning
+                    // .table`); a run of them between two visible characters
+                    // is one space. Read where any tag is read (below).
+                    if tag.meaning == .table, !escapesDisabled, tag.end <= plainLimit {
+                        remaining = afterTableTags(rest, in: text, limit: plainLimit, reach: &tagReach, &parse)
+                        continue
+                    }
                     // Every other tag is markup only as half of a PAIR in this
                     // text: an opener waits as its own text node, which a
                     // closer of its name turns into nothing (`openTag`,
@@ -4023,7 +5072,13 @@ struct MarkdownRenderer: Sendable {
                     // text), and where it would hold the start of a formula
                     // (an `&#36;` delimiter in a value), the formula being
                     // decided first (constraint 23).
-                    if !escapesDisabled, tag.end <= plainLimit, tag.mayPair {
+                    // A `<sub>` / `<sup>` after text on its line is no
+                    // markup: drawn flat, `2<sup>10</sup>` would read "210"
+                    // (`HTMLInlineTag.LineText`); its closer then closes
+                    // nothing, so both stay as written, as in 1.17.
+                    let readAsWritten = !tag.isClosing && (tag.name == .sub || tag.name == .sup)
+                        && lineText.standsBefore(remaining.startIndex, in: text)
+                    if !escapesDisabled, tag.end <= plainLimit, tag.mayPair, !readAsWritten {
                         if !tag.isClosing {
                             parse.openTag(tag, at: remaining.startIndex)
                             remaining = rest
@@ -4072,7 +5127,60 @@ struct MarkdownRenderer: Sendable {
         #if DEBUG
         if tagReach > 0 { Self.inlineTagWorkForTesting += tagReach + parsed.tagOperations }
         #endif
-        return draw(parsed)
+        return parsed
+    }
+
+    /// The names of the HTML anchors in one inline text, in reading order:
+    /// the `id` of every tag PAIR the inline pass makes there and the
+    /// `name` of an `<a>` pair (`<a id="top"></a>`, `<a name="x">Title</a>`,
+    /// `<span id="y">…</span>`), character references decoded — what a
+    /// browser registers as the targets of `#top`, `#x`, `#y`. The pass
+    /// alone decides (constraint 23): an opener without its closer is text
+    /// and no anchor. Asked on demand, never on the drawing path: a heading's
+    /// title when a link is followed (`HTMLAnchors`), a row that draws
+    /// nothing before the parser leaves it out (its anchors go to the block
+    /// after it, `MarkdownBlock.anchorsAbove`).
+    func inlineAnchorNames(_ text: String) -> [String] {
+        anchorEntries(of: parsedInline(text)).flatMap(\.names)
+    }
+
+    /// The anchors of a quote's or an alert's body that draws nothing
+    /// (`MarkdownBlockParser.quoteBodyDrawsNothing`), which is then no
+    /// block: the `id`s of the HTML lines the body no longer shows (v1.18
+    /// K40, `> <div id="x">`: `quotedBodyLinesIndexed(anchors:)`), then the
+    /// anchors the inline pass names in its text and they do not
+    /// (`> <a id="x"></a>`, `> <div id="x">⏎> </div>` read as a pair). The
+    /// parser gives them to the block after the quote (`anchorPositions`), as
+    /// the page gives the `id` of a line that draws nothing (`<div id="x">`
+    /// alone): a link to `#x` keeps a target while the document has a block
+    /// (rev-h12 N6). Asked only of such a body, rare and short.
+    func anchorsOfQuotedBodyDrawingNothing(_ content: String) -> [String] {
+        guard HTMLAnchors.mayHoldAnchor(content) else { return [] }
+        var names: [String] = []
+        _ = Self.quotedBodyLinesIndexed(content, definitions: inlineDefinitions, anchors: { names += $1 })
+        var read = Set(names)
+        for name in inlineAnchorNames(content) where read.insert(name).inserted { names.append(name) }
+        return names
+    }
+
+    /// The anchors of a finished parse, by the node they stand at, in node
+    /// order (a nested pair closes before the one around it), each with its
+    /// names (`id`, then an `<a>`'s `name`), decoded; values that are empty
+    /// or hold the mark's separators (`InlineAnchorAttribute`) are no names.
+    private func anchorEntries(of parse: InlineParse) -> [(node: Int, names: [String])] {
+        guard !parse.anchorSpots.isEmpty else { return [] }
+        var spots = parse.anchorSpots
+        if !zip(spots, spots.dropFirst()).allSatisfy({ $0.node <= $1.node }) {
+            spots.sort { $0.node < $1.node }
+        }
+        return spots.compactMap { spot in
+            let names = [spot.id, spot.name].compactMap { range -> String? in
+                guard let range else { return nil }
+                let value = decodedText(String(parse.text[range]))
+                return InlineAnchorAttribute.isName(value) ? value : nil
+            }
+            return names.isEmpty ? nil : (spot.node, names)
+        }
     }
 
     /// What follows an inline HTML comment, which the pass draws as nothing
@@ -4098,6 +5206,30 @@ struct MarkdownRenderer: Sendable {
             parse.dropTrailingSpaces()
             rest = rest[rest.endIndex...]
         }
+        return rest
+    }
+
+    /// The text after a table tag (`HTMLInlineTag.Meaning.table`, #68 T9),
+    /// and the space it stands for: the run of table tags and white space
+    /// starting at `rest` is one cell boundary — nothing at the start or
+    /// the end of the text or beside a space, ONE space between two visible
+    /// characters (`A</td><td>B` is "A B", `<td>A</td>` is "A"). A heading's
+    /// id keeps its spaces and takes no tag as text (as `<br>`). Each tag of
+    /// the run is lexed once and consumed: linear.
+    private func afterTableTags(_ rest: Substring, in text: String, limit: String.Index, reach: inout Int,
+                                _ parse: inout InlineParse) -> Substring {
+        guard !commentSpacesKept else { return rest }
+        func isSpace(_ c: Character) -> Bool { c == " " || c == "\t" }
+        var rest = rest.drop(while: isSpace)
+        while rest.first == "<", let tag = HTMLInlineTag.scan(rest, reach: &reach), tag.meaning == .table,
+              tag.end <= limit {
+            rest = text[tag.end...].drop(while: isSpace)
+        }
+        guard let next = rest.first, next != "\n", next != "\r" else {
+            parse.dropTrailingSpaces()
+            return rest
+        }
+        if !parse.endsWithSpaceOrIsEmpty { parse.append(.atom(bodyCharacters(" "), .body)) }
         return rest
     }
 
@@ -4202,11 +5334,24 @@ struct MarkdownRenderer: Sendable {
         /// A pair was made: some nodes are `.hidden`.
         private var hasHiddenTags = false
         /// An opening tag waiting for its closer: its text node, and the
-        /// `href` it was written with (`<a>`).
+        /// `href` it was written with (`<a>`), its `id` and an `<a>`'s
+        /// `name` (an anchor once the pair is made: `anchorSpots`).
         private struct OpenTag {
             let node: Int
             let href: Range<String.Index>?
+            var id: Range<String.Index>? = nil
+            var name: Range<String.Index>? = nil
         }
+        /// A pair whose opener has an `id` (or an `<a>` a `name`): an HTML
+        /// anchor at the opener's node, a target of `#id` links
+        /// (`MarkdownRenderer.anchorEntries`, `InlineAnchorAttribute`).
+        struct AnchorSpot {
+            let node: Int
+            let id: Range<String.Index>?
+            let name: Range<String.Index>?
+        }
+        /// The anchors of the pairs made, in the order they CLOSED.
+        private(set) var anchorSpots: [AnchorSpot] = []
         /// Per tag name (`HTMLInlineTag.Name.stack`), its openers waiting
         /// for a closer, nearest last. Empty until the text's first opener;
         /// what is left at the end is never walked (those openers stay text).
@@ -4319,7 +5464,8 @@ struct MarkdownRenderer: Sendable {
             if openTags.isEmpty {
                 openTags = Array(repeating: [], count: HTMLInlineTag.Name.stackCount)
             }
-            openTags[stack].append(OpenTag(node: nodes.count - 1, href: tag.href))
+            openTags[stack].append(OpenTag(node: nodes.count - 1, href: tag.href, id: tag.id,
+                                           name: tag.name == .a ? tag.anchorName : nil))
             #if DEBUG
             tagOperations += 1
             #endif
@@ -4346,6 +5492,9 @@ struct MarkdownRenderer: Sendable {
             nodes[opener.node] = .hidden
             nodes.append(.hidden)
             hasHiddenTags = true
+            if opener.id != nil || opener.name != nil {
+                anchorSpots.append(AnchorSpot(node: opener.node, id: opener.id, name: opener.name))
+            }
             let start = opener.node + 1
             let end = nodes.count - 1
             guard start < end else { return true }
@@ -4357,7 +5506,7 @@ struct MarkdownRenderer: Sendable {
                     links.append(LinkSpan(start: start, end: end, url: url(href), isAnchor: true))
                     hasAnchorLinks = true
                 }
-            case .span, .layout, .lineBreak:
+            case .span, .layout, .lineBreak, .table:
                 break
             }
             return true
@@ -4533,7 +5682,7 @@ struct MarkdownRenderer: Sendable {
                 case .bold: strong[span.start] += 1; strong[span.end] -= 1
                 case .italic: emphasis[span.start] += 1; emphasis[span.end] -= 1
                 case .code, .kbd: code[span.start] += 1; code[span.end] -= 1
-                case .link, .span, .lineBreak, .layout: break
+                case .link, .span, .lineBreak, .layout, .table: break
                 }
             }
         }
@@ -4602,10 +5751,28 @@ struct MarkdownRenderer: Sendable {
         var result = AttributedString()
         var pending = ""
         var pendingStyle = InlineStyle()
+        // HTML anchors (`InlineAnchorAttribute`): where each stands in the
+        // drawn text, in UTF-16 units — the drawn length is kept only when
+        // the text has one (`anchorNode` is never reached otherwise). The
+        // text still pending counts as it will be drawn: each piece decoded
+        // alone when it holds a character reference or an escape (a
+        // reference never spans two pieces: a tag or a delimiter stands
+        // between them), so the count stays one pass.
+        let anchors = anchorEntries(of: parse)
+        var nextAnchor = 0
+        var anchorNode = anchors.first?.node ?? Int.max
+        var drawnLength = 0
+        var pendingLength = 0
+        var anchorPositions: [(position: Int, names: [String])] = []
+        func appendDrawn(_ attr: AttributedString) {
+            result.append(attr)
+            if !anchors.isEmpty { drawnLength += Self.utf16Length(attr) }
+        }
         func flushText() {
             guard !pending.isEmpty else { return }
             let decoded = decodedText(pending)
             pending = ""
+            pendingLength = 0
             // E-mail addresses in text outside links are links (GFM).
             let emails = pendingStyle.link < 0 && decoded.utf8.contains(UInt8(ascii: "@"))
                 ? Self.emailAutolinks(in: decoded) : []
@@ -4619,42 +5786,99 @@ struct MarkdownRenderer: Sendable {
                     attr.setDualForeground(theme.textColor)
                     if pendingStyle.code { attr.setDualBackground(theme.codeBackgroundColor) }
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
-                    result.append(attr)
+                    appendDrawn(attr)
                 }
                 if !email.isEmpty {
                     let address = String(decoded[email])
                     var attr = autolinkText(address, url: URL(string: "mailto:" + address))
                     restyle(&attr, .body, pendingStyle)
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
-                    result.append(attr)
+                    appendDrawn(attr)
                 }
                 start = email.upperBound
             }
         }
         for (index, node) in nodes.enumerated() {
+            if index == anchorNode {
+                // The anchor's own node (its opener, drawn as nothing).
+                anchorPositions.append((drawnLength + pendingLength, anchors[nextAnchor].names))
+                nextAnchor += 1
+                anchorNode = nextAnchor < anchors.count ? anchors[nextAnchor].node : Int.max
+            }
             let style = styles[index]
             switch node {
             case .text(let text):
                 guard !text.isEmpty else { continue }
                 if style != pendingStyle { flushText(); pendingStyle = style }
                 pending += text
+                if !anchors.isEmpty {
+                    let decodes = text.utf8.contains { $0 == UInt8(ascii: "&") || $0 == UInt8(ascii: "\\") }
+                    pendingLength += decodes ? decodedText(String(text)).utf16.count : text.utf16.count
+                }
             case .delimiter(let run):
                 let count = parse.delimiters.runs[run].count
                 guard count > 0 else { continue }
                 if style != pendingStyle { flushText(); pendingStyle = style }
                 pending += String(repeating: Character(Unicode.Scalar(parse.delimiters.runs[run].character)),
                                   count: count)
+                pendingLength += count
             case .atom(var attr, let font):
                 flushText()
                 restyle(&attr, font, style)
                 finish(&attr, style, parse.links, linkInEmphasis)
-                result.append(attr)
+                appendDrawn(attr)
             case .hidden:
                 continue
             }
         }
         flushText()
+        if !anchorPositions.isEmpty, drawnLength > 0 {
+            Self.markAnchors(anchorPositions, in: &result)
+        }
         return result
+    }
+
+    /// `text`'s length in UTF-16 units (an `NSString`'s, which the text
+    /// views count in).
+    private static func utf16Length<Text: AttributedStringProtocol>(_ text: Text) -> Int {
+        text.unicodeScalars.reduce(0) { $0 + ($1.value > 0xFFFF ? 2 : 1) }
+    }
+
+    /// Puts `InlineAnchorAttribute` on the drawn text: over the WHOLE run
+    /// (characters of one look) that holds each anchor's position, so the
+    /// mark adds no run boundary — no glyph, kerning, line break or height
+    /// can change for it — with the anchor's offset from the run's start.
+    /// An anchor after the last character goes to the last run, one past
+    /// its end (its line is the last). `positions` ascend (node order).
+    /// One walk over the runs: linear.
+    private static func markAnchors(_ positions: [(position: Int, names: [String])],
+                                    in text: inout AttributedString) {
+        var marks: [(range: Range<AttributedString.Index>, value: String)] = []
+        var next = 0
+        var runStart = 0
+        var last: (range: Range<AttributedString.Index>, start: Int, length: Int)?
+        var entries: [(offset: Int, names: [String])] = []
+        for run in text.runs {
+            guard next < positions.count else { break }
+            let length = utf16Length(text[run.range])
+            while next < positions.count, positions[next].position < runStart + length {
+                entries.append((max(positions[next].position - runStart, 0), positions[next].names))
+                next += 1
+            }
+            if !entries.isEmpty {
+                marks.append((run.range, InlineAnchorAttribute.value(entries)))
+                entries = []
+            }
+            last = (run.range, runStart, length)
+            runStart += length
+        }
+        if next < positions.count, let last {
+            // After the last character: the last run, one past its end.
+            var tail = marks.last?.range == last.range ? InlineAnchorAttribute.entries(marks.removeLast().value) : []
+            for anchor in positions[next...] { tail.append((last.length, anchor.names)) }
+            marks.append((last.range, InlineAnchorAttribute.value(tail)))
+        }
+        for mark in marks { text[mark.range][InlineAnchorAttribute.self] = mark.value }
     }
 
     /// The font an atom was drawn in (its own parser's `setDualFont` call),
@@ -4812,7 +6036,47 @@ struct MarkdownRenderer: Sendable {
         return out
     }
 
-    /// Inline images stay text — an italic "[Image: alt]" placeholder (real
+    /// The words an inline image stands as in the text: "[Image]" without
+    /// alt text, "[Image: alt]" with it, in the reader's language (#69, the
+    /// owner's O11: a placeholder the app writes into the document is
+    /// interface text; the alt is the author's and goes in as written).
+    /// Looked up ONCE per process (`shown`), never per image: a document
+    /// with thousands of pictures costs no lookup more than one with none
+    /// (`InterfaceTextsTests.testLookupsDoNotGrowWithTheDocument`).
+    /// Nothing reads these words back: a picture's text is known by its
+    /// `ImagePlaceholderAttribute` (direction), its click by its `.link`,
+    /// and the footnote rule reads the source (`FootnoteReferenceScan`), so
+    /// a translation changes what the reader sees, copies, finds and prints,
+    /// and nothing else.
+    struct ImagePlaceholderWords: Sendable {
+        /// "[Image]".
+        let untitled: String
+        /// "[Image: <slot>]": the alt fills the slot as written (no isolate
+        /// around it, as before 1.18).
+        let titled: L10n.Template
+
+        /// The words a heading's id reads (`headingAnchorText`): English in
+        /// every language, no lookup.
+        static let anchorText = ImagePlaceholderWords(
+            untitled: "[Image]", titled: L10n.Template("[Image: \(L10n.Template.slot(0))]"))
+
+        /// The reader's language (English in tests: `L10n`'s seam).
+        static let shown = ImagePlaceholderWords(
+            untitled: L10n.tr("[Image]"),
+            titled: L10n.Template(L10n.tr("[Image: \(L10n.Template.slot(0))]")))
+    }
+
+    /// This renderer writing `words` in an inline image's place: a test
+    /// renders another language's placeholder with it (the lookups read the
+    /// reader's language once per process; nothing process-wide changes).
+    func withImagePlaceholderWords(_ words: ImagePlaceholderWords) -> MarkdownRenderer {
+        var copy = self
+        copy.imagePlaceholderWords = words
+        return copy
+    }
+
+    /// Inline images stay text — an italic "[Image: alt]" placeholder
+    /// (`ImagePlaceholderWords`; real
     /// pictures inside a paragraph would break the `.exact` text rows). Same
     /// grammar as standalone image blocks (`InlineSyntaxScanner`): inline
     /// destinations with titles / `<…>`, and reference images through the
@@ -4826,7 +6090,8 @@ struct MarkdownRenderer: Sendable {
               let image = InlineSyntaxScanner.image(atStartOf: remaining, references: referenceDefinitions,
                                                     pairs: pairs) else { return nil }
 
-        var attr = AttributedString(image.alt.isEmpty ? "[Image]" : "[Image: \(decodedText(image.alt))]")
+        let words = imagePlaceholderWords ?? ImagePlaceholderWords.shown
+        var attr = AttributedString(image.alt.isEmpty ? words.untitled : words.titled(decodedText(image.alt)))
         attr.setDualFont(size: scaled(14), italic: true, fonts: theme.fonts)
         attr.setDualForeground(theme.secondaryTextColor)
         // A picture: neutral to the direction of the text around it.
@@ -4891,6 +6156,72 @@ struct MarkdownRenderer: Sendable {
         leadPlainLine(&lines, .linesOfSpace)
         return lines
     }
+
+    /// `line` (one paragraph) lined up as `alignment`: the alignment set
+    /// on each of its paragraph styles, everything else they say kept
+    /// (Comfortable's line height, a hard break's lines, a right-to-left
+    /// paragraph's direction), a style made for a run without one. Read
+    /// through `NSAttributedString` (reading the AppKit key off an
+    /// `AttributedString` run warns: `NSParagraphStyle` is not `Sendable`)
+    /// and written back run by run, so the document's own attributes
+    /// (links, footnote marks, formulas) stay as they are. TextKit wraps a
+    /// line the same at any alignment: the measured height does not change.
+    static func aligned(_ line: AttributedString, _ alignment: MarkdownBlock.Alignment) -> AttributedString {
+        let textAlignment: NSTextAlignment
+        switch alignment {
+        case .natural: return line
+        case .center: textAlignment = .center
+        case .right: textAlignment = .right
+        }
+        guard let appKit = try? NSAttributedString(line, including: \.appKit), appKit.length > 0 else { return line }
+        var result = line
+        appKit.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: appKit.length)) { value, range, _ in
+            guard let target = Range(range, in: result) else { return }
+            let style = ((value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle)
+                ?? NSMutableParagraphStyle()
+            style.alignment = textAlignment
+            if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
+                result[target].mergeAttributes(container, mergePolicy: .keepNew)
+            }
+        }
+        return result
+    }
+
+    /// Whether a rendered paragraph draws nothing a reader could see: no
+    /// character but the white space HTML collapses (space, tab, line
+    /// feed), and no run that stands for something drawn — a picture's
+    /// placeholder, a formula, a code chip even of a space
+    /// (`TextDirection.isNeutral`), a task box, a line of space
+    /// (`emptyLines`). THE one test of an empty rendering (#68 F1): a
+    /// paragraph made only of tag pairs with nothing inside
+    /// (`<span></span>`, `<b> </b> <i></i>`) is no row, as a paragraph that
+    /// is only an HTML comment never was one — the block list leaves it
+    /// out (`MarkdownBlockParser.renderPendingRows`), so does a quote's or
+    /// an alert's body (`quotedBodyRows`). A no-break or an em space
+    /// (`&nbsp;`, `&emsp;`) and a hard break (`<br>`, `lineBreak`) are
+    /// drawn: GitHub gives such a paragraph a line, and a README's
+    /// `&nbsp;` line is the space its writer asked for. Decided on what the
+    /// inline pass DREW, never by a second reading of the source: the pair
+    /// rule (K12) lives in the inline pass alone. A row of text stops at
+    /// its first other character (`drawsNothingCharactersForTesting` counts
+    /// the characters looked at): no pass over ordinary text.
+    static func drawsNothing(_ text: AttributedString) -> Bool {
+        for character in text.characters {
+            #if DEBUG
+            drawsNothingCharactersForTesting.add()
+            #endif
+            if character != " " && character != "\t" && character != "\n" { return false }
+        }
+        return !text.runs.contains { run in
+            TextDirection.isNeutral(run) || run[TaskBoxAttribute.self] != nil || run[EmptyLineAttribute.self] != nil
+        }
+    }
+
+    #if DEBUG
+    /// Characters `drawsNothing` has looked at, per thread (parses run off
+    /// the main thread, several at once): one per row of ordinary text.
+    static let drawsNothingCharactersForTesting = MarkdownBlockParser.ThreadCounter()
+    #endif
 
     /// Marks every break in `content` (an item's or a definition's text)
     /// with `lead`: the indent characters that text's first line starts

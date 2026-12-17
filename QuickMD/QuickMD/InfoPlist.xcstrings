@@ -33,25 +33,25 @@
       }
     },
     "NSHumanReadableCopyright" : {
-      "comment" : "The copyright line in the About window. Keep the company name as it is.",
+      "comment" : "The copyright line in the About window. Keep the holder's name as it is.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copyright © 2025 Falami Studio. All rights reserved."
+            "value" : "Copyright © 2026 Bartosz Sroczyński. All rights reserved."
           }
         },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copyright © 2025 Falami Studio. All rights reserved."
+            "value" : "Copyright © 2026 Bartosz Sroczyński. All rights reserved."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Copyright © 2025 Falami Studio. All rights reserved."
+            "value" : "Copyright © 2026 Bartosz Sroczyński. All rights reserved."
           }
         }
       }

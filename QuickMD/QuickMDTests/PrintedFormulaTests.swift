@@ -2079,18 +2079,26 @@ final class PrintedFormulaTests: XCTestCase {
                                                     background: options.palette.formulaPage),
                                       "\(label): the formula's ink")
                     // Box by box, in the box's own columns: a line cut short of a
-                    // glyph is clear of it, however low it runs beside it.
+                    // glyph is clear of it, however low it runs beside it. Only
+                    // the box's columns are PDFKit's; its top is the next line's
+                    // own ink there, in its colour (macOS 15 makes the boxes a
+                    // line high, 1.5 pt above the glyphs).
+                    var compared = 0
                     for box in boxes {
                         let minX = max(formula.minX - 1, box.minX), maxX = min(formula.maxX + 1, box.maxX)
                         guard maxX > minX else { continue }
                         let columns = CGRect(x: minX, y: bottom, width: maxX - minX, height: formula.maxY + 2 - bottom)
                         guard let ink = try inkExtent(on: page, in: columns, colour: linked ? link : plain,
-                                                      background: options.palette.formulaPage) else { continue }
-                        XCTAssertGreaterThanOrEqual(ink.bottom, box.maxY,
+                                                      background: options.palette.formulaPage),
+                              let glyph = try inkExtent(on: page, in: columns, colour: linked ? plain : link,
+                                                        background: options.palette.formulaPage) else { continue }
+                        compared += 1
+                        XCTAssertGreaterThanOrEqual(ink.bottom, glyph.top,
                                                     "\(label): the formula's ink over x \(minX)..<\(maxX) ends at y "
-                                                    + "\(ink.bottom), the next line's glyph box there reaches y \(box.maxY)",
-                                                    file: file, line: line)
+                                                    + "\(ink.bottom), the next line's ink there reaches y \(glyph.top) "
+                                                    + "(its box \(box))", file: file, line: line)
                     }
+                    XCTAssertGreaterThan(compared, 0, "\(label): a glyph of the next line under the formula's ink")
                 }
             }
         }
@@ -3367,5 +3375,74 @@ enum PDFObjects {
         var format = CGPDFDataFormat.raw
         guard let data = CGPDFStreamCopyData(form, &format) as Data?, !data.isEmpty else { return [] }
         return [1]
+    }
+}
+
+// MARK: - Formulas in an aligned paragraph (#68 T6)
+
+extension PrintedFormulaTests {
+
+    /// A centred and a right-aligned paragraph with two inline formulas
+    /// each print every formula as its own outlines on its placeholder (the
+    /// position check of `testEveryFormulaPrintsAsOutlinesOnItsPlaceholder`),
+    /// and the placeholders stand among the line's words where the line is
+    /// lined up: the centred line centred on the column, the right one
+    /// ending at its edge, each formula between the words around it.
+    func testFormulasInAnAlignedParagraphPrintOnTheirPlaceholders() async throws {
+        let first = #"E = mc^2"#, second = #"\frac{a_1}{b_2}"#
+        let markdown = """
+            <div align="center">
+
+            Ctop $\(first)$ cmid $\(second)$ cend.
+
+            </div>
+
+            <div align="right">
+
+            Rtop $\(first)$ rmid $\(second)$ rend.
+
+            </div>
+            """
+        let options = options()
+        let data = try await export(markdown, options)
+        let page = try XCTUnwrap(try pages(data).first)
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        var found = placeholders(page)
+        XCTAssertEqual(found.count, 4, "two formulas on each line")
+        var printed: [(String, MathFormula.Typeset, CGRect)] = []
+        for latex in [first, second, first, second] {
+            let typeset = try inline(latex)
+            guard let rect = take(typeset.size, from: &found) else {
+                XCTFail("\(latex): no placeholder of its size")
+                continue
+            }
+            printed.append((latex, typeset, rect))
+        }
+        for (latex, typeset, rect) in printed {
+            let own = try ownDrawing(typeset, in: rect)
+            XCTAssertGreaterThan(ink(own), 40, "\(latex): draws")
+            XCTAssertLessThan(differing(try raster(page, rect), own), 0.02, "\(latex): its own outlines, in place")
+        }
+        guard printed.count == 4 else { return }
+        func word(_ text: String) throws -> CGRect {
+            let selection = try XCTUnwrap(pdf.findString(text, withOptions: []).first, text)
+            return selection.bounds(for: try XCTUnwrap(selection.pages.first))
+        }
+        let width = try XCTUnwrap(pdf.page(at: 0)).bounds(for: .mediaBox).width
+        let margin = (width - PrintableMath.columnWidth) / 2
+        for (index, words) in [["Ctop", "cmid", "cend."], ["Rtop", "rmid", "rend."]].enumerated() {
+            let (top, mid, end) = (try word(words[0]), try word(words[1]), try word(words[2]))
+            let (a, b) = (printed[2 * index].2, printed[2 * index + 1].2)
+            XCTAssertLessThan(top.maxX, a.minX, words[0])
+            XCTAssertLessThan(a.maxX, mid.minX, words[1])
+            XCTAssertLessThan(mid.maxX, b.minX, words[1])
+            XCTAssertLessThan(b.maxX, end.minX, words[2])
+            XCTAssertEqual(a.midY, top.midY, accuracy: 8, "\(words[0]): on its line")
+            if index == 0 {
+                XCTAssertEqual((top.minX + end.maxX) / 2, width / 2, accuracy: 1.5, "centred on the column")
+            } else {
+                XCTAssertEqual(end.maxX, width - margin, accuracy: 1.5, "at the column's right edge")
+            }
+        }
     }
 }

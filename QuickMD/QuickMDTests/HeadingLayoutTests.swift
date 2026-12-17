@@ -425,6 +425,31 @@ final class HeadingLayoutTests: XCTestCase {
         XCTAssertLessThan(narrow, first)
     }
 
+    /// The title's lines behind the same caches (O17's centred button reads
+    /// the last one): cached == uncached, one string per key; one line = its
+    /// widest, no drop; wrapped, the last line is its own (shorter here) and
+    /// its baseline one line below.
+    func testCachedTitleLinesMatchAndTheLastLineIsItsOwn() {
+        let (_, ns) = headingString("A heading that wraps once at the narrow width x", level: 2,
+                                    theme: MarkdownTheme.cached(for: .light), fontScale: 1)
+        let key = "test|\(UUID().uuidString)"
+        var builds = 0
+        let make: () -> NSAttributedString = { builds += 1; return ns }
+        let wide = Metrics.titleLines(cachedAs: key, wrapWidth: 2000, makeTitle: make)
+        XCTAssertEqual(wide, Metrics.titleLines(ns, wrapWidth: 2000))
+        XCTAssertEqual(wide.widest, ceil(wide.last))
+        XCTAssertEqual(wide.lastBaselineDrop, 0)
+        XCTAssertEqual(wide.widest, Metrics.titleUsedWidth(cachedAs: key, wrapWidth: 2000, makeTitle: make))
+        let wrapWidth = wide.widest * 0.6
+        let narrow = Metrics.titleLines(cachedAs: key, wrapWidth: wrapWidth, makeTitle: make)
+        XCTAssertEqual(builds, 1)
+        XCTAssertEqual(narrow, Metrics.titleLines(ns, wrapWidth: wrapWidth))
+        XCTAssertEqual(lineCount(ns, width: wrapWidth), 2)
+        XCTAssertLessThan(narrow.last, narrow.widest)
+        XCTAssertGreaterThan(narrow.lastBaselineDrop, 0)
+        XCTAssertEqual(narrow.widest, Metrics.titleUsedWidth(ns, wrapWidth: wrapWidth))
+    }
+
     /// The layout key holds exactly what decides the title's width: inputs
     /// that only colour it (light/dark theme) or re-parse it share an entry;
     /// a different title, level, zoom or font family does not.

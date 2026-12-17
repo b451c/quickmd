@@ -419,6 +419,56 @@ final class InterfaceStringsTests: XCTestCase {
                        "Czy chcesz zachowa\u{107} zmiany dokonane w\u{00A0}dokumencie \u{201E}\(osShown(name))\u{201D}?")
     }
 
+    /// A heading's id is the same in every interface language: a link to
+    /// `## ![logo](x.png) Title` written on one Mac works on another, in the
+    /// window and in an exported PDF. The heading itself reads Polish.
+    func testAPictureInAHeadingGivesOneIdInEveryLanguage() throws {
+        let words = MarkdownRenderer.ImagePlaceholderWords(
+            untitled: try Self.polish("[Image]"),
+            titled: L10n.Template(try Self.polish("[Image: \(L10n.Template.slot(0))]")))
+        let english = MarkdownRenderer(theme: MarkdownTheme.cached(for: .light))
+        let polish = english.withImagePlaceholderWords(words)
+        for (title, id) in [("![logo](x.png) Title", "image-logo-title"), ("![](x.png) Title", "image-title")] {
+            XCTAssertEqual(HeadingAnchors.ids(for: [english.headingAnchorText(title)]), [id])
+            XCTAssertEqual(HeadingAnchors.ids(for: [polish.headingAnchorText(title)]), [id])
+        }
+        XCTAssertEqual(String(polish.renderInline("![logo](x.png) Title").characters), "[Obrazek: logo] Title")
+    }
+
+    /// An inline image's placeholder in Polish (#69 part 3, the owner's
+    /// O11: words the app writes into the document are translated):
+    /// "[Obrazek]" / "[Obrazek: alt]", the catalog's word for a picture, the
+    /// alt as written. Everything else as in English, run by run: the
+    /// attribute that marks a picture (`ImagePlaceholderAttribute`), its own
+    /// link and a linked picture's outer link, the look, and the footnote
+    /// rule (a reference beside a picture is numbered, one inside its alt is
+    /// text). The Polish words come from the test bundle's own pl.lproj,
+    /// never from the Mac's language (constraint 28).
+    func testAnInlineImageReadsPolishAndBehavesAsInEnglish() throws {
+        let words = MarkdownRenderer.ImagePlaceholderWords(
+            untitled: try Self.polish("[Image]"),
+            titled: L10n.Template(try Self.polish("[Image: \(L10n.Template.slot(0))]")))
+        let english = MarkdownRenderer(theme: MarkdownTheme.cached(for: .light),
+                                       footnoteDefinitions: [(id: "a", content: "A")])
+        let polish = english.withImagePlaceholderWords(words)
+        let line = "See ![logo](p.png), [![b[^a]](i.svg)](https://x.org) and ![](q.png)[^a]."
+        let inEnglish = english.renderInline(line)
+        let inPolish = polish.renderInline(line)
+        XCTAssertEqual(String(inEnglish.characters), "See [Image: logo], [Image: b[^a]] and [Image]\u{00B9}.")
+        XCTAssertEqual(String(inPolish.characters), "See [Obrazek: logo], [Obrazek: b[^a]] and [Obrazek]\u{00B9}.")
+        XCTAssertEqual(inPolish.runs.count, inEnglish.runs.count)
+        for (pl, en) in zip(inPolish.runs, inEnglish.runs) {
+            let englishText = String(inEnglish[en.range].characters)
+            XCTAssertEqual(pl.attributes, en.attributes, englishText)
+            let expected = en[ImagePlaceholderAttribute.self] == true
+                ? englishText.replacingOccurrences(of: "[Image", with: "[Obrazek") : englishText
+            XCTAssertEqual(String(inPolish[pl.range].characters), expected)
+        }
+        XCTAssertEqual(inPolish.runs.filter { $0[ImagePlaceholderAttribute.self] == true }.count, 3)
+        XCTAssertEqual(inPolish.runs.compactMap(\.link).map(\.absoluteString), ["p.png", "https://x.org", "q.png", "#fn:1"])
+        XCTAssertEqual(inPolish.runs.compactMap { $0[FootnoteNumberAttribute.self] }, [1])
+    }
+
     private static let polishLocale = Locale(identifier: "pl")
 
     /// The test bundle's own Polish tables (the target compiles the catalog),

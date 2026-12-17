@@ -105,15 +105,41 @@ final class InlineHTMLTests: XCTestCase {
 
     /// The layout tags' pairs met inside text draw nothing and keep their
     /// content; `<hr>` has no closing tag, so it is half of no pair: text.
-    /// `<sub>`, `<sup>` and unknown names are no tags of the vocabulary
-    /// (text), and neither are autolinks or generics.
+    /// `<sub>` and `<sup>` pairs with no text before them on their line
+    /// draw their content as plain text (#68 T9: the all-contributors
+    /// table's names; never raised or lowered); after text they stay as
+    /// written (`testSubAndSupAfterTextKeepTheirMeaning`); a lone half stays
+    /// text (K12). Unknown names are no tags of the vocabulary (text), and
+    /// neither are autolinks or generics.
     func testWhatIsNotDrawnAndWhatStaysText() {
         check([
             ("x <div>y</div> <center>z</center> <p>w</p> <h2>h</h2> a<hr>b", "x y z w h a<hr>b"),
             ("H<sub>2</sub>O and x<sup>2</sup>", "H<sub>2</sub>O and x<sup>2</sup>"),
+            ("<sub><b>Ana</b></sub> and x<sup>2 and y</sub>", "B{Ana} and x<sup>2 and y</sub>"),
             ("Vec<T> and <foo>bar</foo> and <details>", "Vec<T> and <foo>bar</foo> and <details>"),
             ("<https://e.example/> and <a@b.example>", "<https://e.example/>{https://e.example/} and <mailto:a@b.example>{a@b.example}"),
         ])
+    }
+
+    /// A `<sub>` / `<sup>` pair after text on its line reads as written,
+    /// as in 1.17: drawn flat, `2<sup>10</sup>` would read "210" and
+    /// `H<sub>2</sub>O` "H2O", a meaning the page never had. With only white
+    /// space and tags before it on its line (the all-contributors name
+    /// under its avatar, a note marker leading its line) it draws its
+    /// content; a line of the text starts afresh.
+    func testSubAndSupAfterTextKeepTheirMeaning() {
+        check([
+            ("2<sup>10</sup> = 1024", "2<sup>10</sup> = 1024"),
+            ("x <sup>2</sup> and H<sub>2</sub>O", "x <sup>2</sup> and H<sub>2</sub>O"),
+            ("**2**<sup>10</sup> and `c`<sub>i</sub>", "B{2}<sup>10</sup> and C{c}<sub>i</sub>"),
+            ("<b>2</b><sup>10</sup>", "B{2}<sup>10</sup>"),
+            ("\\*<sup>1</sup> and &amp;<sup>2</sup>", "*<sup>1</sup> and &<sup>2</sup>"),
+            ("<sub><b>Ana</b></sub> then x<sup>2</sup>", "B{Ana} then x<sup>2</sup>"),
+            ("<span></span><br /><sub><b>Ana</b></sub>", "\u{2028}B{Ana}"),
+            ("<sup>*</sup> Note", "* Note"),
+        ])
+        XCTAssertEqual(InlineSyntaxTests.structure(of: renderer.renderInline("<sub>a</sub> b<sub>c</sub>\n<sup>d</sup>")),
+                       "a b<sub>c</sub>\u{2028}d")
     }
 
     // MARK: - Spans: nesting, unclosed, stray
@@ -144,13 +170,15 @@ final class InlineHTMLTests: XCTestCase {
     /// characters written as text (`&lt;`) — the three prose lines GitHub
     /// would hide ("pr holds", "if x" + bold, italic to the end), an opener
     /// without its closer, a closer without its opener, a self-closed
-    /// `<b/>`, a lone `<span>` or `<hr>`, the tag a CDATA section holds, an
-    /// opener the lexer refuses with its closer after it.
+    /// `<b/>`, a lone `<span>` or an `<hr>` in running text, the tag a CDATA
+    /// section holds, an opener the lexer refuses with its closer after it.
+    /// (A LINE that is only `<hr>` is the rule row since 1.18:
+    /// `HTMLLayoutTests.testALoneHRLineIsTheRuleRow`.)
     func testHalfATagIsDrawnAsText() {
         let inputs = [
             "p<a or q>r holds", "if x<b and y>z then done", "List<i> of items, Pair<b> too",
             "<b>open only", "x </b> y", "stray </b> closer </i> and </a> here </code>", "a <b/>b c", "x<span/>y",
-            "a <b/>b</b> c", "<span>", "</b>", "a <hr> b", "<hr>", "<hr/>", "a <hr>b</hr> c", "x <![CDATA[<b>]]> y",
+            "a <b/>b</b> c", "<span>", "</b>", "a <hr> b", "<hr> x", "x <hr/>", "a <hr>b</hr> c", "x <![CDATA[<b>]]> y",
             "<b title=\"$\">y</b>", "< b>y</b>", "<b>x</strong>y", "un <b>closed\n\nnext <code>c\n\n- item",
         ]
         for input in inputs {
@@ -425,6 +453,10 @@ final class InlineHTMLTests: XCTestCase {
             ("anchors nested N deep", {
                 String(repeating: "<a href=x>t ", count: $0) + "x" + String(repeating: " u</a>", count: $0)
             }),
+            ("sup openers after tags only", {
+                String(repeating: "<i><sup>", count: $0) + "x" + String(repeating: "</sup></i>", count: $0)
+            }),
+            ("sub after text", { String(repeating: "x<sub>1</sub> ", count: $0) }),
         ]
     }()
 

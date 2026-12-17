@@ -136,6 +136,39 @@ enum SelectionRows {
         }
     }
 
+    /// A row with captions under its pictures (1.18, O28) as copied, in
+    /// reading order: each picture's alt (as a row's alt is copied), its
+    /// caption on the next line with its inline styles and links (RTF),
+    /// a blank line between two pictures; a picture with neither adds
+    /// nothing. An alt that only repeats its caption's first line (the
+    /// all-contributors avatar's alt is the name under it) is left out, so
+    /// the name is copied once (K43): the plain text and the RTF are both
+    /// this string, for every selection that holds the row.
+    static func captionedRowText(_ images: [RowImage]) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        for image in images {
+            var alt = image.alt.trimmingCharacters(in: .whitespacesAndNewlines)
+            let caption = image.caption.flatMap { try? NSAttributedString($0.text, including: \.appKit) }
+            if let caption, alt == firstLine(of: caption.string) { alt = "" }
+            guard !alt.isEmpty || caption != nil else { continue }
+            if text.length > 0 { text.append(NSAttributedString(string: "\n\n")) }
+            text.append(NSAttributedString(string: alt))
+            if let caption {
+                if !alt.isEmpty { text.append(NSAttributedString(string: "\n")) }
+                text.append(caption)
+            }
+        }
+        return text
+    }
+
+    /// A caption's first line as read: its drawn characters (its bold, its
+    /// links and its tags are no characters) up to its first line break,
+    /// white space trimmed.
+    static func firstLine(of caption: String) -> String {
+        let line = caption.prefix { $0 != "\n" && $0 != "\u{2028}" && $0 != "\u{2029}" && $0 != "\r" && $0 != "\r\n" }
+        return line.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// An image row's copy text: the non-empty alts in order, a space
     /// between two pictures, a line break where the row has a hard break
     /// (a picture without alt adds nothing, as a lone image copies "").
@@ -204,8 +237,10 @@ enum SelectionRows {
         case .imageRow(let images):
             // A lone image copies its alt; a row its pictures' alts in
             // order, as GitHub's text of the paragraph reads them: a space
-            // between pictures, a line break at a hard break.
-            return selection.range(inRow: row, rowLength: 1) == nil ? nil : .image(alt: rowAltText(images))
+            // between pictures, a line break at a hard break. A row with
+            // captions (O28): each picture's alt, then its caption.
+            guard selection.range(inRow: row, rowLength: 1) != nil else { return nil }
+            return images.contains { $0.caption != nil } ? .text(captionedRowText(images)) : .image(alt: rowAltText(images))
         case .svgImage:
             return selection.range(inRow: row, rowLength: 1) == nil ? nil : .image(alt: "")
         case .mathBlock(let latex):
@@ -224,8 +259,49 @@ enum SelectionRows {
             }
             let part = string.attributedSubstring(from: covered)
             if case .codeBlock = block.content { return .code(part) }
-            return .text(part)
+            switch block.content {
+            case .blockquote, .alert: return .text(quotedTablesAsText(part))
+            default: return .text(part)
+            }
         }
+    }
+
+    /// A covered part of a quote's or an alert's body with its tables
+    /// (v1.18, `.quotedTable`) as a table's covered cells copy: each band
+    /// one line, its cells tab-separated — a cell's "\n" with another cell
+    /// after it in its band (`.quotedTableCellEnd`) becomes a tab, so the
+    /// rows paste as TSV lines, as a table row's cells do (`tablePiece`) —
+    /// and without the cells' text blocks and the columns' alignment
+    /// (`withoutCellLayout`'s reason: pasted RTF must not turn the words into
+    /// one-cell tables or centred paragraphs). A body without a table comes
+    /// back as it is, after one scan for the attribute.
+    static func quotedTablesAsText(_ text: NSAttributedString) -> NSAttributedString {
+        let full = NSRange(location: 0, length: text.length)
+        var tables: [NSRange] = []
+        text.enumerateAttribute(.quotedTable, in: full, options: .longestEffectiveRangeNotRequired) { value, range, _ in
+            if value != nil { tables.append(range) }
+        }
+        guard !tables.isEmpty else { return text }
+        let result = NSMutableAttributedString(attributedString: text)
+        var ends: [Int] = []
+        result.enumerateAttribute(.quotedTableCellEnd, in: full) { value, range, _ in
+            guard value != nil else { return }
+            ends.append(contentsOf: range.location..<NSMaxRange(range))
+        }
+        for index in ends where result.mutableString.character(at: index) == 0x0A {
+            // Same length: the ranges stay valid; the tab keeps the cell's attributes.
+            result.replaceCharacters(in: NSRange(location: index, length: 1), with: "\t")
+        }
+        for range in tables {
+            result.enumerateAttribute(.paragraphStyle, in: range) { value, styled, _ in
+                guard let style = value as? NSParagraphStyle, !style.textBlocks.isEmpty || style.alignment != .natural,
+                      let plain = style.mutableCopy() as? NSMutableParagraphStyle else { return }
+                plain.textBlocks = []
+                plain.alignment = .natural
+                result.addAttribute(.paragraphStyle, value: plain, range: styled)
+            }
+        }
+        return result
     }
 
     /// The piece for the `covered` part of a table's string (TS-D8):
@@ -358,7 +434,8 @@ enum SelectionRows {
     /// of a table names that band's source line instead: a whole-cell
     /// selection has no context, and the first literal match in the table's
     /// lines can be another row's cell — `| 10 | a |` above `| 1 | b |`, the
-    /// "1" of "10" (`sourceLine(ofBand:in:tableLine:)`).
+    /// "1" of "10" (`sourceLine(ofBand:in:tableLine:)`; an HTML table's
+    /// band: its row's lines, `sourceLines(ofBand:in:block:)`).
     static func sourceEditHint(for selection: DocumentSelection?, blocks: [MarkdownBlock],
                                maxRows: Int, maxLength: Int, contextLength: Int,
                                text: (MarkdownBlock) -> NSAttributedString?,
@@ -405,12 +482,17 @@ enum SelectionRows {
                     string, in: NSRange(location: end, length: max(0, stop - end)))
             }
             // A front-matter table's bands are not one source line each
-            // (lists span several), so it keeps the rows' own lines.
-            if span.count == 1, let layout, case .table(_, _, _, .grid) = block.content,
+            // (lists span several), so it keeps the rows' own lines. An
+            // HTML table's band is its row's lines (`bodySourceLines`).
+            if span.count == 1, let layout, case .table(_, _, _, let style) = block.content, style.hasGridCells,
                let first = layout.cell(containing: range.location)?.band,
                let last = layout.cell(containing: NSMaxRange(range) - 1)?.band, first == last {
-                let line = sourceLine(ofBand: first, in: layout, tableLine: block.sourceLine)
-                lines = line..<(line + 1)
+                if block.bodySourceLines != nil {
+                    lines = sourceLines(ofBand: first, in: layout, block: block)
+                } else if style == .grid {
+                    let line = sourceLine(ofBand: first, in: layout, tableLine: block.sourceLine)
+                    lines = line..<(line + 1)
+                }
             }
         }
         guard covered > 0, let plain = output() else { return nil }
@@ -425,6 +507,23 @@ enum SelectionRows {
     static func sourceLine(ofBand band: Int, in layout: TableTextLayout, tableLine: Int) -> Int {
         guard layout.showsHeader else { return tableLine + 2 + band }
         return band == 0 ? tableLine : tableLine + 1 + band
+    }
+
+    /// The source lines of `band` of an HTML table (#68): its row's
+    /// `bodySourceLines` entry up to the next one — for the last row the
+    /// line after its `</table>` (the parser's last entry), never the next
+    /// block's line: a definition, a comment or nothing may stand between.
+    /// Its rows are no line each, as a Markdown table's are: a cell may
+    /// stand on a line of its own below its `<tr>`, and a table may start
+    /// below its `<table>` line. A header row whose every cell is empty
+    /// draws no band (`TableTextLayout.showsHeader`): its entry is passed
+    /// over. Nil when the block's lines do not cover the band.
+    static func sourceLines(ofBand band: Int, in layout: TableTextLayout, block: MarkdownBlock) -> Range<Int>? {
+        guard let starts = block.bodySourceLines, case .table(let headers, _, _, _) = block.content else { return nil }
+        let index = !headers.isEmpty && !layout.showsHeader ? band + 1 : band
+        guard index + 1 < starts.count else { return nil }
+        let start = starts[index]
+        return start..<max(starts[index + 1], start + 1)
     }
 
     /// The text range (without its "\n") of the cell holding `index`.

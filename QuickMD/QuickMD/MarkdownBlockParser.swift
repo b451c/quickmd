@@ -195,6 +195,16 @@ struct MarkdownBlockParser: Sendable {
         // layout tag) leaves it.
         var textAbove: String?
         var blanksBelowText = 0
+        // The line over a Setext underline whose paragraph draws nothing
+        // (`setextTitleDrawsNothing`): read as text, and its paragraph ends
+        // with it, as the block loop's does (`titleDrewNothing`).
+        var definitionTitleDrewNothing: Int?
+        // `setextTitleDrawsNothing`'s answers in this parse, by title: the
+        // pre-pass asks first, the block loop asks again of the same title.
+        var setextTitleVerdicts = SetextTitleVerdicts()
+        // `htmlHeading`'s readings in this parse, by source line: the
+        // pre-pass reads an opener, the block loop takes its reading.
+        var htmlHeadingReads = HTMLHeadingReads()
         // `imageParagraph` is not tried again before this line, as in the
         // block loop (its `imageParagraphSkip`).
         var picturesTriedUntil = 0
@@ -300,6 +310,18 @@ struct MarkdownBlockParser: Sendable {
         // `<code>` cites nothing. The lines a summary takes below it are
         // noted as nothing (`containerLinesNotedUntil`).
         var containerLinesNotedUntil = 0
+        // The last line of the HTML heading read last (`htmlHeading`): kept,
+        // it ends the heading row for `placement` as an ATX heading's line
+        // does (`DefinitionPlacement.headingRow`).
+        var htmlHeadingLastLine = -1
+        // The data tables written in HTML this pass read (`htmlDataTable`),
+        // by their opener's source line: the block loop takes THIS reading,
+        // so each opener is read once for both passes.
+        var htmlTables: [Int: HTMLDataTable] = [:]
+        // Where a `</table>` ends a line, as far as this pass has looked
+        // (`TableCloserSearch`): an opener with none before its blank line
+        // is no data table, and is never read as one.
+        var tableClosers = TableCloserSearch()
         // A container line's text ended in an unclosed `<!--`: the comment
         // block opens at that line, in the line's item (as the block loop's
         // `takeContainerLine` reads it).
@@ -308,20 +330,34 @@ struct MarkdownBlockParser: Sendable {
         // is noted, the nesting is told as `takeContainerLine` tells its own
         // (`ListNesting.containerLine`), and a comment its text leaves open
         // opens where that one does. False when `line` is none.
-        func readContainerLine(at index: Int, line: String, firstLine: Substring? = nil) -> Bool {
-            guard let html = HTMLBlockSyntax.containerLine(in: allLines, at: index, firstLine: firstLine) else {
+        func readContainerLine(at index: Int, line: String, firstLine: Substring? = nil,
+                               readsLayout: Bool = true) -> Bool {
+            guard let html = HTMLBlockSyntax.containerLine(in: allLines, at: index, firstLine: firstLine,
+                                                           readsLayout: readsLayout) else {
                 return false
             }
             footnoteNumbering.note("")
+            // Asked first, as the block loop asks it (the numbering never
+            // reads the nesting): a layout line no item owns draws its
+            // pictures, never their attributes (`takeContainerLine`, D2).
+            let isLayoutLine = html.isLayoutLine
+            let owner = definitionNesting.containerLine(line, sourceLine: index, endsInText: html.endsInText,
+                                                        isLayoutLine: isLayoutLine)
             for event in html.events {
                 switch event {
                 case .summary(let caption): footnoteNumbering.note(caption)
-                case .text(let text): footnoteNumbering.note(MarkdownRenderer.asParagraphLine(text))
+                case .text(let text):
+                    if owner == nil, isLayoutLine, let pieces = HTMLImageSyntax.pictureSplit(text[...]) {
+                        for case .text(let part) in pieces {
+                            footnoteNumbering.note(MarkdownRenderer.asParagraphLine(part))
+                        }
+                    } else {
+                        footnoteNumbering.note(MarkdownRenderer.asParagraphLine(text))
+                    }
                 default: break
                 }
             }
             containerLinesNotedUntil = html.end
-            definitionNesting.containerLine(line, sourceLine: index, endsInText: html.endsInText)
             if html.opensComment {
                 commentOpensAt = (html.end, definitionNesting.contentColumn(owning: line))
             }
@@ -339,15 +375,26 @@ struct MarkdownBlockParser: Sendable {
             guard index + 1 < allLines.count, let underline = SetextUnderline(allLines[index + 1]) else { return false }
             let marker = Self.markerLine(line)
             guard !marker.isEmpty, !marker.utf8.contains(UInt8(ascii: "|")), !marker.hasPrefix(">") else { return false }
-            if let item = definitionNesting.itemSetextParagraph(endingWith: line, sourceLine: index),
+            if let item = definitionNesting.itemSetextParagraph(endingWith: line, sourceLine: index,
+                                                                opensHTMLText: Self.opensLinkAlone(line)),
                underline.underlines(ownerColumn: item.contentColumn),
                Self.itemTextIsParagraph(allLines[item.itemLine]) {
                 return true
             }
-            guard let paragraph = definitionNesting.setextParagraph(endingWith: line, sourceLine: index),
+            guard let paragraph = definitionNesting.setextParagraph(endingWith: line, sourceLine: index,
+                                                                    opensHTMLText: Self.opensLinkAlone(line)),
                   underline.underlines(ownerColumn: paragraph.ownerColumn) else { return false }
-            return !(underline.level == 2 && underline.length < 3
-                     && Self.definitionText(of: line, itemColumn: { column }) != nil && termAbove())
+            guard !(underline.level == 2 && underline.length < 3
+                    && Self.definitionText(of: line, itemColumn: { column }) != nil && termAbove()) else { return false }
+            let titleStart = Self.setextTitleStart(paragraph.start, through: index) {
+                linkDefinitionStarts.contains($0) || definitionContinuations.contains($0)
+            }
+            if Self.setextTitleDrawsNothing(allLines[titleStart...index], renderer: renderer,
+                                            verdicts: &setextTitleVerdicts) {
+                definitionTitleDrewNothing = index
+                return false
+            }
+            return true
         }
         // A line the block loop reads at the start of a turn, past every
         // definition, verbatim and indented code block, reported to this
@@ -396,7 +443,7 @@ struct MarkdownBlockParser: Sendable {
                let first = line.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }),
                first == UInt8(ascii: "!") || first == UInt8(ascii: "[") || first == UInt8(ascii: "<") {
                 switch imageParagraph(at: index, in: allLines, references: referenceDefinitions, containerColumn: column) {
-                case .images(_, let end):
+                case .images(_, let end, _, _):
                     _ = definitionNesting.text(line, sourceLine: index)
                     nestingQuietUntil = end
                     textAbove = nil
@@ -435,7 +482,7 @@ struct MarkdownBlockParser: Sendable {
                 textAbove = nil
                 return
             }
-            if let end = tableEnd(allLines, at: index) {
+            if let end = Self.tableEnd(allLines, at: index) {
                 if let held = Self.markerTable(line), definitionNesting.opensItem(line, sourceLine: index) {
                     // An item whose first content is the header row: the
                     // item, then the table at its content column, as the
@@ -492,7 +539,19 @@ struct MarkdownBlockParser: Sendable {
                 textAbove = nil
                 return
             }
-            _ = definitionNesting.text(line, sourceLine: index)
+            // An `<a href>` line here is one the image path refused
+            // (`htmlImageLine` above): as the block loop's text branch reads it.
+            _ = definitionNesting.text(line, sourceLine: index, opensHTMLText: Self.opensLinkAlone(line))
+            if definitionTitleDrewNothing == index {
+                // A paragraph that draws nothing over a Setext underline:
+                // it ends here, as in the block loop, and the underline
+                // starts afresh (`setextTitleDrawsNothing`).
+                definitionNesting.headingEndsParagraph()
+                footnoteNumbering.note("")
+                textAbove = nil
+                blanksBelowText = 0
+                return
+            }
             if definitionNesting.endedHTMLBlockOnItsLine {
                 // An HTML block that ends on its line (`<pre>x</pre>`): the
                 // block loop's text row ends with it, so the run ends here too
@@ -842,7 +901,41 @@ struct MarkdownBlockParser: Sendable {
                     // nesting nothing, so neither does this pass.
                     footnoteNumbering.note("")
                     textAbove = nil
-                } else if !nestingHearsLine || !readContainerLine(at: originalIndex, line: line) {
+                    if originalIndex == htmlHeadingLastLine { placement.headingRow() }
+                } else if nestingHearsLine, Self.leadsWithHeadingTag(line),
+                          definitionNesting.contentColumn(owning: line) == 0, !definitionNesting.lineIsRawText,
+                          let read = htmlHeadingReads.heading(allLines, at: originalIndex),
+                          let heading = Self.drawnHTMLHeading(read, renderer: renderer, verdicts: &setextTitleVerdicts) {
+                    // An HTML heading, as the block loop reads it (`htmlHeading`):
+                    // a block for the nesting, its other lines its own (heard
+                    // by neither nesting); it counts what it draws, its title
+                    // — never its tags or its pictures.
+                    footnoteNumbering.note(heading.title)
+                    definitionNesting.block(startingAt: line)
+                    containerLinesNotedUntil = heading.end
+                    nestingQuietUntil = heading.end
+                    htmlHeadingLastLine = heading.end - 1
+                    if originalIndex == htmlHeadingLastLine { placement.headingRow() }
+                    textAbove = nil
+                } else if nestingHearsLine, Self.leadsWithTableTag(line),
+                          definitionNesting.contentColumn(owning: line) == 0, !definitionNesting.lineIsRawText,
+                          tableClosers.closerFollows(in: allLines, from: originalIndex),
+                          let table = Self.htmlDataTable(allLines, at: originalIndex) {
+                    // A data table written in HTML, as the block loop reads
+                    // it (`htmlDataTable`, before the container line reads
+                    // its tags): a block for the nesting, its other lines its
+                    // own (heard by neither nesting); it counts what it
+                    // draws, its cells in reading order — never its tags.
+                    for cell in table.headers { footnoteNumbering.note(cell) }
+                    for row in table.rows { for cell in row { footnoteNumbering.note(cell) } }
+                    definitionNesting.block(startingAt: line)
+                    containerLinesNotedUntil = table.end
+                    nestingQuietUntil = table.end
+                    htmlTables[originalIndex] = table
+                    textAbove = nil
+                } else if !nestingHearsLine
+                            || !readContainerLine(at: originalIndex, line: line,
+                                                  readsLayout: !definitionNesting.lineIsRawText) {
                     if let quoted = placement.quoteLine, !picturedLines.contains(originalIndex) {
                         // A line of a quote's body: read as the quote draws it.
                         footnoteNumbering.keepQuoted(quoted.text, level: quoted.level, group: quoted.group)
@@ -903,6 +996,24 @@ struct MarkdownBlockParser: Sendable {
         // (`renderPendingRows`): an ordered list's items hang under the
         // LIST's widest marker, and a list goes on past a block nested in it.
         var pendingRows: [PendingTextRow] = []
+        // HTML anchors no row holds (v1.18, `HTMLAnchors`), by the position
+        // of the block they stand right before: an anchor line the HTML
+        // image branch takes whole (`<a id="readme-top"></a>`), an HTML
+        // heading's `id`. Given to the blocks with the left-out rows'
+        // (`removingRowsThatDrawNothing`), once positions are final.
+        var anchorsBefore: [Int: [String]] = [:]
+        // The anchor lines among them, by source line (ascending), with
+        // whether a paragraph was open above (CommonMark: the line goes on
+        // it): `MarkdownBlockParser.anchorPositions`.
+        var anchorLines: [(line: Int, names: [String], inParagraph: Bool)] = []
+        // An anchor line at source line `line` (`<a id="x"></a>` alone, a
+        // layout or container tag's `id`): paragraphs wait in the buffer
+        // (each its own row), so the block it stands before is known only
+        // when the rows are — found by source line at the end. Whether a
+        // paragraph is open above it is asked now, after the line's flush.
+        func noteAnchorLine(_ line: Int, _ names: [String]) {
+            anchorLines.append((line, names, inParagraph: textBuffer.last.map { !Self.isBlank($0.line) } ?? false))
+        }
         // `imageParagraph` is not tried again before this line (see there).
         var imageParagraphSkip = 0
         // Source lines the loop turned into pictures whose text cites a
@@ -946,6 +1057,20 @@ struct MarkdownBlockParser: Sendable {
         // in, by container id: it owns the container's summary row.
         var hiddenStarts: [(position: Int, owner: ListNesting.Owner?)] = []
         var containerOwners: [Int: ListNesting.Owner] = [:]
+        // The line over a Setext underline whose paragraph draws nothing
+        // (`setextTitleDrawsNothing`): no heading; the text branch ends the
+        // paragraph with it, so the underline starts afresh.
+        var titleDrewNothing: Int?
+
+        // HTML layout containers (#68 T3: `<p align="center">`, `<div>`,
+        // `<center>`): the ones open now (`LayoutStack`), and where in
+        // `blocks` the alignment changed — every block from `from` up to
+        // the next change has `alignment` (`stamping`, at the end).
+        var layout = LayoutStack()
+        var alignmentRuns: [(from: Int, alignment: MarkdownBlock.Alignment)] = []
+        // Table rows of pictures with a row of captions under them
+        // (`captionRow`), folded at the end (`foldingCaptions`).
+        var captionFolds: [CaptionFold] = []
 
         // HTML containers (`HTMLBlockSyntax.containerLine`, `<details>`):
         // the open ones, innermost last, and the block positions each one's
@@ -1011,6 +1136,39 @@ struct MarkdownBlockParser: Sendable {
                 flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
             }
         }
+        // A layout tag moves the alignment: the text above is flushed
+        // FIRST, so a row is wholly inside or outside a container, and the
+        // blocks appended from here on take the new alignment. A tag on a
+        // line a list item owns is read as no `align` (an opener takes the
+        // alignment around it): a layout tag in an item is not covered —
+        // the item draws as before — while its pair still opens and closes
+        // in step, so a `</div>` in an item never closes a `<div>` around
+        // the list early. Such a tag moves no alignment, so it flushes
+        // nothing: the item's paragraph goes on across it as it did before
+        // the tags were read (`- a⏎  <p align="center">Hello</p>⏎  more` is
+        // "a" and "Hello more", review F3). Only one that closes a container
+        // around the list (`<div align="center">⏎⏎- a⏎  </div>`) moves it,
+        // and flushes.
+        func applyLayout(_ tag: HTMLBlockSyntax.LayoutTag, ownedByItem: Bool) {
+            // Inside a raw-text block (`<pre>`, `<script>`) a tag is that
+            // block's text (`ListNesting.lineIsRawText`, review F5).
+            guard !nesting.lineIsRawText else { return }
+            guard ownedByItem else { return changeLayout { $0.apply(tag) } }
+            let read = HTMLBlockSyntax.LayoutTag(name: tag.name, isClosing: tag.isClosing, alignment: nil)
+            var moved = layout
+            moved.apply(read)
+            if moved.alignment == layout.alignment {
+                layout = moved
+            } else {
+                changeLayout { $0.apply(read) }
+            }
+        }
+        func changeLayout(_ change: (inout LayoutStack) -> Void) {
+            flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+            let before = layout.alignment
+            change(&layout)
+            if layout.alignment != before { alignmentRuns.append((from: blocks.count, alignment: layout.alignment)) }
+        }
         // A container line (`<details>`, `<summary>…</summary>`,
         // `</details>`, or several on one line): opens and closes
         // containers and gives them their summary rows. The blocks between
@@ -1022,13 +1180,20 @@ struct MarkdownBlockParser: Sendable {
         // comment block (`ContainerLine.opensComment`), read here, in the
         // same turn — and a container line its last line goes on with too.
         // Returns the line after all of them.
+        // `Self.layoutCloserBelow` over the document's lines.
+        func layoutCloserBelow(_ name: String, from start: Int) -> Bool {
+            Self.layoutCloserBelow(name, from: start, in: lines)
+        }
         func takeContainerLine(_ first: HTMLBlockSyntax.ContainerLine, at index: Int) -> Int {
             var html = first
             var at = index
+            // `layoutCloserBelow` answered once per name and line
+            // (a line of k cells, each led by a lone `<p>`, over k lines of
+            // text asked k times: quadratic).
+            var closerAnswers: (from: Int, names: [String: Bool]) = (-1, [:])
             while true {
                 let line = lines[at]
                 let sourceLine = lineMap[at]
-                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
                 // The item the line is in owns what it draws (constraint 21):
                 // the summary row of a container it opens (`containerOwners`),
                 // its text, and — when it draws nothing here — the place it
@@ -1036,7 +1201,22 @@ struct MarkdownBlockParser: Sendable {
                 // that ends in text leaves a paragraph open for the nesting
                 // (`- a⏎⏎  <details> text⏎      more`: "more" is no code) —
                 // as the pre-pass tells its own (`ListNesting.containerLine`).
-                let owner = nesting.containerLine(line, sourceLine: sourceLine, endsInText: html.endsInText)
+                // Asked before the flush, which never reads the nesting.
+                // Asked once: it walks the line's events (a line of 5000
+                // cells has 10000).
+                let isLayoutLine = html.isLayoutLine
+                let owner = nesting.containerLine(line, sourceLine: sourceLine, endsInText: html.endsInText,
+                                                  isLayoutLine: isLayoutLine)
+                // A container line is a row boundary — but not a layout
+                // line an item owns: it moves no alignment (`applyLayout`),
+                // so the item's text goes on across it as before the tags
+                // were read (`- a⏎  <div>⏎  text⏎  <p align="center">Hello
+                // </p>⏎  more` is "text Hello more", review F3). Where it
+                // starts an HTML block under the item's text, that text has
+                // ended above it already (`htmlBlockEndedParagraph`).
+                if owner == nil || !isLayoutLine {
+                    flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                }
                 hiddenStarts.append((position: blocks.count, owner: owner))
                 // Text on a container line is HTML content: paragraph TEXT,
                 // never a heading, rule or list item (`asParagraphLine`).
@@ -1048,7 +1228,7 @@ struct MarkdownBlockParser: Sendable {
                 let firstOpened = containerCount
                 for event in html.events {
                     switch event {
-                    case .open(let kind):
+                    case .open(let kind, let id):
                         summarizeIfAwaiting()
                         flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
                         // Inside the innermost open one, which has its
@@ -1057,6 +1237,9 @@ struct MarkdownBlockParser: Sendable {
                                                             parent: openContainers.last?.id,
                                                             sourceLine: sourceLine))
                         containerCount += 1
+                        // Its `id`: its summary row, the first block from
+                        // its line on (`anchorPositions`).
+                        if let id { noteAnchorLine(sourceLine, [id]) }
                     case .summary(let caption):
                         if let open = openContainers.last, open.bodyStart == nil {
                             appendSummary(caption, line: sourceLine)
@@ -1067,9 +1250,61 @@ struct MarkdownBlockParser: Sendable {
                         }
                     case .text(let text):
                         summarizeIfAwaiting()
-                        appendText(text)
+                        // Not on a line an item owns: its text goes on as
+                        // the item's, as before the tags were read.
+                        guard owner == nil, isLayoutLine else {
+                            appendText(text)
+                            continue
+                        }
+                        // #68 T9, D2: an opener nothing closes is the layout
+                        // the line applied, never text; pictures in the text
+                        // are drawn, its text stays paragraphs around them
+                        // in source order (`HTMLImageSyntax.pictureSplit`).
+                        let shown = Self.withoutLoneLayoutOpeners(text) { name in
+                            if closerAnswers.from != html.end { closerAnswers = (html.end, [:]) }
+                            if let known = closerAnswers.names[name] { return known }
+                            let found = layoutCloserBelow(name, from: html.end)
+                            closerAnswers.names[name] = found
+                            return found
+                        }
+                        guard let pieces = HTMLImageSyntax.pictureSplit(shown[...]) else {
+                            appendText(shown)
+                            continue
+                        }
+                        for piece in pieces {
+                            switch piece {
+                            case .text(let part):
+                                appendText(part)
+                            case .pictures(let tags):
+                                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                                if tags.count == 1, let tag = tags.first {
+                                    blocks.append(.image(index: blockIndex, url: tag.url, alt: tag.alt, width: tag.width,
+                                                         link: tag.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
+                                                         sourceLine: sourceLine))
+                                } else {
+                                    blocks.append(.imageRow(index: blockIndex, images: Self.rowImages(tags),
+                                                            sourceLine: sourceLine))
+                                }
+                                blockIndex += 1
+                            }
+                        }
                     case .close:
                         closeContainer(closingLine: sourceLine)
+                    case .layout(let tag):
+                        summarizeIfAwaiting()
+                        applyLayout(tag, ownedByItem: owner != nil)
+                        // Its `id`: the first block inside — this line's text,
+                        // or the item's paragraph it goes on.
+                        if let id = tag.id { noteAnchorLine(sourceLine, [id]) }
+                    case .rule:
+                        // The rule `---` draws (an item's rule in an item,
+                        // as `---` there), a row of its own; it closes an
+                        // open `<p>`, as any block start does.
+                        summarizeIfAwaiting()
+                        changeLayout { $0.closeParagraph() }
+                        if let owner { ruleOwners[sourceLine] = owner }
+                        textBuffer.append((line: "---", originalIndex: sourceLine))
+                        flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
                     }
                 }
                 if let owner {
@@ -1086,6 +1321,8 @@ struct MarkdownBlockParser: Sendable {
                 guard let tail = comment.containerTail else { return comment.end }
                 let last = comment.end - 1
                 lines[last] = String(lines[last].prefix(while: { $0 == " " || $0 == "\t" })) + tail
+                // Never nil: the tail is one by the reader's own answer
+                // (`readsAsContainerLine`); one it refuses was shown above.
                 guard let next = HTMLBlockSyntax.containerLine(in: lines, at: last) else { return comment.end }
                 html = next
                 at = last
@@ -1282,6 +1519,10 @@ struct MarkdownBlockParser: Sendable {
                 line = text
             }
 
+            // The end of the HTML block an open `<p>` is in: a blank line
+            // closes it (`LayoutStack.closeParagraph`).
+            if layout.paragraphIsOpen, Self.isBlank(line) { changeLayout { $0.closeParagraph() } }
+
             // A container's first line of content that is not its summary:
             // the container gets the default one before it. A comment
             // between the tag and `<summary>` is no content (a browser
@@ -1427,6 +1668,10 @@ struct MarkdownBlockParser: Sendable {
                 // THIS turn, never by the next turn's branches (as indented
                 // code: `- a⏎  <!--⏎          --> <details>`), as the
                 // pre-pass reads it (`VerbatimRegions.commentLine`).
+                // A tail the container line reader refuses (`<p
+                // align="center">x</p> tail`, `<hr> tail`) is no
+                // `containerTail`: it was shown above as the comment's text
+                // (`readsAsContainerLine`, review M2).
                 let last = comment.end - 1
                 lines[last] = String(lines[last].prefix(while: { $0 == " " || $0 == "\t" })) + tail
                 if let html = HTMLBlockSyntax.containerLine(in: lines, at: last) {
@@ -1437,8 +1682,116 @@ struct MarkdownBlockParser: Sendable {
                 continue
             }
 
-            // A container line (`takeContainerLine`).
-            if let html = HTMLBlockSyntax.containerLine(in: lines, at: i) {
+            // A data table written in HTML (`htmlDataTable`, #68 T9b): a
+            // text-only `<table>` with a header row is the `.table` its
+            // Markdown twin gives, one without a header row a
+            // `.headerlessGrid` (O29) — read before the container line would
+            // read its tags as layout. The pre-pass read it at this point,
+            // once (`htmlTables`); not one an item owns, nor in a raw-text
+            // block (both draw as before). Its `<table>` opens and closes a
+            // layout entry around it with no alignment of its own: an open
+            // `<p>` ends there, as in HTML, and the containers around it
+            // stamp it as they stamp the twin (a table is drawn natural,
+            // `drawnAlignment`). Read on the SOURCE lines, as the pre-pass
+            // reads it: a line taken out between its opener and its closer
+            // refuses it here (`last`), and the lines are layout again.
+            if Self.leadsWithTableTag(line), nesting.contentColumn(owning: line) == 0, !nesting.lineIsRawText,
+               let table = htmlTables[sourceLine],
+               case let last = i + (table.end - 1 - sourceLine), last < lineMap.count,
+               lineMap[last] == table.end - 1 {
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                turnOwner = (nesting.block(startingAt: line), blocks.count)
+                applyLayout(HTMLBlockSyntax.LayoutTag(name: "table", isClosing: false, alignment: nil), ownedByItem: false)
+                var headers = table.headers
+                var rows = table.rows
+                // Cells are rendered later without the definitions, as a
+                // Markdown table's are (`ReferenceLinks`).
+                if !referenceDefinitions.isEmpty || !footnoteDefinitions.isEmpty {
+                    headers = headers.map {
+                        ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: listedFootnoteIds)
+                    }
+                    rows = rows.map {
+                        $0.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: listedFootnoteIds) }
+                    }
+                }
+                blocks.append(.table(index: blockIndex, headers: headers, rows: rows, alignments: table.alignments,
+                                     style: table.style, sourceLine: sourceLine,
+                                     bodySourceLines: table.bandLines + [table.end]))
+                blockIndex += 1
+                applyLayout(HTMLBlockSyntax.LayoutTag(name: "table", isClosing: true, alignment: nil), ownedByItem: false)
+                i = last + 1
+                continue
+            }
+
+            // A table row written a cell per line, every cell a picture
+            // over its caption (`<td><img …><br><em>caption</em></td>`,
+            // 1.18 O28; `picturesOverCaptions`): the pictures are one row,
+            // drawn where its first cell opens, and each cell's line is
+            // then read as the layout line it is with its picture taken
+            // out — its caption the cell's paragraph, as a caption row's
+            // cell is — which the parse's last step folds under its picture
+            // (`foldingCaptions`). Only where a row is open and no item
+            // owns the line.
+            if layout.innermostIsFreshRow, !nesting.lineIsRawText, nesting.contentColumn(owning: line) == 0,
+               let cells = Self.picturesOverCaptions(at: i, in: lines), let last = cells.last {
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                notePictured(i..<last.line + 1)
+                // The row takes the alignment in its first cell, as a row
+                // of picture cells does (`imageParagraph`).
+                applyLayout(cells[0].open, ownedByItem: false)
+                captionFolds.append(CaptionFold(row: blocks.count,
+                                                cells: cells.map { $0.caption == nil ? nil : lineMap[$0.line] },
+                                                aligned: cells.map { $0.open.alignment != nil },
+                                                endLine: lineMap[last.line]))
+                // The anchors of its cells and pictures (`<td id>`, `<img
+                // id>`, an `<a name>` the picture's tags hold — `<img><br><a
+                // name="x"></a>Caption` reads the `<a>` with them): the
+                // row's, at its top, as a line of pictures' are
+                // (`pictureLineAnchors`); a caption's own go to the row with
+                // it (`anchorsMovedToRows`).
+                var anchors: [String] = []
+                for cell in cells {
+                    anchors += [cell.open.id, cell.picture.id].compactMap { $0 }
+                    guard HTMLAnchors.mayHoldAnchor(lines[cell.line]) else { continue }
+                    let captioned = cell.caption.map(activeRenderer.inlineAnchorNames) ?? []
+                    anchors += activeRenderer.inlineAnchorNames(lines[cell.line])
+                        .filter { !anchors.contains($0) && !captioned.contains($0) }
+                }
+                if !anchors.isEmpty { anchorsBefore[blocks.count, default: []] += anchors }
+                let images = cells.indices.map { index in
+                    RowImage(url: cells[index].picture.url, alt: cells[index].picture.alt,
+                             link: cells[index].picture.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
+                             separator: index == 0 ? .none : .space, width: cells[index].picture.width)
+                }
+                blocks.append(.imageRow(index: blockIndex, images: images, sourceLine: sourceLine))
+                blockIndex += 1
+                for (index, cell) in cells.enumerated() {
+                    guard let caption = cell.caption else {
+                        // The picture alone: a line of pictures, as the
+                        // image path reads one (paragraph text for the
+                        // list nesting, its tags moving the alignment).
+                        _ = nesting.text(lines[cell.line], sourceLine: lineMap[cell.line])
+                        if index > 0 { applyLayout(cell.open, ownedByItem: false) }
+                        applyLayout(cell.close, ownedByItem: false)
+                        continue
+                    }
+                    // Its `id` is the row's already (above).
+                    var open = cell.open
+                    open.id = nil
+                    let events: [HTMLBlockSyntax.ContainerEvent] = (index == 0 ? [] : [.layout(open)])
+                        + [.text(caption), .layout(cell.close)]
+                    _ = takeContainerLine(HTMLBlockSyntax.ContainerLine(events: events, end: cell.line + 1,
+                                                                        opensComment: false,
+                                                                        endsInText: cell.endsInText),
+                                          at: cell.line)
+                }
+                i = last.line + 1
+                continue
+            }
+
+            // A container line (`takeContainerLine`). Inside a raw-text
+            // block no layout tag is read (`ListNesting.lineIsRawText`).
+            if let html = HTMLBlockSyntax.containerLine(in: lines, at: i, readsLayout: !nesting.lineIsRawText) {
                 i = takeContainerLine(html, at: i)
                 continue
             }
@@ -1460,6 +1813,58 @@ struct MarkdownBlockParser: Sendable {
                 continue
             }
 
+            // HTML headings (`htmlHeading`, #68 T4): a page's `<h2>Title</h2>`
+            // is the heading block `## Title` is, on its opener's line; the
+            // pre-pass reads the same lines at the same point. Not one an
+            // item owns, nor in a raw-text block: those draw as before. Its
+            // own `align` is a layout entry around it (an opener closes an
+            // open `<p>`, as in HTML); without one it takes the alignment
+            // around it. Its leading pictures are drawn above it, on the same
+            // line, so the rows stay in source order and the heading still
+            // opens its section there. The lines after its closer up to the
+            // blank line stay the HTML block's text (the nesting's
+            // `htmlBlockOpen`): no indented code. A Setext underline does
+            // take the line above it (`<h2>T</h2>⏎text⏎---` is the heading
+            // "text"), as after every layout closer and a data table: the
+            // lane's rule, where GitHub keeps both as the block's text. Read
+            // on the SOURCE lines, as the pre-pass reads it: a definition
+            // the pre-pass took out below the opener ends it for both; the
+            // lines it takes are none (`htmlHeading` refuses their shapes),
+            // so they stand in `lines` one after another (`last`).
+            if Self.leadsWithHeadingTag(line), nesting.contentColumn(owning: line) == 0, !nesting.lineIsRawText,
+               let read = htmlHeadingReads.taking(allLines, at: sourceLine),
+               let heading = Self.drawnHTMLHeading(read, renderer: renderer, verdicts: &setextTitleVerdicts),
+               case let last = i + (heading.end - 1 - sourceLine), last < lineMap.count,
+               lineMap[last] == heading.end - 1 {
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                turnOwner = (nesting.block(startingAt: line), blocks.count)
+                let name = "h\(heading.level)"
+                applyLayout(HTMLBlockSyntax.LayoutTag(name: name, isClosing: false, alignment: heading.alignment),
+                            ownedByItem: false)
+                let firstBlock = blocks.count
+                for picture in heading.pictures {
+                    blocks.append(.image(index: blockIndex, url: picture.url, alt: picture.alt, width: picture.width,
+                                         link: picture.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
+                                         sourceLine: sourceLine))
+                    blockIndex += 1
+                }
+                if !heading.title.isEmpty {
+                    blocks.append(.heading(index: blockIndex, level: heading.level,
+                                           title: ReferenceLinks.inlinedHeading(heading.title,
+                                                                                definitions: referenceDefinitions,
+                                                                                footnoteIds: listedFootnoteIds),
+                                           sourceLine: sourceLine))
+                    blockIndex += 1
+                }
+                applyLayout(HTMLBlockSyntax.LayoutTag(name: name, isClosing: true, alignment: nil), ownedByItem: false)
+                // Its `id`: where the heading element starts, its first
+                // block (a leading picture's when it has one; the next
+                // block's when it draws none).
+                if let id = heading.id { anchorsBefore[firstBlock, default: []].append(id) }
+                i = last + 1
+                continue
+            }
+
             // A PARAGRAPH made only of images, plain and/or linked
             // (`imageParagraph`): README badges one per line, `![a](x)
             // ![b](y)`, consecutive image lines — GitHub's one `<p>` of
@@ -1471,9 +1876,19 @@ struct MarkdownBlockParser: Sendable {
             if i >= imageParagraphSkip, Self.noParagraphOpen(textBuffer) {
                 switch imageParagraph(at: i, in: lines, references: referenceDefinitions,
                                       containerColumn: nesting.contentColumn(owning: line)) {
-                case .images(let images, let end):
+                case .images(let images, let end, let layoutTags, let pictureIds):
                     notePictured(i..<end)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                    // The anchors on the paragraph's lines, for its one block
+                    // (`<a name="logo"><img …></a>`, `<img id>`,
+                    // `<p align="center" id="logo"><img …></p>`).
+                    let anchors = Self.pictureLineAnchors(layout: layoutTags, pictureIds: pictureIds,
+                                                          lines: lines[i..<end], renderer: activeRenderer)
+                    if !anchors.isEmpty { anchorsBefore[blocks.count, default: []] += anchors }
+                    // The paragraph's block takes the alignment at its
+                    // first picture; the rest of its tags move it after.
+                    let ownedByItem = !layoutTags.isEmpty && nesting.contentColumn(owning: line) > 0
+                    for event in layoutTags where event.beforeImage == 0 { applyLayout(event.tag, ownedByItem: ownedByItem) }
                     // Paragraph text for the list nesting, as an image line
                     // always was (an item's paragraph; the picture or row is
                     // drawn at the item's text, like a lone image). Its other
@@ -1483,9 +1898,29 @@ struct MarkdownBlockParser: Sendable {
                         blocks.append(.image(index: blockIndex, url: image.url, alt: image.alt, width: image.width,
                                              link: image.link, sourceLine: sourceLine))
                     } else {
+                        // A table row of pictures, each in a cell of its own
+                        // (the first in the cell open now, every other after
+                        // a cell opener of its own), at the margin: its
+                        // table's next row may be its captions (O28).
+                        if layout.innermostIsRowsFirstCell, !nesting.lineIsRawText, nesting.contentColumn(owning: line) == 0,
+                           (1..<images.count).allSatisfy({ picture in
+                               layoutTags.contains { $0.beforeImage == picture && !$0.tag.isClosing
+                                   && HTMLBlockSyntax.isCellTag($0.tag.name) }
+                           }),
+                           let captions = Self.captionRow(after: end, in: lines, pictures: images.count),
+                           // Labels written ABOVE their pictures, row after
+                           // row: the text row under these pictures is the
+                           // next pictures' labels (O28 review).
+                           !(Self.pictureRowFollows(captions.endLine, in: lines)
+                             && Self.labelRowAbove(start: i, in: lines,
+                                                   takenUntil: captionFolds.last.map { $0.endLine } ?? -1, lineMap: lineMap)) {
+                            captionFolds.append(CaptionFold(row: blocks.count, cells: captions.cells.map { $0.map { lineMap[$0] } },
+                                                            aligned: captions.aligned, endLine: lineMap[captions.endLine]))
+                        }
                         blocks.append(.imageRow(index: blockIndex, images: images, sourceLine: sourceLine))
                     }
                     blockIndex += 1
+                    for event in layoutTags where event.beforeImage > 0 { applyLayout(event.tag, ownedByItem: ownedByItem) }
                     i = end
                     continue
                 case .notImages(let checkedUntil):
@@ -1539,7 +1974,24 @@ struct MarkdownBlockParser: Sendable {
             // no-op. The definition-list forward scans skip wrapper lines the
             // same way (`wrapperOnlyLine`).
             if let html = htmlImageLine(lines, at: i) {
+                // Its anchors (`<a id="x"></a>` alone, `<div id="box">`,
+                // `<a name="x"><img …></a>`), for the block that comes next —
+                // the paragraph this line goes on, or the line's first
+                // picture; an `<img id>` is its own picture's.
+                let anchorNames = Self.pictureLineAnchors(layout: html.layout, lines: lines[i..<html.end],
+                                                          renderer: activeRenderer)
                 if html.images.isEmpty {
+                    if !anchorNames.isEmpty { noteAnchorLine(lineMap[i], anchorNames) }
+                    // A wrapper-only layout line (`<p align="center">`,
+                    // `</div>`): a paragraph boundary that moves the alignment.
+                    // Led by another tag (`<br><p>`, `<a …><div>`) it starts
+                    // no HTML block (neither kind 6 nor one complete tag): a
+                    // no-op as before, its layout tags unread, so the
+                    // paragraph goes on (`a⏎<br><p>⏎b` is "a b").
+                    if !html.layout.isEmpty, html.leadsWithLayout {
+                        let ownedByItem = nesting.contentColumn(owning: line) > 0
+                        for event in html.layout { applyLayout(event.tag, ownedByItem: ownedByItem) }
+                    }
                     if html.lineBreakOnly, let last = textBuffer.indices.last, !Self.isBlank(textBuffer[last].line) {
                         Self.foldLineBreaks(line, into: &textBuffer[last].line,
                                             recording: &lineBreakFolds[textBuffer[last].originalIndex])
@@ -1558,15 +2010,27 @@ struct MarkdownBlockParser: Sendable {
                     notePictured(i..<html.end)
                     Self.breakBeforeCut(&textBuffer)
                     flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
+                    if !anchorNames.isEmpty { anchorsBefore[blocks.count, default: []] += anchorNames }
                     // Inline HTML in a paragraph for CommonMark: as an image line.
                     turnOwner = (nesting.text(line, sourceLine: sourceLine), blocks.count)
-                    for tag in html.images {
-                        // `<a href="…"><img></a>` on one line: the picture is the link.
+                    // Its layout tags move the alignment between its pictures
+                    // (`<p align="center"><img></p>`: the picture inside).
+                    var nextLayout = 0
+                    let ownedByItem = !html.layout.isEmpty && nesting.contentColumn(owning: line) > 0
+                    for (number, tag) in html.images.enumerated() {
+                        while nextLayout < html.layout.count, html.layout[nextLayout].beforeImage <= number {
+                            applyLayout(html.layout[nextLayout].tag, ownedByItem: ownedByItem)
+                            nextLayout += 1
+                        }
+                        if let id = tag.id { anchorsBefore[blocks.count, default: []].append(id) }
+                        // `<a href="…"><img></a>` (on one line, or an `<a
+                        // href>` line over picture lines): the picture is the link.
                         blocks.append(.image(index: blockIndex, url: tag.url, alt: tag.alt, width: tag.width,
                                              link: tag.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
                                              sourceLine: lineMap[i + tag.lineOffset]))
                         blockIndex += 1
                     }
+                    for event in html.layout[nextLayout...] { applyLayout(event.tag, ownedByItem: ownedByItem) }
                 }
                 i = html.end
                 continue
@@ -1602,6 +2066,19 @@ struct MarkdownBlockParser: Sendable {
             // parsed 4.7 % slower).
             let nextUnderline = i + 1 < lines.count && !trimmed.isEmpty && !trimmed.contains("|")
                 && !trimmed.hasPrefix(">") ? SetextUnderline(lines[i + 1]) : nil
+            // Whether the paragraph from source line `start` to this one
+            // draws nothing (`setextTitleDrawsNothing`): then it is no
+            // heading, and the text branch ends it with this line
+            // (`titleDrewNothing`), as the definitions pre-pass does.
+            func titleDrawsNothing(from start: Int) -> Bool {
+                let titleStart = Self.setextTitleStart(start, through: sourceLine) {
+                    linkDefinitionStarts.contains($0) || definitionContinuations.contains($0)
+                }
+                guard Self.setextTitleDrawsNothing(allLines[titleStart...sourceLine],
+                                                   renderer: renderer, verdicts: &setextTitleVerdicts) else { return false }
+                titleDrewNothing = sourceLine
+                return true
+            }
             // A list item's FIRST paragraph over an underline at the item's
             // text (`1. a⏎   ---`, `- a⏎  =`; 1.17): the paragraph is the
             // item's heading row (`headingItems`), the item goes on, its
@@ -1609,7 +2086,8 @@ struct MarkdownBlockParser: Sendable {
             // (`- a⏎---`: a rule after the list). Only of PARAGRAPH text
             // (`itemTextIsParagraph`): `- <!-- c -->⏎  ---` is no heading.
             if let underline = nextUnderline,
-               let item = nesting.itemSetextParagraph(endingWith: line, sourceLine: sourceLine),
+               let item = nesting.itemSetextParagraph(endingWith: line, sourceLine: sourceLine,
+                                                      opensHTMLText: Self.opensLinkAlone(line)),
                underline.underlines(ownerColumn: item.contentColumn),
                Self.itemTextIsParagraph(textBuffer.last { $0.originalIndex == item.itemLine }?.line ?? line) {
                 let itemAt = textBuffer.lastIndex { $0.originalIndex == item.itemLine }
@@ -1658,12 +2136,14 @@ struct MarkdownBlockParser: Sendable {
                 continue
             }
             if let underline = nextUnderline,
-               let paragraph = nesting.setextParagraph(endingWith: line, sourceLine: sourceLine),
+               let paragraph = nesting.setextParagraph(endingWith: line, sourceLine: sourceLine,
+                                                       opensHTMLText: Self.opensLinkAlone(line)),
                underline.underlines(ownerColumn: paragraph.ownerColumn),
                !(underline.level == 2 && underline.length < 3
                  && Self.definitionText(of: line, itemColumn: { nesting.contentColumn(owning: line) }) != nil
                  && trailingTermRun(in: textBuffer, references: referenceDefinitions,
-                                    itemColumn: nesting.contentColumn(owning: line)) != nil) {
+                                    itemColumn: nesting.contentColumn(owning: line)) != nil),
+               !titleDrawsNothing(from: paragraph.start) {
                 let start = Self.setextParagraphStart(in: textBuffer, startingAt: paragraph.start,
                                                       endingWith: sourceLine)
                 let title = Self.setextTitle(Self.unfoldedLines(textBuffer[start...], then: line, folds: lineBreakFolds,
@@ -1690,7 +2170,7 @@ struct MarkdownBlockParser: Sendable {
             }
 
             // Table detection (`tableEnd`, the pre-pass's reading too).
-            if let tableEnd = tableEnd(lines, at: i) {
+            if let tableEnd = Self.tableEnd(lines, at: i) {
                 var header = line
                 if let held = Self.markerTable(line), nesting.opensItem(line, sourceLine: sourceLine) {
                     // An item whose first content is the header row (`1. | a |
@@ -1721,20 +2201,13 @@ struct MarkdownBlockParser: Sendable {
                 }
                 turnOwner = (nesting.block(startingAt: header), blocks.count)
 
-                var alignments = parseTableAlignments(lines[i + 1])
-                // The separator row is authoritative for column count: a header row
-                // of entirely empty cells (`| | |`, a headerless table) parses to zero
-                // cells, which would otherwise collapse the whole table to nothing.
-                var headers = parseTableRow(header)
-                let columnCount = max(headers.count, alignments.count)
-                // The body rows: after the header and the separator.
-                var rows = lines[(i + 2)..<tableEnd].map(parseTableRow)
+                // The cells: header, separator, the body rows after them
+                // (`tableCells`, a quote's body reads its tables with it too).
+                let cells = Self.tableCells(header: header, separator: lines[i + 1], rows: lines[(i + 2)..<tableEnd])
+                var headers = cells.headers
+                var rows = cells.rows
+                let alignments = cells.alignments
                 i = tableEnd
-
-                // Normalize: ensure headers, rows, and alignments match column count
-                headers = normalizeArray(headers, to: columnCount, default: "")
-                alignments = normalizeArray(alignments, to: columnCount, default: .leading)
-                rows = rows.map { normalizeArray($0, to: columnCount, default: "") }
                 // Cells are rendered later without the definitions (`ReferenceLinks`).
                 if !referenceDefinitions.isEmpty || !footnoteDefinitions.isEmpty {
                     headers = headers.map {
@@ -1764,6 +2237,12 @@ struct MarkdownBlockParser: Sendable {
                 // draws nothing, it still stands in the ordered-list walk, as
                 // GitHub's (empty) blockquote ends a list.
                 var runHadComment = false
+                // A group of the run had a body that draws nothing
+                // (`bodyDrawsNothing`): it stands in the same way.
+                var runDrewNothing = false
+                func bodyDrawsNothing(_ body: String) -> Bool {
+                    Self.quoteBodyDrawsNothing(body, renderer: activeRenderer)
+                }
                 let runStart = blocks.count
                 // The text after a comment's `-->` on a line without `>`
                 // (`QuoteTip.endsQuote`): drawn after the run, which ends there.
@@ -1836,7 +2315,22 @@ struct MarkdownBlockParser: Sendable {
                     // After a hard break whose line end turns out to be
                     // inside a code span it is the span's text, joined after
                     // all once the group is read (`lazyUnderlinesInCode`).
+                    //
+                    // Under a line holding two pipes the join waits until
+                    // the group is read (v1.18, list item 17): a body draws
+                    // its tables (`quotedBodyLinesIndexed`), and `> | h |⏎
+                    // ===⏎> | - |` joined made "| h | ===" the header row of
+                    // a table over "| - |". It is escaped on a line of its
+                    // own until then, and stays so only where the joined
+                    // line would be a header over the line below, or the
+                    // line above is a table's (`foldingLazyUnderlines`: it
+                    // ends the rows, as on the page): the same text ("| h |
+                    // === | - |"), no header and no heading. Anywhere else it
+                    // joins as above — so no escape shows in a code span
+                    // (`> x | `a⏎===⏎> b``) and a line that is no header
+                    // (indented code, an HTML block's text) reads as before.
                     var lazyUnderlinesAfterBreaks: [Int] = []
+                    var lazyUnderlinesUnderPipes: [Int] = []
                     func appendLazyGroupLine(_ line: String, underHTMLText: Bool) {
                         if SetextUnderline(line) != nil,
                            MarkdownRenderer.indentedRuleAsText(line, containerColumn: 0) == nil,
@@ -1845,7 +2339,12 @@ struct MarkdownBlockParser: Sendable {
                             guard MarkdownRenderer.endsWithHardBreak(groupLines[last]) else {
                                 let underline = String(line.drop(while: { $0 == " " || $0 == "\t" }))
                                 if Self.takesLazyUnderline(groupLines[last], underHTMLText: underHTMLText) {
-                                    groupLines[last] += " " + underline
+                                    if Self.holdsTwoPipes(groupLines[last]) {
+                                        lazyUnderlinesUnderPipes.append(groupLines.count)
+                                        appendGroupLine(Self.lazyQuoteLine(line))
+                                    } else {
+                                        groupLines[last] += " " + underline
+                                    }
                                 } else {
                                     appendGroupLine(underline)
                                 }
@@ -2013,13 +2512,12 @@ struct MarkdownBlockParser: Sendable {
                         i += 1
                     }
 
-                    if !lazyUnderlinesAfterBreaks.isEmpty {
-                        for at in Self.lazyUnderlinesInCode(groupLines, at: lazyUnderlinesAfterBreaks,
-                                                            definitions: inlineDefinitions).reversed() {
-                            groupLines[at - 1] += " " + Self.unescapedLazyUnderline(groupLines[at])
-                            groupLines.remove(at: at)
-                            groupSources.remove(at: at)
-                        }
+                    if !lazyUnderlinesAfterBreaks.isEmpty || !lazyUnderlinesUnderPipes.isEmpty {
+                        let inCode = lazyUnderlinesAfterBreaks.isEmpty ? []
+                            : Self.lazyUnderlinesInCode(groupLines, at: lazyUnderlinesAfterBreaks,
+                                                        definitions: inlineDefinitions)
+                        Self.foldingLazyUnderlines(&groupLines, &groupSources,
+                                                   at: Self.merged(inCode, lazyUnderlinesUnderPipes))
                     }
                     // One paragraph break per run of blank lines (`collapsingBlankRuns`).
                     if let kept = Self.blankRunsCollapsed(groupLines) {
@@ -2069,24 +2567,39 @@ struct MarkdownBlockParser: Sendable {
                         // a quote after it is a quote of its own.
                         let nestedQuoteFollows = textOutside == nil && i < lines.count
                             && Self.markerLine(lines[i]).hasPrefix(">")
-                        if let kind = alertKind, let rawBody, !rawBody.body.isEmpty || nestedQuoteFollows {
+                        // A body that draws nothing (#68 F1: `> <b></b>`) is
+                        // no body, as one that is only a comment: an alert's
+                        // marker is then a plain quote "[!NOTE]", a quote no
+                        // block at all (`bodyDrawsNothing`).
+                        if let kind = alertKind, let rawBody,
+                           nestedQuoteFollows || !(rawBody.body.isEmpty || bodyDrawsNothing(rawBody.body)) {
                             let body = inlinedBody(rawBody)
                             blocks.append(.alert(index: blockIndex, kind: kind, content: body.body,
                                                  sourceLine: groupSourceLine, bodySourceLines: body.sources))
                             previousGroupWasQuote = false
+                            blockIndex += 1
                         } else {
                             let body = inlinedBody(Self.quoteBodyKept(groupLines[...], definitions: inlineDefinitions))
-                            blocks.append(.blockquote(index: blockIndex, content: body.body, level: groupLevel,
-                                                      sourceLine: groupSourceLine,
-                                                      joinsPrevious: previousGroupWasQuote,
-                                                      bodySourceLines: body.sources))
-                            previousGroupWasQuote = true
+                            if bodyDrawsNothing(body.body) {
+                                runDrewNothing = true
+                                // Its anchors stand before the block after
+                                // it, as a page line's that draws nothing
+                                // (`<div id="x">` alone, `anchorPositions`).
+                                let names = activeRenderer.anchorsOfQuotedBodyDrawingNothing(body.body)
+                                if !names.isEmpty { noteAnchorLine(groupSourceLine, names) }
+                            } else {
+                                blocks.append(.blockquote(index: blockIndex, content: body.body, level: groupLevel,
+                                                          sourceLine: groupSourceLine,
+                                                          joinsPrevious: previousGroupWasQuote,
+                                                          bodySourceLines: body.sources))
+                                previousGroupWasQuote = true
+                                blockIndex += 1
+                            }
                         }
-                        blockIndex += 1
                     }
                     if textOutside != nil { break }
                 }
-                if runHadComment, blocks.count == runStart {
+                if runHadComment || runDrewNothing, blocks.count == runStart {
                     hiddenStarts.append((position: blocks.count, owner: turnOwner?.owner))
                 }
                 if let outside = textOutside {
@@ -2163,7 +2676,7 @@ struct MarkdownBlockParser: Sendable {
                 // there, as a line taken out does (`firstRemoved`).
                 if footnoteBlanks.contains(sourceLine) { nesting.block(startingAt: allLines[sourceLine]) }
                 nesting.blank()
-            } else if let owner = nesting.text(line, sourceLine: sourceLine) {
+            } else if let owner = nesting.text(line, sourceLine: sourceLine, opensHTMLText: Self.opensLinkAlone(line)) {
                 paragraphOwners[sourceLine] = owner
             } else if let depth = nesting.itemDepth {
                 // An item line: its level is how deep it is drawn nested
@@ -2213,6 +2726,14 @@ struct MarkdownBlockParser: Sendable {
                 ruleOwners[sourceLine] = owner
             }
             textBuffer.append((line: line, originalIndex: sourceLine))
+            if titleDrewNothing == sourceLine {
+                // A paragraph that draws nothing over a Setext underline
+                // (`setextTitleDrawsNothing`): its row is left out as every
+                // such row is, and the underline starts afresh.
+                flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows,
+                                folds: lineBreakFolds, definitions: inlineDefinitions)
+                nesting.headingEndsParagraph()
+            }
             if nesting.endedHTMLBlockOnItsLine {
                 // An HTML block that ends on its line (`<pre>x</pre>`): a text
                 // row of its own (the paragraph above ended before it,
@@ -2244,12 +2765,13 @@ struct MarkdownBlockParser: Sendable {
         if !itemDefinitionLines.isEmpty {
             pendingRows = pendingRows.map { Self.drawingItemDefinitions($0, items: itemDefinitionLines) }
         }
-        renderPendingRows(pendingRows, in: &blocks, allLines: allLines, using: activeRenderer,
-                          owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
-                                             itemLevels: itemLevels,
-                                             everyBlock: everyBlockOwner, definitionLists: definitionLists,
-                                             hidden: hiddenStarts, headingItems: headingItems,
-                                             boxlessHeadingItems: boxlessHeadingItems))
+        let drawingNothing = renderPendingRows(
+            pendingRows, in: &blocks, allLines: allLines, using: activeRenderer, alignments: alignmentRuns,
+            owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
+                               itemLevels: itemLevels,
+                               everyBlock: everyBlockOwner, definitionLists: definitionLists,
+                               hidden: hiddenStarts, headingItems: headingItems,
+                               boxlessHeadingItems: boxlessHeadingItems))
         // After the text rows are rendered (they replace their placeholders).
         if !containerBodies.isEmpty { Self.assignContainers(containerBodies, to: &blocks) }
         for (id, line) in closingLines {
@@ -2257,6 +2779,24 @@ struct MarkdownBlockParser: Sendable {
                   let opened = blocks[position].opensContainer, opened.id == id else { continue }
             blocks[position] = blocks[position].opening(opened.closed(at: line))
         }
+        if !alignmentRuns.isEmpty { Self.stamping(alignmentRuns, into: &blocks) }
+        // Captions under their pictures (O28): after the stamping, so each
+        // keeps its cell's alignment; their paragraphs go with the rows that
+        // draw nothing.
+        let captionParagraphs = captionFolds.isEmpty
+            ? [] : Self.foldingCaptions(captionFolds, into: &blocks, drawingNothing: drawingNothing.positions)
+        // Last of all position-keyed work: rows that draw nothing go.
+        if !anchorLines.isEmpty { Self.anchorPositions(anchorLines, in: blocks, into: &anchorsBefore) }
+        var anchorsDrawingNothing = drawingNothing.anchors
+        if !captionParagraphs.isEmpty {
+            Self.anchorsMovedToRows(captionParagraphs, blocks: blocks, before: &anchorsBefore,
+                                    drawingNothing: &anchorsDrawingNothing)
+        }
+        Self.removingRowsThatDrawNothing(captionParagraphs.isEmpty
+                                            ? drawingNothing.positions
+                                            : drawingNothing.positions + captionParagraphs.map(\.paragraph),
+                                         anchors: anchorsDrawingNothing,
+                                         before: anchorsBefore, from: &blocks)
 
         // Append footnotes block at end of document if any definitions exist
         if !footnoteDefinitions.isEmpty {
@@ -2340,6 +2880,14 @@ struct MarkdownBlockParser: Sendable {
                         // a quote draws one if it ever is.
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         content.append(activeRenderer.quotedCode(lines, language: language))
+                        endsWithFormula = false
+                    case .table(let headers, let rows, _):
+                        // Not produced for a note either (a quote's body
+                        // reads its tables, v1.18; a note's text none):
+                        // its cells as one line of text if it ever is.
+                        if lineIndex > 0 { content.append(AttributedString("\n")) }
+                        content.append(activeRenderer.renderInline(
+                            ([headers] + rows).map { $0.joined(separator: " | ") }.joined(separator: " ")))
                         endsWithFormula = false
                     case .emptyLines(let count):
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
@@ -2498,6 +3046,356 @@ struct MarkdownBlockParser: Sendable {
         guard line.utf8.contains(UInt8(ascii: "#")), let innermost = MarkdownRenderer.itemMarkers(line).last,
               !innermost.isEmpty, MarkdownRenderer.taskTextStart(line) == nil else { return nil }
         return atxHeading(String(line[innermost.textStart...]))
+    }
+
+    /// A page's HTML heading (#68 T4): `<h1>` … `<h6>` opening a line, read
+    /// as an ordinary heading block. What a browser shows as a heading is
+    /// one in Contents, folds, section copy, anchors, the PDF outline and
+    /// places alike — all read the parser's `.heading` blocks.
+    struct HTMLHeading: Equatable {
+        let level: Int
+        /// Its own `align` (`HTMLBlockSyntax.headingOpener`); nil: the
+        /// alignment around it.
+        let alignment: MarkdownBlock.Alignment?
+        /// The pictures its content starts with (`leadingPictures`: a
+        /// README's logo over the name), drawn above it.
+        let pictures: [HTMLImageSyntax.Tag]
+        /// Its inline source after them, each line trimmed, joined by
+        /// `\n` (shown as spaces, as a Setext title's breaks are); empty
+        /// when the pictures are all it holds.
+        let title: String
+        /// The line after its closing tag.
+        let end: Int
+        /// Its own `id` (`<h2 id="x">`, v1.18): a target of `#x` links at
+        /// the first block it makes (`MarkdownBlock.anchorsAbove`).
+        var id: String? = nil
+    }
+
+    /// How many lines below its opener a heading's closer may stand: the
+    /// README form takes three (`<h1 align="center">⏎  <img …><br>⏎  Name⏎
+    /// </h1>`); a longer reach only makes an unclosed `<h2>` cost more.
+    static let htmlHeadingReach = 8
+
+    #if DEBUG
+    /// Lines `htmlHeading` read past its byte test — a led line and each
+    /// line it looked at below it — per thread.
+    static let htmlHeadingScansForTesting = ThreadCounter()
+    #endif
+
+    /// Whether `line` starts with `<h` and a digit 1-6, any case, after at
+    /// most three spaces: the byte test every line the heading branches
+    /// reach pays, nothing more (`htmlHeading` reads the rest).
+    static func leadsWithHeadingTag(_ line: String) -> Bool {
+        var bytes = line.utf8.makeIterator()
+        var byte = bytes.next()
+        var spaces = 0
+        while byte == UInt8(ascii: " "), spaces < 3 {
+            spaces += 1
+            byte = bytes.next()
+        }
+        guard byte == UInt8(ascii: "<"), let h = bytes.next(), h | 0x20 == UInt8(ascii: "h"),
+              let digit = bytes.next() else { return false }
+        return (UInt8(ascii: "1")...UInt8(ascii: "6")).contains(digit)
+    }
+
+    /// The HTML heading the source line `index` of `lines` opens
+    /// (`leadsWithHeadingTag` first), nil for none — the ONE reader of the
+    /// block loop and the definitions pre-pass, both on the source lines,
+    /// each asking only of a line no item owns outside every raw-text
+    /// block, at the same point of its order (after code, math, comments
+    /// and container lines, beside the ATX heading).
+    ///
+    /// Its closer `</hN>` must END a line — on the opener's or at most
+    /// `htmlHeadingReach` lines below — and be its only one: a line holding
+    /// more than the heading (`<h2>A</h2> tail`, `<h2>A</h2><h3>B</h3>`)
+    /// stays the text row it was, as section copy, folds and places cut at
+    /// source lines (constraint 15); so does one holding another heading's
+    /// tag before its closer (`<h5>A⏎<h6>B</h6>⏎</h5>`: a browser ends the
+    /// first heading at the second). The lines between are taken whole, as
+    /// the HTML block they are (CommonMark): none may be blank, and none a
+    /// line the pre-pass decides before it reads a line (a fence, `$$`, a
+    /// quote, a comment, a definition, a container or layout line such as
+    /// `</div>`, which also ends the heading in a browser) — there it stays
+    /// as before, so both passes always read the same lines. Nil too when
+    /// nothing is left to draw (`<h2></h2>`, which drew nothing).
+    static func htmlHeading(_ lines: [String], at index: Int) -> HTMLHeading? {
+        let line = lines[index]
+        guard leadsWithHeadingTag(line) else { return nil }
+        #if DEBUG
+        htmlHeadingScansForTesting.add()
+        #endif
+        let text = line.drop(while: { $0 == " " })
+        guard let opener = HTMLBlockSyntax.headingOpener(text) else { return nil }
+        // The loop below returns a heading only at a line that ENDS with
+        // this level's closer: with none within reach, none, whatever the
+        // lines hold - an unclosed opener costs suffix tests, not scans.
+        guard closerEndsALine(lines, from: index, level: opener.level) else { return nil }
+        let name = "h\(opener.level)"
+        var pieces: [Substring] = []
+        var piece = text[opener.end...]
+        var at = index
+        while true {
+            if piece.contains("<!--") { return nil }
+            if MarkdownBlockParser.holdsClosingTag(name, in: piece) {
+                guard let inner = contentBeforeCloser(piece, level: opener.level),
+                      !holdsHeadingTag(inner) else { return nil }
+                pieces.append(inner)
+                break
+            }
+            if holdsHeadingTag(piece) { return nil }
+            pieces.append(piece)
+            at += 1
+            guard at < lines.count, at - index <= htmlHeadingReach else { return nil }
+            let next = lines[at]
+            #if DEBUG
+            htmlHeadingScansForTesting.add()
+            #endif
+            let marker = next.drop(while: { $0 == " " || $0 == "\t" })
+            guard !MarkdownRenderer.isBlankLine(next), !marker.hasPrefix("```"), !marker.hasPrefix("~~~"),
+                  !marker.hasPrefix("$$"), !marker.hasPrefix(">"),
+                  !(marker.hasPrefix("[") && marker.contains("]:")),
+                  !HTMLBlockSyntax.leadsWithContainerOrLayoutName(marker) else { return nil }
+            piece = marker
+        }
+        let content = pieces.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            .joined(separator: "\n")
+        let (pictures, rest) = leadingPictures(content[...])
+        let title = withoutEdgeLineBreaks(rest)
+        guard !pictures.isEmpty || !title.isEmpty else { return nil }
+        return HTMLHeading(level: opener.level, alignment: opener.alignment, pictures: pictures,
+                           title: title, end: at + 1, id: opener.id)
+    }
+
+    /// `heading` as it draws: without its title when that draws nothing
+    /// (`<h2><b></b></h2>`, an empty row in the body and in Contents, as
+    /// an empty paragraph was before review F1), nil when no picture is
+    /// left either — then the line is read as before (and dropped as
+    /// every row that draws nothing is). Judged as a Setext title is, with
+    /// the same memo, by both passes alike.
+    static func drawnHTMLHeading(_ heading: HTMLHeading, renderer: MarkdownRenderer,
+                                 verdicts: inout SetextTitleVerdicts) -> HTMLHeading? {
+        guard !heading.title.isEmpty else { return heading }
+        let lines = heading.title.components(separatedBy: "\n")
+        guard setextTitleDrawsNothing(lines[...], renderer: renderer, verdicts: &verdicts) else { return heading }
+        guard !heading.pictures.isEmpty else { return nil }
+        return HTMLHeading(level: heading.level, alignment: heading.alignment, pictures: heading.pictures,
+                           title: "", end: heading.end, id: heading.id)
+    }
+
+    /// Whether a line from `index` to `htmlHeadingReach` lines below it
+    /// ends with `</hN>` for `level` (trailing spaces and tabs aside, the
+    /// `h` either case) - `contentBeforeCloser`'s test of a line's end.
+    private static func closerEndsALine(_ lines: [String], from index: Int, level: Int) -> Bool {
+        let last = min(lines.count - 1, index + htmlHeadingReach)
+        guard index <= last else { return false }
+        let digit = UInt8(ascii: "0") + UInt8(level)
+        for at in index...last {
+            var matched = 0
+            for byte in lines[at].utf8.reversed() {
+                if matched == 0, byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") { continue }
+                let wanted: UInt8
+                switch matched {
+                case 0: wanted = UInt8(ascii: ">")
+                case 1: wanted = digit
+                case 2: wanted = UInt8(ascii: "h")
+                case 3: wanted = UInt8(ascii: "/")
+                default: wanted = UInt8(ascii: "<")
+                }
+                guard (matched == 2 ? byte | 0x20 : byte) == wanted else { break }
+                matched += 1
+                if matched == 5 { return true }
+            }
+        }
+        return false
+    }
+
+    /// `piece` up to the closer `</hN>` (any case) that ends it, white
+    /// space after it allowed; nil when the closer does not end it or
+    /// another stands before it (`holdsClosingTag`).
+    private static func contentBeforeCloser(_ piece: Substring, level: Int) -> Substring? {
+        var kept = piece
+        while let last = kept.last, last == " " || last == "\t" { kept = kept.dropLast() }
+        let bytes = Array(kept.utf8.suffix(5))
+        guard bytes.count == 5, bytes[0] == UInt8(ascii: "<"), bytes[1] == UInt8(ascii: "/"),
+              bytes[2] | 0x20 == UInt8(ascii: "h"), bytes[3] == UInt8(ascii: "0") + UInt8(level),
+              bytes[4] == UInt8(ascii: ">") else { return nil }
+        let inner = kept.dropLast(5)
+        return holdsClosingTag("h\(level)", in: inner) ? nil : inner
+    }
+
+    /// Whether `text` holds a heading tag, opening or closing (`<h3`,
+    /// `</H2`, the name ended by `>`, `/`, white space or the line's end):
+    /// a heading's content holding one is no heading here (`htmlHeading`).
+    private static func holdsHeadingTag(_ text: Substring) -> Bool {
+        let bytes = Array(text.utf8)
+        var at = 0
+        while let open = bytes[at...].firstIndex(of: UInt8(ascii: "<")) {
+            var name = open + 1
+            if name < bytes.count, bytes[name] == UInt8(ascii: "/") { name += 1 }
+            if name + 1 < bytes.count, bytes[name] | 0x20 == UInt8(ascii: "h"),
+               (UInt8(ascii: "1")...UInt8(ascii: "6")).contains(bytes[name + 1]) {
+                let after = name + 2
+                if after == bytes.count { return true }
+                let next = bytes[after]
+                if next == UInt8(ascii: ">") || next == UInt8(ascii: "/") || next == UInt8(ascii: " ")
+                    || next == UInt8(ascii: "\t") { return true }
+            }
+            at = open + 1
+        }
+        return false
+    }
+
+    /// `title` without the `<br>` tags (and white space) at its two ends:
+    /// one there draws only an empty line in the heading's row — the README
+    /// header's `<br>`s around its logo and name (`<h1>⏎<br>⏎<img …>⏎<br>⏎
+    /// Name⏎<br>⏎</h1>`), whose picture is drawn above the heading.
+    private static func withoutEdgeLineBreaks(_ title: String) -> String {
+        func isBreak(_ tag: Substring) -> Bool {
+            let lowered = tag.lowercased()
+            guard lowered.hasPrefix("<br"), lowered.hasSuffix(">") else { return false }
+            return lowered.dropFirst(3).dropLast().allSatisfy { $0 == " " || $0 == "/" }
+        }
+        var text = Substring(title)
+        while true {
+            let before = text.utf8.count
+            text = text.drop(while: \.isWhitespace)
+            while let last = text.last, last.isWhitespace { text = text.dropLast() }
+            if text.first == "<", let close = text.firstIndex(of: ">"), isBreak(text[...close]) {
+                text = text[text.index(after: close)...]
+            }
+            if text.last == ">", let open = text.lastIndex(of: "<"), isBreak(text[open...]) {
+                text = text[..<open]
+            }
+            if text.utf8.count == before { return String(text) }
+        }
+    }
+
+    /// A layout line's text (`takeContainerLine`) without the layout
+    /// openers it starts with (`<p align="center">`, `<div …>`,
+    /// `<center>`) that nothing closes — not on the line, nor on a line
+    /// below that goes on with its paragraph (`closedBelow`). The block
+    /// loop read them as the layout they are (their alignment applies);
+    /// left in the text they were half of no pair (K12) and drawn raw:
+    /// `<p align="center">intro` read "<p align="center">intro" (#68 T9).
+    /// An opener closed below (`<p align="center">intro⏎more</p>`) stays:
+    /// the inline pass draws the pair as nothing, as before. `removed` is
+    /// told each opener taken out, in order (a quote's paragraph carries
+    /// their ids as the page's layout events do).
+    static func withoutLoneLayoutOpeners(_ text: String, closedBelow: (String) -> Bool,
+                                         removed: (HTMLTag) -> Void = { _ in }) -> String {
+        guard text.utf8.first == UInt8(ascii: "<") else { return text }
+        func isLayout(_ name: String) -> Bool { name == "p" || name == "div" || name == "center" }
+        let placed = HTMLBlockSyntax.placedTags(in: text[...])
+        guard !placed.opensComment else { return text }
+        var leading: [(tag: HTMLTag, range: Range<Substring.Index>)] = []
+        var cursor = text.startIndex
+        var rest = placed.tags[...]
+        while let first = rest.first, !first.tag.isClosing, isLayout(first.tag.name),
+              text[cursor..<first.range.lowerBound].allSatisfy(\.isWhitespace) {
+            leading.append((first.tag, first.range))
+            cursor = first.range.upperBound
+            rest = rest.dropFirst()
+        }
+        guard !leading.isEmpty else { return text }
+        // A closer closes the innermost open tag of its name: one opened
+        // later on the line first.
+        var unclosed = Array(leading.indices)
+        var later: [String: Int] = [:]
+        for (tag, _) in rest where isLayout(tag.name) {
+            if !tag.isClosing {
+                later[tag.name, default: 0] += 1
+            } else if let count = later[tag.name], count > 0 {
+                later[tag.name] = count - 1
+            } else if let index = unclosed.lastIndex(where: { leading[$0].tag.name == tag.name }) {
+                unclosed.remove(at: index)
+            }
+        }
+        let lone = unclosed.filter { !closedBelow(leading[$0].tag.name) }
+        guard !lone.isEmpty else { return text }
+        for index in lone { removed(leading[index].tag) }
+        var shown = text
+        for index in lone.reversed() { shown.removeSubrange(leading[index].range) }
+        return shown.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Whether a line of `lines` from `start` on, while it goes on with
+    /// the paragraph above (no blank line, no line led by a container or
+    /// layout tag, no line of pictures: each ends it), closes a `name` tag
+    /// (`withoutLoneLayoutOpeners`): `<p align="center">intro⏎more</p>`.
+    /// Asked for a layout line's lone opener only; it stops at the next
+    /// such line, so the lines are read once together. The page's lines,
+    /// or a quote's body (`MarkdownRenderer.withoutLoneOpeners`): one rule.
+    static func layoutCloserBelow(_ name: String, from start: Int, in lines: [String]) -> Bool {
+        var next = start
+        while next < lines.count {
+            let line = lines[next]
+            if MarkdownRenderer.isBlankLine(line) { return false }
+            let trimmed = line.drop { $0 == " " || $0 == "\t" }
+            if trimmed.first == "<",
+               HTMLBlockSyntax.leadsWithContainerOrLayoutName(trimmed) || HTMLImageSyntax.scan(trimmed) != nil {
+                return false
+            }
+            if holdsClosingTag(name, in: line) { return true }
+            next += 1
+        }
+        return false
+    }
+
+    /// Whether `line` holds `</name` ending the name (`>` or white space
+    /// after it), any case: `</p>` is no `</pre>`.
+    static func holdsClosingTag(_ name: String, in line: String) -> Bool {
+        let opener = "</" + name
+        var rest = line.lowercased()[...]
+        while let found = rest.range(of: opener) {
+            let next = rest[found.upperBound...].first
+            if next == ">" || next == " " || next == "\t" { return true }
+            rest = rest[found.upperBound...]
+        }
+        return false
+    }
+
+    /// The pictures of a run (`HTMLImageSyntax.TextPiece.pictures`) as
+    /// the row `.imageRow` draws: a gap or a line break where the source
+    /// has one, as `imageParagraph` reads a line of pictures.
+    static func rowImages(_ tags: [HTMLImageSyntax.Tag]) -> [RowImage] {
+        tags.enumerated().map { offset, tag in
+            let separator: RowImage.Separator
+            if offset == 0 {
+                separator = .none
+            } else {
+                separator = tag.breakBefore ? .lineBreak : (tag.spaceBefore ? .space : .none)
+            }
+            return RowImage(url: tag.url, alt: tag.alt, link: tag.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
+                            separator: separator, width: tag.width)
+        }
+    }
+
+    /// The pictures `content` starts with and the text after them: the
+    /// longest leading part, ending at a `>`, that `HTMLImageSyntax.scan`
+    /// reads as picture tags (`<img>`, `<br>`, wrappers, an `<a href>`
+    /// around a picture keeps its link) with at least one picture. A
+    /// picture after text stays in the text, drawn as the inline pass
+    /// draws it in an ATX title. At most `pictureTagLimit` tags are tried.
+    private static func leadingPictures(_ content: Substring) -> (pictures: [HTMLImageSyntax.Tag], title: String) {
+        let pictureTagLimit = 32
+        var best: (tags: [HTMLImageSyntax.Tag], end: Substring.Index)?
+        var index = content.startIndex
+        var tried = 0
+        while index < content.endIndex, tried < pictureTagLimit {
+            let character = content[index]
+            if character == " " || character == "\t" || character == "\n" {
+                index = content.index(after: index)
+                continue
+            }
+            guard character == "<", let close = content[index...].firstIndex(of: ">") else { break }
+            index = content.index(after: close)
+            tried += 1
+            if case .tags(let tags)? = HTMLImageSyntax.scan(content[..<index]), !tags.images.isEmpty {
+                best = (tags.images, index)
+            }
+        }
+        guard let best else { return ([], String(content)) }
+        return (best.tags, content[best.end...].trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Whether an item line's text (its innermost marker taken off) may
@@ -2780,13 +3678,36 @@ struct MarkdownBlockParser: Sendable {
     /// GitHub, whose header there has three cells to the separator's two.
     /// (With as many cells as the separator GitHub draws a table under the
     /// bullet whose first header cell is "[ ]"; QuickMD reads it as text.)
-    private func tableEnd(_ lines: [String], at index: Int) -> Int? {
+    ///
+    /// A quote's or an alert's body reads its tables with it as well
+    /// (`MarkdownRenderer.quotedBodyLinesIndexed`, v1.18), on its lines
+    /// outside its fenced blocks and formula paragraphs.
+    static func tableEnd(_ lines: [String], at index: Int) -> Int? {
         guard Self.startsTable(lines, at: index) else { return nil }
         var end = index + 2
         while end < lines.count && lines[end].unicodeScalars.contains("|") && !Self.isTableSeparator(lines[end])
                 && !Self.interruptsTable(lines[end]) {
             end += 1
         }
+        return end
+    }
+
+    /// `tableEnd` as a quote's or an alert's body reads its tables (v1.18):
+    /// nil also where the page reads the header row otherwise — an ATX
+    /// heading (the page takes the heading first), a list item whose
+    /// first content is the header row (`markerTable`: the page's
+    /// item-then-table reading, which the body's line kinds have no place
+    /// for). Both readers of a body's tables ask: its tables
+    /// (`MarkdownRenderer.bodyTables`) and its blocks (`readingQuoteBody`:
+    /// no paragraph is open after the rows).
+    static func bodyTableEnd(_ lines: [String], at index: Int) -> Int? {
+        guard let end = tableEnd(lines, at: index) else { return nil }
+        let line = lines[index]
+        if line.utf8.first(where: { $0 != UInt8(ascii: " ") && $0 != UInt8(ascii: "\t") }) == UInt8(ascii: "#"),
+           atxHeading(line) != nil {
+            return nil
+        }
+        if MarkdownRenderer.isListItem(line), markerTable(line) != nil { return nil }
         return end
     }
 
@@ -2814,7 +3735,7 @@ struct MarkdownBlockParser: Sendable {
     /// The scan walks unicode SCALARS, as GFM works on code points: a `|`
     /// followed by a combining mark (U+0301…) is one Swift `Character`, and a
     /// Character scan neither split the cell there nor counted the pipe.
-    private func parseTableRow(_ line: String) -> [String] {
+    static func parseTableRow(_ line: String) -> [String] {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var cells: [String] = []
@@ -2849,7 +3770,7 @@ struct MarkdownBlockParser: Sendable {
 
     /// Parse column alignments from separator row
     /// - `:---` = left, `:---:` = center, `---:` = right
-    private func parseTableAlignments(_ separatorLine: String) -> [TextAlignment] {
+    static func parseTableAlignments(_ separatorLine: String) -> [TextAlignment] {
         let cells = parseTableRow(separatorLine)
         return cells.map { cell in
             let t = cell.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2863,10 +3784,27 @@ struct MarkdownBlockParser: Sendable {
     }
 
     /// Normalize array to exact count - pad with default or trim excess
-    private func normalizeArray<T>(_ array: [T], to count: Int, default defaultValue: T) -> [T] {
+    private static func normalizeArray<T>(_ array: [T], to count: Int, default defaultValue: T) -> [T] {
         if array.count == count { return array }
         if array.count > count { return Array(array.prefix(count)) }
         return array + Array(repeating: defaultValue, count: count - array.count)
+    }
+
+    /// The cells of the table `tableEnd` found: its header row, its
+    /// separator row and its body rows, each row normalized to the table's
+    /// column count — THE one reading of a table's cells, the block loop's
+    /// table branch and a quote's or an alert's body alike (v1.18). The
+    /// separator row is authoritative for column count: a header row of
+    /// entirely empty cells (`| | |`, a headerless table) parses to zero
+    /// cells, which would otherwise collapse the whole table to nothing.
+    static func tableCells<Rows: Sequence>(header: String, separator: String, rows: Rows)
+        -> (headers: [String], rows: [[String]], alignments: [TextAlignment]) where Rows.Element == String {
+        let alignments = parseTableAlignments(separator)
+        let headers = parseTableRow(header)
+        let columnCount = max(headers.count, alignments.count)
+        return (normalizeArray(headers, to: columnCount, default: ""),
+                rows.map { normalizeArray(parseTableRow($0), to: columnCount, default: "") },
+                normalizeArray(alignments, to: columnCount, default: .leading))
     }
 
     // MARK: - Definition Lists (PHP Markdown Extra / Pandoc)
@@ -3133,6 +4071,76 @@ struct MarkdownBlockParser: Sendable {
     static func unescapedLazyUnderline(_ line: String) -> String {
         let text = line.drop(while: { $0 == " " || $0 == "\t" })
         return String(text.first == "\\" ? text.dropFirst() : text)
+    }
+
+    /// Two ascending lists of positions as one, ascending.
+    static func merged(_ first: [Int], _ second: [Int]) -> [Int] {
+        guard !first.isEmpty else { return second }
+        guard !second.isEmpty else { return first }
+        return (first + second).sorted()
+    }
+
+    /// `lines` (and their `sources`) with each escaped lazy underline at
+    /// `candidates` (ascending) joined onto the line above it after a
+    /// space, unescaped (`unescapedLazyUnderline`) — the body's soft break:
+    /// one after a hard break whose line end is inside a code span
+    /// (`lazyUnderlinesInCode`), one under a line holding two pipes (the
+    /// quote branch, v1.18 list item 17). Except where the joined line
+    /// would be a table's header row over the line below it
+    /// (`startsTable`: `> | h |⏎===⏎> | - |` joined is "| h | ===" over
+    /// "| - |", a table neither the page nor the group's own reading has):
+    /// there the line stays escaped, on its own — the same text, no header.
+    /// And where the line above is a line of a table the lines hold
+    /// (`bodyTableEnd`, read with every candidate on its own line): there
+    /// the underline ends the table's rows, as a line without a pipe ends
+    /// them on the page; joined onto the last row, the rows ran on into
+    /// the lines after it (`> | a |⏎> |-|⏎> | b |⏎===⏎> | c |` gave the rows
+    /// "b" and "c", the page draws the row "b" and the text "=== | c |").
+    /// From the last to the first, so a line joined onto the one above it
+    /// is the "line below" of that one; the lines are left out in one pass
+    /// at the end (removing each in place moved the rest once per line).
+    static func foldingLazyUnderlines(_ lines: inout [String], _ sources: inout [Int], at candidates: [Int]) {
+        guard !candidates.isEmpty else { return }
+        var folded = [Bool](repeating: false, count: lines.count)
+        // The lines of the tables the lines hold: a byte test of the next
+        // line before `bodyTableEnd`'s regular expressions, so lines of text
+        // with pipes over lines of text cost none.
+        var inTable = [Bool](repeating: false, count: lines.count)
+        var index = 0
+        while index + 1 < lines.count {
+            if holdsTwoPipes(lines[index]), MarkdownRenderer.mayBeTableSeparator(lines[index + 1]),
+               let end = bodyTableEnd(lines, at: index) {
+                for row in index..<end { inTable[row] = true }
+                index = end
+            } else {
+                index += 1
+            }
+        }
+        // The line after a candidate once the lines joined onto it are out.
+        var below: [Int: Int] = [:]
+        for at in candidates.reversed() where at > 0 && at < lines.count {
+            if inTable[at - 1] { continue }
+            let next = below[at] ?? at + 1
+            let joined = lines[at - 1] + " " + unescapedLazyUnderline(lines[at])
+            if next < lines.count, MarkdownRenderer.mayBeTableSeparator(lines[next]),
+               startsTable([joined, lines[next]], at: 0) {
+                continue
+            }
+            lines[at - 1] = joined
+            folded[at] = true
+            below[at - 1] = next
+        }
+        guard folded.contains(true) else { return }
+        var keptLines: [String] = []
+        var keptSources: [Int] = []
+        keptLines.reserveCapacity(lines.count)
+        keptSources.reserveCapacity(lines.count)
+        for index in lines.indices where !folded[index] {
+            keptLines.append(lines[index])
+            keptSources.append(sources[index])
+        }
+        lines = keptLines
+        sources = keptSources
     }
 
     /// A quote line inside its group's fence: what follows the group's
@@ -3538,8 +4546,7 @@ struct MarkdownBlockParser: Sendable {
                 || first == UInt8(ascii: "[") else { return false }
         let marker = markerLine(line)
         if startsMathBlock(marker) { return true }
-        if case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),
-           !images.isEmpty || lineBreakOnly {
+        if case .tags(let tags)? = HTMLImageSyntax.scan(line[...]), !tags.images.isEmpty || tags.lineBreakOnly {
             return !startsHTMLBlock(line, marker: marker, interruptingParagraph: true)
         }
         return InlineSyntaxScanner.standaloneImages(in: line[...], references: references) != nil
@@ -3711,12 +4718,16 @@ struct MarkdownBlockParser: Sendable {
         let whole = false
         #endif
         // A line holding `$$` may close a display formula (`y$$`), after
-        // which no paragraph is open either (`BodyFormulaReader`).
+        // which no paragraph is open either (`BodyFormulaReader`), and so
+        // may a table's last line (v1.18): a row holds a `|`, a separator
+        // may hold none (`:-:` under a header).
         let lastCode = !indentedCode ? nil : lines.indices.last { index in
             startsFourColumnsIn(lines[index][...]) && !MarkdownRenderer.isBlankLine(lines[index])
                 && (whole || index == 0 || MarkdownRenderer.isBlankLine(lines[index - 1])
                     || mayEndParagraph(lines[index - 1])
-                    || MarkdownRenderer.containsRun(of: UInt8(ascii: "$"), count: 2, in: lines[index - 1]))
+                    || MarkdownRenderer.containsRun(of: UInt8(ascii: "$"), count: 2, in: lines[index - 1])
+                    || lines[index - 1].utf8.contains(UInt8(ascii: "|"))
+                    || MarkdownRenderer.mayBeTableSeparator(lines[index - 1]))
         }
         let mayHaveCode = lastCode != nil
         guard mayHaveFence || mayHaveCode || rulesAsText else { return (result, (opens, inside, indented)) }
@@ -3752,6 +4763,8 @@ struct MarkdownBlockParser: Sendable {
         // (else `> $$⏎>     x^2⏎> $$` drew "$$", a code box, "$$").
         var formulas = BodyFormulaReader(lines)
         var formulaCloses: Int?
+        // The line after the open table's last row (`bodyTableEnd`).
+        var tableEnd: Int?
         /// The open code block is over before line `end`: its trailing
         /// blank lines are no code (CommonMark).
         func endCode(before end: Int) {
@@ -3773,6 +4786,10 @@ struct MarkdownBlockParser: Sendable {
             if let closes = formulaCloses {
                 if index >= closes { formulaCloses = nil }
                 continue
+            }
+            if let end = tableEnd {
+                if index < end { continue }
+                tableEnd = nil
             }
             if let lastNeeded, index > lastNeeded { break }
             #if DEBUG
@@ -3834,6 +4851,19 @@ struct MarkdownBlockParser: Sendable {
                     items.block(startingAt: line)
                     formulaCloses = closingLine
                 }
+                continue
+            }
+            // A table (v1.18), after code and `$$` (constraint 5), as the
+            // body reads it (`bodyTableEnd`, `MarkdownRenderer
+            // .bodyTables`): a block on its header line, as the page's
+            // pre-pass reports one to its nesting; its rows no lines of the
+            // nesting. No paragraph is open after them, so a line four
+            // columns in right below them is code, as on the page (it was
+            // paragraph text, drawn with its leading white space).
+            if index + 1 < lines.count, holdsTwoPipes(line), MarkdownRenderer.mayBeTableSeparator(lines[index + 1]),
+               let end = Self.bodyTableEnd(lines, at: index) {
+                items.block(startingAt: line)
+                tableEnd = end
                 continue
             }
             if rulesAsText,
@@ -4245,8 +5275,12 @@ struct MarkdownBlockParser: Sendable {
     /// What `imageParagraph` found at a line.
     enum ImageParagraph {
         /// The paragraph is these pictures and nothing else; it ends before
-        /// line `end`.
-        case images([RowImage], end: Int)
+        /// line `end`. `layout`: the layout tags of its HTML lines
+        /// (`HTMLImageSyntax.Layout`, `beforeImage` counted over the whole
+        /// paragraph): the block loop moves the page's alignment there.
+        /// `pictureIds`: the `id`s of its `<img>` tags (`HTMLImageSyntax.Tag
+        /// .id`, v1.18), targets of `#id` links on its one block.
+        case images([RowImage], end: Int, layout: [HTMLImageSyntax.Layout], pictureIds: [String])
         /// It is not: no image paragraph starts before line `checkedUntil`.
         case notImages(checkedUntil: Int)
     }
@@ -4281,26 +5315,113 @@ struct MarkdownBlockParser: Sendable {
     func imageParagraph(at start: Int, in lines: [String], references: [String: String],
                         containerColumn: Int = 0) -> ImageParagraph {
         var images: [RowImage] = []
+        var layout: [HTMLImageSyntax.Layout] = []
+        var pictureIds: [String] = []
         var lineBreakBefore = false
         var startsHTMLBlock = false
+        // A row boundary (`</tr>`, `</table>`, …) came after the last picture:
+        // the next cell is another row's (`continuesRow`).
+        var rowEnded = false
+        // Once the paragraph went on across a cell (`tookCell`), a line that
+        // is no pictures (a cell of text below) ends it where it was last a
+        // whole row of pictures (`rowEnd`: after a picture line or a line of
+        // closing tags), instead of unmaking the row.
+        var tookCell = false
+        var rowEnd = (index: start, layoutCount: 0)
+        // The paragraph starts with an HTML image line (`<td><img …>`, an
+        // `<img` spread over lines): only such a paragraph goes on across a
+        // cell — a Markdown picture's never does.
+        var startsWithHTML = false
+        // A cell was opened after the last picture (`<td>` on a wrapper line,
+        // `…</td><td>` at a line's end): blank lines may follow before the
+        // next cell's picture (`cellBridge`). `bridged`: the line at `index`
+        // was reached across such lines — the paragraph goes on there.
+        var cellOpened = false
+        var bridged = false
+        func notImages(_ index: Int) -> ImageParagraph {
+            guard tookCell else { return .notImages(checkedUntil: index) }
+            return .images(images, end: rowEnd.index, layout: Array(layout.prefix(rowEnd.layoutCount)),
+                           pictureIds: pictureIds)
+        }
         var index = start
         while index < lines.count {
             #if DEBUG
             Self.imageParagraphLineScans.add()
             #endif
-            if index > start, paragraphEnds(after: index - 1, in: lines, containerColumn: containerColumn) {
-                // A `\` hard break needs a line after it IN the paragraph.
+            // A table row's next cell (`continuesRow`): the paragraph goes on
+            // across the HTML block that cell's line starts.
+            var cell: HTMLImageLine?
+            let wasBridged = bridged
+            bridged = false
+            // A row boundary after the last picture (`…</td></tr></table>`)
+            // ends the row whatever the next line is: a picture there (an
+            // `<img>` line ends no paragraph) is drawn below the table, never
+            // beside its last picture, and a text line under a one-line row
+            // leaves the row whole. Where the paragraph ends anyway, this is
+            // what the `else` branch below returns.
+            if index > start, !wasBridged, rowEnded {
                 return Self.endsWithBackslashBreak(lines[index - 1])
-                    ? .notImages(checkedUntil: index) : .images(images, end: index)
+                    ? .notImages(checkedUntil: index)
+                    : .images(images, end: index, layout: layout, pictureIds: pictureIds)
+            }
+            if index > start, !wasBridged, paragraphEnds(after: index - 1, in: lines, containerColumn: containerColumn) {
+                if startsWithHTML, !rowEnded, let next = htmlImageLine(lines, at: index), next.continuesRow {
+                    cell = next
+                    tookCell = true
+                } else if !rowEnded, let bridge = cellBridge(lines, from: index, cellOpened: cellOpened,
+                                                             inCell: layout.contains { HTMLBlockSyntax.isCellTag($0.tag.name) },
+                                                             references: references) {
+                    // Blank lines and cell tags up to the next cell's picture
+                    // (a Markdown one between blank lines, as READMEs write
+                    // Markdown in a cell): the row goes on there.
+                    for event in bridge.layout { layout.append(.init(tag: event.tag, beforeImage: images.count)) }
+                    tookCell = true
+                    bridged = true
+                    lineBreakBefore = false
+                    index = bridge.next
+                    continue
+                } else {
+                    // A `\` hard break needs a line after it IN the paragraph.
+                    return Self.endsWithBackslashBreak(lines[index - 1])
+                        ? .notImages(checkedUntil: index) : .images(images, end: index, layout: layout, pictureIds: pictureIds)
+                }
             }
             let line = lines[index]
             let backslash = Self.endsWithBackslashBreak(line)
-            guard let found = InlineSyntaxScanner.imageOnlyLine(backslash ? line.dropLast() : line[...],
-                                                                references: references) else {
-                guard !backslash, let html = htmlImageLine(lines, at: index), !html.images.isEmpty else {
-                    return .notImages(checkedUntil: index)
+            // Cells stand side by side: the next cell's picture follows
+            // after a space, whatever broke the line in the cell before.
+            if cell != nil { lineBreakBefore = false }
+            if let html = cell, html.images.isEmpty {
+                // A cell's wrapper line (`</td>`, `<td align="center">`) holds
+                // no picture: its tags only.
+                for event in html.layout {
+                    layout.append(.init(tag: event.tag, beforeImage: images.count + event.beforeImage))
                 }
-                if index == start { startsHTMLBlock = Self.startsHTMLBlock(line, marker: Self.markerLine(line)) }
+                rowEnded = html.endsRow
+                index = html.end
+                if !html.layout.contains(where: { !$0.tag.isClosing }) { rowEnd = (index, layout.count) }
+                if html.layout.contains(where: { !$0.tag.isClosing && HTMLBlockSyntax.isCellTag($0.tag.name) }) {
+                    cellOpened = true
+                }
+                continue
+            }
+            guard let found = cell == nil ? InlineSyntaxScanner.imageOnlyLine(backslash ? line.dropLast() : line[...],
+                                                                             references: references) : nil else {
+                guard cell != nil || !backslash, let html = cell ?? htmlImageLine(lines, at: index),
+                      !html.images.isEmpty else {
+                    return notImages(index)
+                }
+                if index == start {
+                    startsHTMLBlock = Self.startsHTMLBlock(line, marker: Self.markerLine(line))
+                    startsWithHTML = true
+                }
+                rowEnded = html.endsRow
+                cellOpened = html.layout.contains {
+                    !$0.tag.isClosing && HTMLBlockSyntax.isCellTag($0.tag.name) && $0.beforeImage >= html.images.count
+                }
+                for event in html.layout {
+                    layout.append(.init(tag: event.tag, beforeImage: images.count + event.beforeImage))
+                }
                 for (offset, tag) in html.images.enumerated() {
                     let separator: RowImage.Separator
                     if images.isEmpty {
@@ -4313,12 +5434,15 @@ struct MarkdownBlockParser: Sendable {
                     images.append(RowImage(url: tag.url, alt: tag.alt,
                                            link: tag.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
                                            separator: separator, width: tag.width))
+                    if let id = tag.id { pictureIds.append(id) }
                 }
                 lineBreakBefore = lines[html.end - 1].hasSuffix("  ") || html.endsWithBreak
                 index = html.end
+                rowEnd = (index, layout.count)
                 continue
             }
-            if startsHTMLBlock { return .notImages(checkedUntil: index) }
+            if startsHTMLBlock, !wasBridged { return notImages(index) }
+            cellOpened = false
             for (offset, image) in found.images.enumerated() {
                 let separator: RowImage.Separator
                 if images.isEmpty {
@@ -4334,9 +5458,442 @@ struct MarkdownBlockParser: Sendable {
             }
             lineBreakBefore = backslash || line.hasSuffix("  ") || found.endsWithBreak
             index += 1
+            rowEnd = (index, layout.count)
         }
         return Self.endsWithBackslashBreak(lines[index - 1])
-            ? .notImages(checkedUntil: index) : .images(images, end: index)
+            ? .notImages(checkedUntil: index) : .images(images, end: index, layout: layout, pictureIds: pictureIds)
+    }
+
+    /// A cell of a row of pictures over their captions
+    /// (`picturesOverCaptions`): its line (index in `lines`), its opening
+    /// and closing tags, its picture and the caption's text after the
+    /// `<br>` (nil: the cell is the picture alone).
+    struct PictureOverCaption {
+        let line: Int
+        let open: HTMLBlockSyntax.LayoutTag
+        let picture: HTMLImageSyntax.Tag
+        let caption: String?
+        let close: HTMLBlockSyntax.LayoutTag
+        let endsInText: Bool
+    }
+
+    /// The cells of a table row written one per line from `start`, each a
+    /// picture over its caption (1.18, O28) — the README's
+    /// `<td align="center"><img src="light.png" width="400"><br><em>Light
+    /// Mode</em></td>`: on each line one cell, opened and closed there,
+    /// holding one HTML picture (linked or not), a `<br>` and the caption's
+    /// inline text, or the picture alone. Two cells or more, one caption at
+    /// least, on consecutive lines (at most `captionRowLineLimit`), and the
+    /// row ends right under them (`</tr>`, `<tr>`, `</table>`, a table
+    /// section's tag). The all-contributors cell is one too: its link
+    /// opened before the picture closes in the caption (`<a href><img …/>
+    /// <br /><sub><b>Ana</b></sub></a><br /><a href="#code">💻</a>`), the
+    /// name under the avatar linked as the avatar is. Every caption fits
+    /// its column (`captionFits`): a cell of long text keeps the layout
+    /// lane's look, its picture over its text at the page's width.
+    /// Anything else is nil and the lines are read as they always were: a
+    /// caption holding a picture, text before the picture, a blank line
+    /// between two cells, another tag on a cell's line. A Markdown picture
+    /// in such a cell is no picture (GitHub reads no Markdown on an HTML
+    /// block's line).
+    static func picturesOverCaptions(at start: Int, in lines: [String]) -> [PictureOverCaption]? {
+        guard mayHoldPicturesOverCaptions(at: start, in: lines) else { return nil }
+        var cells: [PictureOverCaption] = []
+        var index = start
+        while index < lines.count, index < start + captionRowLineLimit {
+            #if DEBUG
+            Self.captionLineReads.add()
+            #endif
+            // A cell of the picture alone is a line of pictures, no
+            // layout line (`<td><img …></td>`).
+            if case .tags(let tags)? = HTMLImageSyntax.scan(lines[index].drop(while: { $0 == " " || $0 == "\t" })),
+               tags.images.count == 1, let picture = tags.images.first, tags.layout.count == 2,
+               case let (open, close) = (tags.layout[0], tags.layout[1]),
+               open.beforeImage == 0, !open.tag.isClosing, HTMLBlockSyntax.isCellTag(open.tag.name),
+               close.beforeImage == 1, close.tag.isClosing, close.tag.name == open.tag.name {
+                cells.append(PictureOverCaption(line: index, open: open.tag, picture: picture, caption: nil,
+                                                close: close.tag, endsInText: false))
+                index += 1
+                continue
+            }
+            guard let html = HTMLBlockSyntax.containerLine(in: lines, at: index), !html.opensComment,
+                  html.end == index + 1, html.events.count == 3,
+                  case .layout(let open) = html.events[0], !open.isClosing, HTMLBlockSyntax.isCellTag(open.name),
+                  case .text(let text) = html.events[1],
+                  case .layout(let close) = html.events[2], close.isClosing, close.name == open.name,
+                  let (picture, caption) = pictureOverCaption(text), caption != nil else { break }
+            cells.append(PictureOverCaption(line: index, open: open, picture: picture, caption: caption,
+                                            close: close, endsInText: html.endsInText))
+            index += 1
+        }
+        guard cells.count > 1, cells.contains(where: { $0.caption != nil }),
+              cells.allSatisfy({ cell in cell.caption.map { captionFits($0, under: cell.picture) } ?? true }),
+              index < lines.count,
+              case .tags(let tags)? = HTMLImageSyntax.scan(lines[index].drop(while: { $0 == " " || $0 == "\t" })),
+              tags.images.isEmpty, let first = tags.layout.first?.tag,
+              ["tr", "table", "thead", "tbody", "tfoot"].contains(first.name) else { return nil }
+        return cells
+    }
+
+    /// Whether the lines from `start` may be a row of pictures over their
+    /// captions (`picturesOverCaptions`), asked of their bytes before a tag
+    /// is read: two lines or more in a row with an `<img` each, and a `<br`
+    /// after the `<img` on one of them. Every row the full reading takes
+    /// passes; the rows of a table that is not one — a row of pictures
+    /// alone, a row of text — stop here (read in full at every row, a
+    /// table of text took 8 % more instructions to parse).
+    static func mayHoldPicturesOverCaptions(at start: Int, in lines: [String]) -> Bool {
+        /// The end of the first `<img` (any case) in `bytes` from `from`.
+        func end(of tag: [UInt8], in bytes: String.UTF8View, from: String.Index) -> String.Index? {
+            var index = from
+            while let open = bytes[index...].firstIndex(of: UInt8(ascii: "<")) {
+                var at = bytes.index(after: open)
+                var matched = 0
+                while matched < tag.count, at < bytes.endIndex, bytes[at] | 0x20 == tag[matched] {
+                    matched += 1
+                    at = bytes.index(after: at)
+                }
+                if matched == tag.count { return at }
+                index = bytes.index(after: open)
+            }
+            return nil
+        }
+        let img = Array("img".utf8), br = Array("br".utf8)
+        var index = start
+        var broken = false
+        while index < lines.count, index < start + captionRowLineLimit {
+            let bytes = lines[index].utf8
+            guard let picture = end(of: img, in: bytes, from: bytes.startIndex) else { break }
+            if !broken, end(of: br, in: bytes, from: picture) != nil { broken = true }
+            index += 1
+        }
+        return broken && index - start > 1
+    }
+
+    /// A cell's text read as a picture over its caption
+    /// (`picturesOverCaptions`): one picture (`leadingPictures`), then —
+    /// past a `<br>` — the caption's inline text, with no picture in it;
+    /// or the picture alone (caption nil). Nil for anything else.
+    static func pictureOverCaption(_ text: String) -> (picture: HTMLImageSyntax.Tag, caption: String?)? {
+        guard text.first == "<" else { return nil }
+        let (pictures, rest) = leadingPictures(text[...])
+        guard pictures.count == 1, let picture = pictures.first else { return nil }
+        if rest.isEmpty { return (picture, nil) }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard body.hasSuffix(rest) else { return nil }
+        // The tags the picture was read from: a `<br>` after its `<img`,
+        // every link opened there closed there.
+        let tags = String(decoding: body.utf8.prefix(body.utf8.count - rest.utf8.count), as: UTF8.self).lowercased()
+        func count(_ tag: String) -> Int { tags.components(separatedBy: tag).count - 1 }
+        guard let image = tags.range(of: "<img"), tags[image.upperBound...].contains("<br"),
+              !rest.contains("!["), rest.range(of: "<img", options: .caseInsensitive) == nil else { return nil }
+        let opened = count("<a ") + count("<a>") + count("<a\t") + count("<a\n")
+        if opened == count("</a") { return (picture, rest) }
+        // One link opened before the picture and closed in the caption
+        // (the all-contributors cell: the avatar and the name are one
+        // link): the picture split opens it again before the caption, so
+        // the name is linked as the avatar is and no `</a>` is drawn raw.
+        // One nothing closes stays refused (its opener would be text).
+        let closes = rest.lowercased()
+        guard opened == count("</a") + 1, closes.contains("</a>") || closes.contains("</a "),
+              let pieces = HTMLImageSyntax.pictureSplit(body[...]), pieces.count == 2,
+              case .pictures(let run) = pieces[0], run.count == 1, let linked = run.first,
+              case .text(let caption) = pieces[1] else { return nil }
+        return (linked, caption)
+    }
+
+    /// Whether `caption` (a cell's source text, `pictureOverCaption`) fits
+    /// under `picture` in a captioned row: at most `captionLines` lines of
+    /// its column, counted at 16 characters per
+    /// `BlockLayout.ImageRow.captionMinimumWidth` (120 pt × zoom holds
+    /// about 16 characters of body text). The column is the picture's
+    /// `width` in points, at least that minimum; the minimum when the
+    /// width is a percentage or none. Characters inside tags are not
+    /// counted, a run of white space counts once. Read from the reader's
+    /// seat: a label, a name and its emoji, a feature's line of a few words
+    /// read side by side as a grid; a paragraph in a 120 pt column is a
+    /// narrow ribbon of a word or two per line, worse than its text at the
+    /// page's width under its picture (the layout lane's look).
+    static func captionFits(_ caption: String, under picture: HTMLImageSyntax.Tag) -> Bool {
+        let minimum = BlockLayout.ImageRow.captionMinimumWidth
+        var column = minimum
+        if case .points(let width)? = picture.width { column = max(width, minimum) }
+        let limit = Int(column / minimum * 16) * captionLines
+        var count = 0
+        var inTag = false
+        var spaced = true
+        var characters = caption.makeIterator()
+        var pending = characters.next()
+        while let character = pending {
+            pending = characters.next()
+            if inTag {
+                if character == ">" { inTag = false }
+                continue
+            }
+            if character == "<", let next = pending, next.isLetter || next == "/" || next == "!" {
+                inTag = true
+                continue
+            }
+            if character.isWhitespace {
+                if spaced { continue }
+                spaced = true
+            } else {
+                spaced = false
+            }
+            count += 1
+            if count > limit { return false }
+        }
+        return true
+    }
+
+    /// The most lines a caption of the one-cell form takes in its column
+    /// (`captionFits`).
+    static let captionLines = 4
+
+    /// The most lines `captionRow` reads under a row of pictures: a row of
+    /// four cells written `<td>⏎text⏎</td>`, a line each, with a blank
+    /// line between every two, fits several times over. Bounded: a picture
+    /// row costs at most this many line reads more.
+    static let captionRowLineLimit = 64
+
+    /// Whether the table row after a caption row (`captionRow`; `line` is
+    /// the line that ended it: its own last line closing it with `</tr>`,
+    /// or the next row's opener) holds a picture before any text: lines
+    /// of tags only, at most `captionRowLineLimit`, until the first one
+    /// with a picture (true) or with anything else (false). The ending
+    /// line itself may be the caption row's text.
+    static func pictureRowFollows(_ line: Int, in lines: [String]) -> Bool {
+        if lines[line].range(of: "</table", options: .caseInsensitive) != nil { return false }
+        var index = line
+        while index < lines.count, index < line + captionRowLineLimit {
+            defer { index += 1 }
+            if MarkdownRenderer.isBlankLine(lines[index]) { continue }
+            guard case .tags(let tags)? = HTMLImageSyntax.scan(lines[index].drop(while: { $0 == " " || $0 == "\t" })),
+                  !tags.lineBreakOnly else {
+                if index == line { continue }
+                return false
+            }
+            if !tags.images.isEmpty { return true }
+            if tags.layout.contains(where: { $0.tag.name == "table" }) { return false }
+        }
+        return false
+    }
+
+    /// Whether the row of the table right ABOVE the picture row starting
+    /// at `start` is a row of text that is not a caption row already
+    /// taken (`takenUntil`: the source line that ended the last caption
+    /// row read, -1 for none): labels written above their pictures
+    /// (`<tr><th>Before</th><th>After</th></tr>` then the pictures). When
+    /// pictures follow the text row under them too (`pictureRowFollows`),
+    /// that row is the NEXT pictures' labels, never captions (O28
+    /// review); a title row over one picture row with captions under it
+    /// keeps its captions. Read upwards from `start`, at most
+    /// `captionRowLineLimit` lines, over blank lines and cell / row /
+    /// section tags; false at the table's tag or a picture line.
+    static func labelRowAbove(start: Int, in lines: [String], takenUntil: Int, lineMap: [Int]) -> Bool {
+        var crossedRow = false
+        var index = start - 1
+        while index >= 0, index >= start - captionRowLineLimit {
+            defer { index -= 1 }
+            // At or above the last caption row read: nothing above is a label.
+            if lineMap[index] <= takenUntil { return false }
+            let line = lines[index]
+            if MarkdownRenderer.isBlankLine(line) { continue }
+            let first = line[...].drop(while: { $0 == " " || $0 == "\t" })
+            var events: [HTMLBlockSyntax.LayoutTag] = []
+            var holdsText = false
+            if let scanned = HTMLImageSyntax.scan(first) {
+                guard case .tags(let tags) = scanned else { return false }
+                if !tags.images.isEmpty { return false }
+                events = tags.layout.map(\.tag)
+            } else if let html = HTMLBlockSyntax.containerLine(in: lines, at: index), html.end == index + 1 {
+                for event in html.events {
+                    switch event {
+                    case .layout(let tag): events.append(tag)
+                    case .text: holdsText = true
+                    default: return false
+                    }
+                }
+            } else {
+                holdsText = true
+            }
+            // Upwards: a row tag is a row boundary crossed; the table's own
+            // opener ends the look (a section's tag does not: a `<thead>`
+            // row above the pictures is their labels too).
+            for tag in events.reversed() {
+                if tag.name == "table" { return false }
+                if tag.name == "tr" { crossedRow = true }
+            }
+            if holdsText {
+                // Text in the row above (or in this row before its first
+                // picture, which the caller already refuses): labels unless
+                // the last caption row read ends at or below it.
+                return crossedRow && lineMap[index] > takenUntil
+            }
+        }
+        return false
+    }
+
+    /// The row of captions under a table row of pictures (1.18, O28): from
+    /// `end`, where the row of `pictures` pictures ended, the lines of the
+    /// SAME table's next row, one cell per picture, text only — the
+    /// README's `<tr>⏎<td align="center"><em>Light Mode</em></td>…</tr>`.
+    /// Read ahead, taking nothing: the lane draws those lines as it always
+    /// did, each cell's text a paragraph, and the parse's last step folds
+    /// those paragraphs under the pictures (`foldingCaptions`), checking
+    /// that they are exactly the cells read here. Between the two rows only
+    /// blank lines and the tags that end one row and open the next (`</td>`,
+    /// `</tr>`, `<tr>`, a table section's); the caption row ends at `</tr>`,
+    /// the next `<tr>` or `</table>`. A cell holding a picture (`<img`,
+    /// `![`), a `<div>`, `<p>` or `<center>`, a container line, a nested
+    /// table, a cell of the picture row itself (no row boundary crossed),
+    /// another count of cells than of pictures, a caption row with no text
+    /// at all, one that does not end within `captionRowLineLimit` lines:
+    /// nil, and the row and the cells' text stay as they were drawn.
+    /// `cells`: per picture, the line (index in `lines`) its caption's text
+    /// starts on, nil for an empty cell; `aligned`: per picture, whether its
+    /// cell or the caption row says how to line it up (`align`, `left`
+    /// too: a caption is centred only when nothing in its row says);
+    /// `endLine`: the line holding the tag that ended the caption row.
+    static func captionRow(after end: Int, in lines: [String], pictures: Int)
+        -> (cells: [Int?], aligned: [Bool], endLine: Int)? {
+        guard pictures > 1 else { return nil }
+        var cells: [Int?] = []
+        var aligned: [Bool] = []
+        var rowAligned = false
+        var cellOpen = false
+        var crossedRow = false
+        enum Step { case goOn, ended, refused }
+        func take(_ tag: HTMLBlockSyntax.LayoutTag) -> Step {
+            if HTMLBlockSyntax.isCellTag(tag.name) {
+                if tag.isClosing {
+                    cellOpen = false
+                    return .goOn
+                }
+                guard crossedRow, cells.count < pictures else { return .refused }
+                cells.append(nil)
+                aligned.append(rowAligned || tag.alignment != nil)
+                cellOpen = true
+                return .goOn
+            }
+            switch tag.name {
+            case "tr":
+                if !cells.isEmpty { return .ended }
+                crossedRow = true
+                rowAligned = tag.alignment != nil
+                return .goOn
+            case "table":
+                return tag.isClosing && !cells.isEmpty ? .ended : .refused
+            case "thead", "tbody", "tfoot":
+                return cells.isEmpty ? .goOn : .ended
+            default:
+                return .refused
+            }
+        }
+        func text(_ text: Substring, at line: Int) -> Bool {
+            guard cellOpen, !text.contains("!["), text.range(of: "<img", options: .caseInsensitive) == nil else {
+                return false
+            }
+            if cells[cells.count - 1] == nil { cells[cells.count - 1] = line }
+            return true
+        }
+        func ended(at line: Int) -> (cells: [Int?], aligned: [Bool], endLine: Int)? {
+            cells.count == pictures && cells.contains(where: { $0 != nil }) ? (cells, aligned, line) : nil
+        }
+        var index = end
+        while index < lines.count, index < end + captionRowLineLimit {
+            #if DEBUG
+            Self.captionLineReads.add()
+            #endif
+            defer { index += 1 }
+            let line = lines[index]
+            if MarkdownRenderer.isBlankLine(line) { continue }
+            let first = line[...].drop(while: { $0 == " " || $0 == "\t" })
+            if let scanned = HTMLImageSyntax.scan(first) {
+                // A line of tags only: wrappers, never a picture.
+                guard case .tags(let tags) = scanned, tags.images.isEmpty, !tags.lineBreakOnly,
+                      !tags.layout.isEmpty else { return nil }
+                for event in tags.layout {
+                    switch take(event.tag) {
+                    case .goOn: continue
+                    case .ended: return ended(at: index)
+                    case .refused: return nil
+                    }
+                }
+                continue
+            }
+            if let html = HTMLBlockSyntax.containerLine(in: lines, at: index) {
+                guard html.isLayoutLine else { return nil }
+                for event in html.events {
+                    switch event {
+                    case .layout(let tag):
+                        switch take(tag) {
+                        case .goOn: continue
+                        case .ended: return ended(at: index)
+                        case .refused: return nil
+                        }
+                    case .text(let words):
+                        guard text(words[...], at: index) else { return nil }
+                    default:
+                        return nil
+                    }
+                }
+                continue
+            }
+            // Text with no tag to lead it: a cell's text on its own line —
+            // never a list (an item's marker is no caption's word).
+            guard !MarkdownRenderer.isListItem(String(first)), text(first, at: index) else { return nil }
+        }
+        return nil
+    }
+
+    /// The lines a table row of pictures goes on across between two cells'
+    /// pictures (#68 T9, `imageParagraph`): from `index`, where the
+    /// paragraph above ended, blank lines and lines of cell tags only
+    /// (`</td>`, `<td align="center">`, `<th>`) — at most
+    /// `htmlImageContinuationLimit` lines — then a line of pictures, HTML
+    /// or Markdown (`<td>⏎⏎![b](b.png)⏎⏎</td>`: GitHub reads Markdown in a
+    /// cell between blank lines). Nil unless a cell opener stands among
+    /// them, was crossed after the last picture (`cellOpened`) or leads
+    /// the HTML picture line (`<td><img …>` after a blank line); nil too
+    /// unless the pictures so far stand in a cell — the run took a cell
+    /// tag (`inCell`) or a cell's end tag comes before the opener — so a
+    /// picture ABOVE a table never joins its first cell's; and nil when a
+    /// row boundary (`</tr>`, `<tr>`, `</table>`) or any other tag comes
+    /// first: such a picture is another row's, or no row's. `next`: the
+    /// picture line. Asked only where an image paragraph ends: bounded.
+    private func cellBridge(_ lines: [String], from index: Int, cellOpened: Bool, inCell: Bool,
+                            references: [String: String]) -> (layout: [HTMLImageSyntax.Layout], next: Int)? {
+        var layout: [HTMLImageSyntax.Layout] = []
+        var opened = cellOpened
+        var inCell = inCell
+        var i = index
+        while i < lines.count, i - index <= Self.htmlImageContinuationLimit {
+            if Self.isBlank(lines[i]) { i += 1; continue }
+            guard let html = htmlImageLine(lines, at: i), html.images.isEmpty else { break }
+            guard html.leadsWithLayout, !html.lineBreakOnly,
+                  html.layout.allSatisfy({ HTMLBlockSyntax.isCellTag($0.tag.name) }) else { return nil }
+            for event in html.layout {
+                layout.append(event)
+                if event.tag.isClosing, !opened { inCell = true }
+                if !event.tag.isClosing { opened = true }
+            }
+            i = html.end
+        }
+        guard inCell, i < lines.count, !Self.isBlank(lines[i]) else { return nil }
+        if let html = htmlImageLine(lines, at: i), !html.images.isEmpty {
+            // The picture line's own cell opener, before its first picture,
+            // opens the next cell as well as one on a line above.
+            guard opened || html.layout.contains(where: {
+                !$0.tag.isClosing && HTMLBlockSyntax.isCellTag($0.tag.name) && $0.beforeImage == 0
+            }) else { return nil }
+            let newRow = html.layout.contains {
+                HTMLBlockSyntax.isRowBoundaryTag($0.tag.name) && $0.beforeImage < html.images.count
+            }
+            return newRow ? nil : (layout, i)
+        }
+        guard opened, InlineSyntaxScanner.imageOnlyLine(lines[i][...], references: references) != nil else { return nil }
+        return (layout, i)
     }
 
     #if DEBUG
@@ -4346,6 +5903,10 @@ struct MarkdownBlockParser: Sendable {
     /// process too — a source-tint parse left queued by another test), and
     /// the test reads the count of its own parse only.
     static let imageParagraphLineScans = ScanCounter()
+    /// Lines read ahead for a picture row's captions (`captionRow`,
+    /// `picturesOverCaptions`; 1.18, O28), per thread as
+    /// `imageParagraphLineScans`: a bounded number per row.
+    static let captionLineReads = ScanCounter(key: "QuickMD.ScanCounter.captionLines")
     /// Lines the definitions pre-pass asked for a footnote or link
     /// definition (outside every fenced, `$$`, comment and indented code
     /// block), per thread as `imageParagraphLineScans`: a fence's lines are
@@ -4391,6 +5952,7 @@ struct MarkdownBlockParser: Sendable {
             self.key = key
         }
         func add() { pthread_setspecific(key, UnsafeRawPointer(bitPattern: count + 1)) }
+        func add(_ amount: Int) { pthread_setspecific(key, UnsafeRawPointer(bitPattern: count + amount)) }
         var count: Int { Int(bitPattern: pthread_getspecific(key)) }
     }
 
@@ -4503,14 +6065,14 @@ struct MarkdownBlockParser: Sendable {
     /// `<br>`, …) — the lines the block loop skips without a block. Nil when
     /// the line is anything else; otherwise whether it is `<br>`-only.
     private static func wrapperOnlyLine(_ line: String) -> Bool? {
-        guard case .tags(let images, let lineBreakOnly, _)? = HTMLImageSyntax.scan(line[...]),
-              images.isEmpty else { return nil }
-        return lineBreakOnly
+        guard case .tags(let tags)? = HTMLImageSyntax.scan(line[...]), tags.images.isEmpty else { return nil }
+        return tags.lineBreakOnly
     }
 
     /// Whether the block loop's HTML branches take `lines[index]` whole — a
-    /// container line (`HTMLBlockSyntax.containerLine`: `<details>`,
-    /// `<summary>X</summary>`) or an HTML image line (`HTMLImageSyntax`:
+    /// container line (`HTMLBlockSyntax.startsContainerTagLine`: `<details>`,
+    /// `<summary>X</summary>`; not a layout line with text nor an `<hr>`
+    /// line, whose HTML block goes on below them) or an HTML image line (`HTMLImageSyntax`:
     /// `<img>` tags, layout wrappers such as `<div>`, `</div>`, `<p
     /// align="center">`, `<a href>`, and `<br>` tags) — so it is never the
     /// paragraph text a Setext underline right after it would underline: the
@@ -4527,7 +6089,21 @@ struct MarkdownBlockParser: Sendable {
         // nothing (each line over an underline is asked).
         guard line.utf8.contains(UInt8(ascii: "<")) else { return false }
         if case .tags? = HTMLImageSyntax.scan(line[...]) { return true }
-        return HTMLBlockSyntax.containerLine(in: lines, at: index) != nil
+        return HTMLBlockSyntax.startsContainerTagLine(line[...])
+    }
+
+    /// Whether `line` is an `<a href>` opener among wrapper tags alone
+    /// (`HTMLImageSyntax`: no picture, an `<a href>` left open at its end).
+    /// The image path takes such a line whole unless text stands between it
+    /// and its `</a>` (`htmlImageLine`); asked where a line has passed the
+    /// image path, it is one that path refused, handed to the paragraph
+    /// with that text: the underline readers read the paragraph as the
+    /// HTML block's text it is (`ListNesting.text(_:sourceLine:opensHTMLText:)`,
+    /// review F2), in both passes. A line not starting with `<` is
+    /// rejected at its first character.
+    static func opensLinkAlone(_ line: String) -> Bool {
+        guard case .tags(let tags)? = HTMLImageSyntax.scan(line[...]) else { return false }
+        return tags.opensLink && tags.images.isEmpty
     }
 
     /// A run of lines of nothing but `<br>` tags (`HTMLBlockSyntax
@@ -4561,23 +6137,89 @@ struct MarkdownBlockParser: Sendable {
         return (breaks, end)
     }
 
-    /// How many lines AFTER an unterminated `<img` line may complete the tag.
+    /// How many lines AFTER an unterminated `<img` line may complete the tag,
+    /// and how far an `<a href>` line's `</a>` is looked for (and back).
     private static let htmlImageContinuationLimit = 10
 
+    /// An HTML image line as `htmlImageLine` reads it.
+    struct HTMLImageLine {
+        /// Its `<img>` tags: EMPTY for a wrapper-only line.
+        let images: [HTMLImageSyntax.Tag]
+        let lineBreakOnly: Bool
+        let endsWithBreak: Bool
+        /// Its layout tags (`HTMLImageSyntax.Layout`): the block loop moves
+        /// the page's alignment there (`LayoutStack`).
+        let layout: HTMLImageSyntax.LayoutList
+        /// Its first tag is a layout tag (`HTMLImageSyntax.Tags.leadsWithLayout`).
+        let leadsWithLayout: Bool
+        /// The first line after it.
+        let end: Int
+
+        init(_ tags: HTMLImageSyntax.Tags, end: Int, lineBreakOnly: Bool? = nil) {
+            images = tags.images
+            self.lineBreakOnly = lineBreakOnly ?? tags.lineBreakOnly
+            endsWithBreak = tags.endsWithBreak
+            layout = tags.layout
+            leadsWithLayout = tags.leadsWithLayout
+            self.end = end
+        }
+
+        /// It goes on a table row's pictures (#68 T9, `imageParagraph`):
+        /// led by a cell tag (`<td>`, `</td>`, `<th …>`), and no row
+        /// boundary (`HTMLBlockSyntax.isRowBoundaryTag`) stands before one
+        /// of its pictures — `</td></tr><tr><td><img>` starts another row.
+        var continuesRow: Bool {
+            guard leadsWithLayout, let first = layout.first, HTMLBlockSyntax.isCellTag(first.tag.name) else {
+                return false
+            }
+            return !layout.contains { HTMLBlockSyntax.isRowBoundaryTag($0.tag.name) && $0.beforeImage < images.count }
+        }
+
+        /// A row boundary stands after its last picture (`</td></tr>`): no
+        /// cell below goes on this row.
+        var endsRow: Bool {
+            layout.contains { HTMLBlockSyntax.isRowBoundaryTag($0.tag.name) && $0.beforeImage >= images.count }
+        }
+    }
+
     /// The HTML image line starting at `index` (see `HTMLImageSyntax`): its
-    /// `<img>` tags (EMPTY for a wrapper-only line) and the index of the first
-    /// line after it. When the line ends inside an `<img` tag, following lines
-    /// are joined until the tag closes — at most `htmlImageContinuationLimit`
-    /// of them, and never across a blank line; if it does not close, nil, and
-    /// every one of those lines is ordinary text again.
-    private func htmlImageLine<Lines: RandomAccessCollection>(_ lines: Lines, at index: Int)
-        -> (images: [HTMLImageSyntax.Tag], lineBreakOnly: Bool, endsWithBreak: Bool, end: Int)?
+    /// `<img>` tags (EMPTY for a wrapper-only line), its layout tags and the
+    /// index of the first line after it. When the line ends inside an
+    /// `<img` tag, following lines are joined until the tag closes — at most
+    /// `htmlImageContinuationLimit` of them, and never across a blank line;
+    /// if it does not close, nil, and every one of those lines is ordinary
+    /// text again.
+    ///
+    /// An `<a href>` left open at the end of such a line (#68 T3, the
+    /// "markdownify" header: `<a href="…">⏎  <img src="…">⏎</a>`) takes the
+    /// lines below up to its `</a>` in the same HTML block (no blank line,
+    /// at most `htmlImageContinuationLimit`): when they are all such lines,
+    /// they are ONE line, scanned joined, so its pictures carry the link
+    /// (GitHub draws exactly that: `gh api markdown`, 2026-12-15). When
+    /// there is text among them, the `<a href>` line and its `</a>` line
+    /// are no image lines (nil): they join the paragraph, and the inline
+    /// pass links the text between them. Without an `</a>` in reach the
+    /// line reads as before (the link is not carried). A pure function of
+    /// `lines` and `index`, as both passes and every look-ahead ask it.
+    private func htmlImageLine<Lines: RandomAccessCollection>(_ lines: Lines, at index: Int) -> HTMLImageLine?
         where Lines.Element == String, Lines.Index == Int {
         switch HTMLImageSyntax.scan(lines[index][...]) {
         case nil:
             return nil
-        case .tags(let images, let lineBreakOnly, let endsWithBreak)?:
-            return (images, lineBreakOnly, endsWithBreak, index + 1)
+        case .tags(let tags)?:
+            if tags.opensLink, let content = Self.linkContent(lines, after: index) {
+                if content.allTags, case .tags(let all)? = HTMLImageSyntax.scan(
+                    lines[index...content.closer].joined(separator: "\n")[...]) {
+                    return HTMLImageLine(all, end: content.closer + 1, lineBreakOnly: false)
+                }
+                // Text inside: a wrapper-only `<a href>` line is that
+                // paragraph's first line (a line of pictures stays one) —
+                // unless a Markdown picture line is among it: then the
+                // wrapper lines are taken as at the base (review M1).
+                if !content.allTags, tags.images.isEmpty, !content.holdsPictures { return nil }
+            }
+            if tags.closesLinkAbove, tags.images.isEmpty, Self.linkTextAbove(lines, before: index) { return nil }
+            return HTMLImageLine(tags, end: index + 1)
         case .unterminatedImage?:
             var joined = lines[index]
             var end = index + 1
@@ -4592,13 +6234,98 @@ struct MarkdownBlockParser: Sendable {
                 // once per line).
                 guard next.utf8.contains(UInt8(ascii: ">")) else { continue }
                 switch HTMLImageSyntax.scan(joined[...]) {
-                case .tags(let images, _, let endsWithBreak)?: return (images, false, endsWithBreak, end)
+                case .tags(let tags)?: return HTMLImageLine(tags, end: end, lineBreakOnly: false)
                 case .unterminatedImage?: continue   // the `>` was inside a quoted value
                 case nil: return nil
                 }
             }
             return nil
         }
+    }
+
+    /// The lines under an `<a href>` left open at the end of the image line
+    /// `lines[index]`, up to its `</a>` (`htmlImageLine`): the closer's
+    /// line, and whether every line from there up is an image line too — an
+    /// `<img>` whose attributes run over several lines (`<img src="b.svg"⏎
+    /// alt="B">`) is one, joined as `htmlImageLine` joins it. A line of
+    /// Markdown pictures (`![m](a.png)`, `[![m](a.png)](v)`, `![m][r]`:
+    /// `InlineSyntaxScanner.isPictureShapedLine`) is no text either: the
+    /// joined scan cannot read it, so the `<a href>` and `</a>` lines stay
+    /// the wrapper lines they were before #68 T3 and the picture is drawn as
+    /// it was, without the link (review F4; carrying it would need the image
+    /// path to read Markdown inside HTML). `holdsPictures`: such a line is
+    /// among the lines — then the wrappers stay wrapper lines even with text
+    /// beside the pictures (`<a href>⏎![m](a.png)⏎text⏎</a>` is the
+    /// picture and "text", as at the base and in 1.17; review M1). A
+    /// reference picture is told by its SHAPE, whatever the document
+    /// defines: both passes ask, and the pre-pass has only the definitions
+    /// above the line; the image path reads it with the document's
+    /// definitions (an undefined one is the text it was at the base). Nil
+    /// when no `</a>` closes it within `htmlImageContinuationLimit` lines of
+    /// the same HTML block (a blank line ends it).
+    private static func linkContent<Lines: RandomAccessCollection>(_ lines: Lines, after index: Int)
+        -> (closer: Int, allTags: Bool, holdsPictures: Bool)? where Lines.Element == String, Lines.Index == Int {
+        var allTags = true
+        var holdsPictures = false
+        var openImage: String?
+        var next = index + 1
+        let limit = min(lines.endIndex, next + htmlImageContinuationLimit)
+        while next < limit {
+            let line = lines[next]
+            if isBlank(line) { return nil }
+            next += 1
+            let text: String
+            if let open = openImage {
+                text = open + "\n" + line
+                // No `>` on this line: the tag cannot have closed (no re-scan).
+                guard line.utf8.contains(UInt8(ascii: ">")) else {
+                    openImage = text
+                    continue
+                }
+                openImage = nil
+            } else {
+                text = line
+            }
+            switch HTMLImageSyntax.scan(text[...]) {
+            case .tags(let tags)?:
+                if tags.closesLinkAbove { return (next - 1, allTags, holdsPictures) }
+                // Another `<a href>` opens before this one closed: not this
+                // link's content any more.
+                if tags.opensLink { return nil }
+            case .unterminatedImage?:
+                openImage = text
+            case nil:
+                if InlineSyntaxScanner.isPictureShapedLine(line[...]) {
+                    holdsPictures = true
+                } else {
+                    allTags = false
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Whether the `</a>` line `lines[index]` closes an `<a href>` line
+    /// above with text between them (`linkContent` from that line: not all
+    /// image lines, and no Markdown picture line among them): then it is
+    /// that paragraph's text, as its opener is.
+    private static func linkTextAbove<Lines: RandomAccessCollection>(_ lines: Lines, before index: Int) -> Bool
+        where Lines.Element == String, Lines.Index == Int {
+        var previous = index - 1
+        let limit = max(lines.startIndex, index - htmlImageContinuationLimit)
+        while previous >= limit {
+            let line = lines[previous]
+            if isBlank(line) { return false }
+            if case .tags(let tags)? = HTMLImageSyntax.scan(line[...]) {
+                if tags.opensLink {
+                    guard tags.images.isEmpty, let content = linkContent(lines, after: previous) else { return false }
+                    return content.closer == index && !content.allTags && !content.holdsPictures
+                }
+                if tags.closesLinkAbove { return false }
+            }
+            previous -= 1
+        }
+        return false
     }
 
     /// The trailing lines of the text buffer that are the TERM(s) of the
@@ -5648,12 +7375,14 @@ struct MarkdownBlockParser: Sendable {
         }
 
         /// A container line, as the pre-pass's `readContainerLine` reads it.
-        private func readContainerLine(at index: Int, line: String, firstLine: Substring? = nil) -> Bool {
-            guard let html = HTMLBlockSyntax.containerLine(in: allLines, at: index, firstLine: firstLine) else {
+        private func readContainerLine(at index: Int, line: String, firstLine: Substring? = nil,
+                                       readsLayout: Bool = true) -> Bool {
+            guard let html = HTMLBlockSyntax.containerLine(in: allLines, at: index, firstLine: firstLine,
+                                                           readsLayout: readsLayout) else {
                 return false
             }
             containerLinesNotedUntil = html.end
-            nesting.containerLine(line, sourceLine: index, endsInText: html.endsInText)
+            nesting.containerLine(line, sourceLine: index, endsInText: html.endsInText, isLayoutLine: html.isLayoutLine)
             if html.opensComment { commentOpensAt = (html.end, nesting.contentColumn(owning: line)) }
             return true
         }
@@ -5811,7 +7540,7 @@ struct MarkdownBlockParser: Sendable {
                 nesting.read(line, sourceLine: index)
             } else if index < containerLinesNotedUntil {
                 // A line of a summary an earlier container line took.
-            } else if !readContainerLine(at: index, line: line) {
+            } else if !readContainerLine(at: index, line: line, readsLayout: !nesting.lineIsRawText) {
                 nesting.read(line, sourceLine: index)
                 if nesting.awaitsItemContent { placement.emptyItemOpened() }
             }
@@ -6474,6 +8203,15 @@ struct MarkdownBlockParser: Sendable {
             quote = nil
         }
 
+        /// The last line of an HTML heading (`htmlHeading`), which `kept`
+        /// read as paragraph text: a block row, as an ATX heading's line —
+        /// no paragraph is open after it, so `===` below it is text and a
+        /// definition may stand on the next line.
+        mutating func headingRow() {
+            paragraphOpen = false
+            itemTextIsBlock = false
+        }
+
         /// A definition the pre-pass took out: it ends what came before.
         mutating func definition() {
             paragraphOpen = false
@@ -6962,8 +8700,10 @@ struct MarkdownBlockParser: Sendable {
         let marker = markerLine(line)
         if HTMLBlockSyntax.opensComment(marker[...]) || declarationBlock(marker) != nil { return nil }
         guard startsHTMLBlock(line, marker: marker, interruptingParagraph: paragraphOpen) else { return nil }
-        let name = marker.dropFirst().prefix(while: { $0.isASCII && $0.isLetter }).lowercased()
-        return !(rawHTMLTags.contains(name) && marker.range(of: "</\(name)>", options: .caseInsensitive) != nil)
+        // The name as the start conditions read it (`leadingTagName`, bytes):
+        // one reading of a tag's name, never a second one over Characters.
+        guard let tag = leadingTagName(marker), !tag.closing, rawHTMLTags.contains(tag.name) else { return true }
+        return marker.range(of: "</\(tag.name)>", options: .caseInsensitive) == nil
     }
 
     /// Whether `line` makes the paragraph it starts (`paragraphOpen` false)
@@ -7074,6 +8814,65 @@ struct MarkdownBlockParser: Sendable {
     /// CommonMark HTML block kind 1: raw text up to the closing tag.
     private static let rawHTMLTags: Set<String> = ["pre", "script", "style", "textarea"]
 
+    /// The tag of the raw-text HTML block (kind 1, `rawHTMLTags`) `line`
+    /// opens and does not close on itself (`<pre>`, `<script src="x">`),
+    /// nil for any other line: `ListNesting.lineIsRawText` follows it from
+    /// the next line on. Asked only of a line that starts an HTML block
+    /// running to the blank line (`htmlBlockStart`), read as that reads it.
+    static func rawTextOpener(_ line: String) -> String? {
+        let marker = markerLine(line)
+        guard let tag = leadingTagName(marker), !tag.closing, rawHTMLTags.contains(tag.name),
+              endsTagName(tag.rest, selfClosing: false),
+              !holdsClosingTag(tag.name, in: marker[...]) else { return nil }
+        return tag.name
+    }
+
+    /// Whether `line` holds the closing tag of the raw-text block `tag`
+    /// opened (`rawTextOpener`), in any ASCII case — as `rawTextOpener`
+    /// looks for one on the opening line.
+    static func closesRawText(_ line: String, tag: String) -> Bool {
+        holdsClosingTag(tag, in: line[...])
+    }
+
+    #if DEBUG
+    /// Bytes of the lines `holdsClosingTag` was handed, per thread.
+    static let rawTextCloserBytesForTesting = ThreadCounter()
+    #endif
+
+    /// Whether `text` holds `</name>`, the name in any ASCII case
+    /// (CommonMark's end condition for a raw-text block; `name` is one of
+    /// `rawHTMLTags`, lower-case letters): ONE pass over the bytes for
+    /// `</`, the name compared byte by byte where one stands. Every line
+    /// inside an open raw-text block is asked, by both passes' nestings: a
+    /// case-insensitive Foundation search there made an unclosed `<script>`
+    /// of 5 000 lines 2.2 times as slow to read as in 1.17 (review M4).
+    static func holdsClosingTag(_ name: String, in text: Substring) -> Bool {
+        var name = name
+        var text = text
+        return name.withUTF8 { wanted in
+            text.withUTF8 { bytes in
+                let length = wanted.count
+                #if DEBUG
+                rawTextCloserBytesForTesting.add(bytes.count)
+                #endif
+                guard bytes.count >= length + 3 else { return false }
+                var index = 0
+                let last = bytes.count - length - 3
+                while index <= last {
+                    if bytes[index] == UInt8(ascii: "<"), bytes[index + 1] == UInt8(ascii: "/") {
+                        var matched = 0
+                        // `| 0x20` folds an ASCII capital onto its letter;
+                        // the name is letters only, so nothing else matches.
+                        while matched < length, bytes[index + 2 + matched] | 0x20 == wanted[matched] { matched += 1 }
+                        if matched == length, bytes[index + 2 + length] == UInt8(ascii: ">") { return true }
+                    }
+                    index += 1
+                }
+                return false
+            }
+        }
+    }
+
     /// CommonMark HTML block kinds 1 and 6.
     private static let htmlBlockTags: Set<String> = [
         "pre", "script", "style", "textarea",
@@ -7084,6 +8883,135 @@ struct MarkdownBlockParser: Sendable {
         "noframes", "ol", "optgroup", "option", "p", "param", "search", "section", "summary", "table",
         "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
     ]
+
+    /// Whether a quote's or an alert's body draws nothing (#68 F1: `> <b></b>`,
+    /// `> [!NOTE]⏎> <span></span>`): what the one body renderer draws of it
+    /// (`MarkdownRenderer.renderedQuotedBodyLines`, which leaves out every
+    /// paragraph that draws nothing, `drawsNothing`) is no line but paragraph
+    /// breaks. Such a quote is no block and such an alert's marker a plain
+    /// quote, as with a comment there, whose lines the quote branch leaves
+    /// out of the body.
+    ///
+    /// The parser renders a body only when it is tags, character
+    /// references and white space alone (`bodyMayDrawNothing`): any other
+    /// character between them — a word, a marker, an autolink's address —
+    /// is drawn, so the body draws something, and an ordinary quote costs a
+    /// few bytes here, a quote of lines that start with a tag and go on with
+    /// text (`> <b>Note</b> text`, `> <https://e.com> is a link`) its first
+    /// such line (`quoteBodiesRenderedForTesting` counts the renders). A
+    /// reference is asked because one may be white space: `> &#32;` draws no
+    /// quote, as `>` alone (review N2), where `> &nbsp;` and `> &amp;` keep
+    /// theirs. Not rendered so, a body that draws nothing for another reason
+    /// (`> []()`, an empty link) keeps its quote, as 1.17 drew it: the body
+    /// draws no line in it.
+    static func quoteBodyDrawsNothing(_ body: String, renderer: MarkdownRenderer) -> Bool {
+        guard bodyMayDrawNothing(body) else { return false }
+        #if DEBUG
+        quoteBodiesRenderedForTesting.add()
+        #endif
+        return renderer.renderedQuotedBodyLines(body).allSatisfy { $0.line == .blank }
+    }
+
+    /// Whether `body` holds a tag or a character reference and nothing but
+    /// tags, references and white space (`quoteBodyDrawsNothing`): `<`, an
+    /// optional `/`, a letter, the name's letters, digits and `-`, then
+    /// white space, `/` or `>`, and up to the tag's `>` (quoted attribute
+    /// values passed over), or `<!` up to the next `>` (a comment that holds
+    /// no `>`); `&`, then up to `referenceLimit` letters, digits and `#`,
+    /// then `;` (the renderer alone says what it stands for). A tag never
+    /// runs over a line break here, and `<` followed by anything else
+    /// (`<https:`, `<a@b>`, `< b>`) is no tag, `&` without its `;` no
+    /// reference: those draw. A byte scan that stops at the first
+    /// character drawn outside a tag, so a body of text costs its first
+    /// line at most.
+    static func bodyMayDrawNothing(_ body: String) -> Bool {
+        enum State { case outside, opened, closing, name, inside, quoted(UInt8), declaration, reference(Int) }
+        var state = State.outside
+        var sawTag = false
+        func isLetter(_ byte: UInt8) -> Bool { (byte | 0x20) >= UInt8(ascii: "a") && (byte | 0x20) <= UInt8(ascii: "z") }
+        for byte in body.utf8 {
+            switch state {
+            case .outside:
+                switch byte {
+                case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"): continue
+                case UInt8(ascii: "<"): state = .opened
+                case UInt8(ascii: "&"): state = .reference(0)
+                default: return false
+                }
+            case .reference(let length):
+                if byte == UInt8(ascii: ";"), length > 0 {
+                    state = .outside
+                    sawTag = true
+                } else if length < referenceLimit, isLetter(byte) || byte == UInt8(ascii: "#")
+                            || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")) {
+                    state = .reference(length + 1)
+                } else {
+                    return false
+                }
+            case .opened:
+                if isLetter(byte) {
+                    state = .name
+                } else if byte == UInt8(ascii: "/") {
+                    state = .closing
+                } else if byte == UInt8(ascii: "!") {
+                    state = .declaration
+                } else {
+                    return false
+                }
+            case .closing:
+                guard isLetter(byte) else { return false }
+                state = .name
+            case .name:
+                switch byte {
+                case UInt8(ascii: ">"):
+                    state = .outside
+                    sawTag = true
+                case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "/"):
+                    state = .inside
+                case UInt8(ascii: "-"):
+                    continue
+                default:
+                    guard isLetter(byte) || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")) else { return false }
+                }
+            case .inside:
+                switch byte {
+                case UInt8(ascii: ">"):
+                    state = .outside
+                    sawTag = true
+                case UInt8(ascii: "\""), UInt8(ascii: "'"): state = .quoted(byte)
+                case UInt8(ascii: "\n"): return false
+                default: continue
+                }
+            case .quoted(let quote):
+                if byte == quote {
+                    state = .inside
+                } else if byte == UInt8(ascii: "\n") {
+                    return false
+                }
+            case .declaration:
+                if byte == UInt8(ascii: ">") {
+                    state = .outside
+                    sawTag = true
+                } else if byte == UInt8(ascii: "\n") {
+                    return false
+                }
+            }
+        }
+        guard case .outside = state else { return false }
+        return sawTag
+    }
+
+    /// The longest character reference `bodyMayDrawNothing` reads between
+    /// `&` and `;`: the longest named one (`&CounterClockwiseContourIntegral;`)
+    /// is 31 characters.
+    private static let referenceLimit = 32
+
+    #if DEBUG
+    /// Quote and alert bodies the parser rendered to know whether they draw
+    /// anything (`quoteBodyDrawsNothing`), per thread: none in a document
+    /// whose quotes hold text outside their tags (`bodyMayDrawNothing`).
+    static let quoteBodiesRenderedForTesting = ThreadCounter()
+    #endif
 
     /// A text row waiting for `renderPendingRows`: its soft-break joined lines
     /// and where its block sits in the block list.
@@ -7251,10 +9179,20 @@ struct MarkdownBlockParser: Sendable {
     /// where the item's text starts, a nested item's marker never left of it, a
     /// block of a kind `startsAtItemText` takes that x as its `listIndent` —
     /// known only now, once the item's hang (its list's widest marker) is.
+    /// Returns the positions of the rows that draw nothing
+    /// (`MarkdownRenderer.drawsNothing`), ascending, for
+    /// `removingRowsThatDrawNothing`, and the HTML anchors such a row holds
+    /// by its position (`<a id="top"></a>` alone: they go to the block
+    /// after it, `MarkdownBlock.anchorsAbove`).
+    ///
+    /// `alignments`: where the page's alignment changes (`stamping`): a row
+    /// inside a centred or right-aligned layout container draws its plain
+    /// paragraphs so (`MarkdownRenderer.render(joined:…alignment:)`).
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
-                                   owners: ListOwners) {
-        guard !pending.isEmpty || !owners.headingItems.isEmpty else { return }
+                                   alignments: [(from: Int, alignment: MarkdownBlock.Alignment)] = [],
+                                   owners: ListOwners) -> (positions: [Int], anchors: [Int: [String]]) {
+        guard !pending.isEmpty || !owners.headingItems.isEmpty else { return ([], [:]) }
         var lines: [String] = []
         var starts: [Int] = []
         starts.reserveCapacity(pending.count)
@@ -7322,17 +9260,36 @@ struct MarkdownBlockParser: Sendable {
         func column(ofItem owner: ListNesting.Owner) -> MarkdownRenderer.ListItemColumn? {
             layout.column(ofItem: owner)
         }
+        var drawingNothing: [Int] = []
+        var anchorsDrawingNothing: [Int: [String]] = [:]
+        // The alignment run each row is in, walked with the rows (both ascend).
+        var run = -1
         for (row, start) in zip(pending, starts) {
+            while run + 1 < alignments.count, alignments[run + 1].from <= row.position { run += 1 }
             let itemColumns = owners.paragraphs.isEmpty && owners.rules.isEmpty ? [] : row.sources.map { source in
                 (owners.paragraphs[source] ?? owners.rules[source]).flatMap(column(ofItem:))
             }
             let rows = start..<(start + row.lines.count)
-            blocks[row.position] = .text(index: row.index,
-                                         renderer.render(joined: row.lines, markers: Array(markers[rows]),
-                                                         itemColumns: itemColumns,
-                                                         parents: layout.hasParents ? rows.map(layout.parentColumn(atRow:)) : [],
-                                                         layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
-                                                         levels: Array(lineLevels[rows])),
+            let rendered = renderer.render(joined: row.lines, markers: Array(markers[rows]),
+                                           itemColumns: itemColumns,
+                                           parents: layout.hasParents ? rows.map(layout.parentColumn(atRow:)) : [],
+                                           layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
+                                           levels: Array(lineLevels[rows]),
+                                           alignment: run >= 0 ? alignments[run].alignment : .natural)
+            // A row that draws nothing (#68 F1) is left out once every
+            // position is used (`removingRowsThatDrawNothing`); its lines
+            // have stood in the walk above as text with their owner, as a
+            // comment's stand-in does.
+            if Self.mayDrawNothing(row.lines), MarkdownRenderer.drawsNothing(rendered) {
+                drawingNothing.append(row.position)
+                // Its anchors have no character to stand on: the inline
+                // pass names them (only for a row that may hold one).
+                if HTMLAnchors.mayHoldAnchor(row.lines) {
+                    let names = row.lines.flatMap(renderer.inlineAnchorNames)
+                    if !names.isEmpty { anchorsDrawingNothing[row.position] = names }
+                }
+            }
+            blocks[row.position] = .text(index: row.index, rendered,
                                          sourceLine: row.sourceLine, joinsPrevious: row.joinsPrevious)
         }
         for (position, row) in headingRows {
@@ -7349,6 +9306,386 @@ struct MarkdownBlockParser: Sendable {
             guard let column = column(ofItem: owner) else { continue }
             blocks[position] = blocks[position].withListIndent(column.textIndent)
         }
+        return (drawingNothing, anchorsDrawingNothing)
+    }
+
+    /// `blocks` stamped with the alignment of the layout containers they
+    /// are in (`MarkdownBlock.alignment`): every block from a run's `from`
+    /// up to the next run's has its `alignment` — every kind, so views and
+    /// print can read it (#68 T3). Called once the text rows are rendered
+    /// (they replace their placeholders) and before any block is left out
+    /// (positions still the loop's).
+    static func stamping(_ runs: [(from: Int, alignment: MarkdownBlock.Alignment)],
+                         into blocks: inout [MarkdownBlock]) {
+        for (number, run) in runs.enumerated() where run.alignment != .natural {
+            let end = number + 1 < runs.count ? min(runs[number + 1].from, blocks.count) : blocks.count
+            guard run.from < end else { continue }
+            for position in run.from..<end { blocks[position] = blocks[position].aligned(run.alignment) }
+        }
+    }
+
+    /// Whether the text row made of `lines` may draw nothing
+    /// (`MarkdownRenderer.drawsNothing`, which alone decides): false when
+    /// no line holds `<`, `&`, `[` or `\` and some line holds another
+    /// printable ASCII character — a row of ordinary text, almost every
+    /// row, does not pay for reading its rendered string (review C1). Every
+    /// way a row draws nothing needs one of those four, or has no printable
+    /// ASCII character at all:
+    /// - HTML that draws nothing: empty pairs, inline tags alone, a
+    ///   comment (`<b></b>`, `<span> </span>`, `<!-- c -->`): `<`;
+    /// - a character reference that is white space (`&#32;`, `&#9;`,
+    ///   `&#10;`): `&`;
+    /// - a link or a picture without text (`[]()`, `[ ](x)`, `[ ][r]`): `[`;
+    /// - an escape or a backslash break: `\`;
+    /// - a row of white space, controls or characters outside ASCII alone:
+    ///   asked (`drawsNothing`).
+    /// Without the four, a printable ASCII character is drawn: as itself,
+    /// as a list marker or number, or inside a construct that draws
+    /// something (a code chip, a formula, an emoji); emphasis,
+    /// strikethrough and highlight marks vanish only around content, which
+    /// their flanking rule keeps from being white space, and content that
+    /// is not white space is drawn (every row of up to three such
+    /// characters: `HTMLLayoutTests.testTheGateAsksEveryRowThatMayDrawNothing`).
+    static func mayDrawNothing(_ lines: [String]) -> Bool {
+        var printable = false
+        for line in lines {
+            for byte in line.utf8 {
+                switch byte {
+                case UInt8(ascii: "<"), UInt8(ascii: "&"), UInt8(ascii: "["), UInt8(ascii: "\\"): return true
+                case 0x21..<0x7F: printable = true
+                default: continue
+                }
+            }
+        }
+        return !printable
+    }
+
+    /// Where the title of the paragraph from source line `start` through
+    /// `end` (the line over the underline) begins: past the link
+    /// definitions the paragraph began with (`isDefinitionLine`: a
+    /// definition's first line or a line it took). Both nestings start the
+    /// paragraph AT a definition (`ListNesting.definition`), but its lines
+    /// are no title — the heading branch's buffer holds none of them — so
+    /// `[r]: /u⏎<b></b>⏎===` is the text "===" as its comment twin is
+    /// (review N5). A definition cannot interrupt a paragraph, so its lines
+    /// are only ever a prefix: one walk, no allocation.
+    static func setextTitleStart(_ start: Int, through end: Int, isDefinitionLine: (Int) -> Bool) -> Int {
+        var from = min(start, end)
+        while from < end, isDefinitionLine(from) { from += 1 }
+        return from
+    }
+
+    /// Whether the paragraph over a Setext underline — its source lines,
+    /// `lines` — draws nothing (`mayDrawNothing`, then `drawsNothing` on
+    /// its inline rendering): then it is no heading, the underline starts
+    /// afresh, and the two read as the paragraph's comment twin does —
+    /// `<b></b>⏎===` is the text "===", `<b></b>⏎---` a rule, as
+    /// `<!-- c -->⏎===` and `<!-- c -->⏎---` (review N5; until then an
+    /// empty heading, its tags in Contents). Read from the source lines with
+    /// the renderer that knows no definitions, by the block loop and the
+    /// definitions pre-pass alike, so the two agree; a paragraph that draws
+    /// only through a definition (`[ ][r]`) keeps its heading.
+    ///
+    /// The render is asked only when nothing simpler answers (review M4: a
+    /// page of `<b></b>⏎===` parsed twice as slowly as in 1.17, every title
+    /// rendered by both passes): a title with a letter or a digit outside
+    /// its tags draws (`setextTitleSurelyDraws`), and a title once rendered
+    /// is not rendered again in the same parse (`verdicts`: the renderer is
+    /// a value without state, its answer a function of the title alone).
+    /// Only the inline pass ever answers "draws nothing".
+    static func setextTitleDrawsNothing(_ lines: ArraySlice<String>, renderer: MarkdownRenderer,
+                                        verdicts: inout SetextTitleVerdicts) -> Bool {
+        let title = Array(lines)
+        guard mayDrawNothing(title) else { return false }
+        // Joined as soft breaks join (a space): no line separator to count.
+        let joined = title.map(markerLine).joined(separator: " ")
+        guard !setextTitleSurelyDraws(joined) else { return false }
+        if let known = verdicts.drawsNothing[joined] { return known }
+        #if DEBUG
+        setextTitleRendersForTesting.add()
+        #endif
+        let answer = MarkdownRenderer.drawsNothing(renderer.renderInline(joined))
+        verdicts.drawsNothing[joined] = answer
+        return answer
+    }
+
+    /// `setextTitleDrawsNothing`'s answers in one parse, by joined title.
+    /// Bounded by the document: one entry per title that `mayDrawNothing`
+    /// and `setextTitleSurelyDraws` let through.
+    struct SetextTitleVerdicts {
+        fileprivate(set) var drawsNothing: [String: Bool] = [:]
+    }
+
+    /// `htmlHeading`'s readings in one parse, by source line: a function of
+    /// the source lines alone, so the block loop takes the pre-pass's
+    /// reading instead of reading the opener and its look-ahead again (an
+    /// unclosed `<h2>` would cost both passes `htmlHeadingReach` lines).
+    /// Bounded by the document's lines led by a heading tag; an entry goes
+    /// when the block loop takes it.
+    struct HTMLHeadingReads {
+        private var read: [Int: HTMLHeading?] = [:]
+
+        /// The reading of line `index` of `lines`, kept for `taking`.
+        mutating func heading(_ lines: [String], at index: Int) -> HTMLHeading? {
+            if let known = read[index] { return known }
+            let heading = MarkdownBlockParser.htmlHeading(lines, at: index)
+            read[index] = .some(heading)
+            return heading
+        }
+
+        /// The reading of line `index`, the kept one if the pre-pass read it.
+        mutating func taking(_ lines: [String], at index: Int) -> HTMLHeading? {
+            if let known = read.removeValue(forKey: index) { return known }
+            return MarkdownBlockParser.htmlHeading(lines, at: index)
+        }
+    }
+
+    #if DEBUG
+    /// Setext titles `setextTitleDrawsNothing` rendered, per thread.
+    static let setextTitleRendersForTesting = ThreadCounter()
+    #endif
+
+    /// Whether the joined Setext title `title` draws, told without the
+    /// render: an ASCII letter or digit stands outside every tag and
+    /// comment of a title without `&`, `[` or a backslash. The inline pass
+    /// draws such a character whatever surrounds it (emphasis,
+    /// strikethrough and highlight marks keep their content, every inline
+    /// tag pair keeps its content, a code span or a formula draws); only an
+    /// entity, a link's destination or label, an escape or a comment could
+    /// hide one. A tag is passed over to its `>` outside quotes, a comment
+    /// to its `-->`: never less than the inline pass reads as one (a `<`
+    /// that opens no tag only hides letters that would have answered).
+    /// False is "ask the render", never "draws nothing".
+    static func setextTitleSurelyDraws(_ title: String) -> Bool {
+        let bytes = Array(title.utf8)
+        var index = 0
+        while index < bytes.count {
+            switch bytes[index] {
+            case UInt8(ascii: "&"), UInt8(ascii: "["), UInt8(ascii: "\\"):
+                return false
+            case UInt8(ascii: "<"):
+                if bytes[index...].starts(with: "<!--".utf8) {
+                    var close = index + 4
+                    while close + 2 < bytes.count,
+                          !(bytes[close] == UInt8(ascii: "-") && bytes[close + 1] == UInt8(ascii: "-")
+                            && bytes[close + 2] == UInt8(ascii: ">")) {
+                        close += 1
+                    }
+                    guard close + 2 < bytes.count else { return false }
+                    index = close + 3
+                    continue
+                }
+                var end = index + 1
+                var quote: UInt8?
+                while end < bytes.count {
+                    let next = bytes[end]
+                    if let open = quote {
+                        if next == open { quote = nil }
+                    } else if next == UInt8(ascii: "\"") || next == UInt8(ascii: "'") {
+                        quote = next
+                    } else if next == UInt8(ascii: ">") {
+                        break
+                    }
+                    end += 1
+                }
+                guard end < bytes.count else { return false }
+                index = end + 1
+            case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                 UInt8(ascii: "0")...UInt8(ascii: "9"):
+                return true
+            default:
+                index += 1
+            }
+        }
+        return false
+    }
+
+    /// The anchors of picture and wrapper lines `lines` (v1.18,
+    /// `HTMLAnchors`), in reading order: the `id`s of the layout tags they
+    /// open and of their `<img>` tags, read with the tags' other attributes
+    /// (`HTMLBlockSyntax.LayoutTag.id`, `HTMLImageSyntax.Tag.id`), then the
+    /// names the inline pass makes on the lines (`<a name="logo"><img …>
+    /// </a>`; asked only of lines that may hold one) — each name once: a
+    /// layout pair the lines open and close (`<div id="x"></div>`) is read
+    /// by both.
+    static func pictureLineAnchors<Layout: Sequence>(layout: Layout, pictureIds: [String] = [],
+                                                     lines: ArraySlice<String>,
+                                                     renderer: MarkdownRenderer) -> [String]
+        where Layout.Element == HTMLImageSyntax.Layout {
+        var names: [String] = []
+        for event in layout { if let id = event.tag.id { names.append(id) } }
+        names += pictureIds
+        guard lines.contains(where: HTMLAnchors.mayHoldAnchor) else { return names }
+        let inline = renderer.inlineAnchorNames(lines.joined(separator: "\n"))
+        guard !names.isEmpty else { return inline }
+        let read = Set(names)
+        return names + inline.filter { !read.contains($0) }
+    }
+
+    /// The block each HTML anchor line stands before (v1.18,
+    /// `HTMLAnchors`; `lines` ascending by source line), added to
+    /// `before` ahead of what is there: the first block that starts on its
+    /// line or below — a layout line's own text (`<div id="box">inside`), a
+    /// `<details id>`'s summary row; an anchor line alone makes no block of
+    /// its own — or, when a paragraph was open above it, which the line goes
+    /// on (CommonMark: `a⏎<a id="x"></a>⏎b` is one paragraph), the last
+    /// block that starts above it, that paragraph. `blocks.count` when none
+    /// starts there or below (the anchor ends the document: the last
+    /// block's; an empty container's `id` lands on what follows it). One
+    /// walk over the blocks, in their order.
+    static func anchorPositions(_ lines: [(line: Int, names: [String], inParagraph: Bool)],
+                                in blocks: [MarkdownBlock], into before: inout [Int: [String]]) {
+        var found: [Int: [String]] = [:]
+        var next = 0
+        for (position, block) in blocks.enumerated() {
+            while next < lines.count, lines[next].line <= block.sourceLine {
+                let at = lines[next].inParagraph ? max(position - 1, 0) : position
+                found[at, default: []] += lines[next].names
+                next += 1
+            }
+            if next == lines.count { break }
+        }
+        for anchor in lines[next...] {
+            found[anchor.inParagraph ? max(blocks.count - 1, 0) : blocks.count, default: []] += anchor.names
+        }
+        for (position, names) in found { before[position] = names + (before[position] ?? []) }
+    }
+
+    /// A picture row whose table gives it captions (`captionRow`): the
+    /// row's position in `blocks`, per picture the SOURCE line its
+    /// caption's text starts on (nil: none), the source line holding the
+    /// tag that ended the caption row, and per picture whether its row or
+    /// cell said how to line its caption up (`captionRow`'s `aligned`).
+    struct CaptionFold {
+        let row: Int
+        let cells: [Int?]
+        let aligned: [Bool]
+        let endLine: Int
+    }
+
+    /// Captions folded under their pictures (1.18, O28): for each `fold`,
+    /// the paragraphs the lane drew for its caption row — right after the
+    /// row, one per cell with text, on the lines `captionRow` read — become
+    /// the captions of the row's pictures (`RowImage.caption`), each lined
+    /// up as its paragraph was (its cell's, row's, table's or `<div>`'s
+    /// `align`), centred where nothing said (`left` on the cell or its row
+    /// says: a `left` around the table reads as nothing said, the
+    /// paragraph cannot tell it from none). Their positions are returned,
+    /// each with its row's: they go with the rows that draw nothing, their
+    /// anchors to the row (`anchorsMovedToRows`). Anything else folds nothing
+    /// and the row and the paragraphs stay as drawn: a paragraph missing or
+    /// on another line, another kind of block, one a list item or another
+    /// container owns, one opening a container, a formula (the math engine
+    /// types on the main thread only; a caption is measured off it), a
+    /// block after the captions still on the caption row's lines. A cell
+    /// whose text draws nothing (`drawingNothing`) has no caption.
+    static func foldingCaptions(_ folds: [CaptionFold], into blocks: inout [MarkdownBlock],
+                                drawingNothing: [Int]) -> [(paragraph: Int, row: Int)] {
+        let drawsNothing = Set(drawingNothing)
+        var taken: [(paragraph: Int, row: Int)] = []
+        for fold in folds {
+            guard fold.row < blocks.count, case .imageRow(var images) = blocks[fold.row].content,
+                  images.count == fold.cells.count else { continue }
+            let row = blocks[fold.row]
+            var position = fold.row + 1
+            var captions: [RowImage.Caption?] = Array(repeating: nil, count: images.count)
+            var paragraphs: [Int] = []
+            var matches = true
+            for (cell, line) in fold.cells.enumerated() {
+                guard let line else { continue }
+                guard position < blocks.count else { matches = false; break }
+                let block = blocks[position]
+                guard block.sourceLine == line, case .text(let text) = block.content, !block.joinsPrevious,
+                      block.opensContainer == nil, block.listIndent == 0, !block.isFootnoteList,
+                      block.itemHeading == nil, block.container == row.container,
+                      !BlockTextConverter.containsInlineMath(text),
+                      !BlockTextConverter.containsDisplayMath(text) else { matches = false; break }
+                if !drawsNothing.contains(position) {
+                    let centred = block.alignment == .natural && !fold.aligned[cell]
+                    captions[cell] = RowImage.Caption(text: centred ? MarkdownRenderer.aligned(text, .center) : text,
+                                                      alignment: centred ? .center : block.alignment)
+                }
+                paragraphs.append(position)
+                position += 1
+            }
+            guard matches, captions.contains(where: { $0 != nil }),
+                  position >= blocks.count || blocks[position].sourceLine > fold.endLine else { continue }
+            for index in images.indices { images[index].caption = captions[index] }
+            blocks[fold.row] = row.replacingContent(.imageRow(images: images), substitutesFormula: row.substitutesFormula)
+            taken += paragraphs.map { ($0, fold.row) }
+        }
+        return taken
+    }
+
+    /// The anchors of the caption paragraphs `folded` (`foldingCaptions`)
+    /// moved to their picture rows, at the row's top: an `id` on a caption's
+    /// line (`<td id="x">`, placed by `anchorPositions` on its paragraph),
+    /// the anchors of a caption that draws nothing, and the `<a name>` /
+    /// `<a id>` inside a caption's text — which, folded into the row, no
+    /// longer stands in any text a link can scroll to. Without this they
+    /// went to the block after the table (the removed paragraph's next
+    /// block), or nowhere.
+    static func anchorsMovedToRows(_ folded: [(paragraph: Int, row: Int)], blocks: [MarkdownBlock],
+                                   before: inout [Int: [String]], drawingNothing: inout [Int: [String]]) {
+        for (paragraph, row) in folded {
+            var names = before.removeValue(forKey: paragraph) ?? []
+            names += drawingNothing.removeValue(forKey: paragraph) ?? []
+            if case .text(let text) = blocks[paragraph].content { names += InlineAnchorAttribute.names(in: text) }
+            if !names.isEmpty { before[row, default: []] += names }
+        }
+    }
+
+    /// `blocks` without the text rows at `positions` (ascending), which
+    /// draw nothing (`MarkdownRenderer.drawsNothing`, #68 F1): no row, no
+    /// gap of their own — as a paragraph that is only an HTML comment,
+    /// which never made one. Called once every position-keyed record of
+    /// the parse has been applied (owners, containers, closing lines), so
+    /// nothing reads a position after it. The ids of the other blocks are
+    /// kept (positional, unique; a gap is no clash). A row that continued
+    /// a removed one (`joinsPrevious`, a long paragraph's cut) continues
+    /// what that one continued: it takes the removed row's place in the
+    /// rhythm, never joins a block of another paragraph.
+    ///
+    /// The HTML anchors no row holds go with it (v1.18, `HTMLAnchors`):
+    /// `before`'s, keyed by the position of the block they stand right
+    /// before, then a removed row's own (`anchors`), become the
+    /// `anchorsAbove` of the next kept block — of the last one when none
+    /// follows (an anchor that ends the document).
+    static func removingRowsThatDrawNothing(_ positions: [Int], anchors: [Int: [String]] = [:],
+                                            before: [Int: [String]] = [:],
+                                            from blocks: inout [MarkdownBlock]) {
+        guard !positions.isEmpty || !before.isEmpty else { return }
+        let removed = Set(positions)
+        var kept: [MarkdownBlock] = []
+        kept.reserveCapacity(blocks.count - removed.count)
+        // What the last removed row(s) right above continued, nil after a
+        // kept block.
+        var joins: Bool?
+        // The HTML anchors of the removed rows since the last kept block:
+        // the next kept block's (`anchorsAbove`), the last one's when none
+        // follows (an anchor that ends the document).
+        var carried: [String] = []
+        for (position, block) in blocks.enumerated() {
+            let continues = block.joinsPrevious && (joins ?? true)
+            if let names = before[position] { carried += names }
+            if removed.contains(position) {
+                joins = continues
+                if let names = anchors[position] { carried += names }
+                continue
+            }
+            var block = joins != nil && block.joinsPrevious ? block.joiningPrevious(continues) : block
+            if !carried.isEmpty {
+                block = block.withAnchorsAbove(carried + block.anchorsAbove)
+                carried = []
+            }
+            kept.append(block)
+            joins = nil
+        }
+        for (position, names) in before where position >= blocks.count { carried += names }
+        if !carried.isEmpty, let last = kept.indices.last {
+            kept[last] = kept[last].withAnchorsAbove(kept[last].anchorsAbove + carried)
+        }
+        blocks = kept
     }
 
     /// Whether a block the list item owns is drawn at the item's text
@@ -7369,5 +9706,439 @@ struct MarkdownBlockParser: Sendable {
         case .text:
             return block.opensContainer != nil || isDefinitionList
         }
+    }
+}
+
+// MARK: - Data tables written in HTML (#68 T9b)
+
+extension MarkdownBlockParser {
+
+    /// A text-only HTML table (`htmlDataTable`): the cells of the `.table`
+    /// it is drawn as, its style, and where it ends. With a header row it
+    /// is its Markdown twin (`.grid`); without one (`headers` empty) a
+    /// `.headerlessGrid` (#68, the owner's O29).
+    struct HTMLDataTable: Equatable {
+        let headers: [String]
+        let rows: [[String]]
+        let alignments: [TextAlignment]
+        let style: TableStyle
+        /// The source line after its `</table>` line.
+        let end: Int
+        /// The source line each of its rows starts on (its `<tr>`, or its
+        /// first cell's tag when no `<tr>` opens it), the header row first
+        /// when it has one. The block's `bodySourceLines` are these and then
+        /// `end`, so the last row ends at its `</table>` line, never at the
+        /// next block's (a definition or a comment between them has no
+        /// block): what Source Edit's hint reads a band's lines from.
+        let bandLines: [Int]
+    }
+
+    #if DEBUG
+    /// Lines `htmlDataTable` read — its opener and each line below it it
+    /// looked at — per thread (the cost pins count them, never the clock).
+    static let htmlTableScansForTesting = ThreadCounter()
+    /// Lines `TableCloserSearch` looked at for a `</table>`, per thread.
+    static let tableCloserScansForTesting = ThreadCounter()
+    #endif
+
+    /// `htmlDataTable`'s necessary condition, asked before it reads
+    /// anything (#68 T9b, review N4): a line from the opener's on, before
+    /// the first blank line, ends in `</table>` (the reader stops at a blank
+    /// line and needs its closer at a line's end). A refused table cost up
+    /// to 1.8 times what it cost before data tables were read — `<table>`
+    /// on every line, unclosed one-line tables — because every opener was
+    /// read and lexed. The search remembers how far it looked: "no closer
+    /// from line `from` to the blank line `to`" answers every opener in
+    /// between, "a closer at `to`" every opener up to it, so the openers of
+    /// a pass look at each line at most once together (as
+    /// `closerEndsALine` asks before an HTML heading is read).
+    struct TableCloserSearch {
+        private var from = 0
+        private var to = -1
+        private var found = false
+
+        mutating func closerFollows(in lines: [String], from index: Int) -> Bool {
+            if index >= from, index <= to {
+                if found { return true }
+                if index < to { return false }
+            }
+            from = index
+            var at = index
+            while at < lines.count {
+                #if DEBUG
+                MarkdownBlockParser.tableCloserScansForTesting.add()
+                #endif
+                let line = lines[at]
+                if at > index, MarkdownRenderer.isBlankLine(line) { break }
+                if Self.endsInCloser(line) {
+                    to = at
+                    found = true
+                    return true
+                }
+                at += 1
+            }
+            to = at
+            found = false
+            return false
+        }
+
+        /// Whether `line` ends with a closing `</table>` (any case, white
+        /// space before the `>` and after it allowed): the reader's closer
+        /// line, nothing after the tag. Read backwards from the line's end,
+        /// a few bytes per line (a Foundation search for `</table` in
+        /// every line cost accepted tables 40 %).
+        private static func endsInCloser(_ line: String) -> Bool {
+            var bytes = line.utf8.reversed().makeIterator()
+            var byte = bytes.next()
+            while byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") { byte = bytes.next() }
+            guard byte == UInt8(ascii: ">") else { return false }
+            byte = bytes.next()
+            while byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") { byte = bytes.next() }
+            for expected in "elbat/".utf8 {
+                guard let found = byte, found | (expected == UInt8(ascii: "/") ? 0 : 0x20) == expected else { return false }
+                byte = bytes.next()
+            }
+            return byte == UInt8(ascii: "<")
+        }
+    }
+
+    /// Tags that make a table no data table wherever they stand: a picture,
+    /// a block, a caption or column group the twin has no place for.
+    private static let tableRefusedTags: Set<String> = [
+        "img", "picture", "source", "video", "audio", "iframe", "svg", "object", "embed",
+        "p", "div", "center", "h1", "h2", "h3", "h4", "h5", "h6", "hr",
+        "ul", "ol", "li", "dl", "dt", "dd", "blockquote", "pre", "details", "summary",
+        "section", "article", "header", "footer", "nav", "aside", "figure", "figcaption", "main",
+        "address", "form", "fieldset", "script", "style", "textarea", "caption", "colgroup", "col",
+        "tfoot", "math",
+    ]
+
+    /// Whether `line` starts with `<table` and a `>` or white space, any
+    /// case, after at most three spaces: the byte test every line the
+    /// data-table branches reach pays, nothing more.
+    static func leadsWithTableTag(_ line: String) -> Bool {
+        var bytes = line.utf8.makeIterator()
+        var byte = bytes.next()
+        var spaces = 0
+        while byte == UInt8(ascii: " "), spaces < 3 {
+            spaces += 1
+            byte = bytes.next()
+        }
+        guard byte == UInt8(ascii: "<") else { return false }
+        for expected in "table".utf8 {
+            guard let next = bytes.next(), next | 0x20 == expected else { return false }
+        }
+        guard let after = bytes.next() else { return false }
+        return after == UInt8(ascii: ">") || after == UInt8(ascii: " ") || after == UInt8(ascii: "\t")
+    }
+
+    /// The data table the source line `index` of `lines` opens
+    /// (`leadsWithTableTag` first), nil for none — the ONE reader of the
+    /// shape, for the definitions pre-pass and the block loop alike (the
+    /// pre-pass reads it once, the block loop takes that reading). A data
+    /// table when ALL hold, else nil and the lines are the layout they were
+    /// (#68 T9):
+    /// - the table closes with `</table>`, nothing after it on its line and
+    ///   nothing but white space before `<table>` on the opener's;
+    /// - outside its cells only table tags and white space; in a cell text
+    ///   and inline tags — no picture (HTML or Markdown), no block tag, no
+    ///   `<caption>`, `<colgroup>`, `<tfoot>`, no nested table, no comment;
+    /// - no line below the opener is blank, a fence, holds `$$`, starts a
+    ///   quote, an ATX heading, a list item, a link or footnote definition,
+    ///   a `: ` definition, a rule or underline, or a Markdown table's
+    ///   separator row (lines the page would read otherwise);
+    /// - no `colspan` / `rowspan`;
+    /// - with a header row — the one row of `<thead>` (its first row), or a
+    ///   first row whose cells are all `<th>` — every body row holds at
+    ///   least one cell and at most the header's count (fewer are padded
+    ///   with empty cells, as the Markdown reader pads); no body row at all
+    ///   is a table, as a Markdown header and separator alone are. It is
+    ///   the `.grid` its Markdown twin gives;
+    /// - without a header row (#68, the owner's O29) it is a
+    ///   `.headerlessGrid` — every row a body row, shorter ones padded to
+    ///   the longest — unless the grid would draw what is not a table of
+    ///   records (`headerlessLayout`): a single row (things side by side:
+    ///   a bar of links, two columns of text), a single column (a frame
+    ///   around lines), an empty row, no text at all, or nothing but one
+    ///   link in every cell (a layout of links or buttons). Those stay the
+    ///   layout they were.
+    /// A cell's text is its source between its table tags — inline tags,
+    /// entities and `<br>` as written — its lines joined by a space, as a
+    /// Markdown cell holds it; a `|` in it stays in it. A column's
+    /// alignment: its header cell's `align` (or its row's, its section's),
+    /// else the first body row's cell's, else natural. Omitted `</td>`,
+    /// `</th>`, `</tr>` end where the next cell, row, section or the table
+    /// does (`LayoutStack.closeImplied`). Without a header row a column's
+    /// alignment is the first row's cell's (or that row's), else natural.
+    /// The table's own `align` places
+    /// the table, which the twin has no word for: not read. Bounded: the
+    /// reading stops at the first blank line, the next `<table>` or the
+    /// first refused line, so the openers of a document read each line at
+    /// most once together.
+    static func htmlDataTable(_ lines: [String], at index: Int) -> HTMLDataTable? {
+        #if DEBUG
+        htmlTableScansForTesting.add()
+        #endif
+        guard index < lines.count, leadsWithTableTag(lines[index]) else { return nil }
+        struct Cell {
+            var pieces: [Substring] = []
+            let align: TextAlignment?
+            let isHeader: Bool
+        }
+        struct Row {
+            var cells: [Cell] = []
+            let align: TextAlignment?
+            let inHead: Bool
+            let line: Int
+        }
+        func align(_ tag: HTMLTag) -> TextAlignment? {
+            guard let value = tag.attributes["align"] else { return nil }
+            switch HTMLBlockSyntax.alignment(ofValue: value.utf8) {
+            case .natural: return .leading
+            case .center: return .center
+            case .right: return .trailing
+            }
+        }
+        var rows: [Row] = []
+        var row: Row?
+        var cell: Cell?
+        var inHead = false
+        var sectionAlign: TextAlignment?
+        var heads = 0
+        var opened = false
+        var closedAt: Int?
+        // The line being read.
+        var at = index
+
+        func closeCell() {
+            guard let open = cell else { return }
+            if row == nil { row = Row(align: nil, inHead: inHead, line: at) }
+            row?.cells.append(open)
+            cell = nil
+        }
+        func closeRow() {
+            closeCell()
+            if let open = row { rows.append(open) }
+            row = nil
+        }
+        /// Text between two table tags: a cell's, or white space outside one.
+        func take(_ text: Substring) -> Bool {
+            if cell != nil {
+                if text.contains("<"), Self.holdsBrokenTableTag(text) { return false }
+                cell?.pieces.append(text)
+                return true
+            }
+            return text.allSatisfy { $0 == " " || $0 == "\t" }
+        }
+
+        while at < lines.count, closedAt == nil {
+            let line = lines[at]
+            if at > index {
+                #if DEBUG
+                htmlTableScansForTesting.add()
+                #endif
+                if Self.refusedInDataTable(line) { return nil }
+            }
+            if line.contains("$$") || line.contains("<!--") { return nil }
+            let text = line[...]
+            let placed = HTMLBlockSyntax.placedTags(in: text)
+            if placed.opensComment { return nil }
+            var start = text.startIndex
+            for (tag, range) in placed.tags {
+                if closedAt != nil { return nil }
+                guard HTMLBlockSyntax.tableTags.contains(tag.name) else {
+                    // An inline tag: part of the open cell's text.
+                    if Self.tableRefusedTags.contains(tag.name) || cell == nil { return nil }
+                    continue
+                }
+                guard take(text[start..<range.lowerBound]) else { return nil }
+                start = range.upperBound
+                if tag.name == "table" {
+                    if tag.isClosing {
+                        guard opened else { return nil }
+                        closeRow()
+                        closedAt = at
+                    } else {
+                        guard !opened else { return nil }
+                        opened = true
+                    }
+                    continue
+                }
+                guard opened else { return nil }
+                if tag.hasAttribute("colspan") || tag.hasAttribute("rowspan") { return nil }
+                switch tag.name {
+                case "thead", "tbody":
+                    closeRow()
+                    if tag.isClosing {
+                        inHead = false
+                        sectionAlign = nil
+                    } else {
+                        if tag.name == "thead" {
+                            guard rows.isEmpty, heads == 0 else { return nil }
+                            heads += 1
+                        }
+                        inHead = tag.name == "thead"
+                        sectionAlign = align(tag)
+                    }
+                case "tr":
+                    closeRow()
+                    if !tag.isClosing { row = Row(align: align(tag) ?? sectionAlign, inHead: inHead, line: at) }
+                case "td", "th":
+                    closeCell()
+                    if !tag.isClosing {
+                        if row == nil { row = Row(align: sectionAlign, inHead: inHead, line: at) }
+                        cell = Cell(align: align(tag), isHeader: tag.name == "th")
+                    }
+                default:
+                    // `tfoot`, `caption`, `colgroup`, `col`: refused
+                    // (`tableRefusedTags`), the lines stay the layout.
+                    return nil
+                }
+            }
+            guard take(text[start...]) else { return nil }
+            if closedAt == nil { at += 1 }
+        }
+        guard let closer = closedAt, let header = rows.first, !header.cells.isEmpty else { return nil }
+        func text(of cell: Cell) -> String? {
+            let joined = cell.pieces.lazy.map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            return joined.contains("![") ? nil : joined
+        }
+        if heads > 0 {
+            guard header.inHead, !rows.dropFirst().contains(where: { $0.inHead }) else { return nil }
+        } else if !header.cells.allSatisfy({ $0.isHeader }) {
+            // No header row (O29): every row is a body row.
+            var cellRows: [[String]] = []
+            cellRows.reserveCapacity(rows.count)
+            for row in rows {
+                var cells: [String] = []
+                cells.reserveCapacity(row.cells.count)
+                for cell in row.cells {
+                    guard let shown = text(of: cell) else { return nil }
+                    cells.append(shown)
+                }
+                cellRows.append(cells)
+            }
+            guard !Self.headerlessLayout(cellRows) else { return nil }
+            let columns = cellRows.map(\.count).max() ?? 0
+            let padded = cellRows.map { $0 + repeatElement("", count: columns - $0.count) }
+            let alignments: [TextAlignment] = (0..<columns).map { column in
+                guard column < header.cells.count else { return .leading }
+                return header.cells[column].align ?? header.align ?? .leading
+            }
+            return HTMLDataTable(headers: [], rows: padded, alignments: alignments, style: .headerlessGrid,
+                                 end: closer + 1, bandLines: rows.map(\.line))
+        }
+        let columns = header.cells.count
+        let body = rows.dropFirst()
+        guard !body.contains(where: { $0.cells.isEmpty || $0.cells.count > columns }) else { return nil }
+        var headers: [String] = []
+        for cell in header.cells {
+            guard let shown = text(of: cell) else { return nil }
+            headers.append(shown)
+        }
+        var bodyRows: [[String]] = []
+        bodyRows.reserveCapacity(body.count)
+        for bodyRow in body {
+            var cells: [String] = []
+            cells.reserveCapacity(columns)
+            for cell in bodyRow.cells {
+                guard let shown = text(of: cell) else { return nil }
+                cells.append(shown)
+            }
+            cells.append(contentsOf: repeatElement("", count: columns - cells.count))
+            bodyRows.append(cells)
+        }
+        let first = body.first
+        let alignments: [TextAlignment] = (0..<columns).map { column in
+            let head = header.cells[column]
+            if let set = head.align ?? header.align { return set }
+            if let first, column < first.cells.count, let set = first.cells[column].align ?? first.align { return set }
+            return .leading
+        }
+        return HTMLDataTable(headers: headers, rows: bodyRows, alignments: alignments, style: .grid, end: closer + 1,
+                             bandLines: rows.map(\.line))
+    }
+
+    /// Whether a text-only table without a header row (`htmlDataTable`,
+    /// its cells' text by row) is a LAYOUT a grid would draw wrong, read
+    /// from the reader's seat: a single row lays things side by side (a
+    /// bar of links, two columns of text), never records; a single column
+    /// frames lines (a callout, a menu) and has no columns to line up; an
+    /// empty row or a table with no text would draw empty boxes; a table
+    /// whose every filled cell is one link alone is a layout of links or
+    /// buttons (`isLinkAlone`). Such a table stays the layout it was.
+    static func headerlessLayout(_ rows: [[String]]) -> Bool {
+        guard rows.count >= 2, (rows.map(\.count).max() ?? 0) >= 2,
+              !rows.contains(where: \.isEmpty) else { return true }
+        let filled = rows.joined().filter { !$0.isEmpty }
+        return filled.isEmpty || filled.allSatisfy(isLinkAlone)
+    }
+
+    /// Whether a cell's text is one link and nothing else: an `<a …>…</a>`
+    /// (inside any inline tags) or a Markdown `[label](destination)`, with
+    /// only white space and tags outside it.
+    static func isLinkAlone(_ cell: String) -> Bool {
+        let text = cell[...]
+        var outside = ""
+        var depth = 0
+        var links = 0
+        var start = text.startIndex
+        for (tag, range) in HTMLBlockSyntax.placedTags(in: text).tags {
+            if depth == 0 { outside += text[start..<range.lowerBound] }
+            start = range.upperBound
+            guard tag.name == "a" else { continue }
+            if tag.isClosing {
+                depth = max(0, depth - 1)
+            } else {
+                depth += 1
+                links += 1
+            }
+        }
+        if depth == 0 { outside += text[start...] }
+        let rest = outside.trimmingCharacters(in: .whitespaces)
+        if rest.isEmpty { return links == 1 }
+        guard links == 0, rest.hasPrefix("["), rest.hasSuffix(")"),
+              let middle = rest.range(of: "]("), rest.range(of: "](", range: middle.upperBound..<rest.endIndex) == nil
+        else { return false }
+        return !rest[rest.index(after: rest.startIndex)..<middle.lowerBound].isEmpty
+    }
+
+    /// A line below a data table's opener that the page reads as something
+    /// other than a cell's text or a table tag (`htmlDataTable`): blank, a
+    /// fence, a quote, an ATX heading, a list item, a link, footnote or
+    /// `: ` definition, a rule or underline, a Markdown table's separator.
+    private static func refusedInDataTable(_ line: String) -> Bool {
+        if MarkdownRenderer.isBlankLine(line) { return true }
+        let trimmed = line.drop { $0 == " " || $0 == "\t" }
+        guard let first = trimmed.first else { return true }
+        switch first {
+        case "`", "~":
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { return true }
+        case ">", "#":
+            return true
+        case "[":
+            if trimmed.contains("]:") { return true }
+        case "*":
+            if trimmed.hasPrefix("*[") { return true }
+        case ":":
+            if trimmed.dropFirst().first.map({ $0 == " " || $0 == "\t" }) ?? true { return true }
+        case "\\":
+            if trimmed.hasPrefix("\\[") || trimmed.hasPrefix("\\begin") { return true }
+        default:
+            break
+        }
+        let marks = trimmed.filter { $0 != " " && $0 != "\t" }
+        if let mark = marks.first, "-*_=".contains(mark), marks.allSatisfy({ $0 == mark }) { return true }
+        if MarkdownRenderer.isListItem(line) { return true }
+        return trimmed.contains("|") && Self.isTableSeparator(String(trimmed))
+    }
+
+    /// Whether a cell's text holds a table tag the lexer did not read as
+    /// one (`<td` with its `>` on the next line): such a table is refused,
+    /// never drawn with a raw tag in a cell.
+    private static func holdsBrokenTableTag(_ text: Substring) -> Bool {
+        let lower = text.lowercased()
+        return HTMLBlockSyntax.tableTags.contains { lower.contains("<" + $0) || lower.contains("</" + $0) }
     }
 }

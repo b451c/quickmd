@@ -118,15 +118,17 @@ final class L10nTests: XCTestCase {
     /// (the resource's default) is the xctest runner here, whose missing
     /// tables would read "Copied 1 commands", and is refused.
     func testAKeyThatIsNotItsEnglishTextReadsTheSameTables() {
+        // `BundleDescription`, not the `Bundle` overload: that one needs a newer SDK than CI's.
+        let tables = LocalizedStringResource.BundleDescription.atURL(L10n.tablesBundle.bundleURL)
         XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("folder.state.open", defaultValue: "Open",
-                                                                bundle: L10n.tablesBundle,
+                                                                bundle: tables,
                                                                 comment: "Adjective: the folder is open")), "Open")
-        XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("Copied \(1) commands", bundle: L10n.tablesBundle)),
+        XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("Copied \(1) commands", bundle: tables)),
                        "Copied command")
-        XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("Copied \(1234) commands", bundle: L10n.tablesBundle)),
+        XCTAssertEqual(L10n.tr(resource: LocalizedStringResource("Copied \(1234) commands", bundle: tables)),
                        "Copied 1,234 commands")
         XCTAssertTrue(L10n.readsTheTables(LocalizedStringResource("folder.state.open", defaultValue: "Open",
-                                                                  bundle: L10n.tablesBundle)))
+                                                                  bundle: tables)))
         XCTAssertFalse(L10n.readsTheTables(LocalizedStringResource("folder.state.open", defaultValue: "Open")),
                        "a resource of .main reads the xctest runner's (missing) tables")
     }
@@ -285,6 +287,32 @@ final class L10nTests: XCTestCase {
         for key in Self.notInterfaceText {
             XCTAssertNotNil(strings[key], "\(key.debugDescription) is in the catalog")
             XCTAssertEqual(strings[key]?["shouldTranslate"] as? Bool, false, "\(key.debugDescription): shouldTranslate false")
+        }
+    }
+
+    /// The About window's copyright line (the owner's O23 / O24, 1.18):
+    /// Info.plist's `NSHumanReadableCopyright` and every entry of the key in
+    /// `InfoPlist.xcstrings` are one line, "Copyright © <year> <holder>. All
+    /// rights reserved.", whose holder and first year are the repository's
+    /// `LICENSE`'s ("Copyright (c) <year> <holder> (…)"): read from the
+    /// files, never from a calendar (constraint 28).
+    func testTheCopyrightLineNamesTheLicencesHolderAndYear() throws {
+        let root = Self.sourcesURL.deletingLastPathComponent().deletingLastPathComponent()
+        let licence = try String(contentsOf: root.appendingPathComponent("LICENSE"), encoding: .utf8)
+        let notice = try XCTUnwrap(licence.split(separator: "\n").first { $0.hasPrefix("Copyright (c) ") })
+        let licensed = try XCTUnwrap(notice.wholeMatch(of: /Copyright \(c\) (\d{4})(?:[-–]\d{4})? (.+?)(?: \(.*\))?/),
+                                     String(notice))
+        let plist = try XCTUnwrap(NSDictionary(contentsOf: Self.sourcesURL.appendingPathComponent("Info.plist")))
+        let line = try XCTUnwrap(plist["NSHumanReadableCopyright"] as? String)
+        let shown = try XCTUnwrap(line.wholeMatch(of: /Copyright © (\d{4})(?:[-–]\d{4})? (.+)\. All rights reserved\./),
+                                  line)
+        XCTAssertEqual(String(shown.1), String(licensed.1), "the first year")
+        XCTAssertEqual(String(shown.2), String(licensed.2), "the holder")
+        let entry = try XCTUnwrap(Self.strings(try Self.catalogJSON("InfoPlist"))["NSHumanReadableCopyright"])
+        let localizations = try XCTUnwrap(entry["localizations"] as? [String: [String: Any]])
+        XCTAssertNotNil(localizations["en"])
+        for (language, localization) in localizations {
+            XCTAssertEqual((localization["stringUnit"] as? [String: Any])?["value"] as? String, line, language)
         }
     }
 

@@ -790,6 +790,8 @@ final class PrintedListTests: XCTestCase {
                                   String(lines.characters.prefix(12)))
                 case .rightToLeft(let paragraph):
                     XCTFail("no right-to-left paragraph here: \(paragraph.characters.prefix(12))")
+                case .aligned(let lines, _):
+                    XCTFail("no aligned paragraph here (no layout container): \(lines.characters.prefix(12))")
                 }
             }
         }
@@ -848,6 +850,8 @@ final class PrintedListTests: XCTestCase {
                               "the column less its indent: \(widths)")
             case .rightToLeft(let paragraph):
                 XCTFail("no right-to-left paragraph here: \(paragraph.characters.prefix(12))")
+            case .aligned(let lines, _):
+                XCTFail("no aligned paragraph here (no layout container): \(lines.characters.prefix(12))")
             }
         }
         XCTAssertEqual(lines, 2, "the prose before and after")
@@ -1183,6 +1187,8 @@ final class PrintedListTests: XCTestCase {
                         let lines = PrintedText.windowLines(of: paragraph, width: Self.column)
                         XCTAssertGreaterThan(lines.count, 1, "\(label): the paragraph wraps")
                         XCTAssertTrue(lines.allSatisfy { $0.text.characters.first == "\u{200F}" }, label)
+                    case .aligned(let lines, _):
+                        XCTFail("no aligned paragraph here (no layout container): \(lines.characters.prefix(12))")
                     case .lines(let lines):
                         let text = String(lines.characters)
                         XCTAssertFalse(text.contains("هذه") || text.contains("זוהי"),
@@ -1614,6 +1620,9 @@ final class PrintedListTests: XCTestCase {
                     }
                     .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
                     .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
+                case .table(let headers, let rows, let alignments, let indent):
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
+                                       column: quoteWidth, options: .standard())
                 }
             }
         }

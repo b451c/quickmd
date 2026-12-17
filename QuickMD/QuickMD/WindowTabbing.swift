@@ -11,10 +11,10 @@ import AppKit
 /// "Open documents in separate windows" on, AppKit tabs nothing on its own
 /// (`WindowTabbing.applyWindowPreferenceAtLaunch`). SwiftUI already gives all
 /// DocumentGroup windows one shared `tabbingIdentifier`, so it must be left as
-/// is. This callback can't do the tabbing: on macOS 26 it fires only after the
-/// window is on screen (and, in full screen, already in a Space of its own).
-/// For the same reason it never sets the window's `tabbingMode` — AppKit has
-/// already decided by then (see the levers on `WindowTabbing`).
+/// is. This callback can't do the tabbing: it fires while AppKit orders the
+/// window in or after (on macOS 26 only after the window is on screen and, in
+/// full screen, already in a Space of its own). For the same reason it never
+/// sets the window's `tabbingMode` (see the levers on `WindowTabbing`).
 struct WindowConfigurator: NSViewRepresentable {
     let configure: (NSWindow) -> Void
     /// Called once the window has its first size (`sizeOnAttach`).
@@ -25,11 +25,145 @@ struct WindowConfigurator: NSViewRepresentable {
         view.onWindowAttached = { window in
             configure(window)
             WindowTabbing.registerDocumentWindow(window)
-            let merged = WindowTabbing.joinExistingTabs(window, among: WindowTabbing.documentWindows)
-            Self.sizeOnAttach(window, merged: merged, sized: sized)
+            Self.joinAndSize(window, sized: sized)
             WindowSizeMemory.track(window)
         }
         return view
+    }
+
+    /// The window's tab group first (`WindowTabbing.joinExistingTabs`), then
+    /// its first size (`sizeOnAttach`).
+    ///
+    /// The attach can come INSIDE AppKit's order-in (`makeKeyAndOrderFront`),
+    /// before AppKit's own tabbing step: SwiftUI moves the content in during
+    /// the order-in when the new window's size differs from its group's —
+    /// once the reader has resized the window, for every later document
+    /// (measured on macOS 27.2). A window merged by hand there was added a
+    /// second time by AppKit right after, at the end of the group, and
+    /// AppKit's tab bar kept the labels of the first add: tabs whose titles
+    /// and documents were swapped (issue #74). So while AppKit tabs new
+    /// windows itself (`WindowTabbing.appKitTabs`), a window that is not a
+    /// tab yet is judged on the next turn of the main queue, when the
+    /// order-in is over: a tab by then is AppKit's, and only a window AppKit
+    /// left alone is merged by hand. In a process where AppKit does not tab
+    /// (launched with separate windows, then switched off) nothing else will
+    /// add the window: it is merged at once, as before.
+    ///
+    /// The hosts are tried front to back (`WindowTabbing.frontToBack`), so a
+    /// new document joins the FRONT window's tabs, as AppKit's own tabbing
+    /// does. In registry (pointer) order it joined whichever window came
+    /// first — with separate windows switched off while two were open,
+    /// documents went into the back window as often as the front one
+    /// (measured, issue #74); every tab of a group reports `isVisible`, so
+    /// visibility alone picks no group.
+    ///
+    /// A window AppKit left alone waits further while the group it would
+    /// join is not on screen. At a launch that restores a tab group and opens
+    /// a document, the document's window comes in through Quick Look's
+    /// opening animation while the window server does not show the restored
+    /// group yet; merged then, the group's front tab came back on screen on
+    /// its own when the animation ended — a second window under the group,
+    /// showing a tab that was no longer selected (measured on macOS 27.2,
+    /// whenever AppKit did not tab that window itself). The merge waits
+    /// until a window of that group is on screen (`WindowTabbing.isShown`),
+    /// checked again at every change of a window's occlusion, and at most
+    /// until `WindowTabbing.shownWaitLimit` has passed: then it is merged
+    /// as if the group showed, as before the wait existed. A macOS that
+    /// posts no occlusion change there would otherwise keep the document a
+    /// window of its own until the next change (an app switch).
+    /// `windows` (the document windows, `WindowTabbing.hostCandidates`), `ordered` (AppKit's
+    /// front-to-back list), `appKitTabs`, `later`, `shown`, `whenShown` and
+    /// `atLimit` are the tests' seams.
+    static func joinAndSize(_ window: NSWindow,
+                            among registered: @escaping () -> [NSWindow] = { WindowTabbing.hostCandidates },
+                            frontToBack ordered: @escaping () -> [NSWindow] = { NSApplication.shared.orderedWindows },
+                            appKitTabs: Bool? = nil,
+                            in defaults: UserDefaults = .standard,
+                            later: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+                            shown: @escaping (NSWindow) -> Bool = WindowTabbing.isShown,
+                            whenShown: @escaping (@escaping () -> Void) -> Void = WindowTabbing.atNextOcclusionChange,
+                            atLimit: @escaping (@escaping () -> Void) -> Void = WindowTabbing.afterShownWaitLimit,
+                            sized: ((NSWindow) -> Void)?) {
+        let windows = { WindowTabbing.frontToBack(registered(), ordered: ordered()) }
+        let candidates = windows()
+        let waitsForAppKit = WindowTabbing.joining(window, among: candidates, in: defaults) == .merge
+            && (appKitTabs ?? WindowTabbing.appKitTabs(window))
+        guard waitsForAppKit else {
+            let merged = WindowTabbing.joinExistingTabs(window, among: candidates, in: defaults)
+            sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
+            return
+        }
+        waiting.add(window)
+        later { [weak window] in
+            guard let window else { return }
+            settle(window, among: windows, shown: shown, whenShown: whenShown, atLimit: atLimit,
+                   in: defaults, sized: sized)
+        }
+    }
+
+    /// The deferred step of `joinAndSize`: merges the window by hand if it
+    /// is still not a tab, then sizes it — or, while the group it would join
+    /// is not on screen, waits for the next change and comes back here.
+    /// `owed`: the wait already under way (nil: none yet).
+    private static func settle(_ window: NSWindow,
+                               among windows: @escaping () -> [NSWindow],
+                               shown: @escaping (NSWindow) -> Bool,
+                               whenShown: @escaping (@escaping () -> Void) -> Void,
+                               atLimit: @escaping (@escaping () -> Void) -> Void,
+                               owed: OwedSettle? = nil,
+                               in defaults: UserDefaults,
+                               sized: ((NSWindow) -> Void)?) {
+        // A window still waiting (for its own turn or for its group) is no
+        // host: windows AppKit leaves alone at once (seen when a restore at
+        // launch brought windows back untabbed) would otherwise join each
+        // other, the newest in front, and make a group of their own beside
+        // the reader's.
+        let hosts = windows().filter { $0 === window || !waiting.contains($0) }
+        // Closed before its turn (not freed yet): never brought back as
+        // a tab — `addTabbedWindow` and `makeKeyAndOrderFront` would show
+        // it again. Sized as before; a closed window is no tab.
+        let open = window.isVisible || window.isMiniaturized
+        if open, let host = WindowTabbing.mergeHost(for: window, among: hosts, in: defaults), !shown(host) {
+            let wait = owed ?? OwedSettle()
+            if owed == nil {
+                // One check for the whole wait: judged without the screen.
+                atLimit { [weak window] in
+                    wait.settle = nil
+                    guard let window, waiting.contains(window) else { return }
+                    settle(window, among: windows, shown: { _ in true }, whenShown: whenShown, atLimit: atLimit,
+                           in: defaults, sized: sized)
+                }
+            }
+            wait.settle = { [weak window] in
+                guard let window else { return }
+                settle(window, among: windows, shown: shown, whenShown: whenShown, atLimit: atLimit, owed: wait,
+                       in: defaults, sized: sized)
+            }
+            whenShown { wait.run() }
+            return
+        }
+        waiting.remove(window)
+        let merged = open && WindowTabbing.joinExistingTabs(window, among: hosts, in: defaults)
+        sizeOnAttach(window, merged: merged, in: defaults, sized: sized)
+    }
+
+    /// The windows `joinAndSize` left for the next turn, until their turn
+    /// comes. Weak: a window closed meanwhile leaves nothing behind.
+    private static let waiting = NSHashTable<NSWindow>.weakObjects()
+
+    /// The settle a window waiting for its group still owes (`settle`): the
+    /// next occlusion change runs it, the limit (`shownWaitLimit`) empties
+    /// it and settles itself. Emptied, it holds nothing of the window — not
+    /// its `sized` closure either — even in an occlusion observer that is
+    /// never called again.
+    private final class OwedSettle {
+        var settle: (() -> Void)?
+
+        func run() {
+            let owed = settle
+            settle = nil
+            owed?()
+        }
     }
 
     /// A document window's first size, then `sized` — in the same turn as
@@ -40,8 +174,13 @@ struct WindowConfigurator: NSViewRepresentable {
     /// size is remembered (tests pass their own suite: constraint 28).
     static func sizeOnAttach(_ window: NSWindow, merged: Bool, in defaults: UserDefaults = .standard,
                              sized: ((NSWindow) -> Void)?) {
-        guard !merged else {
-            // A tab has the group's frame.
+        guard !merged, !WindowTabbing.wasRestored(window) else {
+            // A tab has the group's frame; a window state restoration
+            // brought back, the frame the reader left it with — the
+            // remembered size is the last one chosen in ANY window, and it
+            // made every restored window the same size (measured on macOS
+            // 27.2: a window left at 640 came back at 800, the size of the
+            // window restored before it).
             sized?(window)
             return
         }
@@ -55,7 +194,15 @@ struct WindowConfigurator: NSViewRepresentable {
         // scene setup has finished; apply() is a no-op when the size
         // already matches, so this never causes a visible double-jump.
         DispatchQueue.main.async {
-            WindowSizeMemory.apply(to: window, in: defaults)
+            // Restored after all: its view attached before AppKit had
+            // finished restoring windows (`watchRestorationAtLaunch`), and
+            // the frame restoration set since stays, as above. The
+            // remembered size is by now the last restored window's
+            // (measured on macOS 27.2: two windows left at 700 and 900 both
+            // came back at 900).
+            if !WindowTabbing.wasRestored(window) {
+                WindowSizeMemory.apply(to: window, in: defaults)
+            }
             sized?(window)
         }
     }
@@ -84,10 +231,15 @@ struct WindowConfigurator: NSViewRepresentable {
 ///   windows, stops the second one being tabbed.
 /// - `addTabbedWindow` (our fallback merge) works whatever the global flag
 ///   and the windows' `tabbingMode`.
-/// INFERRED, not measured: `WindowConfigurator` fires after the window is
-/// ordered in (seen on macOS 26 in the #36 E2E), so a per-window mode set
-/// there comes too late; and the global flag also takes the tab items out of
-/// the Window menu (WWDC 2016) — the GUI E2E checks both.
+/// MEASURED on macOS 27.2 in the app (issue #74): `WindowConfigurator` fires
+/// either after the order-in (the window already tabbed) or INSIDE it, before
+/// AppKit's tabbing step — the latter for every new window once its group's
+/// size differs from the size SwiftUI creates it with; and every tab of a
+/// group reports `isVisible`, the selected one or not. AppKit's own add does
+/// not go through `addTabbedWindow`. INFERRED, not measured: a per-window
+/// mode set there comes too late (seen on macOS 26 in the #36 E2E); and the
+/// global flag also takes the tab items out of the Window menu (WWDC 2016) —
+/// the GUI E2E checks both.
 enum WindowTabbing {
     /// The defaults key behind `NSWindow.userTabbingPreference` (System
     /// Settings ▸ Desktop & Dock ▸ "Prefer tabs when opening documents").
@@ -190,8 +342,80 @@ enum WindowTabbing {
 
     static var documentWindows: [NSWindow] { registeredDocumentWindows.allObjects }
 
+    /// `windows` in the order of `ordered` (front to back, as
+    /// `NSApp.orderedWindows` lists them); the ones it does not list (a tab
+    /// that is not shown, a window still being ordered in) after them, in
+    /// their own order.
+    static func frontToBack(_ windows: [NSWindow], ordered: [NSWindow]) -> [NSWindow] {
+        var rank: [ObjectIdentifier: Int] = [:]
+        for (index, window) in ordered.enumerated() where rank[ObjectIdentifier(window)] == nil {
+            rank[ObjectIdentifier(window)] = index
+        }
+        return windows.enumerated().sorted { a, b in
+            let rankA = rank[ObjectIdentifier(a.element)] ?? Int.max
+            let rankB = rank[ObjectIdentifier(b.element)] ?? Int.max
+            return rankA != rankB ? rankA < rankB : a.offset < b.offset
+        }.map(\.element)
+    }
+
     static func registerDocumentWindow(_ window: NSWindow) {
         registeredDocumentWindows.add(window)
+    }
+
+    /// The windows state restoration brought back at launch. AppKit restores
+    /// a tab group as a group, and a window the reader kept apart as a window
+    /// of its own, untabbed: merged by hand, such windows ended in one group
+    /// — a layout the reader never left (issue #74 review). Weak.
+    private static let restoredWindows = NSHashTable<NSWindow>.weakObjects()
+
+    /// The windows a new document may join: the registered document windows
+    /// and the restored ones whose view has not attached yet. At a launch
+    /// that restores a window and opens a document, the document's view can
+    /// attach BEFORE the restored window's (measured on macOS 27.2, 2 of 14
+    /// launches): with the registry alone it found no host and stayed a
+    /// window of its own beside the restored one. A restored window counts
+    /// only while it shows a document (`windowController?.document`): never
+    /// a restored Settings window; nil there on some macOS = as before.
+    static var hostCandidates: [NSWindow] {
+        documentWindows + restoredWindows.allObjects.filter { window in
+            !registeredDocumentWindows.contains(window) && window.windowController?.document != nil
+        }
+    }
+
+    /// Whether state restoration brought `window` back at launch.
+    static func wasRestored(_ window: NSWindow) -> Bool {
+        restoredWindows.contains(window)
+    }
+
+    /// Marks `windows` as brought back by state restoration
+    /// (`watchRestorationAtLaunch`; the tests).
+    static func noteRestored(_ windows: [NSWindow]) {
+        windows.forEach { restoredWindows.add($0) }
+    }
+
+    /// Notes every window that exists when AppKit has finished restoring
+    /// windows. MEASURED on macOS 27.2: the restorer creates and orders in
+    /// all of them before `didFinishRestoringWindowsNotification`; a
+    /// document opened at the same launch gets its window after it; the
+    /// notification comes at every launch, also with nothing to restore
+    /// (then before `didFinishLaunching`, before any document window). The
+    /// views of restored windows attach before or after it — tabs of a
+    /// restored group (`.tab` anyway) and windows of their own too (the
+    /// first one restored in every run): `sizeOnAttach` asks again on the
+    /// next turn.
+    /// Call before the first window exists (`QuickMDApp.init`). `center` and
+    /// `windows` are the tests' seams.
+    static func watchRestorationAtLaunch(center: NotificationCenter = .default,
+                                         windows: @escaping () -> [NSWindow] = { NSApplication.shared.windows }) {
+        final class TokenBox { var token: NSObjectProtocol? }
+        let box = TokenBox()
+        box.token = center.addObserver(
+            forName: NSApplication.didFinishRestoringWindowsNotification, object: nil, queue: nil
+        ) { _ in
+            noteRestored(windows())
+            if let token = box.token { center.removeObserver(token) }
+            box.token = nil
+        }
     }
 
     /// Whether a document window other than `excluded` is open: shown, or
@@ -204,45 +428,143 @@ enum WindowTabbing {
         windows.contains { $0 !== excluded && ($0.isVisible || $0.isMiniaturized) }
     }
 
-    /// Called once the new window is on screen. Returns true when it ended up
-    /// as a tab (so it must keep the group's frame).
+    /// Where a document window whose view has attached belongs.
+    enum Joining: Equatable {
+        /// Already in a tab group: AppKit tabbed it, or the group came back
+        /// with state restoration or the reader's Merge All Windows.
+        case tab
+        /// A window of its own: separate windows on, a window state
+        /// restoration brought back on its own, no other document window
+        /// shown, or full screen on either side.
+        case standalone
+        /// Not a tab while an ordinary window could take it as one.
+        case merge
+    }
+
+    /// The answer `joinExistingTabs` acts on, without acting.
     ///
-    /// Normally AppKit has already tabbed it. Merging by hand is a fallback for
-    /// ordinary windows only: in full screen the window already has its own
-    /// Space, and moving it into another window's tab group then leaves a
-    /// half-empty black full-screen Space without a menu bar.
-    ///
-    /// A window that is already in a tab group counts as merged in BOTH modes
+    /// A window that is already in a tab group counts as a tab in BOTH modes
     /// (checked first): it must never resize the group to the remembered size
     /// — e.g. a tab group brought back by state restoration, or one the
-    /// reader made with Merge All Windows. Separate windows only skip the
-    /// fallback merge.
+    /// reader made with Merge All Windows. Separate windows only rule out the
+    /// fallback merge. A window restoration brought back on its own stays one:
+    /// the reader left it apart (`restoredWindows`). Merging by hand is for
+    /// ordinary windows only: in full
+    /// screen the window already has its own Space, and moving it into
+    /// another window's tab group then leaves a half-empty black full-screen
+    /// Space without a menu bar.
+    static func joining(_ newWindow: NSWindow, among documentWindows: [NSWindow],
+                        in defaults: UserDefaults = .standard) -> Joining {
+        if (newWindow.tabbedWindows?.count ?? 0) > 1 { return .tab }
+        guard !separateWindowsEnabled(in: defaults), !wasRestored(newWindow),
+              let host = host(for: newWindow, among: documentWindows),
+              !host.styleMask.contains(.fullScreen), !newWindow.styleMask.contains(.fullScreen) else {
+            return .standalone
+        }
+        return .merge
+    }
+
+    /// The window `joinExistingTabs` would merge `newWindow` into by hand,
+    /// or nil when it would not merge it.
+    static func mergeHost(for newWindow: NSWindow, among documentWindows: [NSWindow],
+                          in defaults: UserDefaults = .standard) -> NSWindow? {
+        guard joining(newWindow, among: documentWindows, in: defaults) == .merge else { return nil }
+        return host(for: newWindow, among: documentWindows)
+    }
+
+    /// Whether the window server shows `host` or another tab of its group:
+    /// in front or covered, on any Space. A group AppKit counts as visible
+    /// can be off screen for a while (`WindowConfigurator.joinAndSize`).
+    static func isShown(_ host: NSWindow) -> Bool {
+        let onScreen = Set((NSWindow.windowNumbers(options: [.allSpaces]) ?? []).map(\.intValue))
+        return (host.tabGroup?.windows ?? [host]).contains { onScreen.contains($0.windowNumber) }
+    }
+
+    /// How long a new document waits at most for the group it joins to come
+    /// on screen (`WindowConfigurator.joinAndSize`). Measured on macOS 27.2
+    /// (a restore at launch with a document opened with it): the group came
+    /// on screen 0.17–0.54 s after the document's window attached, in seven
+    /// launches; 3 s is well above that and still short for a reader.
+    static let shownWaitLimit: TimeInterval = 3
+
+    /// Runs `block` once, `shownWaitLimit` from now.
+    static func afterShownWaitLimit(_ block: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + shownWaitLimit, execute: block)
+    }
+
+    /// Runs `block` once, at the next change of any window's occlusion — when
+    /// a window comes on screen or goes off it.
+    static func atNextOcclusionChange(_ block: @escaping () -> Void) {
+        let center = NotificationCenter.default
+        final class TokenBox { var token: NSObjectProtocol? }
+        let box = TokenBox()
+        box.token = center.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: nil
+        ) { _ in
+            guard let token = box.token else { return }
+            center.removeObserver(token)
+            box.token = nil
+            block()
+        }
+    }
+
+    /// The fallback's host: the first visible document window of the list
+    /// other than the new one (`WindowConfigurator.joinAndSize` passes the
+    /// list front to back).
+    private static func host(for newWindow: NSWindow, among documentWindows: [NSWindow]) -> NSWindow? {
+        documentWindows.first { other in other !== newWindow && other.isVisible }
+    }
+
+    /// Returns true when the new window ended up as a tab (so it must keep
+    /// the group's frame); merges it by hand when `joining` says `.merge`.
+    /// Normally AppKit has already tabbed it; `WindowConfigurator.joinAndSize`
+    /// never calls this while AppKit may still be tabbing the window.
     ///
     /// The new tab goes after the host group's LAST tab, where AppKit puts a
     /// tab it adds itself. `addTabbedWindow(_:ordered: .above)` puts it right
     /// after its receiver, and the host is just the first visible window of
-    /// the registry (pointer order): a tab added in the middle of a group and
-    /// then added again at the end leaves AppKit's tab bar stale — the labels
-    /// in the old order while selection and clicks follow the new one (two
-    /// tabs whose titles and documents swapped, list item 75). Added at the
-    /// end, a second add at the end moves nothing.
+    /// the list (every tab of a group reports `isVisible`): a tab added in
+    /// the middle of a group and then added again at the end leaves AppKit's
+    /// tab bar stale — the labels in the old order while selection and clicks
+    /// follow the new one (two tabs whose titles and documents swapped, list
+    /// item 75, issue #74). Added at the end, a second add at the end moves
+    /// nothing.
     @discardableResult
     static func joinExistingTabs(
         _ newWindow: NSWindow,
         among documentWindows: [NSWindow],
         in defaults: UserDefaults = .standard
     ) -> Bool {
-        if (newWindow.tabbedWindows?.count ?? 0) > 1 { return true }
-        guard !separateWindowsEnabled(in: defaults) else { return false }
-        guard let host = documentWindows.first(where: { other in
-            other !== newWindow && other.isVisible
-        }) else { return false }
-        if host.styleMask.contains(.fullScreen) || newWindow.styleMask.contains(.fullScreen) {
+        switch joining(newWindow, among: documentWindows, in: defaults) {
+        case .tab:
+            return true
+        case .standalone:
             return false
+        case .merge:
+            guard let host = host(for: newWindow, among: documentWindows) else { return false }
+            (host.tabbedWindows?.last ?? host).addTabbedWindow(newWindow, ordered: .above)
+            newWindow.makeKeyAndOrderFront(nil)
+            return true
         }
-        (host.tabbedWindows?.last ?? host).addTabbedWindow(newWindow, ordered: .above)
-        newWindow.makeKeyAndOrderFront(nil)
-        return true
+    }
+
+    /// Whether AppKit tabs `window` by itself as it orders it in: the
+    /// window's own mode first (`.preferred` / `.disallowed`; we never set
+    /// one), then the preference AppKit read at launch — "always" — with
+    /// automatic tabbing allowed (the global flag goes off only for a runtime
+    /// switch to separate windows in a tabs-launched process). "In Full
+    /// Screen" counts as no: the fallback never merges into full screen.
+    /// The defaults are AppKit's values; tests pass their own (an AppKit
+    /// read in a shared runner depends on which test touched it first).
+    static func appKitTabs(_ window: NSWindow,
+                           preference: NSWindow.UserTabbingPreference = NSWindow.userTabbingPreference,
+                           automaticTabbing: Bool = NSWindow.allowsAutomaticWindowTabbing) -> Bool {
+        guard automaticTabbing else { return false }
+        switch window.tabbingMode {
+        case .preferred: return true
+        case .disallowed: return false
+        default: return preference == .always
+        }
     }
 }
 
@@ -419,6 +741,67 @@ enum WindowSizeMemory {
                                         isFullScreen: window.styleMask.contains(.fullScreen))
     }
 
+    // MARK: Side by side's growth across a relaunch
+
+    /// At ⌘Q nothing of ours can: AppKit saves a window's frame for state
+    /// restoration before any quit hook could give the growth back
+    /// (measured, macOS 27.2: a frame set in `applicationShouldTerminate` or
+    /// `applicationWillTerminate` never reached the saved state, and side by
+    /// side's minimum widened the window again a turn later). A window quit
+    /// while side by side had grown it came back that wide, without side by
+    /// side (it never comes back by itself). So the width it owes travels in
+    /// the window's own restorable state (`TabAwareView`): only that number,
+    /// only while the growth is in effect, and it is given back when the
+    /// window is restored (`giveBackAfterRelaunch`). The growth itself stays
+    /// `SideBySideGrowthState`'s alone.
+    static let widthToGiveBackKey = "QuickMD.sideBySide.widthToGiveBack"
+
+    /// The width `window` owes side by side's growth now: the width of the
+    /// size it would remember (`sizeToRemember`) while that is narrower
+    /// than the window — grown and not resized by hand since. nil
+    /// otherwise, and in full screen.
+    static func widthToGiveBack(_ window: NSWindow) -> CGFloat? {
+        guard let size = sizeToRemember(window), size.width < window.frame.width - 1 else { return nil }
+        return size.width
+    }
+
+    /// Writes what `window` owes (`widthToGiveBack`) into its restorable
+    /// state; nothing when it owes nothing.
+    static func encodeGrowth(of window: NSWindow, into coder: NSCoder) {
+        guard let width = widthToGiveBack(window) else { return }
+        coder.encode(Double(width), forKey: widthToGiveBackKey)
+    }
+
+    /// Reads what `window` owed when its state was saved, if anything, and
+    /// gives it back (`giveBackAfterRelaunch`).
+    static func restoreGrowth(of window: NSWindow, from coder: NSCoder, in defaults: UserDefaults = .standard) {
+        guard coder.containsValue(forKey: widthToGiveBackKey) else { return }
+        giveBackAfterRelaunch(window, width: coder.decodeDouble(forKey: widthToGiveBackKey), in: defaults)
+    }
+
+    /// State restoration just set `window`'s saved frame; `width` is what it
+    /// owed side by side when that frame was saved. The window gets that
+    /// width at its current origin, kept on the screen, no narrower than the
+    /// column's floor (`openingSize`), and the size is remembered
+    /// (`persist`): the restorer's own resize ends a live resize and was
+    /// just remembered at the grown width, and the second `apply` of a
+    /// window that attached before the restoration (still queued,
+    /// `WindowConfigurator.sizeOnAttach`) would put that width back
+    /// (measured). Nothing when `width` is not a usable width or not
+    /// narrower than the window, in full screen, or while side by side has
+    /// grown the window in this process (it keeps that width).
+    static func giveBackAfterRelaunch(_ window: NSWindow, width: Double, in defaults: UserDefaults = .standard) {
+        guard width.isFinite, CGFloat(width) >= minSize.width, CGFloat(width) < window.frame.width - 1,
+              !window.styleMask.contains(.fullScreen),
+              !sideBySideGrowth.isGrown(group: group(window)) else { return }
+        let target = openingSize(NSSize(width: CGFloat(width), height: window.frame.height), in: defaults).width
+        guard target < window.frame.width - 1 else { return }
+        let frame = SideBySideGrowthState.restoredFrame(current: window.frame, width: target,
+                                                       screen: (window.screen ?? NSScreen.main)?.visibleFrame)
+        window.setFrame(frame, display: false)
+        persist(window)
+    }
+
     private static func persist(_ window: NSWindow) {
         guard let size = sizeToRemember(window) else { return }
         guard size.width >= minSize.width, size.height >= minSize.height else { return }
@@ -509,14 +892,46 @@ enum WindowSizeMemory {
 /// NSView subclass that fires `onWindowAttached` exactly once, when the host
 /// NSWindow becomes available via `viewDidMoveToWindow`. More reliable than
 /// `DispatchQueue.main.async` polling.
-private final class TabAwareView: NSView {
+///
+/// It also carries the width side by side's growth owes into the window's
+/// restorable state (`WindowSizeMemory.encodeGrowth` / `restoreGrowth`):
+/// the one view of ours in every document window. AppKit saves and restores
+/// a view's state only when it has an identifier (set at the attach, which
+/// comes before AppKit restores the window's state: measured), and saves it
+/// again only after `invalidateRestorableState` — at every resize of the
+/// window, as every growth, give-back and resize by hand is one. Internal
+/// for the tests.
+final class TabAwareView: NSView {
     var onWindowAttached: ((NSWindow) -> Void)?
     private var fired = false
+    private var resizeToken: NSObjectProtocol?
+
+    static let restorationIdentifier = NSUserInterfaceItemIdentifier("QuickMD.TabAwareView")
+
+    deinit {
+        if let resizeToken { NotificationCenter.default.removeObserver(resizeToken) }
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard !fired, let window = self.window else { return }
         fired = true
+        identifier = Self.restorationIdentifier
+        resizeToken = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: window, queue: nil
+        ) { [weak self] _ in
+            self?.invalidateRestorableState()
+        }
         onWindowAttached?(window)
+    }
+
+    override func encodeRestorableState(with coder: NSCoder) {
+        super.encodeRestorableState(with: coder)
+        if let window { WindowSizeMemory.encodeGrowth(of: window, into: coder) }
+    }
+
+    override func restoreState(with coder: NSCoder) {
+        super.restoreState(with: coder)
+        if let window { WindowSizeMemory.restoreGrowth(of: window, from: coder) }
     }
 }

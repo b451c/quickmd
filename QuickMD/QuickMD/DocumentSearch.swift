@@ -380,13 +380,21 @@ enum DocumentSearch {
                 segments = [code]
             case .image(_, let alt, _, _):
                 segments = [alt]
-            case .imageRow:
-                // Not searched: a row draws no captions, and the count must
-                // be what the views SHOW. (A picture that cannot show draws
-                // its alt in a chip — still not counted, so the count never
-                // depends on what has loaded.) A lone image keeps counting
-                // its caption.
-                segments = []
+            case .imageRow(let images):
+                // The alts are not searched: a row draws no alt as a
+                // caption, and the count must be what the views SHOW. (A
+                // picture that cannot show draws its alt in a chip — still
+                // not counted, so the count never depends on what has
+                // loaded.) A lone image keeps counting its caption. A table
+                // row's captions under its pictures (1.18, O28) are counted
+                // on the strings their text views show, with their
+                // highlights' matcher, in reading order: the row's focused
+                // occurrence is an index into exactly those highlights
+                // (`ImageRowView.focusedOccurrences`).
+                let count = BlockLayout.ImageRow.captionStrings(images, theme: theme, fontScale: fontScale)
+                    .reduce(0) { $0 + ($1.map { searchMatchRanges(in: $0, term: term).count } ?? 0) }
+                matches.append(contentsOf: repeatElement(block.id, count: count))
+                continue
             case .mathBlock(let latex):
                 segments = [latex]
             case .mermaidDiagram(let source):
