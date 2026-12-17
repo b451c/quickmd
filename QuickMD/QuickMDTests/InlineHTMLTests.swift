@@ -503,6 +503,22 @@ final class InlineHTMLTests: XCTestCase {
                        ["hello-world-and-run", "a--b-k", "link-title"])
     }
 
+    /// #68 T2, GitHub's ids: a script is text of the id, its tags are not
+    /// (`Note<sup>1</sup>` is `note1`), and a link to that id lands on the
+    /// heading, in Markdown and in HTML headings; a second one counts on.
+    func testAScriptedHeadingsIdIsItsTextAndALinkLandsOnIt() throws {
+        let titles = ["Note<sup>1</sup>", "H<sub>2</sub>O and x<sup>2</sup>", "The 2<sup>nd</sup> law",
+                      "2<sup>2<sup>n</sup></sup> steps", "Note<sup>1</sup>"]
+        XCTAssertEqual(HeadingAnchors.ids(for: titles.map(renderer.headingAnchorText)),
+                       ["note1", "h2o-and-x2", "the-2nd-law", "22n-steps", "note1-1"])
+        let blocks = parse("# Note<sup>1</sup>\n\nSee [it](#note1).\n\n<h2>H<sub>2</sub>O</h2>\n\nAnd [this](#h2o).")
+        let headings = HeadingAnchors.headings(of: blocks, renderer: renderer)
+        let note = try XCTUnwrap(blocks.first?.id)
+        let water = try XCTUnwrap(blocks.first { if case .heading = $0.content { return $0.id != note }; return false }?.id)
+        XCTAssertEqual(HeadingAnchors.headingId(forFragment: "note1", in: headings), note)
+        XCTAssertEqual(HeadingAnchors.headingId(forFragment: "h2o", in: headings), water)
+    }
+
     func testContentsListsTheTitleWithoutTags() {
         let entries = ToCEntry.entries(of: parse("## Hello <b>World</b> and <code>run</code>"))
         XCTAssertEqual(entries.first?.shownTitle(renderer: renderer), "Hello World and run")
