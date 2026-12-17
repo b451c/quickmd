@@ -1168,6 +1168,43 @@ final class HTMLAnchorTests: XCTestCase {
         XCTAssertEqual(marked, renderer.renderQuotedBody("### Title\ntext"))
     }
 
+    /// Blocks side by side on one line (`<p id="a">one</p><p id="b">two</p>`)
+    /// keep their ids where each block is: `#b` lands on "two", the row
+    /// its own block draws, as on the twin written on two lines — never
+    /// on the line's first block (the inline pass marks it in its text,
+    /// `InlineAnchorAttribute`). In a quote the body draws as the twin's,
+    /// marks too, and the targets are the twin's.
+    func testIdsOfBlocksSideBySideLandOnTheirOwnBlocks() throws {
+        let oneLine = parse("<p id=\"a\">one</p><p id=\"b\">two</p>")
+        let twoLines = parse("<p id=\"a\">one</p>\n<p id=\"b\">two</p>")
+        XCTAssertEqual(oneLine.map(shown), ["one", "two"])
+        XCTAssertEqual(landing("a", in: oneLine)?.shows, "one")
+        XCTAssertEqual(landing("b", in: oneLine)?.shows, "two")
+        XCTAssertEqual(landing("b", in: twoLines)?.shows, "two")
+        XCTAssertEqual(try oneLine.count == 2 ? textFrom(anchor: "b", in: oneLine[1]) : nil, "two")
+        XCTAssertEqual(oneLine.map(\.anchorsAbove), [["a"], []])
+        // A block that goes on below the line: its id is where its pair closes.
+        let goesOn = parse("<p>one</p><p id=\"c\">two\nmore</p>")
+        XCTAssertEqual(goesOn.map(\.anchorsAbove), [[], []])
+        XCTAssertEqual(goesOn.count, 2)
+        XCTAssertEqual(landing("c", in: goesOn)?.shows, goesOn.count == 2 ? shown(goesOn[1]) : nil)
+
+        let quoted = "> <p id=\"qa\">one</p><p id=\"qb\">two</p>"
+        let quotedTwin = "> <p id=\"qa\">one</p>\n> <p id=\"qb\">two</p>"
+        func body(_ markdown: String) -> String {
+            if case .blockquote(let body, _) = parse(markdown).first?.content { return body }
+            return ""
+        }
+        let drawn = renderer.renderQuotedBody(body(quoted))
+        XCTAssertEqual(InlineAnchorAttribute.names(in: drawn), ["qa", "qb"])
+        XCTAssertEqual(drawn, renderer.renderQuotedBody(body(quotedTwin)))
+        let targets = HeadingAnchors.targets(of: parse(quoted), renderer: renderer).anchors
+        let twinTargets = HeadingAnchors.targets(of: parse(quotedTwin), renderer: renderer).anchors
+        XCTAssertEqual(targets.map(\.name), ["qa", "qb"])
+        XCTAssertEqual(targets.map(\.name), twinTargets.map(\.name))
+        XCTAssertEqual(targets.map(\.place), twinTargets.map(\.place))
+    }
+
     /// `QuickMD/QuickMD`, the app's sources.
     private static let sources = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent()

@@ -702,6 +702,13 @@ struct MarkdownRenderer: Sendable {
         /// under it): a paragraph break before it, as between `one` and
         /// `two` written with a blank line.
         case breaksBefore
+        /// A layout line of blocks side by side (`<p>one</p><p>two</p>`,
+        /// `HTMLBlockSyntax.layoutEvents`), as `breaksBefore`, each block
+        /// before its last a paragraph of its own: `leading` their texts as
+        /// the page reads them, the line's first part. As the twin written
+        /// on two lines (`<p>one</p>⏎<p>two</p>`) is read, the two words
+        /// never run into one.
+        case parted(leading: [String])
         /// An opening wrapper line (`<div>`, `<p align="center">`) that the
         /// paragraph under it joins, so the closer below pairs with it (K12:
         /// a tag is markup only as half of a pair in its own text). It is no
@@ -730,7 +737,10 @@ struct MarkdownRenderer: Sendable {
         /// it. `endsAfter`: its layout tags after the text close all it
         /// opened (`<p>one</p>`), so the paragraph ends with it, as the
         /// page's close event ends it; else the next line goes on with it.
-        case layoutText(endsAfter: Bool)
+        /// `leading`: the texts of the blocks before its last when it holds
+        /// blocks side by side (`<p>one</p><p>two</p>`), each a paragraph
+        /// (`QuotedHTMLLine.parted`); else none.
+        case layoutText(endsAfter: Bool, leading: [String])
         /// Opening layout tags alone (`<div>`, `<p align="center">`);
         /// `ids` theirs (`HTMLBlockSyntax.LayoutTag.id`), in order.
         case openingWrapper(ids: [String])
@@ -784,12 +794,21 @@ struct MarkdownRenderer: Sendable {
         if let html = HTMLBlockSyntax.containerLine(in: lines, at: index) {
             guard html.end == index + 1, !html.opensComment else { return nil }
             if html.events == [.rule] { return .rule }
-            guard html.isLayoutLine, case .layout(let first)? = html.events.first, !first.isClosing,
-                  let text = html.events.firstIndex(where: { if case .text = $0 { return true } else { return false } })
-            else { return nil }
+            guard html.isLayoutLine, case .layout(let first)? = html.events.first, !first.isClosing else { return nil }
             var open = 0
-            for case .layout(let tag) in html.events { open += tag.isClosing ? -1 : 1 }
-            return .layoutText(endsAfter: open == 0 && text < html.events.count - 1)
+            var texts: [String] = []
+            var lastText = 0
+            for (index, event) in html.events.enumerated() {
+                switch event {
+                case .layout(let tag): open += tag.isClosing ? -1 : 1
+                case .text(let text):
+                    texts.append(text)
+                    lastText = index
+                default: break
+                }
+            }
+            guard !texts.isEmpty else { return nil }
+            return .layoutText(endsAfter: open == 0 && lastText < html.events.count - 1, leading: texts.dropLast())
         }
         guard case .tags(let tags)? = HTMLImageSyntax.scan(line[...]), tags.images.isEmpty, !tags.lineBreakOnly,
               !tags.endsWithBreak, !tags.layout.isEmpty, tags.leadsWithLayout, !tags.opensLink,
@@ -1141,7 +1160,9 @@ struct MarkdownRenderer: Sendable {
             }
             // A layout line with text: a paragraph starts on it (below),
             // parted from the one above; true, it ends with the line.
+            // `layoutLeading`: the blocks before its last (`parted`).
             var layoutParagraphEndsAfter: Bool?
+            var layoutLeading: [String] = []
             if let shape {
                 // Each ends the paragraph above, as on the page (a container
                 // line, a heading or the image path's wrapper is a row
@@ -1154,9 +1175,10 @@ struct MarkdownRenderer: Sendable {
                 var text = line
                 while text.last == " " || text.last == "\t" { text.removeLast() }
                 switch shape {
-                case .layoutText(let endsAfter):
+                case .layoutText(let endsAfter, let leading):
                     _ = nesting.containerLine(line, sourceLine: index, endsInText: true, isLayoutLine: true)
                     layoutParagraphEndsAfter = endsAfter
+                    layoutLeading = leading
                 case .heading(let level, let title, let id):
                     nesting.block(startingAt: line)
                     htmlLine?(index, .heading(level: level, title: title, id: id))
@@ -1329,7 +1351,9 @@ struct MarkdownRenderer: Sendable {
                 joined.append((paragraphLine(text, first: true, quoteBody: quoteBody), index))
                 inPlainParagraph = true
                 // Parted from the paragraph above by an HTML boundary.
-                if layoutParagraphEndsAfter != nil || brokeAbove { htmlLine?(index, .breaksBefore) }
+                if layoutParagraphEndsAfter != nil || brokeAbove {
+                    htmlLine?(index, layoutLeading.isEmpty ? .breaksBefore : .parted(leading: layoutLeading))
+                }
             }
             inParagraph = !endsHTMLBlock
             openParagraph = !hardBreak && !endsHTMLBlock
@@ -3449,6 +3473,29 @@ struct MarkdownRenderer: Sendable {
                 return
             case .breaksBefore:
                 if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
+            case .parted(let leading):
+                if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
+                // Each block before the last, as the page read it at the
+                // line's start: its paragraph and the break after it. The
+                // last block, and what joins it, reads on as a paragraph.
+                var rest = Substring(line)
+                var parted = true
+                for block in leading {
+                    guard rest.hasPrefix(block) else {
+                        parted = false
+                        break
+                    }
+                    rest = rest.dropFirst(block.count).drop { $0 == " " || $0 == "\t" }
+                }
+                if parted {
+                    for block in leading {
+                        result.append((.text(block), entry.first))
+                        result.append((.blank, entry.first))
+                    }
+                    bodyLine((String(rest), entry.first), under: previous, raw: raw, headingLines: headingLines,
+                             definitions: definitions, columns: &columns, into: &result)
+                    return
+                }
             case .wrapperLead(let ids):
                 if breaksAfter(result.last?.line) { result.append((.blank, entry.first)) }
                 // The paragraph's drawn text: without the wrapper unless its

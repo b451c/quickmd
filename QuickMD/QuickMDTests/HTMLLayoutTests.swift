@@ -726,6 +726,75 @@ extension HTMLLayoutTests {
         XCTAssertEqual(drawn("> [!TIP]\n> <div>\n> one\n> </div>\n> <div>\n> two\n> </div>"), ["alert.tip \"one\n \ntwo\""])
     }
 
+    /// Blocks side by side on one line (`<p>one</p><p>two</p>`) are read
+    /// as written on lines of their own (`<p>one</p>⏎<p>two</p>`), on the
+    /// page and in a quote or an alert alike (`HTMLBlockSyntax
+    /// .layoutEvents`, the page's one reader): two paragraphs, each with
+    /// its own alignment on the page. Until 1.18 both drew "onetwo", two
+    /// words run into one.
+    func testBlocksSideBySideOnOneLineAreReadAsOnTwo() throws {
+        let page: [(String, String)] = [
+            ("<p>one</p><p>two</p>", "<p>one</p>\n<p>two</p>"),
+            ("<div>one</div><div>two</div>", "<div>one</div>\n<div>two</div>"),
+            ("<center>one</center><center>two</center>", "<center>one</center>\n<center>two</center>"),
+            ("<p>one</p> <p>two</p>", "<p>one</p>\n<p>two</p>"),
+            ("<p>a</p><p>b</p><div>c</div>", "<p>a</p>\n<p>b</p>\n<div>c</div>"),
+            ("<p align=\"center\">one</p><p align=\"right\">two</p>",
+             "<p align=\"center\">one</p>\n<p align=\"right\">two</p>"),
+            ("<p>**one**</p><p><b>two</b> `x`</p>", "<p>**one**</p>\n<p><b>two</b> `x`</p>"),
+            ("<p>one</p><p>two\nmore</p>", "<p>one</p>\n<p>two\nmore</p>"),
+            ("<p>one</p><!-- c --><p>two</p>", "<p>one</p><!-- c -->\n<p>two</p>"),
+            ("Intro.\n\n<p>one</p><p>two</p>\n\nOutro.", "Intro.\n\n<p>one</p>\n<p>two</p>\n\nOutro."),
+            ("- a\n  <p>one</p><p>two</p>\n- b", "- a\n  <p>one</p>\n  <p>two</p>\n- b"),
+        ]
+        for (oneLine, twoLines) in page {
+            assertPageReadsAsItsTwin(oneLine, twoLines)
+        }
+        XCTAssertEqual(stamped("<p align=\"center\">one</p><p>two</p>"), ["text \"one\" @C", "text \"two\""])
+        XCTAssertFalse(drawnTexts("- a\n  <p>one</p><p>two</p>").joined().contains("onetwo"))
+
+        let quoted: [(String, String)] = [
+            ("> <p>one</p><p>two</p>", "> one\n>\n> two"),
+            ("> [!NOTE]\n> <div>one</div><div>two</div>", "> [!NOTE]\n> one\n>\n> two"),
+            ("> <center>one</center> <center>two</center>", "> one\n>\n> two"),
+            ("> <p>a</p><p>b</p><p>c</p>", "> a\n>\n> b\n>\n> c"),
+            ("> text\n> <p>one</p><p>two</p>\n> more", "> text\n>\n> one\n>\n> two\n>\n> more"),
+            ("> <p>one</p><p>two\n> more</p>", "> one\n>\n> two\n> more"),
+            ("> <p>**one**</p><p>`two`</p>", "> **one**\n>\n> `two`"),
+            ("> <p align=\"center\">one</p><p>two</p>", "> one\n>\n> two"),
+        ]
+        for (html, twin) in quoted {
+            try assertReadsAsItsTwin(html, twin)
+        }
+        XCTAssertEqual(drawn("> <p>one</p><p>two</p>"), ["quote1 \"one\n \ntwo\""])
+    }
+
+    /// `oneLine` reads on the page as `twoLines`, the same blocks written
+    /// on lines of their own: each row's role, stamp and drawn string with
+    /// every attribute, how its paragraphs are drawn, the anchors above it,
+    /// and the rows' heights in both spacings at two widths.
+    private func assertPageReadsAsItsTwin(_ oneLine: String, _ twoLines: String,
+                                          file: StaticString = #filePath, line: UInt = #line) {
+        let label = "\(oneLine.debugDescription) vs \(twoLines.debugDescription)"
+        XCTAssertEqual(stamped(oneLine), stamped(twoLines), label, file: file, line: line)
+        let blocks = parse(oneLine), twin = parse(twoLines)
+        XCTAssertEqual(blocks.count, twin.count, label, file: file, line: line)
+        for (block, twinBlock) in zip(blocks, twin) {
+            if case .text(let text) = block.content, case .text(let twinText) = twinBlock.content {
+                XCTAssertEqual(text, twinText, label, file: file, line: line)
+            }
+            XCTAssertEqual(Self.drawnAlignment(block), Self.drawnAlignment(twinBlock), label, file: file, line: line)
+            XCTAssertEqual(block.anchorsAbove, twinBlock.anchorsAbove, label, file: file, line: line)
+        }
+        for spacing in [BodySpacing.comfortable, .compact] {
+            for width in [CGFloat(320), 700] {
+                XCTAssertEqual(heights(oneLine, spacing: spacing, width: width),
+                               heights(twoLines, spacing: spacing, width: width),
+                               "\(label) \(spacing) @\(Int(width))", file: file, line: line)
+            }
+        }
+    }
+
     /// `<h1>`…`<h6>` on one line in a quote or an alert (the page's reader,
     /// `MarkdownBlockParser.htmlHeading`) is the heading its Markdown twin
     /// `> ## Title` is: the same look and height, a Contents entry, a link
@@ -841,7 +910,6 @@ extension HTMLLayoutTests {
             ("> <pre>\n> <p>x</p>\n> </pre>", ["quote1 \"<pre> x </pre>\""]),
             ("> <div>text\n> more</div>", ["quote1 \"text more\""]),
             ("> <hr> x", ["quote1 \"<hr> x\""]),
-            ("> <p>one</p><p>two</p>", ["quote1 \"onetwo\""]),
             ("> text <p>x</p>", ["quote1 \"text x\""]),
             ("> <p align=\"center\">Hello\n> </p>", ["quote1 \"Hello\""]),
             ("> <p>Hello\n> <h2>T</h2>\n> </p>", ["quote1 \"Hello T\""]),
