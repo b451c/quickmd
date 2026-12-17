@@ -1287,6 +1287,18 @@ private final class CaptionTextView: NSTextView, SearchFocusHolding {
     var lastFocusedOccurrence: Int?
 }
 
+/// A row whose captions take their focus at its next layout, as a hosting
+/// view's do after its root view was replaced.
+private final class PendingFocusRowView: NSView {
+    override var isFlipped: Bool { true }
+    var pending: (() -> Void)?
+    override func layout() {
+        super.layout()
+        pending?()
+        pending = nil
+    }
+}
+
 extension PictureCaptionTests {
 
     /// ⌘G into a row of pictures with captions taller than the window: the
@@ -1332,6 +1344,37 @@ extension PictureCaptionTests {
         first.lastFocusedOccurrence = 0
         let top = try XCTUnwrap(RowCaptionMatch.midY(in: row, term: "beta", to: row))
         XCTAssertLessThan(top, 120)
+    }
+
+    /// ⌘G from a caption's match to the next caption's in the same row: the
+    /// row's root view was replaced in this turn and its captions take the
+    /// new focus at its next layout; until then the first caption still
+    /// holds the old one. The place is read after that layout (rev-join
+    /// F4): the second caption's match, never the previous match's.
+    @MainActor func testCaptionMatchIsReadAfterTheRowsPendingLayout() throws {
+        let row = PendingFocusRowView(frame: NSRect(x: 0, y: 0, width: 300, height: 900))
+        func caption(_ text: String, y: CGFloat, focused: Int?) -> CaptionTextView {
+            let holder = NSView(frame: NSRect(x: 0, y: y, width: 300, height: 120))
+            let view = CaptionTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 120))
+            view.textStorage?.setAttributedString(NSAttributedString(
+                string: text, attributes: [.font: NSFont.systemFont(ofSize: 13)]))
+            view.lastSearchTerm = "beta"
+            view.lastFocusedOccurrence = focused
+            holder.addSubview(view)
+            row.addSubview(holder)
+            return view
+        }
+        let first = caption("alpha beta", y: 0, focused: 0)
+        let second = caption("beta", y: 600, focused: nil)
+        row.layoutSubtreeIfNeeded()
+        row.pending = {
+            first.lastFocusedOccurrence = nil
+            second.lastFocusedOccurrence = 0
+        }
+        row.needsLayout = true
+        let mid = try XCTUnwrap(RowCaptionMatch.midY(in: row, term: "beta", to: row))
+        XCTAssertGreaterThan(mid, 600, "the second caption's match, not the one focused before")
+        XCTAssertNil(row.pending, "laid out")
     }
 }
 

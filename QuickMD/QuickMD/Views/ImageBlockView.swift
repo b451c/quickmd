@@ -199,9 +199,16 @@ protocol SearchFocusHolding: NSTextView {
 enum RowCaptionMatch {
     /// The middle, in `target`'s coordinates, of the focused match of
     /// `term` among the caption views under `row` (the row's cell); nil
-    /// when no caption there holds it (not built yet, another term).
+    /// when no caption there holds it (not built yet, another term). The
+    /// row is laid out first: ⌘G replaces the row's root view in the same
+    /// turn it asks (`refreshMaterializedRootViews`, then `scroll(to:)`),
+    /// and its captions take the new focused occurrence only when laid out
+    /// — until then the PREVIOUS match's caption still holds one, and the
+    /// jump would centre that match (rev-join F4).
     static func midY(in row: NSView, term: String, to target: NSView) -> CGFloat? {
-        guard !term.isEmpty, let caption = focusedCaption(in: row, term: term),
+        guard !term.isEmpty else { return nil }
+        row.layoutSubtreeIfNeeded()
+        guard let caption = focusedCaption(in: row, term: term),
               let occurrence = caption.lastFocusedOccurrence,
               let rect = caption.searchMatchRect(term: term, occurrence: occurrence) else { return nil }
         return caption.convert(rect, to: target).midY
