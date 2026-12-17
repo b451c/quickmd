@@ -512,6 +512,57 @@ final class TableSelectionTests: XCTestCase {
         XCTAssertEqual(found.line, "| 1 | yes |")
     }
 
+    /// An HTML table (#68): a whole cell is found in its OWN row's lines —
+    /// a cell on a line of its own under its `<tr>` too — with a header
+    /// row and without one: never a line a Markdown table's line count
+    /// would name from the `<table>` line, never the first literal match
+    /// in the table (the "1" of "10").
+    func testWholeCellHintInAnHTMLTableFindsItsOwnRow() throws {
+        let header = """
+        Intro.
+
+        <table>
+          <tr><th>Count</th><th>Done</th></tr>
+          <tr><td>10</td><td>yes</td></tr>
+          <tr>
+            <td>1</td>
+            <td>yes</td>
+          </tr>
+          <tr><td>1</td><td>no</td></tr>
+        </table>
+
+        After.
+        """
+        var found = try sourceSelection(ofCell: 2, 0, in: header)
+        XCTAssertEqual(found.text, "1")
+        XCTAssertEqual(found.line, "    <td>1</td>\n")
+        found = try sourceSelection(ofCell: 2, 1, in: header)
+        XCTAssertEqual(found.line, "    <td>yes</td>\n")
+        found = try sourceSelection(ofCell: 3, 0, in: header)
+        XCTAssertEqual(found.line, "  <tr><td>1</td><td>no</td></tr>\n")
+        found = try sourceSelection(ofCell: 1, 0, in: header)
+        XCTAssertEqual(found.line, "  <tr><td>10</td><td>yes</td></tr>\n")
+        found = try sourceSelection(ofCell: 0, 1, in: header)   // header band
+        XCTAssertEqual(found.line, "  <tr><th>Count</th><th>Done</th></tr>\n")
+        let headerless = """
+        <table>
+        <tr><td>10</td><td>a</td></tr>
+        <tr><td>1</td><td>b</td></tr>
+        </table>
+        """
+        found = try sourceSelection(ofCell: 1, 0, in: headerless)   // first band = first row
+        XCTAssertEqual(found.text, "1")
+        XCTAssertEqual(found.line, "<tr><td>1</td><td>b</td></tr>\n")
+        found = try sourceSelection(ofCell: 0, 1, in: headerless)
+        XCTAssertEqual(found.line, "<tr><td>10</td><td>a</td></tr>\n")
+        // A header row of empty cells draws no band: the first band is
+        // the first body row.
+        let emptyHeader = "<table>\n<tr><th></th><th></th></tr>\n<tr><td>10</td><td>a</td></tr>\n"
+            + "<tr><td>1</td><td>b</td></tr>\n</table>"
+        found = try sourceSelection(ofCell: 1, 0, in: emptyHeader)
+        XCTAssertEqual(found.line, "<tr><td>1</td><td>b</td></tr>\n")
+    }
+
     func testBandSourceLines() {
         let header = TableTextBuilder.build(headers: ["A"], rows: [["1"], ["2"]], alignments: [],
                                             style: .grid, theme: theme, fontScale: 1).layout

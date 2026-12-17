@@ -422,7 +422,8 @@ enum SelectionRows {
     /// of a table names that band's source line instead: a whole-cell
     /// selection has no context, and the first literal match in the table's
     /// lines can be another row's cell — `| 10 | a |` above `| 1 | b |`, the
-    /// "1" of "10" (`sourceLine(ofBand:in:tableLine:)`).
+    /// "1" of "10" (`sourceLine(ofBand:in:tableLine:)`; an HTML table's
+    /// band: its row's lines, `sourceLines(ofBand:in:block:nextLine:)`).
     static func sourceEditHint(for selection: DocumentSelection?, blocks: [MarkdownBlock],
                                maxRows: Int, maxLength: Int, contextLength: Int,
                                text: (MarkdownBlock) -> NSAttributedString?,
@@ -469,12 +470,18 @@ enum SelectionRows {
                     string, in: NSRange(location: end, length: max(0, stop - end)))
             }
             // A front-matter table's bands are not one source line each
-            // (lists span several), so it keeps the rows' own lines.
-            if span.count == 1, let layout, case .table(_, _, _, .grid) = block.content,
+            // (lists span several), so it keeps the rows' own lines. An
+            // HTML table's band is its row's lines (`bodySourceLines`).
+            if span.count == 1, let layout, case .table(_, _, _, let style) = block.content, style.hasGridCells,
                let first = layout.cell(containing: range.location)?.band,
                let last = layout.cell(containing: NSMaxRange(range) - 1)?.band, first == last {
-                let line = sourceLine(ofBand: first, in: layout, tableLine: block.sourceLine)
-                lines = line..<(line + 1)
+                if block.bodySourceLines != nil {
+                    lines = sourceLines(ofBand: first, in: layout, block: block,
+                                        nextLine: row + 1 < blocks.count ? blocks[row + 1].sourceLine : nil)
+                } else if style == .grid {
+                    let line = sourceLine(ofBand: first, in: layout, tableLine: block.sourceLine)
+                    lines = line..<(line + 1)
+                }
             }
         }
         guard covered > 0, let plain = output() else { return nil }
@@ -489,6 +496,24 @@ enum SelectionRows {
     static func sourceLine(ofBand band: Int, in layout: TableTextLayout, tableLine: Int) -> Int {
         guard layout.showsHeader else { return tableLine + 2 + band }
         return band == 0 ? tableLine : tableLine + 1 + band
+    }
+
+    /// The source lines of `band` of an HTML table (#68): its row's
+    /// `bodySourceLines` entry up to the next row's — up to `nextLine` (the
+    /// next block's line) for the last row, one line when there is none.
+    /// Its rows are no line each, as a Markdown table's are: a cell may
+    /// stand on a line of its own below its `<tr>`, and a table may start
+    /// below its `<table>` line. A header row whose every cell is empty
+    /// draws no band (`TableTextLayout.showsHeader`): its entry is passed
+    /// over. Nil when the block's lines do not cover the band.
+    static func sourceLines(ofBand band: Int, in layout: TableTextLayout, block: MarkdownBlock,
+                            nextLine: Int?) -> Range<Int>? {
+        guard let starts = block.bodySourceLines, case .table(let headers, _, _, _) = block.content else { return nil }
+        let index = !headers.isEmpty && !layout.showsHeader ? band + 1 : band
+        guard index < starts.count else { return nil }
+        let start = starts[index]
+        let end = index + 1 < starts.count ? starts[index + 1] : max(nextLine ?? start + 1, start + 1)
+        return start..<max(end, start + 1)
     }
 
     /// The text range (without its "\n") of the cell holding `index`.

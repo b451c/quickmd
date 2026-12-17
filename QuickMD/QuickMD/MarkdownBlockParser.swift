@@ -1722,7 +1722,7 @@ struct MarkdownBlockParser: Sendable {
                     }
                 }
                 blocks.append(.table(index: blockIndex, headers: headers, rows: rows, alignments: table.alignments,
-                                     style: table.style, sourceLine: sourceLine))
+                                     style: table.style, sourceLine: sourceLine, bodySourceLines: table.bandLines))
                 blockIndex += 1
                 applyLayout(HTMLBlockSyntax.LayoutTag(name: "table", isClosing: true, alignment: nil), ownedByItem: false)
                 i = last + 1
@@ -9570,6 +9570,11 @@ extension MarkdownBlockParser {
         let style: TableStyle
         /// The source line after its `</table>` line.
         let end: Int
+        /// The source line each of its rows starts on (its `<tr>`, or its
+        /// first cell's tag when no `<tr>` opens it), the header row first
+        /// when it has one: `MarkdownBlock.bodySourceLines`, what Source
+        /// Edit's hint reads a band's lines from.
+        let bandLines: [Int]
     }
 
     #if DEBUG
@@ -9728,6 +9733,7 @@ extension MarkdownBlockParser {
             var cells: [Cell] = []
             let align: TextAlignment?
             let inHead: Bool
+            let line: Int
         }
         func align(_ tag: HTMLTag) -> TextAlignment? {
             guard let value = tag.attributes["align"] else { return nil }
@@ -9745,10 +9751,12 @@ extension MarkdownBlockParser {
         var heads = 0
         var opened = false
         var closedAt: Int?
+        // The line being read.
+        var at = index
 
         func closeCell() {
             guard let open = cell else { return }
-            if row == nil { row = Row(align: nil, inHead: inHead) }
+            if row == nil { row = Row(align: nil, inHead: inHead, line: at) }
             row?.cells.append(open)
             cell = nil
         }
@@ -9767,7 +9775,6 @@ extension MarkdownBlockParser {
             return text.allSatisfy { $0 == " " || $0 == "\t" }
         }
 
-        var at = index
         while at < lines.count, closedAt == nil {
             let line = lines[at]
             if at > index {
@@ -9819,11 +9826,11 @@ extension MarkdownBlockParser {
                     }
                 case "tr":
                     closeRow()
-                    if !tag.isClosing { row = Row(align: align(tag) ?? sectionAlign, inHead: inHead) }
+                    if !tag.isClosing { row = Row(align: align(tag) ?? sectionAlign, inHead: inHead, line: at) }
                 case "td", "th":
                     closeCell()
                     if !tag.isClosing {
-                        if row == nil { row = Row(align: sectionAlign, inHead: inHead) }
+                        if row == nil { row = Row(align: sectionAlign, inHead: inHead, line: at) }
                         cell = Cell(align: align(tag), isHeader: tag.name == "th")
                     }
                 default:
@@ -9864,7 +9871,7 @@ extension MarkdownBlockParser {
                 return header.cells[column].align ?? header.align ?? .leading
             }
             return HTMLDataTable(headers: [], rows: padded, alignments: alignments, style: .headerlessGrid,
-                                 end: closer + 1)
+                                 end: closer + 1, bandLines: rows.map(\.line))
         }
         let columns = header.cells.count
         let body = rows.dropFirst()
@@ -9893,7 +9900,8 @@ extension MarkdownBlockParser {
             if let first, column < first.cells.count, let set = first.cells[column].align ?? first.align { return set }
             return .leading
         }
-        return HTMLDataTable(headers: headers, rows: bodyRows, alignments: alignments, style: .grid, end: closer + 1)
+        return HTMLDataTable(headers: headers, rows: bodyRows, alignments: alignments, style: .grid, end: closer + 1,
+                             bandLines: rows.map(\.line))
     }
 
     /// Whether a text-only table without a header row (`htmlDataTable`,

@@ -313,7 +313,10 @@ struct MarkdownBlock: Identifiable, Sendable {
     /// What a quoted heading's `sourceLine` is read from
     /// (`QuotedHeadings.of`; constraint 15: parser-assigned, never
     /// re-derived). Set for every quote and alert the parser
-    /// builds; nil for every other block.
+    /// builds. An HTML table's (#68): the source line each of its rows
+    /// starts on, its header row first when it has one — its rows are no
+    /// line each, as a Markdown table's are (`SelectionRows
+    /// .sourceLines(ofBand:in:block:nextLine:)`). nil for every other block.
     let bodySourceLines: [Int]?
     /// How the HTML layout containers around this block line it up
     /// (`<p align="center">`, `<div align="right">`, `<center>`; #68 T3):
@@ -555,10 +558,11 @@ struct MarkdownBlock: Identifiable, Sendable {
         return MarkdownBlock(id: text.id, content: text.content, sourceLine: sourceLine, isFootnoteList: true)
     }
     static func table(index: Int, headers: [String], rows: [[String]], alignments: [TextAlignment],
-                      style: TableStyle, sourceLine: Int, isFrontMatter: Bool = false) -> MarkdownBlock {
+                      style: TableStyle, sourceLine: Int, isFrontMatter: Bool = false,
+                      bodySourceLines: [Int]? = nil) -> MarkdownBlock {
         MarkdownBlock(id: "table-\(index)",
                       content: .table(headers: headers, rows: rows, alignments: alignments, style: style),
-                      sourceLine: sourceLine, isFrontMatter: isFrontMatter)
+                      sourceLine: sourceLine, isFrontMatter: isFrontMatter, bodySourceLines: bodySourceLines)
     }
     static func codeBlock(index: Int, code: String, language: String, sourceLine: Int,
                           isFrontMatter: Bool = false) -> MarkdownBlock {
