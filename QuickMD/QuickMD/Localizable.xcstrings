@@ -896,7 +896,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法加载“%@” — 点按以允许访问文件夹"
+            "value" : "无法加载“%@”，点按以允许访问文件夹"
           }
         }
       }
@@ -1304,7 +1304,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "目录"
+            "value" : "目录边栏"
           }
         }
       }
@@ -3662,7 +3662,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "QuickMD免费，并将永远免费。如果你觉得它有用，不妨打赏一下！"
+            "value" : "QuickMD永久免费。如果你觉得它有用，不妨打赏一下！"
           }
         }
       }
@@ -5056,7 +5056,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "至H2"
+            "value" : "H1至H2"
           }
         }
       }
@@ -5073,7 +5073,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "至H3"
+            "value" : "H1至H3"
           }
         }
       }
@@ -5090,7 +5090,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "至H4"
+            "value" : "H1至H4"
           }
         }
       }
@@ -5124,7 +5124,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未能检查更新 — 请稍后再试"
+            "value" : "未能检查更新，请稍后再试"
           }
         }
       }
