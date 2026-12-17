@@ -731,6 +731,13 @@ struct MarkdownRenderer: Sendable {
         case closingWrapper
     }
 
+    #if DEBUG
+    /// Lines of a body `quotedHTMLShape` handed to the page's lexers
+    /// (`containerLine`, `HTMLImageSyntax.scan`), per thread: none for a
+    /// line led by any other tag (`<br>`, `<span>`).
+    static let quotedHTMLLexingsForTesting = MarkdownBlockParser.ThreadCounter()
+    #endif
+
     /// `QuotedHTMLShape` of `lines[index]`, nil for a line the page does
     /// not read so (or reads in a way a quote does not draw: a container
     /// line, pictures, a heading over several lines, a mixed wrapper line
@@ -755,6 +762,14 @@ struct MarkdownRenderer: Sendable {
             }
             return .heading(level: heading.level, title: heading.title)
         }
+        // Every other shape starts with a layout tag or `<hr>`: the page's
+        // name test (a few characters, one lookup) turns away the other tag
+        // lines (`<br>`, `<span>`, `<b>`) before the lexers read them.
+        guard HTMLBlockSyntax.leadsWithContainerOrLayoutName(line.drop(while: { $0 == " " || $0 == "\t" }))
+        else { return nil }
+        #if DEBUG
+        quotedHTMLLexingsForTesting.add()
+        #endif
         if let html = HTMLBlockSyntax.containerLine(in: lines, at: index) {
             guard html.end == index + 1, !html.opensComment else { return nil }
             if html.events == [.rule] { return .rule }

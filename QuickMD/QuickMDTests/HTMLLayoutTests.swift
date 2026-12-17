@@ -836,6 +836,23 @@ extension HTMLLayoutTests {
         XCTAssertEqual(drawn("x[^1]\n\n[^1]: <p>a</p>\n    <p>b</p>").last, drawn("x[^1]\n\n[^1]: a b").last)
     }
 
+    /// A quote whose lines start with other tags (`<br>`, `<span>`, `<b>`)
+    /// costs no lexing of its lines: the page's name test turns them away
+    /// (`quotedHTMLLexingsForTesting`); each layout line is lexed once.
+    func testOtherTagLinesInAQuoteCostNoLexing() {
+        #if DEBUG
+        let others = (0..<50).map { "<br>\ntext \($0)\n<span>x</span> y\n<b>z</b> w" }.joined(separator: "\n")
+        let before = MarkdownRenderer.quotedHTMLLexingsForTesting.count
+        let lines = MarkdownRenderer.quotedBodyLines(others, definitions: .none)
+        XCTAssertEqual(MarkdownRenderer.quotedHTMLLexingsForTesting.count - before, 0)
+        XCTAssertEqual(lines.count, 1, "one paragraph, as before")
+        let layout = (0..<50).map { "<div>\ntext \($0)\n</div>" }.joined(separator: "\n")
+        let layoutBefore = MarkdownRenderer.quotedHTMLLexingsForTesting.count
+        _ = MarkdownRenderer.quotedBodyLines(layout, definitions: .none)
+        XCTAssertEqual(MarkdownRenderer.quotedHTMLLexingsForTesting.count - layoutBefore, 100)
+        #endif
+    }
+
     // MARK: `<a href>` wrapper lines
 
     fileprivate func pictures(_ markdown: String) -> [String] {
