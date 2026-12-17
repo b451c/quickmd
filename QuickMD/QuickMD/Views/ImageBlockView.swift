@@ -100,7 +100,13 @@ extension View {
 /// loads, fails and is clicked on its own; until it shows, it is a chip of
 /// its alt text at badge height (`BlockLayout.ImageRow.chipSize`). Lines
 /// break at the measured `contentWidth` (see `ImageFlowLayout`).
-struct ImageRowView: View {
+///
+/// A README's table row of pictures may carry captions (1.18, O28:
+/// `RowImage.caption`): each is drawn under its own picture by `caption` —
+/// the window's text view, which this file does not know (the tests compile
+/// it without the views) — at the size `ImageFlowLayout` measured it, with
+/// its part of the row's search highlights.
+struct ImageRowView<Caption: View>: View {
     let images: [RowImage]
     let theme: MarkdownTheme
     let documentURL: URL?
@@ -113,17 +119,112 @@ struct ImageRowView: View {
     var alignment: MarkdownBlock.Alignment = .natural
     var onEnlarge: (GraphicPreview) -> Void = { _ in }
     var onLink: (URL) -> Void = { _ in }
+    /// The row's block and the parse it belongs to: the captions' strings
+    /// are converted once per parse (`TextBlockView.cacheKey`'s rule — a
+    /// new parse brings new captions for every theme, zoom and spacing).
+    var blockId: String = ""
+    var contentVersion: Int = 0
+    /// Find's term and the row's focused match (`DocumentSearch`: the
+    /// row's matches are its captions', in reading order).
+    var searchTerm: String = ""
+    var focusedOccurrence: Int? = nil
+    /// Caption `index`'s view for its string and the focused match among
+    /// its own highlights.
+    let caption: (_ index: Int, _ text: NSAttributedString, _ focusedOccurrence: Int?) -> Caption
+
+    @State private var cachedCaptions: [NSAttributedString?] = []
+    @State private var cachedKey = ""
+
+    private var cacheKey: String { "\(contentVersion)|\(blockId)" }
 
     var body: some View {
+        let captions = cacheKey == cachedKey && cachedCaptions.count == images.count
+            ? cachedCaptions
+            : BlockLayout.ImageRow.captionStrings(images, theme: theme, fontScale: fontScale)
+        let focus = captions.isEmpty ? [] : Self.focusedOccurrences(in: captions, term: searchTerm,
+                                                                     focused: focusedOccurrence)
         ImageFlowLayout(separators: images.map(\.separator), fontScale: fontScale, wrapWidth: contentWidth,
-                        alignment: alignment) {
+                        alignment: alignment, captions: captions.isEmpty ? nil : .measured(captions)) {
             ForEach(images.indices, id: \.self) { index in
                 let image = images[index]
                 PictureView(url: image.url, alt: image.alt, width: image.width, link: image.link, theme: theme,
                             documentURL: documentURL, fontScale: fontScale, contentWidth: contentWidth,
                             heightCache: heightCache, style: .inline, onEnlarge: onEnlarge, onLink: onLink)
+                if !captions.isEmpty {
+                    if let text = captions[index] {
+                        caption(index, text, focus[index])
+                    } else {
+                        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+                    }
+                }
             }
         }
+        .task(id: cacheKey) {
+            guard !captions.isEmpty else { return }
+            cachedCaptions = captions
+            cachedKey = cacheKey
+        }
+    }
+
+    /// Each caption's focused match: the row's `focused`-th match, counted
+    /// over the captions in order with the matcher their highlights use
+    /// (`searchMatchRanges`), is the n-th of exactly one caption.
+    static func focusedOccurrences(in captions: [NSAttributedString?], term: String, focused: Int?) -> [Int?] {
+        guard var remaining = focused, !term.isEmpty else { return Array(repeating: nil, count: captions.count) }
+        return captions.map { caption in
+            guard remaining >= 0, let caption else { return nil }
+            let count = searchMatchRanges(in: caption, term: term).count
+            defer { remaining -= count }
+            return remaining < count ? remaining : nil
+        }
+    }
+}
+
+/// A text view that remembers Find's term and the focused occurrence it was
+/// last highlighted with (`SelfSizingTextView`: every text kind's view,
+/// a caption's too).
+protocol SearchFocusHolding: NSTextView {
+    var lastSearchTerm: String { get }
+    var lastFocusedOccurrence: Int? { get }
+}
+
+/// Where Find's focused match is drawn in a row of pictures with captions
+/// (1.18, O28): a caption joins no selection (`RowCaptionView`), so no
+/// text view is registered for its row and the list cannot ask the row's
+/// view (`displayedTextView`); ⌘G into a row taller than the window then
+/// centred the row's middle and could leave the match off screen. The
+/// caption holding the row's focused match is the one whose view was last
+/// highlighted with a focused occurrence of the current term
+/// (`ImageRowView.focusedOccurrences` gives one to that caption alone).
+enum RowCaptionMatch {
+    /// The middle, in `target`'s coordinates, of the focused match of
+    /// `term` among the caption views under `row` (the row's cell); nil
+    /// when no caption there holds it (not built yet, another term). The
+    /// row is laid out first: ⌘G replaces the row's root view in the same
+    /// turn it asks (`refreshMaterializedRootViews`, then `scroll(to:)`),
+    /// and its captions take the new focused occurrence only when laid out
+    /// — until then the PREVIOUS match's caption still holds one, and the
+    /// jump would centre that match.
+    static func midY(in row: NSView, term: String, to target: NSView) -> CGFloat? {
+        guard !term.isEmpty else { return nil }
+        row.layoutSubtreeIfNeeded()
+        guard let caption = focusedCaption(in: row, term: term),
+              let occurrence = caption.lastFocusedOccurrence,
+              let rect = caption.searchMatchRect(term: term, occurrence: occurrence) else { return nil }
+        return caption.convert(rect, to: target).midY
+    }
+
+    /// Depth first: the first caption view highlighted with a focused
+    /// occurrence of `term`.
+    static func focusedCaption(in view: NSView, term: String) -> (any SearchFocusHolding)? {
+        if let textView = view as? any SearchFocusHolding, textView.lastFocusedOccurrence != nil,
+           textView.lastSearchTerm == term {
+            return textView
+        }
+        for subview in view.subviews {
+            if let found = focusedCaption(in: subview, term: term) { return found }
+        }
+        return nil
     }
 }
 

@@ -432,15 +432,16 @@ extension HTMLLayoutTests {
     /// end of its HTML block); an unclosed `<div>` runs to the document's
     /// end; `<div align="center">` + blank line + Markdown + blank line +
     /// `</div>` centres the Markdown paragraphs. An opener with text and no
-    /// closer keeps its tag as text (K12: half of a pair is text) and its
-    /// line is aligned up to the blank line.
+    /// closer is the layout it applied, never text (#68 T9: it was drawn
+    /// raw, half of no pair): its line reads "a", aligned up to the blank
+    /// line.
     func testAnUnclosedParagraphEndsAtItsBlankLineAndADivAtTheDocumentsEnd() {
         XCTAssertEqual(stamped("<p align=\"center\">\nHello\n\nafter"), ["text \"Hello\" @C", "text \"after\""])
         XCTAssertEqual(stamped("<div align=\"center\">\nHello\n\nafter\n\n- item"),
                        ["text \"Hello\" @C", "text \"after\" @C", "text \"• item\" @C"])
         XCTAssertEqual(stamped("<div align=\"center\">\n\n**Bold** para\n\n</div>\n\nafter"),
                        ["text \"Bold para\" @C", "text \"after\""])
-        XCTAssertEqual(stamped("<p align=\"right\">a\n\nb"), ["text \"<p align=\"right\">a\" @R", "text \"b\""])
+        XCTAssertEqual(stamped("<p align=\"right\">a\n\nb"), ["text \"a\" @R", "text \"b\""])
         // A pair over two lines is one paragraph (the inline pass pairs
         // it). Only a LINE is a boundary: a closer at the end of a text line
         // ends no paragraph, so a line right under it continues it (GitHub
@@ -609,8 +610,10 @@ extension HTMLLayoutTests {
         let rule = "text \"\(Self.ruleCharacters)\""
         XCTAssertEqual(drawn("<hr>\ntext\n==="), [rule, "text \"text ===\""])
         XCTAssertEqual(drawn("> <hr>\n> text\n> ==="), ["quote1 \"<hr> text ===\""])
-        XCTAssertEqual(drawn("<center>Hello\nworld\n---"), ["text \"<center>Hello world\"", rule])
-        XCTAssertEqual(drawn("<p align=\"center\">Hello\nworld\n==="), ["text \"<p align=\"center\">Hello world ===\""])
+        // The opener nothing closes is the line's layout, never its text
+        // (#68 T9).
+        XCTAssertEqual(drawn("<center>Hello\nworld\n---"), ["text \"Hello world\"", rule])
+        XCTAssertEqual(drawn("<p align=\"center\">Hello\nworld\n==="), ["text \"Hello world ===\""])
     }
 
     // MARK: `<a href>` wrapper lines

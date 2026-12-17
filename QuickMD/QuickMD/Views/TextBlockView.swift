@@ -175,6 +175,9 @@ private struct BlockTextView: NSViewRepresentable {
     let focusedOccurrence: Int?
     let onLink: (URL) -> Void
     var toggleToolTip: ((URL) -> String?)? = nil
+    /// False for a picture's caption (`RowCaptionView`): it follows the
+    /// document without joining its selection (`followSelection`).
+    var joinsSelection = true
 
     func makeCoordinator() -> TextViewLinkDelegate { TextViewLinkDelegate(onLink: onLink) }
 
@@ -216,11 +219,35 @@ private struct BlockTextView: NSViewRepresentable {
         // from a parameter: any text view inside a cell joins the document
         // selection the same way (paragraphs, quote/alert bodies, heading
         // titles).
-        textView.attachSelection(context.environment.blockSelection)
+        if joinsSelection {
+            textView.attachSelection(context.environment.blockSelection)
+        } else {
+            textView.followSelection(context.environment.blockSelection)
+        }
     }
 
     static func dismantleNSView(_ textView: SelfSizingTextView, coordinator: TextViewLinkDelegate) {
         textView.detachSelection()
+    }
+}
+
+// MARK: - A picture's caption (1.18, O28)
+
+/// The caption under a picture of a row (`ImageRowView`): the text view a
+/// paragraph is drawn in — its links click (`SelectionController`'s click
+/// on a following text view), Find highlights its matches — placed by the
+/// row's layout at the size it measured. Part of its row: the row is
+/// selected and copied whole (`SelectionRows`), so the caption joins no
+/// selection of its own (`SelfSizingTextView.followSelection`).
+struct RowCaptionView: View {
+    let attributed: NSAttributedString
+    let searchTerm: String
+    let focusedOccurrence: Int?
+    let onLink: (URL) -> Void
+
+    var body: some View {
+        BlockTextView(attributed: attributed, searchTerm: searchTerm, focusedOccurrence: focusedOccurrence,
+                      onLink: onLink, joinsSelection: false)
     }
 }
 

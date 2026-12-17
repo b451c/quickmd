@@ -147,7 +147,8 @@ struct TableText {
 /// rect change; TextKit still decides the row heights and the vertical layout,
 /// and the measurer lays out the same subclass, so parity is unaffected.
 ///
-/// `fixedFirstColumnWidth` (a `.properties` table's key column): column 0 gets
+/// `fixedFirstColumnWidth` (a `.properties` table's key column, a
+/// `.headerlessGrid`'s first column): column 0 gets
 /// that many whole points, capped at `Metrics.keyColumnMaxFraction` of the
 /// width, and the other columns tile the rest exactly as above. The value is a
 /// property of the table object INSIDE the string, so the view and the
@@ -310,7 +311,9 @@ enum TableTextBuilder {
         table.layoutAlgorithm = .fixedLayoutAlgorithm
         table.collapsesBorders = false
         table.hidesEmptyCells = false
-        if style == .properties, columnCount > 1 {
+        // A front-matter table's key column, a headerless grid's first
+        // column (O29): as wide as its widest cell, capped at layout time.
+        if style.fitsFirstColumn, columnCount > 1 {
             table.fixedFirstColumnWidth = keyColumnWidth(textWidth: naturalWidth(of: renderedBands.map { $0[0] }))
         }
         if inset > 0 { table.leadingInset = inset }
@@ -440,7 +443,7 @@ enum TableTextBuilder {
     /// table to the main actor. Only cells with a `$` are rendered.
     static func needsMath(headers: [String], rows: [[String]], style: TableStyle,
                           renderer: MarkdownRenderer) -> Bool {
-        guard style == .grid else { return false }
+        guard style.hasGridCells else { return false }
         func cellNeedsMath(_ cell: String) -> Bool {
             // A formula needs a `$` or a `&#…;` dollar: other cells cost nothing.
             (cell.contains("$") || cell.contains("&#")) && BlockTextConverter.needsMath(renderer.renderInline(cell))
@@ -616,6 +619,19 @@ enum TableTextBuilder {
                 ?? NSAttributedString(string: key)
         }
         return naturalWidth(of: cells) + 2 * horizontalPadding + 1
+    }
+
+    /// A printed `.headerlessGrid`'s first column (O29, `PrintableTableView`):
+    /// its widest cell as print draws it (`printableCell`), plus the printed
+    /// cell's paddings and 1 pt, as `printableKeyColumnWidth` measures a key.
+    /// The 40 % cap is `PrintedGrid.cellTextWidths`', where the width is known.
+    static func printableFirstColumnWidth(cells: [String], renderer: MarkdownRenderer,
+                                          horizontalPadding: CGFloat) -> CGFloat {
+        let shown = cells.map { cell -> NSAttributedString in
+            (try? NSAttributedString(printableCell(cell, isHeader: false, renderer: renderer), including: \.appKit))
+                ?? NSAttributedString(string: cell)
+        }
+        return naturalWidth(of: shown) + 2 * horizontalPadding + 1
     }
 
     /// The table's height in a laid-out container — the view's

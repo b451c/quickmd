@@ -108,8 +108,10 @@ struct PrintedSliceClip: Shape {
 /// dividers, equal columns that add up to exactly `width`, in the box.
 /// `cell(row, column)` is a cell's content (`row` nil: the header); the grid
 /// sets its width, alignment and padding. A slice of a table broken between
-/// rows (`PrintRhythm.TableSlice`) is a grid of ITS rows: equal columns make
+/// rows (`PrintRhythm.TableSlice`) is a grid of ITS rows: fixed columns make
 /// a row's height its own, so the rows lay out as in the whole table.
+/// A `.headerlessGrid` (O29) gives `firstColumn`: column 0 is that wide
+/// (capped as the window caps it) and the others share the rest equally.
 struct PrintedGrid<Cell: View>: View {
     let columnCount: Int
     /// The rows drawn, as indices handed to `cell`.
@@ -133,13 +135,16 @@ struct PrintedGrid<Cell: View>: View {
     var topAlignedRows: Set<Int> = []
     /// An empty band this tall under the header's rule (`TableSlice.air`).
     var airBelowHeader: CGFloat = 0
+    /// Each column's text width (`cellTextWidths`), computed once.
+    let textWidths: [CGFloat]
     @ViewBuilder let cell: (_ row: Int?, _ column: Int) -> Cell
 
     init(columnCount: Int, rows: Range<Int>, showsHeader: Bool, width: CGFloat, border: Color,
          headerBackground: Color, background: Color, alignment: @escaping (Int) -> Alignment,
          leadingRule: Bool = false, trailingRule: Bool = false, roundsTop: Bool = true, roundsBottom: Bool = true,
-         topAlignedRows: Set<Int> = [], airBelowHeader: CGFloat = 0,
+         topAlignedRows: Set<Int> = [], airBelowHeader: CGFloat = 0, firstColumn: CGFloat? = nil,
          @ViewBuilder cell: @escaping (_ row: Int?, _ column: Int) -> Cell) {
+        self.textWidths = Self.cellTextWidths(width: width, columns: columnCount, firstColumn: firstColumn)
         self.columnCount = columnCount
         self.rows = rows
         self.showsHeader = showsHeader
@@ -168,6 +173,24 @@ struct PrintedGrid<Cell: View>: View {
     static func cellTextWidth(width: CGFloat, columns: Int) -> CGFloat {
         let count = CGFloat(max(1, columns))
         return max(1, (width - (count - 1)) / count - 2 * horizontalPadding)
+    }
+
+    /// Every column's text width: `cellTextWidth` each, or — given
+    /// `firstColumn`, a column's natural width with its paddings (a
+    /// `.headerlessGrid`'s first column, O29) — column 0 that wide, capped
+    /// at `BlockLayout.Table.keyColumnMaxFraction` of `width` as the window
+    /// caps it (`FullWidthTextTable`), and the other columns an equal share
+    /// of the rest less the 1 pt dividers, less the padding.
+    static func cellTextWidths(width: CGFloat, columns: Int, firstColumn: CGFloat?) -> [CGFloat] {
+        let count = max(1, columns)
+        guard let firstColumn, count > 1 else {
+            return Array(repeating: cellTextWidth(width: width, columns: count), count: count)
+        }
+        let first = min(firstColumn, floor(width * BlockLayout.Table.keyColumnMaxFraction))
+        let others = CGFloat(count - 1)
+        let share = (width - first - others) / others
+        return [max(1, first - 2 * horizontalPadding)]
+            + Array(repeating: max(1, share - 2 * horizontalPadding), count: count - 1)
     }
 
     var body: some View {
@@ -219,7 +242,7 @@ struct PrintedGrid<Cell: View>: View {
         HStack(spacing: 0) {
             ForEach(0..<columnCount, id: \.self) { column in
                 Color.clear
-                    .frame(width: Self.cellTextWidth(width: width, columns: columnCount) + 2 * Self.horizontalPadding)
+                    .frame(width: textWidths[column] + 2 * Self.horizontalPadding)
                 if column < columnCount - 1 {
                     Rectangle().fill(border).frame(width: PrintedTableBox.rule)
                 }
@@ -239,7 +262,7 @@ struct PrintedGrid<Cell: View>: View {
         return HStack(alignment: cellsFrom, spacing: 0) {
             ForEach(0..<columnCount, id: \.self) { column in
                 cell(row, column)
-                    .frame(width: Self.cellTextWidth(width: width, columns: columnCount), alignment: alignment(column))
+                    .frame(width: textWidths[column], alignment: alignment(column))
                     .padding(.horizontal, Self.horizontalPadding)
                     .padding(.vertical, row == nil ? 6 : Self.rowVerticalPadding)
                 if column < columnCount - 1 {

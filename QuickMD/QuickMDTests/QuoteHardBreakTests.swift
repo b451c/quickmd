@@ -940,7 +940,10 @@ final class HeadingsInQuotesTests: XCTestCase {
             ("text\n<hr>\n===", ["text:text", rule, "text:==="]),
             ("<hr/>\n===", [rule, "text:==="]),
             ("   <hr>\n===", [rule, "text:==="]),
-            ("<table>\n===", ["text:<table> ==="]),
+            // Since #68 T9 `<table>` is a layout wrapper the page takes (like
+            // `<div>`): never drawn, and "===" below it is plain text.
+            ("<table>\n===", ["text:==="]),
+            ("<section>\n===", ["text:<section> ==="]),
             ("</section>\n===", ["text:</section> ==="]),
             ("<pre>\n===", ["text:<pre> ==="]),
             ("text\n<pre>\n===", ["text:text", "text:<pre> ==="]),
@@ -955,10 +958,12 @@ final class HeadingsInQuotesTests: XCTestCase {
             XCTAssertEqual(ToCEntry.entries(of: parse(markdown)).map(\.title), [], markdown.debugDescription)
         }
         // `---` after it is a rule, the line above it text.
-        for markdown in ["<hr>\n---", "text\n<hr>\n---", "<table>\n---"] {
+        for markdown in ["<hr>\n---", "text\n<hr>\n---", "<section>\n---"] {
             XCTAssertEqual(pageKinds(markdown).filter { $0.hasPrefix("h") }, [], markdown.debugDescription)
             XCTAssertEqual(pageKinds(markdown).count, markdown.hasPrefix("text") ? 3 : 2, markdown.debugDescription)
         }
+        // A `<table>` line draws nothing (#68 T9): only the rule.
+        XCTAssertEqual(pageKinds("<table>\n---"), [rule])
         // In an item, after its text or a blank line, and as its first text.
         for markdown in ["- a\n  <hr>\n  ===", "- a\n\n  <hr>\n  ===", "-\n  <hr>\n  ===", "- a\n\n  <span>\n  ===",
                          "- <hr>\n  ==="] {
