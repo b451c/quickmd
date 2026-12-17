@@ -1173,18 +1173,61 @@ final class SVGMarkupRepairTests: XCTestCase {
                                                   maxPixel: ImageLoader.displayMaxPixel)),
         ]
         for image in images {
-            XCTAssertEqual(image.size, NSSize(width: 144, height: 20), "the size comes from the same <svg>")
-            let drawn = try Drawn(image)
-            // The label half (after the logo) and the state half, inside their rounded corners.
-            for half in [22.0...92.0, 96.0...139.0] {
-                let text = try XCTUnwrap(drawn.box(xs: half, Self.light), "no text drawn in \(half)")
-                XCTAssertGreaterThanOrEqual(text.minY, 3, "text pushed to the top edge in \(half): \(text)")
-                XCTAssertLessThanOrEqual(text.maxY, 17, "\(half): \(text)")
-                XCTAssertGreaterThanOrEqual(text.maxY - text.minY, 5, "only part of the letters in \(half): \(text)")
-                XCTAssertGreaterThanOrEqual(text.maxX - text.minX, 20, "\(half): \(text)")
-                // The 30 % shadow over the dark gradient (#24292E at its darkest), not solid #010101.
-                XCTAssertGreaterThan(drawn.darkest(xs: half), 15, "the text's shadow drawn solid in \(half)")
-            }
+            try assertBadgeTextDrawn(image)
+        }
+    }
+
+    /// The badge as a LOCAL file (`![build](badge.svg)` next to the README):
+    /// `ImageLoader.decodeFile` sends markup ImageIO declines to the same
+    /// decoder, so it is drawn with its text too, at the size
+    /// `NSImage(contentsOf:)` gave it before, and cached under its path like
+    /// any picture file.
+    func testLocalBadgeFileIsDrawnWithItsText() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("quickmd-svg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        ImageLoader.retainCachedEntriesForTesting(true)
+        ImageLoader.fileDecodes.watch(dir)
+        defer {
+            ImageLoader.fileDecodes.unwatch(dir)
+            ImageLoader.retainCachedEntriesForTesting(false)
+        }
+        let file = dir.appendingPathComponent("badge.svg")
+        try Data(workflowBadge.utf8).write(to: file)
+        // Dated well before the stamps (`FileStamp.isRacy`): a cache hit is trusted.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)],
+                                              ofItemAtPath: file.path)
+        let doc = dir.appendingPathComponent("README.md")
+
+        let raw = "badge.svg"
+        let source = try XCTUnwrap(ImageSource.resolve(raw, documentURL: doc))
+        let image = try XCTUnwrap(ImageLoader.loadSync(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel))
+        XCTAssertEqual(image.size, try XCTUnwrap(NSImage(contentsOf: file)).size, "the size it had before")
+        try assertBadgeTextDrawn(image)
+        XCTAssertTrue(ImageLoader.loadSync(raw: raw, source: source, maxPixel: ImageLoader.displayMaxPixel) === image,
+                      "an unchanged file is served from the cache")
+        XCTAssertEqual(ImageLoader.fileDecodes.decodes(in: dir), 1, "decoded once")
+    }
+
+    /// GitHub's badge drawn with its text: both halves, in the middle band,
+    /// with the shadow at its 30 %.
+    private func assertBadgeTextDrawn(_ image: NSImage, file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(image.size, NSSize(width: 144, height: 20), "the size comes from the same <svg>",
+                       file: file, line: line)
+        let drawn = try Drawn(image)
+        // The label half (after the logo) and the state half, inside their rounded corners.
+        for half in [22.0...92.0, 96.0...139.0] {
+            let text = try XCTUnwrap(drawn.box(xs: half, Self.light), "no text drawn in \(half)", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(text.minY, 3, "text pushed to the top edge in \(half): \(text)",
+                                        file: file, line: line)
+            XCTAssertLessThanOrEqual(text.maxY, 17, "\(half): \(text)", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(text.maxY - text.minY, 5, "only part of the letters in \(half): \(text)",
+                                        file: file, line: line)
+            XCTAssertGreaterThanOrEqual(text.maxX - text.minX, 20, "\(half): \(text)", file: file, line: line)
+            // The 30 % shadow over the dark gradient (#24292E at its darkest), not solid #010101.
+            XCTAssertGreaterThan(drawn.darkest(xs: half), 15, "the text's shadow drawn solid in \(half)",
+                                 file: file, line: line)
         }
     }
 

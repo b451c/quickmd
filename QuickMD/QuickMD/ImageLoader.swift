@@ -589,9 +589,14 @@ enum ImageLoader {
         return .failure(readableButNotAnImage ? .undecodable : .notFound)
     }
 
-    /// ImageIO thumbnail (downsampled, EXIF orientation applied), falling back
-    /// to `NSImage(contentsOf:)` — the fallback is what renders `.svg` links
-    /// (CoreSVG through NSImage) and anything else ImageIO declines.
+    /// ImageIO thumbnail (downsampled, EXIF orientation applied); then a file
+    /// that starts like SVG markup goes to `SVGImageDecoder`, the decoder of
+    /// remote, `data:` and fenced SVGs, so a local badge or diagram gets the
+    /// same repair (`SVGMarkupRepair`) instead of CoreSVG drawing it without
+    /// its text. `NSImage(contentsOf:)` stays the last resort, as before this
+    /// step: for what ImageIO declines and is no SVG markup (a gzip `.svgz`,
+    /// a PDF), a file over the `data:` / remote cap, and markup the decoder
+    /// refuses (it is never worse than before).
     private nonisolated static func decodeFile(_ url: URL, maxPixel: Int) -> NSImage? {
         #if DEBUG
         fileDecodes.willDecode(url)
@@ -601,7 +606,37 @@ enum ImageLoader {
            let image = downsampledBitmap(from: source, maxPixel: maxPixel) {
             return image
         }
+        if let markup = svgFileBytes(url), let image = SVGImageDecoder.decode(data: markup) {
+            return image
+        }
         return NSImage(contentsOf: url)
+    }
+
+    /// The file's bytes when it starts like SVG markup
+    /// (`SVGImageDecoder.looksLikeSVG` on its first 512 bytes, so a large file
+    /// of another kind — a PDF ImageIO declined — is not read whole for
+    /// nothing) and is within `maxRemoteBytes`, the cap of the same markup
+    /// from the web; nil otherwise, or on a read error (the sandbox: the
+    /// caller's `NSImage(contentsOf:)` then fails as before and `loadFile`
+    /// reports `.unreadable`). At most the size found before the read: a file
+    /// that grows meanwhile is cut there, decodes to nothing or a wrong
+    /// picture once, and its `FileStamp` (taken before the decode) makes the
+    /// next look decode it again. Read into memory, never mapped: the image
+    /// may keep the bytes, and a file edited on disk must not change them
+    /// under it.
+    private nonisolated static func svgFileBytes(_ url: URL) -> Data? {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= maxRemoteBytes,
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        do {
+            guard let head = try handle.read(upToCount: min(size, 512)),
+                  SVGImageDecoder.looksLikeSVG(head) else { return nil }
+            guard size > head.count else { return head }
+            return head + (try handle.read(upToCount: size - head.count) ?? Data())
+        } catch {
+            return nil
+        }
     }
 
     /// The bitmap is downsampled to `maxPixel`, but the NSImage's `size` is the
