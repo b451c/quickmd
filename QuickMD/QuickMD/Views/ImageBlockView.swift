@@ -204,7 +204,7 @@ enum RowCaptionMatch {
     /// turn it asks (`refreshMaterializedRootViews`, then `scroll(to:)`),
     /// and its captions take the new focused occurrence only when laid out
     /// — until then the PREVIOUS match's caption still holds one, and the
-    /// jump would centre that match (rev-join F4).
+    /// jump would centre that match.
     static func midY(in row: NSView, term: String, to target: NSView) -> CGFloat? {
         guard !term.isEmpty else { return nil }
         row.layoutSubtreeIfNeeded()
