@@ -1152,6 +1152,68 @@ extension HTMLTableTests {
         }
         XCTAssertLessThanOrEqual(openers.ratio, 24, openers.description)
     }
+
+    /// Many lone openers on one line over many lines of text (each opener
+    /// asks whether its closer stands below), and a line of many cells each
+    /// led by one, also beside a picture over its caption: each name is
+    /// asked once per line, so the page opens in time linear in its size.
+    func testALineOfManyLoneOpenersOverLongTextIsLinear() {
+        let text = { (n: Int) in String(repeating: "more text\n", count: n) }
+        let shapes: [(String, (Int) -> String)] = [
+            ("openers over text", { String(repeating: "<p>", count: $0) + "intro\n" + text($0) }),
+            ("cells led by openers", { String(repeating: "<td><p>a</td>", count: $0) + "\n" + text($0) }),
+            ("beside a captioned picture", {
+                "<tr><td><img src=\"a.png\"><br>Cap</td>" + String(repeating: "<td><p>a</td>", count: $0) + "\n" + text($0)
+            }),
+        ]
+        for (name, make) in shapes {
+            let cost = CostScaling.compare(small: 250, limit: 24) { n in
+                let markdown = make(n)
+                return { _ = self.parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(name): \(cost)")
+        }
+    }
+
+    /// Thousands of tags open over thousands of pictures in one cell (every
+    /// piece of text re-opens what is open): a nest deeper than any cell
+    /// holds stays as written, so the page opens in linear time — also
+    /// beside a picture over its caption. Up to 32 open tags the cell is
+    /// still its pictures and its text.
+    func testDeeplyNestedTagsOverManyPicturesAreLinear() {
+        let pictures = { (n: Int) in String(repeating: "<img src=\"a.png\"> x ", count: n) }
+        let shapes: [(String, (Int) -> String)] = [
+            ("tags over pictures", { "<td>" + String(repeating: "<b>", count: $0) + pictures($0) + "</td>" }),
+            ("beside a captioned picture", {
+                "<tr><td><img src=\"a.png\"><br>Cap</td><td>" + String(repeating: "<b>", count: $0) + pictures($0)
+                    + "</td></tr>"
+            }),
+        ]
+        for (name, make) in shapes {
+            let cost = CostScaling.compare(small: 250, limit: 24) { n in
+                let markdown = make(n)
+                return { _ = self.parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(name): \(cost)")
+        }
+        let deep = { (n: Int) in String(repeating: "<b>", count: n) + "<img src=\"a.png\"> x <img src=\"b.png\"> y" }
+        XCTAssertEqual(HTMLImageSyntax.pictureSplit(deep(32)[...])?.count, 4)
+        XCTAssertNil(HTMLImageSyntax.pictureSplit(deep(33)[...]))
+    }
+
+    /// An `<img` the text reads as text — escaped, in a code span — is no
+    /// picture on a layout line: the line reads as 1.17 drew it, the escape
+    /// and the code span whole. A tag written as a tag is still a picture.
+    func testAnImgTagWrittenAsTextIsNoPicture() {
+        let escaped = roles("<p align=\"center\">\\<img src=\"x.png\"> is the tag</p>")
+        XCTAssertEqual(escaped, ["text \"<img src=\"x.png\"> is the tag\" @C"])
+        let code = parse("<p align=\"center\">Use `<img src=\"x.png\">` to embed a picture</p>")
+        XCTAssertEqual(code.count, 1)
+        guard case .text(let shown) = code.first?.content else { return XCTFail("one paragraph: \(code)") }
+        XCTAssertEqual(String(shown.characters), "Use <img src=\"x.png\"> to embed a picture")
+        XCTAssertEqual(roles("<p align=\"center\">See <img src=\"x.png\"> here</p>").filter { $0.hasPrefix("img") },
+                       ["img x.png @C"], "an <img> written as a tag is still a picture")
+    }
 }
 
 // MARK: - 8. What a refused table costs (#68 T9b, review N4, N5)
@@ -1256,6 +1318,15 @@ extension HTMLTableTests {
         XCTAssertTrue(heading.contains("h1 Heading"), "\(heading)")
         let below = roles("see[^f]\n\n[^f]: Note\n<table>\n<tr><th>A</th></tr>\n<tr><td>x</td></tr>\n</table>")
         XCTAssertTrue(below.contains("table [A]|[x]"), "\(below)")
+        // A sentence after the closer's own line is the body's (GitHub,
+        // 1.17), never a lazy line of the note.
+        for closer in ["</table>", "</td></tr></table>", "<table><tr><td>in</td></tr></table>\n</table>"] {
+            let sentence = texts("see[^f]\n\n[^f]: <table>\n<tr><td>a</td><td>b</td></tr>\n<tr><td>c</td><td>d</td></tr>\n"
+                                 + closer + "\nSee the table above.")
+            XCTAssertTrue(sentence.contains("See the table above."), "\(closer): \(sentence)")
+            XCTAssertFalse(sentence.last?.contains("See the table") ?? true, "\(closer): \(sentence)")
+            XCTAssertTrue(sentence.last?.contains("1. a b c d") == true, "\(closer): \(sentence)")
+        }
     }
 }
 

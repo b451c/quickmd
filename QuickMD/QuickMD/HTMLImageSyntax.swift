@@ -189,6 +189,9 @@ enum HTMLImageSyntax {
         guard holdsImageTag(text) else { return nil }
         let placed = HTMLBlockSyntax.placedTags(in: text)
         guard !placed.opensComment else { return nil }
+        // A tag the inline pass reads as text (escaped, in a code
+        // span or a formula) is text here too: `Use `<img …>` here`.
+        let literal = literalTagStarts(in: text)
         // A tag that has a closing tag, open at this point, as written.
         struct Open {
             let name: String
@@ -231,6 +234,9 @@ enum HTMLImageSyntax {
 
         var cursor = text.startIndex
         for (tag, range) in placed.tags {
+            if !literal.isEmpty, literal.contains(text.utf8.distance(from: text.startIndex, to: range.lowerBound)) {
+                continue
+            }
             if !isBlank(text[cursor..<range.lowerBound]) {
                 guard endRun(at: cursor) else { return nil }
                 textIsVisible = true
@@ -247,6 +253,10 @@ enum HTMLImageSyntax {
                 if !tag.isClosing {
                     open.append(Open(name: tag.name, source: text[range],
                                      isLink: tag.name == "a" && tag.hasAttribute("href")))
+                    // Every text piece re-opens what is open; a
+                    // deeper nest than any cell holds stays as written (k
+                    // open tags over k pictures cost k² otherwise).
+                    if open.count > maxReopened { return nil }
                 } else if let index = open.lastIndex(where: { $0.name == tag.name }) {
                     open.removeSubrange(index...)
                 }
@@ -263,6 +273,57 @@ enum HTMLImageSyntax {
         guard endRun(at: text.endIndex), pieces.contains(where: \.isPictures) else { return nil }
         emitText(upTo: text.endIndex, closing: nil)
         return pieces
+    }
+
+    /// How many open tags a text piece re-opens at most: a deeper nest
+    /// than any cell holds is left as written (`pictureSplit` nil).
+    private static let maxReopened = 32
+
+    /// The UTF-8 offsets (from `text.startIndex`) of the `<`s the
+    /// inline pass reads as text — escaped (`\<`), inside a code span or a
+    /// formula — walked as `HTMLBlockSyntax.unclosedCommentStart` walks.
+    private static func literalTagStarts(in text: Substring) -> Set<Int> {
+        guard text.utf8.contains(where: { $0 == UInt8(ascii: "`") || $0 == UInt8(ascii: "\\")
+            || $0 == UInt8(ascii: "$") }) else { return [] }
+        let string = String(text)
+        let bytes = string.utf8
+        let codeSpans = InlineSyntaxScanner.CodeSpanTable(string)
+        var formulas = InlineMathSegmenter.Cursor(string, codeSpans: codeSpans)
+        var literal: Set<Int> = []
+        func markTags(from start: String.Index, to stop: String.Index) {
+            var i = start
+            while i < stop {
+                if bytes[i] == UInt8(ascii: "<") { literal.insert(bytes.distance(from: bytes.startIndex, to: i)) }
+                i = bytes.index(after: i)
+            }
+        }
+        var index = string.startIndex
+        while index < string.endIndex {
+            let offset = bytes.distance(from: bytes.startIndex, to: index)
+            if !formulas.formulas.isEmpty, let formula = formulas.formula(at: offset) {
+                formulas.pass()
+                let stop = bytes.index(bytes.startIndex, offsetBy: formula.end)
+                markTags(from: index, to: stop)
+                index = stop
+                continue
+            }
+            let byte = bytes[index]
+            let next = bytes.index(after: index)
+            if byte == UInt8(ascii: "\\"), next < string.endIndex, bytes[next] < 0x80,
+               MarkdownTheme.escapableChars.contains(Character(Unicode.Scalar(bytes[next]))) {
+                if bytes[next] == UInt8(ascii: "<") { literal.insert(offset + 1) }
+                index = bytes.index(after: next)
+                continue
+            }
+            if byte == UInt8(ascii: "`") {
+                let span = codeSpans.span(at: string[index...])
+                if span.content != nil { markTags(from: index, to: span.end) }
+                index = span.end
+                continue
+            }
+            index = next
+        }
+        return literal
     }
 
     /// Whether `text` holds `<img` in any case: the one test every layout

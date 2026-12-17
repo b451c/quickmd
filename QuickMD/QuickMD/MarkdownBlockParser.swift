@@ -1204,6 +1204,10 @@ struct MarkdownBlockParser: Sendable {
         func takeContainerLine(_ first: HTMLBlockSyntax.ContainerLine, at index: Int) -> Int {
             var html = first
             var at = index
+            // `layoutCloserBelow` answered once per name and line
+            // (a line of k cells, each led by a lone `<p>`, over k lines of
+            // text asked k times: quadratic).
+            var closerAnswers: (from: Int, names: [String: Bool]) = (-1, [:])
             while true {
                 let line = lines[at]
                 let sourceLine = lineMap[at]
@@ -1273,7 +1277,13 @@ struct MarkdownBlockParser: Sendable {
                         // the line applied, never text; pictures in the text
                         // are drawn, its text stays paragraphs around them
                         // in source order (`HTMLImageSyntax.pictureSplit`).
-                        let shown = Self.withoutLoneLayoutOpeners(text) { layoutCloserBelow($0, from: html.end) }
+                        let shown = Self.withoutLoneLayoutOpeners(text) { name in
+                            if closerAnswers.from != html.end { closerAnswers = (html.end, [:]) }
+                            if let known = closerAnswers.names[name] { return known }
+                            let found = layoutCloserBelow(name, from: html.end)
+                            closerAnswers.names[name] = found
+                            return found
+                        }
                         guard let pieces = HTMLImageSyntax.pictureSplit(shown[...]) else {
                             appendText(shown)
                             continue

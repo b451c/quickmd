@@ -559,7 +559,12 @@ struct FootnoteDefinitionBody {
     /// any case): what `tableOpen` says.
     private mutating func notesTable(_ line: String) {
         if !tableOpen, !MarkdownBlockParser.leadsWithTableTag(line) { return }
+        let wasOpen = tableOpen
         tableOpen = line.range(of: "</table", options: .caseInsensitive) == nil
+        // The table closed on a line below its opener: a line after
+        // it is no lazy line of the note's paragraph (the body's, as on
+        // GitHub and in 1.17): `…⏎</table>⏎See the table above.`.
+        if wasOpen, !tableOpen { paragraphOpen = false }
     }
 
     /// A paragraph break before what comes next (none at the start).
