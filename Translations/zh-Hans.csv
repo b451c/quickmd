@@ -293,6 +293,6 @@ You can change it anytime in Settings → Editor."
 283,Zoom in,放大,Tooltip of a button in the enlarged diagram view.,Zoom in
 284,Zoom out,缩小,Tooltip of a button in the enlarged diagram view.,Zoom out
 285,%lld%%,%lld%%,"A zoom as a percentage: the zoom pill's text, the items of Settings ▸ Fonts ▸ Default zoom and the zoom inside the pill's tooltip. %lld is the number (125 for 125%).",zoom.percent
-286,Markdown Document,Markdown文档,"Document type name (CFBundleTypeName and UTTypeDescription of .md files): Finder's Kind column, Get Info.",Markdown Document
+286,Markdown Document,Markdown文稿,"Document type name (CFBundleTypeName and UTTypeDescription of .md files): Finder's Kind column, Get Info.",Markdown Document
 287,Copyright © 2026 Bartosz Sroczyński. All rights reserved.,Copyright © 2026 Bartosz Sroczyński. All rights reserved.,The copyright line in the About window. Keep the holder's name as it is.,NSHumanReadableCopyright
 288,Plain Text,纯文本,Document type name (CFBundleTypeName of plain text files QuickMD opens).,Plain Text
