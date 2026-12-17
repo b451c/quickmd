@@ -581,12 +581,34 @@ struct PrintableImageRowView: View {
     var alignment: MarkdownBlock.Alignment = .natural
 
     var body: some View {
-        ImageFlowLayout(separators: images.map(\.separator), fontScale: 1, alignment: alignment) {
+        // Captions under the pictures (1.18, O28): each a printed paragraph's
+        // lines, under its picture as in the window (`ImageFlowLayout`'s
+        // columns), lined up as its cell said; a row without one: as before.
+        let captioned = images.contains { $0.caption != nil }
+        ImageFlowLayout(separators: images.map(\.separator), fontScale: 1, alignment: alignment,
+                        captions: captioned ? .asked(images.map { $0.caption != nil }) : nil) {
             ForEach(images.indices, id: \.self) { index in
                 // The row's `<img width>` too, as the screen and a lone image honour it.
                 PrintableImageView(url: images[index].url, alt: images[index].alt, width: images[index].width,
                                    documentURL: documentURL, showsCaption: false, column: column,
                                    palette: palette)
+                if captioned {
+                    if let caption = images[index].caption {
+                        // One `Text` (no `column`), lined up by the frame the
+                        // layout gives it: its picture's column, never the
+                        // page's. Not `PrintedTextBlock`: it prints a centred
+                        // paragraph in a frame as wide as the page's column
+                        // (`printedAligned`), which no layout can narrow.
+                        PrintableMath.text(from: PrintedText.naturalLines(caption.text), palette: palette,
+                                           maxWidth: column, column: nil)
+                        .foregroundColor(palette.text)
+                        .multilineTextAlignment(caption.alignment.textAlignment)
+                        .frame(maxWidth: .infinity, alignment: Alignment(horizontal: caption.alignment.horizontal,
+                                                                         vertical: .top))
+                    } else {
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
             }
         }
         // Lined up in the column itself (the flow places its lines in its

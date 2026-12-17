@@ -90,8 +90,11 @@ extension BlockLayout {
         /// wider than the line gets a line of its own (pictures are capped
         /// at the column by `ImageBlock.pictureSize`, placeholders by the
         /// proposal, so that only happens below the cap's rounding).
+        /// `gap`: what stands between two pictures whatever their separator
+        /// says, but a `.lineBreak` (a captioned row's columns,
+        /// `captionedColumnGap`); nil: the separator's (`gap(before:)`).
         static func lines(sizes: [CGSize], separators: [RowImage.Separator], width: CGFloat,
-                          fontScale: CGFloat) -> [Line] {
+                          fontScale: CGFloat, gap fixedGap: CGFloat? = nil) -> [Line] {
             var lines: [Line] = []
             var start = 0
             var x: CGFloat = 0
@@ -99,7 +102,7 @@ extension BlockLayout {
             for (index, size) in sizes.enumerated() {
                 let separator = index < separators.count ? separators[index] : .space
                 if index > start {
-                    let next = x + gap(before: separator, fontScale: fontScale) + size.width
+                    let next = x + (fixedGap ?? gap(before: separator, fontScale: fontScale)) + size.width
                     if separator == .lineBreak || next > width + 0.5 {
                         lines.append(Line(range: start..<index, height: height))
                         start = index
@@ -158,15 +161,141 @@ extension BlockLayout {
         /// of (`imageSizes`, by url as written), chips for the rest, broken into lines at `contentWidth`, plus the row's
         /// vertical padding. Exact once every size is known; the row is
         /// `.reported`, so a picture that arrives (or fails) corrects it.
+        /// `captions`: the pictures' captions as the window draws them
+        /// (`captionStrings`), empty for a row without any — measured as
+        /// `ImageFlowLayout` lays them out (`captionedColumns`).
         static func rowHeight(images: [RowImage], imageSizes: [NSString: CGSize], fontScale: CGFloat,
-                              contentWidth: CGFloat) -> CGFloat {
+                              contentWidth: CGFloat, captions: [NSAttributedString?] = []) -> CGFloat {
             let sizes = images.map {
                 itemSize(imageSize: imageSizes[$0.url as NSString], htmlWidth: $0.width, alt: $0.alt,
                          fontScale: fontScale, contentWidth: contentWidth)
             }
+            if captions.contains(where: { $0 != nil }) {
+                let columns = captionedColumns(sizes: sizes, captions: captions, fontScale: fontScale,
+                                               contentWidth: contentWidth)
+                let lines = captionedLines(columns, separators: images.map(\.separator),
+                                           width: clampedWidth(contentWidth), fontScale: fontScale)
+                return captionedHeight(of: lines, fontScale: fontScale) + 2 * Document.imageOuterVerticalPadding
+            }
             let lines = lines(sizes: sizes, separators: images.map(\.separator),
                               width: clampedWidth(contentWidth), fontScale: fontScale)
             return height(of: lines, fontScale: fontScale) + 2 * Document.imageOuterVerticalPadding
+        }
+
+        // MARK: Captions under the pictures (1.18, O28)
+        //
+        // A README's table row of pictures with a row of captions under it
+        // (`MarkdownBlockParser.captionRow`): each picture stands in a
+        // COLUMN, its caption under it, wrapped to the column's width and
+        // lined up in it as its cell said (centred by default). The columns
+        // flow like the pictures of any row — side by side, wrapping onto
+        // the next line when the column of the page is full — and a line's
+        // pictures stand on one line at the bottom of its picture band, its
+        // captions start on one line under it. A row without a caption is
+        // laid out as it always was (none of this is asked).
+
+        /// Picture to caption, × zoom: close enough that the caption reads
+        /// as its picture's, a little more than a line's leading.
+        static let captionSpacing: CGFloat = 6
+        /// Between two columns side by side, × zoom: two centred captions
+        /// never read as one line of text (a space's width is 4).
+        static let captionedColumnGap: CGFloat = 16
+        /// Between two lines of a captioned row that wrapped, × zoom: the
+        /// pictures below are clearly not the captions' above (a picture
+        /// row's lines are 4 apart).
+        static let captionedLineSpacing: CGFloat = 20
+        /// The narrowest a caption is wrapped to, × zoom. Under a picture
+        /// narrower than this (a badge, an icon) the column widens to the
+        /// caption's own width, up to this, so a caption of two or three
+        /// words stays on one line and a long one wraps in whole words,
+        /// never a word or a letter per line under a 20 pt picture: 120 pt
+        /// holds about 16 characters of 14 pt body text. A picture wider
+        /// than its caption keeps its width; the column is never wider than
+        /// the page's.
+        static let captionMinimumWidth: CGFloat = 120
+
+        /// A picture's column: the picture's width, or the caption's own
+        /// (`unwrappedWidth`, rounded up plus a point so it is never wrapped
+        /// by rounding) when that is wider — up to `captionMinimumWidth` —
+        /// never wider than the page's column.
+        static func columnWidth(picture: CGFloat, caption: CGFloat?, fontScale: CGFloat,
+                                contentWidth: CGFloat) -> CGFloat {
+            guard let caption else { return picture }
+            let wanted = max(picture, min(caption.rounded(.up) + 1, captionMinimumWidth * fontScale))
+            return min(wanted, max(picture, clampedWidth(contentWidth)))
+        }
+
+        /// One picture of a captioned row: its column's width, the picture's
+        /// size, its caption's height at that width (0: no caption).
+        struct Column: Equatable {
+            let width: CGFloat
+            let picture: CGSize
+            let caption: CGFloat
+        }
+
+        /// One line of a captioned row: the columns in `range`, the band its
+        /// pictures stand in (the tallest), its height with its captions.
+        struct CaptionedLine: Equatable {
+            let range: Range<Int>
+            let pictureBand: CGFloat
+            let height: CGFloat
+        }
+
+        /// The columns of pictures of `sizes` with `captions` (nil: none),
+        /// each caption laid out as its text view lays it out
+        /// (`BlockHeightMeasurer.unwrappedWidth`, `exactHeight`).
+        static func captionedColumns(sizes: [CGSize], captions: [NSAttributedString?], fontScale: CGFloat,
+                                     contentWidth: CGFloat) -> [Column] {
+            sizes.enumerated().map { index, size in
+                guard index < captions.count, let caption = captions[index] else {
+                    return Column(width: size.width, picture: size, caption: 0)
+                }
+                let width = columnWidth(picture: size.width, caption: BlockHeightMeasurer.unwrappedWidth(text: caption),
+                                        fontScale: fontScale, contentWidth: contentWidth)
+                return Column(width: width, picture: size,
+                              caption: BlockHeightMeasurer.exactHeight(text: caption, width: width))
+            }
+        }
+
+        /// The columns broken into lines as pictures are (`lines`), the gap
+        /// between two columns `captionedColumnGap`; each line's pictures
+        /// bottom-aligned in its band, its captions `captionSpacing` under it.
+        static func captionedLines(_ columns: [Column], separators: [RowImage.Separator], width: CGFloat,
+                                   fontScale: CGFloat) -> [CaptionedLine] {
+            let lines = lines(sizes: columns.map { CGSize(width: $0.width, height: 0) }, separators: separators,
+                              width: width, fontScale: fontScale, gap: captionedColumnGap * fontScale)
+            return lines.map { line in
+                let band = line.range.map { columns[$0].picture.height }.max() ?? 0
+                let caption = line.range.map { columns[$0].caption }.max() ?? 0
+                return CaptionedLine(range: line.range, pictureBand: band,
+                                     height: band + (caption > 0 ? captionSpacing * fontScale + caption : 0))
+            }
+        }
+
+        /// A captioned row's height: its lines, `captionedLineSpacing` apart.
+        static func captionedHeight(of lines: [CaptionedLine], fontScale: CGFloat) -> CGFloat {
+            guard !lines.isEmpty else { return 0 }
+            return lines.reduce(0) { $0 + $1.height } + CGFloat(lines.count - 1) * captionedLineSpacing * fontScale
+        }
+
+        /// A line of columns' width: the columns and the gaps between them.
+        static func captionedLineWidth(_ line: CaptionedLine, columns: [Column], fontScale: CGFloat) -> CGFloat {
+            line.range.reduce(CGFloat(0)) { $0 + columns[$1].width }
+                + CGFloat(max(0, line.range.count - 1)) * captionedColumnGap * fontScale
+        }
+
+        /// The captions of a row as the window draws them: each picture's
+        /// caption text through the text views' converter (no formula: the
+        /// parser folds none), nil where a picture has none; empty for a row
+        /// without any — the measurer and `ImageRowView` ask the same.
+        static func captionStrings(_ images: [RowImage], theme: MarkdownTheme, fontScale: CGFloat) -> [NSAttributedString?] {
+            guard images.contains(where: { $0.caption != nil }) else { return [] }
+            return images.map { image in
+                image.caption.map {
+                    BlockTextConverter.makeNSAttributedString(from: $0.text, hasInlineMath: false, theme: theme,
+                                                              fontScale: fontScale, math: .none)
+                }
+            }
         }
     }
 }
@@ -215,11 +344,49 @@ enum PrintImageLayout {
 /// second line too — and changes nothing else: the lines break, size and
 /// stack exactly as for a natural row, so the measured height holds at every
 /// alignment and a natural row is placed as it always was.
+///
+/// `captions` (1.18, O28): a row whose pictures have captions has TWO
+/// subviews per picture, in order — the picture, then its caption (an empty
+/// view where it has none), so VoiceOver reads each picture and then its
+/// caption — laid out in columns (`BlockLayout.ImageRow.captionedLines`):
+/// the picture centred in its column, bottom-aligned in its line's band, the
+/// caption under it, as wide as the column. On screen the captions' metrics
+/// are the measurer's own functions over the strings their text views show
+/// (`.measured`), each caption PLACED at that size — measured is drawn by
+/// construction; print asks its `Text` subviews (`.asked`).
 struct ImageFlowLayout: Layout {
     let separators: [RowImage.Separator]
     let fontScale: CGFloat
     var wrapWidth: CGFloat? = nil
     var alignment: MarkdownBlock.Alignment = .natural
+    var captions: Captions? = nil
+
+    /// How a captioned row knows its captions' sizes.
+    enum Captions {
+        /// The window: per picture the string its caption's text view shows
+        /// (`BlockLayout.ImageRow.captionStrings`), nil where it has none.
+        case measured([NSAttributedString?])
+        /// Print: per picture whether it has a caption; its subview is asked
+        /// its width unconstrained and its height at its column's width.
+        case asked([Bool])
+
+        var count: Int {
+            switch self {
+            case .measured(let strings): return strings.count
+            case .asked(let flags): return flags.count
+            }
+        }
+    }
+
+    /// The captions' unwrapped widths and their heights per width — TextKit
+    /// layouts, kept while the strings are the same ones (`===`).
+    final class Cache {
+        fileprivate var strings: [NSAttributedString?] = []
+        fileprivate var unwrapped: [CGFloat?] = []
+        fileprivate var heights: [Int: [CGFloat: CGFloat]] = [:]
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
 
     private func arrangement(width proposed: CGFloat, subviews: Subviews)
         -> (sizes: [CGSize], lines: [BlockLayout.ImageRow.Line]) {
@@ -231,8 +398,62 @@ struct ImageFlowLayout: Layout {
         return (sizes, lines)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    /// The columns and lines of a captioned row `proposed` wide (the
+    /// measured `wrapWidth` on screen): pictures asked as in `arrangement`,
+    /// captions as `captions` says.
+    private func columns(width proposed: CGFloat, subviews: Subviews, captions: Captions, cache: Cache)
+        -> (columns: [BlockLayout.ImageRow.Column], lines: [BlockLayout.ImageRow.CaptionedLine]) {
+        typealias Row = BlockLayout.ImageRow
+        let width = wrapWidth ?? proposed
+        let offer = ProposedViewSize(width: width.isFinite ? width : nil, height: nil)
+        let count = min(captions.count, subviews.count / 2)
+        if case .measured(let strings) = captions,
+           strings.count != cache.strings.count || zip(strings, cache.strings).contains(where: { $0 !== $1 }) {
+            cache.strings = strings
+            cache.unwrapped = strings.map { $0.map(BlockHeightMeasurer.unwrappedWidth(text:)) }
+            cache.heights = [:]
+        }
+        let column = width.isFinite ? width : .greatestFiniteMagnitude
+        let columns: [Row.Column] = (0..<count).map { index in
+            let picture = subviews[2 * index].sizeThatFits(offer)
+            let caption = subviews[2 * index + 1]
+            switch captions {
+            case .measured(let strings):
+                guard let string = strings[index], let unwrapped = cache.unwrapped[index] else {
+                    return Row.Column(width: picture.width, picture: picture, caption: 0)
+                }
+                let wide = Row.columnWidth(picture: picture.width, caption: unwrapped, fontScale: fontScale,
+                                           contentWidth: column)
+                if let known = cache.heights[index]?[wide] {
+                    return Row.Column(width: wide, picture: picture, caption: known)
+                }
+                let height = BlockHeightMeasurer.exactHeight(text: string, width: wide)
+                cache.heights[index, default: [:]][wide] = height
+                return Row.Column(width: wide, picture: picture, caption: height)
+            case .asked(let flags):
+                guard flags[index] else { return Row.Column(width: picture.width, picture: picture, caption: 0) }
+                let wide = Row.columnWidth(picture: picture.width, caption: caption.sizeThatFits(.unspecified).width,
+                                           fontScale: fontScale, contentWidth: column)
+                let height = caption.sizeThatFits(ProposedViewSize(width: wide, height: nil)).height
+                return Row.Column(width: wide, picture: picture, caption: height)
+            }
+        }
+        let lines = Row.captionedLines(columns, separators: Array(separators.prefix(count)), width: width,
+                                       fontScale: fontScale)
+        return (columns, lines)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? .infinity
+        if let captions {
+            let (columns, lines) = columns(width: width, subviews: subviews, captions: captions, cache: cache)
+            let height = BlockLayout.ImageRow.captionedHeight(of: lines, fontScale: fontScale)
+            if width.isFinite { return CGSize(width: width, height: height) }
+            let widest = lines.map {
+                BlockLayout.ImageRow.captionedLineWidth($0, columns: columns, fontScale: fontScale)
+            }.max() ?? 0
+            return CGSize(width: widest, height: height)
+        }
         let (sizes, lines) = arrangement(width: width, subviews: subviews)
         let height = BlockLayout.ImageRow.height(of: lines, fontScale: fontScale)
         if width.isFinite { return CGSize(width: width, height: height) }
@@ -250,7 +471,11 @@ struct ImageFlowLayout: Layout {
         }
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        if let captions {
+            placeColumns(in: bounds, subviews: subviews, captions: captions, cache: cache)
+            return
+        }
         let (sizes, lines) = arrangement(width: bounds.width, subviews: subviews)
         var y = bounds.minY
         for line in lines {
@@ -269,6 +494,41 @@ struct ImageFlowLayout: Layout {
                 x += size.width
             }
             y += line.height + BlockLayout.ImageRow.lineSpacing * fontScale
+        }
+    }
+
+    /// A captioned row's columns placed: each line at its side of the
+    /// bounds, each picture centred in its column at the bottom of the
+    /// line's band, its caption under it at the column's width and the
+    /// height it was measured at.
+    private func placeColumns(in bounds: CGRect, subviews: Subviews, captions: Captions, cache: Cache) {
+        typealias Row = BlockLayout.ImageRow
+        let (columns, lines) = columns(width: bounds.width, subviews: subviews, captions: captions, cache: cache)
+        let gap = Row.captionedColumnGap * fontScale
+        var y = bounds.minY
+        for line in lines {
+            var x = bounds.minX
+            if alignment != .natural {
+                x += Row.lineOffset(lineWidth: Row.captionedLineWidth(line, columns: columns, fontScale: fontScale),
+                                    in: bounds.width, alignment: alignment)
+            }
+            for index in line.range {
+                if index > line.range.lowerBound { x += gap }
+                let column = columns[index]
+                subviews[2 * index].place(
+                    at: CGPoint(x: x + (column.width - column.picture.width) / 2,
+                                y: y + line.pictureBand - column.picture.height),
+                    anchor: .topLeading, proposal: ProposedViewSize(column.picture))
+                subviews[2 * index + 1].place(
+                    at: CGPoint(x: x, y: y + line.pictureBand + Row.captionSpacing * fontScale),
+                    anchor: .topLeading, proposal: ProposedViewSize(width: column.width, height: column.caption))
+                x += column.width
+            }
+            y += line.height + Row.captionedLineSpacing * fontScale
+        }
+        // A subview past the row's pictures (none is made) is out of sight.
+        for index in (2 * columns.count)..<subviews.count {
+            subviews[index].place(at: CGPoint(x: bounds.minX, y: bounds.minY), anchor: .topLeading, proposal: .zero)
         }
     }
 }

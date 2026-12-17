@@ -623,3 +623,551 @@ extension ImageRowTests {
         XCTAssertEqual(Row.lineOffset(lineWidth: 100, in: 300, alignment: .natural), 0)
     }
 }
+
+// MARK: - Captions under their pictures (1.18, O28)
+
+/// A README lays its screenshots out as a table: a row of pictures, then a
+/// row of their captions. Each caption is drawn under its own picture —
+/// the row of pictures carries them (`RowImage.caption`), and the caption
+/// row's paragraphs are gone. Pins compare what the reader sees: the
+/// pictures, the caption under each, where it is lined up. Every one has a
+/// control: the shape the fold refuses, drawn as before.
+final class PictureCaptionTests: XCTestCase {
+
+    private let theme = MarkdownTheme.cached(for: .light)
+
+    private func parse(_ markdown: String) -> [MarkdownBlock] {
+        MarkdownBlockParser(theme: theme).parse(markdown)
+    }
+
+    /// Each block by role: "row a.png[A] b.png[-]" (a caption's characters
+    /// in brackets with " @C" / " @R" where it is lined up, "-" none),
+    /// "text \"…\"", "img a.png", any other kind by name.
+    private func roles(_ markdown: String) -> [String] {
+        parse(markdown).map { block in
+            switch block.content {
+            case .imageRow(let images):
+                return "row " + images.map { image in
+                    guard let caption = image.caption else { return image.url + "[-]" }
+                    return image.url + "[" + String(caption.text.characters) + Self.side(caption) + "]"
+                }.joined(separator: " ")
+            case .text(let text): return "text \"\(String(text.characters))\""
+            case .image(let url, _, _, _): return "img \(url)"
+            default: return String(String(describing: block.content).prefix { $0 != "(" })
+            }
+        }
+    }
+
+    /// Where the caption is lined up, read from its paragraph style (what
+    /// the text view draws), checked against its `alignment`.
+    private static func side(_ caption: RowImage.Caption) -> String {
+        guard let string = try? NSAttributedString(caption.text, including: \.appKit), string.length > 0 else {
+            return " @?"
+        }
+        let drawn = (string.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.alignment
+        switch (caption.alignment, drawn) {
+        case (.center, .center?): return " @C"
+        case (.right, .right?): return " @R"
+        case (.natural, .natural?), (.natural, .left?), (.natural, nil): return " @L"
+        default: return " @mismatch \(caption.alignment) \(String(describing: drawn?.rawValue))"
+        }
+    }
+
+    private static func cell(_ url: String, _ attributes: String = "") -> String {
+        "<td\(attributes)><img src=\"\(url)\" width=\"400\" alt=\"alt of \(url)\"></td>"
+    }
+
+    // MARK: Parser
+
+    /// The README's own "Screenshots" table: two rows of two pictures, each
+    /// row's captions under its own pictures, centred as their cells say,
+    /// nothing left of the caption rows. The alts stay the alts.
+    func testTheReadmeScreenshotsCarryTheirCaptions() {
+        let readme = """
+            ## Screenshots
+
+            <div align="center">
+            <table>
+            <tr>
+            <td><img src="s1.png" width="400" alt="Light Mode (GitHub theme)"></td>
+            <td><img src="s2.png" width="400" alt="Dark Mode (Dracula theme)"></td>
+            </tr>
+            <tr>
+            <td align="center"><em>Light Mode (GitHub theme)</em></td>
+            <td align="center"><em>Dark Mode (Dracula theme)</em></td>
+            </tr>
+            <tr>
+            <td><img src="s3.png" width="400" alt="GitHub-flavored alerts"></td>
+            <td><img src="s4.png" width="400" alt="Mermaid diagrams"></td>
+            </tr>
+            <tr>
+            <td align="center"><em>GitHub-flavored alerts</em></td>
+            <td align="center"><em>Mermaid diagrams, rendered natively</em></td>
+            </tr>
+            </table>
+            </div>
+
+            After.
+            """
+        XCTAssertEqual(roles(readme), [
+            "heading",
+            "row s1.png[Light Mode (GitHub theme) @C] s2.png[Dark Mode (Dracula theme) @C]",
+            "row s3.png[GitHub-flavored alerts @C] s4.png[Mermaid diagrams, rendered natively @C]",
+            "text \"After.\"",
+        ])
+        guard case .imageRow(let images)? = parse(readme).dropFirst().first?.content else { return XCTFail("no row") }
+        XCTAssertEqual(images.map(\.alt), ["Light Mode (GitHub theme)", "Dark Mode (Dracula theme)"])
+        XCTAssertEqual(images.map(\.width), [.points(400), .points(400)])
+        // The emphasis is kept: the caption is the paragraph the cell drew.
+        let italic = images[0].caption?.text.runs.contains { run in
+            (run.appKit.font).map { NSFontManager.shared.traits(of: $0).contains(.italicFontMask) } ?? false
+        }
+        XCTAssertEqual(italic, true)
+    }
+
+    /// Every way a caption row is written folds: a cell per line, the whole
+    /// row on one line, a cell's text on a line of its own between its
+    /// tags, blank lines between, `</td>` or `</tr>` left out (the next
+    /// `<tr>` or `</table>` ends the row), Markdown pictures in the cells.
+    /// An empty cell is a picture without caption.
+    func testEveryShapeOfACaptionRowFolds() {
+        let a = Self.cell("a.png"), b = Self.cell("b.png")
+        let both = "row a.png[A @C] b.png[B @C]"
+        let shapes = [
+            "<table>\n<tr>\n\(a)\n\(b)\n</tr>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n</table>",
+            "<table>\n<tr>\n\(a)\n\(b)\n</tr>\n<tr><td>A</td><td>B</td></tr>\n</table>",
+            "<table>\n<tr>\n\(a)\n\(b)\n</tr>\n<tr>\n<td>\nA\n</td>\n<td>\nB\n</td>\n</tr>\n</table>",
+            "<table>\n<tr>\n\(a)\n\(b)\n</tr>\n\n<tr>\n\n<td>A</td>\n\n<td>B</td>\n\n</tr>\n</table>",
+            "<table>\n<tr>\n\(a)\n\(b)\n<tr>\n<td>A\n<td>B\n</table>",
+            "<table>\n<tr>\n\(a)\n\(b)\n</tr>\n<tr>\n<td>A</td>\n<td>B</td>\n</table>",
+            "<table>\n<tr>\n<td>\n\n![a](a.png)\n\n</td>\n<td>\n\n![b](b.png)\n\n</td>\n</tr>\n<tr>\n<td>A</td>\n"
+                + "<td>B</td>\n</tr>\n</table>",
+        ]
+        for markdown in shapes {
+            XCTAssertEqual(roles(markdown), [both], markdown)
+        }
+        XCTAssertEqual(roles("<table>\n<tr>\n\(a)\n\(b)\n</tr>\n<tr>\n<td></td>\n<td>B</td>\n</tr>\n</table>"),
+                       ["row a.png[-] b.png[B @C]"])
+        XCTAssertEqual(roles("<table>\n<tr>\n\(a)\n\(b)\n</tr>\n<tr>\n<td>A</td>\n<td><b></b></td>\n</tr>\n</table>"),
+                       ["row a.png[A @C] b.png[-]"])
+    }
+
+    /// A caption is lined up as its cell says — its row's, its table's or
+    /// a `<div>`'s `align` where the cell says nothing — and centred where
+    /// nothing does. Inline Markdown and links are the caption's.
+    func testACaptionIsLinedUpAsItsCellSaysAndCentredOtherwise() {
+        let a = Self.cell("a.png"), b = Self.cell("b.png")
+        func table(_ captions: String, attributes: String = "") -> String {
+            "<table\(attributes)>\n<tr>\n\(a)\n\(b)\n</tr>\n<tr>\n\(captions)\n</tr>\n</table>"
+        }
+        XCTAssertEqual(roles(table("<td align=\"right\">A</td>\n<td>B</td>")), ["row a.png[A @R] b.png[B @C]"])
+        // `left` is said too: on the cell, on the caption row.
+        XCTAssertEqual(roles(table("<td align=\"left\">A</td>\n<td>B</td>")), ["row a.png[A @L] b.png[B @C]"])
+        XCTAssertEqual(roles(table("<td>A</td>\n<td align=\"center\">B</td>").replacingOccurrences(
+            of: "</tr>\n<tr>", with: "</tr>\n<tr align=\"left\">")), ["row a.png[A @L] b.png[B @C]"])
+        XCTAssertEqual(roles(table("<td>A</td>\n<td>B</td>", attributes: " align=\"right\"")),
+                       ["row a.png[A @R] b.png[B @R]"])
+        XCTAssertEqual(roles("<div align=\"right\">\n" + table("<td>A</td>\n<td align=\"center\">B</td>") + "\n</div>"),
+                       ["row a.png[A @R] b.png[B @C]"])
+        let linked = parse(table("<td>**Bold** and [a link](https://x.example)</td>\n<td>`code`</td>"))
+        guard case .imageRow(let images)? = linked.first?.content, let caption = images[0].caption else {
+            return XCTFail("no caption")
+        }
+        XCTAssertEqual(String(caption.text.characters), "Bold and a link")
+        XCTAssertEqual(caption.text.runs.compactMap(\.link).map(\.absoluteString), ["https://x.example"])
+        XCTAssertEqual(images[1].caption.map { String($0.text.characters) }, "code")
+    }
+
+    /// What is no caption row stays as it was drawn: another count of cells
+    /// than of pictures, a picture in the text row, a text cell of the
+    /// picture row itself (no row boundary between), a `<div>` or a nested
+    /// table in it, a row that never ends, a formula in a caption, a row in
+    /// a list item, pictures in no cell, a Markdown table of pictures. The
+    /// control: the same row with a well-formed caption row folds.
+    func testWhatIsNoCaptionRowStaysAsDrawn() {
+        let a = Self.cell("a.png"), b = Self.cell("b.png")
+        let rowOf = "<table>\n<tr>\n\(a)\n\(b)\n</tr>\n<tr>\n"
+        let refused: [(String, [String])] = [
+            (rowOf + "<td>A</td>\n<td>B</td>\n<td>C</td>\n</tr>\n</table>",
+             ["row a.png[-] b.png[-]", "text \"A\"", "text \"B\"", "text \"C\""]),
+            (rowOf + "<td>A</td>\n</tr>\n</table>", ["row a.png[-] b.png[-]", "text \"A\""]),
+            (rowOf + "<td>A</td>\n<td><img src=\"c.png\"></td>\n</tr>\n</table>",
+             ["row a.png[-] b.png[-]", "text \"A\"", "img c.png"]),
+            ("<table>\n<tr>\n\(a)\n\(b)\n<td>A</td>\n<td>B</td>\n</tr>\n</table>",
+             ["row a.png[-] b.png[-]", "text \"A\"", "text \"B\""]),
+            (rowOf + "<td>A</td>\n<div>\n<td>B</td>\n</div>\n</tr>\n</table>",
+             ["row a.png[-] b.png[-]", "text \"A\"", "text \"B\""]),
+            (rowOf + "<td>A</td>\n<td>B</td>", ["row a.png[-] b.png[-]", "text \"A\"", "text \"B\""]),
+            (rowOf + "<td>$x^2$</td>\n<td>B</td>\n</tr>\n</table>",
+             ["row a.png[-] b.png[-]", "text \"x^2\"", "text \"B\""]),
+            ("<img src=\"a.png\"> <img src=\"b.png\">\n<table>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n</table>",
+             ["row a.png[-] b.png[-]", "text \"A\"", "text \"B\""]),
+        ]
+        for (markdown, expected) in refused {
+            let got = roles(markdown)
+            XCTAssertEqual(got.count, expected.count, markdown)
+            // The formula's characters are the engine's business: compare
+            // kinds and the row, and every plain text exactly.
+            for (role, want) in zip(got, expected) where !want.contains("^") {
+                XCTAssertEqual(role, want, markdown)
+            }
+        }
+        // A list item's row: drawn at the item's text, as before.
+        let item = parse("- item\n\n  <table>\n  <tr>\n  \(a)\n  \(b)\n  </tr>\n  <tr>\n  <td>A</td>\n  <td>B</td>\n"
+                         + "  </tr>\n  </table>")
+        XCTAssertFalse(item.contains { block in
+            if case .imageRow(let images) = block.content { return images.contains { $0.caption != nil } }
+            return false
+        })
+        // A Markdown table of pictures is a table.
+        XCTAssertEqual(roles("| ![a](a.png) | ![b](b.png) |\n|---|---|\n| A | B |"), ["table"])
+        // The control.
+        XCTAssertEqual(roles(rowOf + "<td>A</td>\n<td>B</td>\n</tr>\n</table>"), ["row a.png[A @C] b.png[B @C]"])
+    }
+
+    // MARK: A picture over its caption in every cell
+
+    /// The README's other way to write it: every cell a picture, a `<br>`
+    /// and its caption, a cell per line — the row is one row of pictures,
+    /// each with its caption under it, lined up as its cell says; a linked
+    /// picture keeps its link, a cell of the picture alone has no caption,
+    /// two such rows of one table are two captioned rows.
+    func testAPictureOverItsCaptionInEveryCellFolds() {
+        func cell(_ url: String, _ caption: String, attributes: String = " align=\"center\"") -> String {
+            "<td\(attributes)><img src=\"\(url)\" width=\"400\" alt=\"\(url)\"><br>\(caption)</td>"
+        }
+        let readme = "<div align=\"center\">\n\n<table>\n  <tr>\n    " + cell("light.png", "<em>Light Mode</em>")
+            + "\n    " + cell("dark.png", "<em>Dark Mode</em>") + "\n  </tr>\n  <tr>\n    "
+            + cell("pick.png", "<em>Theme Picker</em>") + "\n    " + cell("toc.png", "<em>Contents</em>")
+            + "\n  </tr>\n</table>\n\n</div>\n\nAfter."
+        XCTAssertEqual(roles(readme), ["row light.png[Light Mode @C] dark.png[Dark Mode @C]",
+                                       "row pick.png[Theme Picker @C] toc.png[Contents @C]", "text \"After.\""])
+        let blocks = parse(readme)
+        XCTAssertEqual(blocks.first?.drawnAlignment, .center, "the row as its cell says")
+        XCTAssertEqual(blocks.map(\.sourceLine), [4, 8, 15], "each row on its first cell's line")
+        // Linked, alone, said left, `<br/>`, `<th>`, no `align`.
+        let linked = "<table>\n<tr>\n<td><a href=\"https://x.example\"><img src=\"a.png\"></a><br/>**A**</td>\n"
+            + "<td align=\"left\"><img src=\"b.png\"></td>\n<th align=\"left\"><img src=\"c.png\"><br>C</th>\n"
+            + "</tr>\n</table>"
+        XCTAssertEqual(roles(linked), ["row a.png[A @C] b.png[-] c.png[C @L]"])
+        guard case .imageRow(let images)? = parse(linked).first?.content else { return XCTFail("no row") }
+        XCTAssertEqual(images.map { $0.link?.absoluteString }, ["https://x.example", nil, nil])
+        XCTAssertEqual(images.map(\.separator), [.none, .space, .space])
+    }
+
+    /// What is no row of pictures over captions stays as it was drawn:
+    /// the all-contributors cell (its link opened before the picture and
+    /// closed in the caption), a caption holding a picture, text before
+    /// the picture, a picture beside its text with no `<br>`, a blank line
+    /// between two cells, a single cell, a row that goes on with other
+    /// lines, a Markdown picture (no picture on an HTML line), a row in a
+    /// list item. Each draws no caption; the control folds.
+    func testWhatIsNoRowOfPicturesOverCaptionsStaysAsDrawn() {
+        func table(_ cells: String, after: String = "</tr>\n</table>") -> String {
+            "<table>\n<tr>\n" + cells + "\n" + after
+        }
+        let good = "<td><img src=\"a.png\"><br>A</td>\n<td><img src=\"b.png\"><br>B</td>"
+        let refused = [
+            table("<td><a href=\"https://x\"><img src=\"a.png\"/><br /><sub><b>A</b></sub></a></td>\n"
+                  + "<td><a href=\"https://y\"><img src=\"b.png\"/><br /><sub><b>B</b></sub></a></td>"),
+            table("<td><img src=\"a.png\"><br>A <img src=\"c.png\"></td>\n<td><img src=\"b.png\"><br>B</td>"),
+            table("<td>A <img src=\"a.png\"><br>A</td>\n<td><img src=\"b.png\"><br>B</td>"),
+            table("<td><img src=\"a.png\"> A</td>\n<td><img src=\"b.png\"> B</td>"),
+            table("<td><img src=\"a.png\"><br>A</td>\n\n<td><img src=\"b.png\"><br>B</td>"),
+            table("<td><img src=\"a.png\"><br>A</td>"),
+            table(good, after: "<td>more</td>\n</tr>\n</table>"),
+            table("<td>![a](a.png)<br>A</td>\n<td>![b](b.png)<br>B</td>"),
+            "- item\n\n  <table>\n  <tr>\n  " + good.replacingOccurrences(of: "\n", with: "\n  ") + "\n  </tr>\n  </table>",
+        ]
+        for markdown in refused {
+            let blocks = parse(markdown)
+            XCTAssertFalse(blocks.contains { block in
+                if case .imageRow(let images) = block.content { return images.contains { $0.caption != nil } }
+                return false
+            }, markdown)
+        }
+        // The control.
+        XCTAssertEqual(roles(table(good)), ["row a.png[A @C] b.png[B @C]"])
+    }
+
+    // MARK: Cost
+
+    /// Captioned pictures, either way of writing them, cost time linear in
+    /// their count — parsed, 625 then 5 000 pictures (`CostScaling`;
+    /// 10 000 in the release probe), and measured, 312 then 2 496 (the
+    /// same blocks either way) — and the lines read ahead for the captions
+    /// are at most twice the document's lines; a table of text reads none.
+    func testCaptionedPicturesParseAndMeasureInLinearTime() {
+        func captionRows(_ pictures: Int) -> String {
+            let row = "<tr>\n<td><img src=\"a.png\" width=\"300\"></td>\n<td><img src=\"b.png\" width=\"300\"></td>\n"
+                + "</tr>\n<tr>\n<td align=\"center\"><em>Light</em></td>\n<td align=\"center\">Dark</td>\n</tr>"
+            return "<div align=\"center\">\n<table>\n" + Array(repeating: row, count: pictures / 2).joined(separator: "\n")
+                + "\n</table>\n</div>"
+        }
+        func oneCell(_ pictures: Int) -> String {
+            let row = "<tr>\n<td align=\"center\"><img src=\"a.png\" width=\"300\"><br><em>Light</em></td>\n"
+                + "<td align=\"center\"><img src=\"b.png\" width=\"300\"><br>Dark</td>\n</tr>"
+            return "<table>\n" + Array(repeating: row, count: pictures / 2).joined(separator: "\n") + "\n</table>"
+        }
+        // A table of text reads no line ahead (`mayHoldPicturesOverCaptions`).
+        let grid = "<table>\n" + Array(repeating: "<tr>\n<td>Name</td>\n<td>Value <em>x</em></td>\n</tr>", count: 200)
+            .joined(separator: "\n") + "\n</table>"
+        let gridBefore = MarkdownBlockParser.captionLineReads.count
+        _ = parse(grid)
+        XCTAssertEqual(MarkdownBlockParser.captionLineReads.count - gridBefore, 0, "a table of text")
+        for (name, make) in [("caption rows", captionRows), ("one cell", oneCell)] as [(String, (Int) -> String)] {
+            let sample = parse(make(20))
+            XCTAssertEqual(sample.count, 10, name)
+            XCTAssertTrue(sample.allSatisfy { block in
+                guard case .imageRow(let images) = block.content else { return false }
+                return images.map { $0.caption.map { String($0.text.characters) } } == ["Light", "Dark"]
+            }, name)
+            let markdown = make(400)
+            let before = MarkdownBlockParser.captionLineReads.count
+            _ = parse(markdown)
+            XCTAssertLessThanOrEqual(MarkdownBlockParser.captionLineReads.count - before,
+                                     2 * markdown.split(separator: "\n").count, name)
+            let parsing = CostScaling.compare(small: 625, limit: 24) { n in
+                let markdown = make(n)
+                return { _ = self.parse(markdown) }
+            }
+            XCTAssertLessThanOrEqual(parsing.ratio, 24, "\(name): \(parsing.description)")
+            guard name == "caption rows" else { continue }
+            let measuring = CostScaling.compare(small: 312, limit: 24) { n in
+                let blocks = self.parse(make(n))
+                var known: [NSString: CGSize] = [:]
+                known["a.png"] = CGSize(width: 800, height: 500)
+                known["b.png"] = CGSize(width: 800, height: 500)
+                return {
+                    _ = BlockHeightMeasurer.measure(blocks: blocks, theme: self.theme, fontScale: 1, contentWidth: 700,
+                                                    imageSizes: known, math: nil)
+                }
+            }
+            XCTAssertLessThanOrEqual(measuring.ratio, 24, "\(name) measured: \(measuring.description)")
+        }
+    }
+
+    // MARK: Layout
+
+    /// A README table of `count` pictures of `size` with `captions` (nil:
+    /// an empty cell), aligned as `align` says, parsed with `theme`.
+    private func captionedRow(_ captions: [String?], size: Int = 400, align: String = " align=\"center\"",
+                              theme: MarkdownTheme) -> MarkdownBlock? {
+        let pictures = captions.indices.map { "<td><img src=\"p\($0).png\" width=\"\(size)\" alt=\"alt \($0)\"></td>" }
+        let cells = captions.map { "<td\(align)>" + ($0 ?? "") + "</td>" }
+        let markdown = "<table>\n<tr>\n" + pictures.joined(separator: "\n") + "\n</tr>\n<tr>\n"
+            + cells.joined(separator: "\n") + "\n</tr>\n</table>"
+        return MarkdownBlockParser(theme: theme).parse(markdown).first
+    }
+
+    private final class Frames {
+        var pictures: [Int: CGRect] = [:]
+        var captions: [Int: CGRect] = [:]
+    }
+
+    /// The window's row layout hosted `width` wide: pictures as frames of
+    /// their row sizes, captions as views that take what they are offered,
+    /// with the strings the window's caption views show — its height (with
+    /// the row's padding) and every frame.
+    @MainActor
+    private func hostedRow(_ images: [RowImage], known: [NSString: CGSize], theme: MarkdownTheme, scale: CGFloat,
+                           width: CGFloat, alignment: MarkdownBlock.Alignment)
+        -> (height: CGFloat, frames: Frames, strings: [NSAttributedString?]) {
+        let strings = BlockLayout.ImageRow.captionStrings(images, theme: theme, fontScale: scale)
+        let frames = Frames()
+        let host = NSHostingView(rootView:
+            ImageFlowLayout(separators: images.map(\.separator), fontScale: scale, wrapWidth: width,
+                            alignment: alignment, captions: .measured(strings)) {
+                ForEach(images.indices, id: \.self) { index in
+                    let size = BlockLayout.ImageRow.itemSize(imageSize: known[images[index].url as NSString],
+                                                             htmlWidth: images[index].width, alt: images[index].alt,
+                                                             fontScale: scale, contentWidth: width)
+                    Color.red.frame(width: size.width, height: size.height)
+                        .overlay(GeometryReader { proxy in
+                            let _ = frames.pictures[index] = proxy.frame(in: .named("row"))
+                            Color.clear
+                        })
+                    Color.clear
+                        .overlay(GeometryReader { proxy in
+                            let _ = frames.captions[index] = proxy.frame(in: .named("row"))
+                            Color.clear
+                        })
+                }
+            }
+            .coordinateSpace(name: "row")
+            .padding(.vertical, BlockLayout.Document.imageOuterVerticalPadding)
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true))
+        let height = host.fittingSize.height
+        host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        host.layoutSubtreeIfNeeded()
+        return (height, frames, strings)
+    }
+
+    /// The measurer's height of a captioned row is the height the window's
+    /// layout draws it at, and every caption stands under its own picture,
+    /// as wide as its column, its whole text inside the row: README-sized
+    /// pictures and badge-sized ones, short, long and missing captions, a
+    /// right-to-left one, at widths that keep the row on one line and that
+    /// wrap it, at zoom 0.8, 1 and 2.5, in both spacings, at every
+    /// alignment of the row.
+    @MainActor
+    func testACaptionedRowIsMeasuredAsItIsDrawn() {
+        let long = "A caption long enough to wrap under its picture, at every width the row is drawn at here"
+        let rows: [(captions: [String?], size: Int)] = [
+            (["<em>Light Mode (GitHub theme)</em>", "<em>Dark Mode (Dracula theme)</em>"], 400),
+            (["Short", long, nil, "Theme Picker"], 188),
+            (["שלום עולם, כיתוב", "**Bold** [link](https://x.example)"], 20),
+        ]
+        var wrappedRows = 0, wrappedCaptions = 0
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let theme = MarkdownTheme.cached(for: .light).withSpacing(spacing)
+            for row in rows {
+                guard let block = captionedRow(row.captions, size: row.size, theme: theme),
+                      case .imageRow(let images) = block.content else { return XCTFail("no row \(row.captions)") }
+                XCTAssertEqual(images.map { $0.caption != nil }, row.captions.map { $0 != nil })
+                var known: [NSString: CGSize] = [:]
+                for image in images { known[image.url as NSString] = CGSize(width: 800, height: 500) }
+                for scale in [CGFloat(0.8), 1, 2.5] {
+                    for width in [CGFloat(320), 700, 1100] {
+                        let measured = BlockHeightMeasurer.measure(blocks: [block], theme: theme, fontScale: scale,
+                                                                   contentWidth: width, imageSizes: known, math: nil)
+                        for alignment in [MarkdownBlock.Alignment.natural, .center, .right] {
+                            let label = "\(spacing) \(row.size) ×\(scale) @\(Int(width)) \(alignment)"
+                            let hosted = hostedRow(images, known: known, theme: theme, scale: scale, width: width,
+                                                   alignment: alignment)
+                            XCTAssertEqual(hosted.height, measured.table.heights[0], accuracy: 0.5, label)
+                            let pad = BlockLayout.Document.imageOuterVerticalPadding
+                            var tops: Set<CGFloat> = []
+                            for index in images.indices {
+                                guard let picture = hosted.frames.pictures[index],
+                                      let caption = hosted.frames.captions[index] else { return XCTFail(label) }
+                                XCTAssertGreaterThanOrEqual(picture.minX, -0.5, label)
+                                XCTAssertLessThanOrEqual(caption.maxX, width + 0.5, label)
+                                XCTAssertLessThanOrEqual(caption.maxY, hosted.height - pad + 0.5, label)
+                                guard let string = hosted.strings[index] else {
+                                    XCTAssertEqual(caption.height, 0, label)
+                                    continue
+                                }
+                                // Under its own picture, centred over its column.
+                                XCTAssertEqual(caption.minY,
+                                               picture.maxY + BlockLayout.ImageRow.captionSpacing * scale,
+                                               accuracy: 0.5, label)
+                                XCTAssertEqual(caption.midX, picture.midX, accuracy: 0.5, label)
+                                XCTAssertGreaterThanOrEqual(caption.width, picture.width - 0.5, label)
+                                // Its whole text at that width.
+                                XCTAssertEqual(caption.height,
+                                               BlockHeightMeasurer.exactHeight(text: string, width: caption.width),
+                                               accuracy: 0.5, label)
+                                if caption.height > 1.5 * BlockHeightMeasurer.exactHeight(text: string, width: 10_000) {
+                                    wrappedCaptions += 1
+                                }
+                                tops.insert((picture.minY * 2).rounded() / 2)
+                            }
+                            if tops.count > 1 { wrappedRows += 1 }
+                            // No two columns overlap.
+                            let columns = images.indices.compactMap { index -> CGRect? in
+                                guard let caption = hosted.frames.captions[index],
+                                      let picture = hosted.frames.pictures[index] else { return nil }
+                                return caption.width > 0 ? caption.union(picture) : picture
+                            }
+                            for (first, a) in columns.enumerated() {
+                                for b in columns.dropFirst(first + 1) {
+                                    XCTAssertFalse(a.insetBy(dx: 0.5, dy: 0.5).intersects(b), label)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(wrappedRows, 10, "rows that wrap onto a second line")
+        XCTAssertGreaterThan(wrappedCaptions, 10, "captions that wrap")
+    }
+
+    /// A caption is wrapped to its picture's width; under a picture
+    /// narrower than `captionMinimumWidth` its column widens to the
+    /// caption's own width up to that, never wider than the page's column.
+    func testACaptionWidensASmallPicturesColumnUpToTheMinimum() {
+        typealias Row = BlockLayout.ImageRow
+        XCTAssertEqual(Row.columnWidth(picture: 400, caption: nil, fontScale: 1, contentWidth: 800), 400)
+        XCTAssertEqual(Row.columnWidth(picture: 400, caption: 900, fontScale: 1, contentWidth: 800), 400)
+        XCTAssertEqual(Row.columnWidth(picture: 20, caption: 49.2, fontScale: 1, contentWidth: 800), 51)
+        XCTAssertEqual(Row.columnWidth(picture: 20, caption: 300, fontScale: 1, contentWidth: 800),
+                       Row.captionMinimumWidth)
+        XCTAssertEqual(Row.columnWidth(picture: 20, caption: 300, fontScale: 2.5, contentWidth: 800),
+                       Row.captionMinimumWidth * 2.5)
+        XCTAssertEqual(Row.columnWidth(picture: 20, caption: 300, fontScale: 2.5, contentWidth: 200), 200)
+        XCTAssertEqual(Row.columnWidth(picture: 150, caption: 300, fontScale: 1, contentWidth: 800), 150)
+    }
+
+    // MARK: What a reader does with text
+
+    /// Find counts a row's captions — on the strings their text views show,
+    /// with the highlights' matcher, in reading order — and never its alts;
+    /// the row's focused match is the n-th highlight of exactly one
+    /// caption. The control: the same row without its caption row counts
+    /// nothing.
+    func testFindCountsTheCaptionsAsTheyAreHighlighted() {
+        guard let block = captionedRow(["Mode one", nil, "<em>mode</em> two, mode three"], theme: theme),
+              case .imageRow(let images) = block.content else { return XCTFail("no row") }
+        let results = DocumentSearch.computeMatches(in: [block], term: "mode", theme: theme)
+        XCTAssertEqual(results.matchBlockIds, Array(repeating: block.id, count: 3))
+        let strings = BlockLayout.ImageRow.captionStrings(images, theme: theme, fontScale: 1)
+        XCTAssertEqual(strings.map { $0.map { searchMatchRanges(in: $0, term: "mode").count } ?? 0 }, [1, 0, 2])
+        let focus = (0..<4).map { ImageRowView<EmptyView>.focusedOccurrences(in: strings, term: "mode", focused: $0) }
+        XCTAssertEqual(focus, [[0, nil, nil], [nil, nil, 0], [nil, nil, 1], [nil, nil, nil]])
+        XCTAssertEqual(DocumentSearch.computeMatches(in: [block], term: "alt", theme: theme).matchBlockIds, [])
+        // The control.
+        let bare = MarkdownBlock.imageRow(index: 0, images: images.map {
+            RowImage(url: $0.url, alt: $0.alt, link: $0.link, separator: $0.separator, width: $0.width)
+        }, sourceLine: 0)
+        XCTAssertEqual(DocumentSearch.computeMatches(in: [bare], term: "mode", theme: theme).matchBlockIds, [])
+    }
+
+    /// A selected row copies, in reading order, each picture's alt and its
+    /// caption under it, a blank line between two pictures; the row is
+    /// still selected whole. The control: a row without captions copies
+    /// its alts on one line, as before.
+    func testCopyReadsEachPicturesAltThenItsCaption() {
+        guard let block = captionedRow(["<em>First</em> caption", nil, "Third"], theme: theme) else {
+            return XCTFail("no row")
+        }
+        XCTAssertTrue(SelectionRows.isAtomic(block))
+        let whole = DocumentSelection(anchor: SelectionPoint(row: 0, offset: 0), focus: SelectionPoint(row: 0, offset: 1))
+        let pieces = SelectionRows.pieces(of: whole, blocks: [block], text: { _ in nil }, table: { _ in nil })
+        XCTAssertEqual(DocumentCopyBuilder.build(pieces).plain, "alt 0\nFirst caption\n\nalt 1\n\nalt 2\nThird")
+        // The control.
+        guard case .imageRow(let images) = block.content else { return XCTFail("no row") }
+        let bare = MarkdownBlock.imageRow(index: 0, images: images.map {
+            RowImage(url: $0.url, alt: $0.alt, link: $0.link, separator: $0.separator, width: $0.width)
+        }, sourceLine: 0)
+        let barePieces = SelectionRows.pieces(of: whole, blocks: [bare], text: { _ in nil }, table: { _ in nil })
+        XCTAssertEqual(DocumentCopyBuilder.build(barePieces).plain, "alt 0 alt 1 alt 2")
+    }
+
+    /// A note cited in a caption is numbered and listed, and its way back
+    /// leads to the row; a link in a caption is printed as a link (a
+    /// `PrintedLinks` unit of the row, in reading order). The control: a
+    /// row without captions has no unit.
+    func testNotesAndLinksInCaptionsAreTheRowsOnScreenAndOnPaper() {
+        let markdown = "<table>\n<tr>\n<td><img src=\"a.png\"></td>\n<td><img src=\"b.png\"></td>\n</tr>\n<tr>\n"
+            + "<td>See [the site](https://x.example)</td>\n<td>Noted[^n]</td>\n</tr>\n</table>\n\n[^n]: The note."
+        let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
+        guard let row = blocks.first, case .imageRow(let images) = row.content else { return XCTFail("no row") }
+        XCTAssertEqual(images.map { $0.caption.map { String($0.text.characters) } }, ["See the site", "Noted\u{00B9}"])
+        XCTAssertTrue(blocks.contains { $0.isFootnoteList }, "the note is listed")
+        let renderer = MarkdownRenderer(theme: theme)
+        XCTAssertEqual(FootnoteLinks.firstReferenceRow(to: 1, in: blocks, renderer: renderer), 0)
+        let anchors = PrintedLinks.Anchors(blocks: blocks, renderer: renderer)
+        XCTAssertTrue(PrintedLinks.mayHaveLinks(row))
+        let units = PrintedLinks.units(of: row, renderer: renderer, anchors: anchors)
+        XCTAssertEqual(units.map(\.links.count), [1, 1], "the caption's link and its note's, in reading order")
+        // The control.
+        let bare = MarkdownBlock.imageRow(index: 0, images: images.map {
+            RowImage(url: $0.url, alt: $0.alt, link: $0.link, separator: $0.separator, width: $0.width)
+        }, sourceLine: 0)
+        XCTAssertFalse(PrintedLinks.mayHaveLinks(bare))
+        XCTAssertTrue(PrintedLinks.units(of: bare, renderer: renderer, anchors: anchors).isEmpty)
+    }
+}

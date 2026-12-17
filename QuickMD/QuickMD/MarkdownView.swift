@@ -2035,10 +2035,17 @@ struct MarkdownView: View {
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .imageRow(let images):
+                // Captions (O28) are text views of the window, with the row's
+                // share of Find's highlights.
                 ImageRowView(images: images, theme: theme, documentURL: location?.contentURL, fontScale: scale,
                              contentWidth: column, heightCache: heightCache, alignment: block.drawnAlignment,
-                             onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) })
-                    .padding(.vertical, Metrics.imageOuterVerticalPadding)
+                             onEnlarge: presentGraphicPreview, onLink: { handleLinkActivation($0) },
+                             blockId: block.id, contentVersion: contentVersion,
+                             searchTerm: searchText, focusedOccurrence: focusedOcc) { _, caption, focused in
+                    RowCaptionView(attributed: caption, searchTerm: searchText, focusedOccurrence: focused,
+                                   onLink: { handleLinkActivation($0) })
+                }
+                .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .blockquote(let content, let level):
                 BlockquoteView(blockId: block.id, content: content, level: level, listInset: listInset,

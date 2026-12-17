@@ -136,6 +136,27 @@ enum SelectionRows {
         }
     }
 
+    /// A row with captions under its pictures (1.18, O28) as copied, in
+    /// reading order: each picture's alt (as a row's alt is copied), its
+    /// caption on the next line with its inline styles and links (RTF),
+    /// a blank line between two pictures; a picture with neither adds
+    /// nothing.
+    static func captionedRowText(_ images: [RowImage]) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        for image in images {
+            let alt = image.alt.trimmingCharacters(in: .whitespacesAndNewlines)
+            let caption = image.caption.flatMap { try? NSAttributedString($0.text, including: \.appKit) }
+            guard !alt.isEmpty || caption != nil else { continue }
+            if text.length > 0 { text.append(NSAttributedString(string: "\n\n")) }
+            text.append(NSAttributedString(string: alt))
+            if let caption {
+                if !alt.isEmpty { text.append(NSAttributedString(string: "\n")) }
+                text.append(caption)
+            }
+        }
+        return text
+    }
+
     /// An image row's copy text: the non-empty alts in order, a space
     /// between two pictures, a line break where the row has a hard break
     /// (a picture without alt adds nothing, as a lone image copies "").
@@ -204,8 +225,10 @@ enum SelectionRows {
         case .imageRow(let images):
             // A lone image copies its alt; a row its pictures' alts in
             // order, as GitHub's text of the paragraph reads them: a space
-            // between pictures, a line break at a hard break.
-            return selection.range(inRow: row, rowLength: 1) == nil ? nil : .image(alt: rowAltText(images))
+            // between pictures, a line break at a hard break. A row with
+            // captions (O28): each picture's alt, then its caption.
+            guard selection.range(inRow: row, rowLength: 1) != nil else { return nil }
+            return images.contains { $0.caption != nil } ? .text(captionedRowText(images)) : .image(alt: rowAltText(images))
         case .svgImage:
             return selection.range(inRow: row, rowLength: 1) == nil ? nil : .image(alt: "")
         case .mathBlock(let latex):

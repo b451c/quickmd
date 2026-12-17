@@ -6563,6 +6563,25 @@ enum BlockHeightMeasurer {
         }
     }
 
+    /// How wide `ns` is laid out on lines as long as it likes: its widest
+    /// line as TextKit sets it (`laidOut`), every paragraph flush left
+    /// first, so the width is the text's and not where a centred line
+    /// starts. A picture's caption (1.18, O28) is wrapped to this or its
+    /// picture's column (`BlockLayout.ImageRow.columnWidth`) — the window's
+    /// row and the measurer ask the same function.
+    static func unwrappedWidth(text ns: NSAttributedString) -> CGFloat {
+        autoreleasepool {
+            let flush = NSMutableAttributedString(attributedString: ns)
+            flush.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: flush.length)) { value, range, _ in
+                guard let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle else { return }
+                style.alignment = .left
+                flush.addAttribute(.paragraphStyle, value: style, range: range)
+            }
+            let (layoutManager, container, storage) = laidOut(flush, width: 100_000)
+            return withExtendedLifetime(storage) { layoutManager.usedRect(for: container).width }
+        }
+    }
+
     /// `exactHeight`, plus where the text's ink starts and ends — the edges
     /// `BlockLayout.Spacing` measures optical gaps from. ONE layout pass: the
     /// baselines are read from the layout `exactHeight` computes anyway.
@@ -6854,8 +6873,11 @@ enum BlockHeightMeasurer {
                 // the pictures this document has shown (their sizes) and
                 // loading squares for the rest; `.reported` like an image,
                 // so each picture that arrives or fails corrects the row.
-                heights.append(BlockLayout.ImageRow.rowHeight(images: images, imageSizes: imageSizes,
-                                                              fontScale: fontScale, contentWidth: column))
+                // Captions under the pictures (O28) as their text views show
+                // them.
+                heights.append(BlockLayout.ImageRow.rowHeight(
+                    images: images, imageSizes: imageSizes, fontScale: fontScale, contentWidth: column,
+                    captions: BlockLayout.ImageRow.captionStrings(images, theme: theme, fontScale: fontScale)))
                 kinds.append(.reported)
 
             case .svgImage(let source):

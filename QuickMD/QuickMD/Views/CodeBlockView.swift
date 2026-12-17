@@ -434,6 +434,21 @@ class SelfSizingTextView: DocumentCellTextView {
         selectionJoins = selectionController?.selectionJoins(for: self) ?? []
     }
 
+    /// Follow the document named by the environment without joining its
+    /// selection: a picture's caption in a row (1.18, O28). Its clicks go
+    /// to the controller and it refuses first responder, as every text view
+    /// of the document; it is registered for no block — the row is
+    /// selected whole (`SelectionRows.isAtomic`) and tints itself, so a
+    /// view registered for it would make the row draw no selection — and
+    /// the controller finds it for a click on a link
+    /// (`SelectionController.followingTextView`).
+    func followSelection(_ context: BlockSelectionContext?) {
+        if selectionBlockId != nil { detachSelection() }
+        selectionController = context?.controller
+        selectionCoveredRange = nil
+        selectionJoins = []
+    }
+
     /// Leave the document selection (the representable is being dismantled).
     func detachSelection() {
         if let controller = selectionController, let blockId = selectionBlockId {
