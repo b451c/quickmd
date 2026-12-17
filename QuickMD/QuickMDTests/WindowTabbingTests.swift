@@ -15,6 +15,7 @@ final class WindowTabbingTests: XCTestCase {
         var fakeFullScreen = false
         var fakeVisible = false
         var fakeTabs: [NSWindow]?
+        var fakeController: NSWindowController?
         private(set) var addedTabs: [NSWindow] = []
 
         convenience init(width: CGFloat = 600, height: CGFloat = 400) {
@@ -29,6 +30,9 @@ final class WindowTabbingTests: XCTestCase {
         }
         override var isVisible: Bool { fakeVisible }
         override var tabbedWindows: [NSWindow]? { fakeTabs }
+        override var windowController: NSWindowController? {
+            get { fakeController ?? super.windowController } set { super.windowController = newValue }
+        }
         override func addTabbedWindow(_ window: NSWindow, ordered: NSWindow.OrderingMode) {
             addedTabs.append(window)
         }
@@ -225,6 +229,404 @@ final class WindowTabbingTests: XCTestCase {
         let new = FakeWindow()
         XCTAssertTrue(WindowTabbing.joinExistingTabs(new, among: [lone, new], in: defaults))
         XCTAssertTrue(lone.addedTabs.count == 1 && lone.addedTabs.first === new, "a window without tabs takes it")
+    }
+
+    // MARK: - A window AppKit is still tabbing (issue #74)
+
+    /// What `joinAndSize` leaves for the next turn of the main queue, run when
+    /// the test says so.
+    private final class NextTurn {
+        private var blocks: [() -> Void] = []
+        var pending: Int { blocks.count }
+        func schedule(_ block: @escaping () -> Void) { blocks.append(block) }
+        func run() {
+            let due = blocks
+            blocks = []
+            due.forEach { $0() }
+        }
+        /// The first block only, as the main queue runs them: one per turn.
+        func runFirst() {
+            guard !blocks.isEmpty else { return }
+            blocks.removeFirst()()
+        }
+    }
+
+    /// A group of two visible tabs (every tab of a group reports `isVisible`)
+    /// and a new window, ordered in, not tabbed yet. The remembered size
+    /// (450) differs from the group's (600): a tab must keep the group's.
+    private func groupOfTwoAndANewWindow() -> (first: FakeWindow, last: FakeWindow, new: FakeWindow) {
+        defaults.set(450.0, forKey: "lastWindowFrameWidth")
+        defaults.set(400.0, forKey: "lastWindowFrameHeight")
+        let first = FakeWindow(width: 600)
+        let last = FakeWindow(width: 600)
+        for tab in [first, last] {
+            tab.fakeTabs = [first, last]
+            tab.fakeVisible = true
+        }
+        let new = FakeWindow(width: 600)
+        new.fakeVisible = true
+        return (first, last, new)
+    }
+
+    /// Issue #74: once the reader had resized the window, SwiftUI attached a
+    /// new document's view INSIDE AppKit's order-in, before AppKit tabbed the
+    /// window; the fallback merged it after some tab, AppKit added it again at
+    /// the end, and the tab bar kept the labels of the first add: tabs showing
+    /// each other's titles and documents. While AppKit tabs by itself nothing
+    /// is merged by hand at the attach; on the next turn AppKit's tab counts
+    /// as it is, keeps the group's frame and is sized once.
+    func testEachTabKeepsItsTitleBecauseOnlyAppKitTabsANewDocument() {
+        let (first, last, new) = groupOfTwoAndANewWindow()
+        let nextTurn = NextTurn()
+        var sized: [CGFloat] = []
+        WindowConfigurator.joinAndSize(new, among: { [first, last, new] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule) { sized.append($0.frame.width) }
+        XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty, "no hand merge inside AppKit's order-in")
+        XCTAssertTrue(sized.isEmpty, "sized once it is known where it belongs")
+        XCTAssertEqual(nextTurn.pending, 1)
+        // AppKit's own tabbing step, before the order-in returns.
+        for tab in [first, last, new] {
+            tab.fakeTabs = [first, last, new]
+        }
+        nextTurn.run()
+        drainMainQueue()
+        XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty, "AppKit's tab is not added a second time")
+        XCTAssertEqual(sized, [600], "sized once, as a tab")
+        XCTAssertEqual(new.frame.width, 600, "the group's frame, not the remembered size")
+        for tab in [first, last, new] {
+            tab.fakeTabs = nil  // the tab lists hold the windows strongly
+        }
+    }
+
+    /// A window AppKit left on its own by the next turn is merged by hand
+    /// then, after the group's last tab, and sized as a tab.
+    func testANewDocumentAppKitLeftAloneJoinsTheGroupOnTheNextTurn() {
+        let (first, last, new) = groupOfTwoAndANewWindow()
+        let nextTurn = NextTurn()
+        var sized: [CGFloat] = []
+        WindowConfigurator.joinAndSize(new, among: { [first, last, new] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule, shown: { _ in true }) { sized.append($0.frame.width) }
+        XCTAssertTrue(last.addedTabs.isEmpty, "not at the attach")
+        nextTurn.run()
+        drainMainQueue()
+        XCTAssertTrue(last.addedTabs.count == 1 && last.addedTabs.first === new, "after the group's last tab")
+        XCTAssertTrue(first.addedTabs.isEmpty)
+        XCTAssertEqual(sized, [600])
+        XCTAssertEqual(new.frame.width, 600, "a tab keeps the group's frame")
+        first.fakeTabs = nil
+        last.fakeTabs = nil
+    }
+
+    /// Two documents AppKit left on their own at once (a restore at launch
+    /// brings separate windows back untabbed): each joins the reader's
+    /// window, never the other new one, which made a second group beside it.
+    func testTwoDocumentsWaitingAtOnceJoinTheReadersWindowNotEachOther() {
+        let reader = FakeWindow(width: 600)
+        let second = FakeWindow(width: 600)
+        let third = FakeWindow(width: 600)
+        for window in [reader, second, third] {
+            window.fakeVisible = true
+        }
+        let nextTurn = NextTurn()
+        // Front to back, the newest first (`NSApp.orderedWindows`).
+        let frontToBack = { [third, second, reader] }
+        for new in [second, third] {
+            WindowConfigurator.joinAndSize(new, among: frontToBack, appKitTabs: true, in: defaults,
+                                           later: nextTurn.schedule, shown: { _ in true }, sized: nil)
+        }
+        XCTAssertEqual(nextTurn.pending, 2)
+        nextTurn.runFirst()
+        XCTAssertTrue(reader.addedTabs.count == 1 && reader.addedTabs.first === second,
+                      "the reader's window takes the first")
+        XCTAssertTrue(third.addedTabs.isEmpty, "never the other new window, still waiting")
+        for tab in [reader, second] {
+            tab.fakeTabs = [reader, second]
+        }
+        nextTurn.runFirst()
+        XCTAssertTrue(second.addedTabs.count == 1 && second.addedTabs.first === third,
+                      "the second after the reader's group's last tab")
+        drainMainQueue()
+        for tab in [reader, second] {
+            tab.fakeTabs = nil  // the tab lists hold the windows strongly
+        }
+    }
+
+    /// A new document AppKit left alone while the group it would join is not
+    /// on screen yet (a restore at launch, the document opened with it) waits
+    /// for the group: merged earlier, the group's front tab came back on
+    /// screen alone, under the group. Checked again at each change; while it
+    /// waits it is no host for another new document, which waits as well.
+    func testANewDocumentWaitsUntilTheGroupItJoinsIsOnScreen() {
+        let (first, last, new) = groupOfTwoAndANewWindow()
+        let other = FakeWindow(width: 600)
+        other.fakeVisible = true
+        let nextTurn = NextTurn()
+        let screen = NextTurn()
+        var groupShown = false
+        var sized: [CGFloat] = []
+        for window in [new, other] {
+            WindowConfigurator.joinAndSize(window, among: { [new, other, first, last] }, appKitTabs: true,
+                                           in: defaults, later: nextTurn.schedule,
+                                           shown: { $0 === first || $0 === last ? groupShown : true },
+                                           whenShown: screen.schedule) { sized.append($0.frame.width) }
+        }
+        nextTurn.run()
+        XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty, "not while the group is off screen")
+        XCTAssertTrue(new.addedTabs.isEmpty && other.addedTabs.isEmpty, "a waiting window is no host")
+        XCTAssertTrue(sized.isEmpty)
+        XCTAssertEqual(screen.pending, 2)
+        screen.run()  // a change, the group still off screen
+        XCTAssertTrue(last.addedTabs.isEmpty)
+        XCTAssertEqual(screen.pending, 2, "still waiting")
+        groupShown = true
+        screen.runFirst()
+        XCTAssertTrue(last.addedTabs.count == 1 && last.addedTabs.first === new,
+                      "joins once the group is on screen, after its last tab")
+        for tab in [first, last, new] {
+            tab.fakeTabs = [first, last, new]
+        }
+        screen.runFirst()
+        XCTAssertTrue(new.addedTabs.count == 1 && new.addedTabs.first === other,
+                      "the other one after the group's new last tab")
+        XCTAssertEqual(sized, [600, 600], "sized once each, as tabs")
+        XCTAssertEqual(screen.pending, 0)
+        drainMainQueue()
+        for tab in [first, last, new] {
+            tab.fakeTabs = nil  // the tab lists hold the windows strongly
+        }
+    }
+
+    /// A restore at launch brings a window the reader kept apart back on its
+    /// own, untabbed, beside the others: it stays a window of its own — at
+    /// once, nothing waits, nothing merges. A restored tab group stays a
+    /// group, and a NEW document still joins the front window.
+    func testWindowsTheReaderKeptApartComeBackApart() {
+        let (first, last, apart) = groupOfTwoAndANewWindow()
+        WindowTabbing.noteRestored([first, last, apart])
+        let nextTurn = NextTurn()
+        var sized = 0
+        WindowConfigurator.joinAndSize(apart, among: { [first, last, apart] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule) { _ in sized += 1 }
+        XCTAssertEqual(WindowTabbing.joining(apart, among: [first, last, apart], in: defaults), .standalone)
+        XCTAssertEqual(nextTurn.pending, 0, "a restored window does not wait")
+        drainMainQueue()
+        XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty, "never merged into the restored group")
+        XCTAssertEqual(sized, 1)
+        XCTAssertEqual(WindowTabbing.joining(last, among: [first, last, apart], in: defaults), .tab,
+                       "a restored group stays a group")
+        let new = FakeWindow(width: 600)
+        new.fakeVisible = true
+        WindowConfigurator.joinAndSize(new, among: { [first, last, apart, new] }, frontToBack: { [new, first] },
+                                       appKitTabs: true, in: defaults, later: nextTurn.schedule,
+                                       shown: { _ in true }, sized: nil)
+        nextTurn.run()
+        XCTAssertTrue(last.addedTabs.count == 1 && last.addedTabs.first === new,
+                      "a new document joins the front window, after its last tab")
+        drainMainQueue()
+        first.fakeTabs = nil
+        last.fakeTabs = nil
+    }
+
+    /// A window restoration brought back keeps the size the reader left it
+    /// with, not the remembered size of the last window resized; a window
+    /// opened on its own still takes the remembered size.
+    func testARestoredWindowKeepsTheSizeItWasLeftWith() {
+        defaults.set(450.0, forKey: "lastWindowFrameWidth")
+        defaults.set(400.0, forKey: "lastWindowFrameHeight")
+        let restored = FakeWindow(width: 640, height: 480)
+        restored.fakeVisible = true
+        let left = restored.frame.size
+        WindowTabbing.noteRestored([restored])
+        let opened = FakeWindow(width: 640, height: 480)
+        opened.fakeVisible = true
+        var sized: [CGFloat] = []
+        for window in [restored, opened] {
+            WindowConfigurator.joinAndSize(window, among: { [window] }, appKitTabs: true, in: defaults,
+                                           sized: { sized.append($0.frame.width) })
+        }
+        drainMainQueue()
+        XCTAssertEqual(restored.frame.size, left, "the size it was left with")
+        XCTAssertEqual(opened.frame.width, 450, "a new window of its own: the remembered size")
+        XCTAssertEqual(sized, [640, 450], "each sized once")
+    }
+
+    /// The windows that exist when AppKit says it has finished restoring are
+    /// the restored ones; later windows (a document opened at the same
+    /// launch) are not, and the note is taken once.
+    func testTheWindowsPresentWhenRestorationEndsAreTheRestoredOnes() {
+        let center = NotificationCenter()
+        let restored = FakeWindow(width: 600)
+        let later = FakeWindow(width: 600)
+        let host = FakeWindow(width: 600)
+        for window in [restored, later, host] {
+            window.fakeVisible = true
+        }
+        var present: [NSWindow] = [restored, host]
+        WindowTabbing.watchRestorationAtLaunch(center: center, windows: { present })
+        XCTAssertEqual(WindowTabbing.joining(restored, among: [host, restored], in: defaults), .merge,
+                       "nothing is restored before AppKit says so")
+        center.post(name: NSApplication.didFinishRestoringWindowsNotification, object: nil)
+        present.append(later)
+        center.post(name: NSApplication.didFinishRestoringWindowsNotification, object: nil)
+        XCTAssertEqual(WindowTabbing.joining(restored, among: [host, restored], in: defaults), .standalone)
+        XCTAssertEqual(WindowTabbing.joining(later, among: [host, later], in: defaults), .merge,
+                       "a window made after the restore is a new document")
+    }
+
+    /// A launch document's view can attach BEFORE the view of a window state
+    /// restoration brought back (macOS 27.2, 2 of 14 launches): that window is
+    /// a host all the same while it shows a document, and the new document
+    /// joins it instead of staying a window of its own; a restored window
+    /// without a document (Settings) is never a host.
+    func testANewDocumentJoinsARestoredWindowWhoseViewAttachesLater() {
+        let restored = FakeWindow(width: 600)
+        restored.fakeVisible = true
+        restored.fakeController = ShowingDocument(window: nil)
+        let settings = FakeWindow(width: 600)
+        settings.fakeVisible = true
+        WindowTabbing.noteRestored([restored, settings])
+        XCTAssertTrue(WindowTabbing.hostCandidates.contains { $0 === restored }, "its view still to come")
+        XCTAssertFalse(WindowTabbing.hostCandidates.contains { $0 === settings }, "no document, no host")
+        let new = FakeWindow(width: 600)
+        new.fakeVisible = true
+        let nextTurn = NextTurn()
+        WindowConfigurator.joinAndSize(new, frontToBack: { [settings, restored] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule, shown: { _ in true }, sized: nil)
+        nextTurn.run()
+        XCTAssertTrue(restored.addedTabs.count == 1 && restored.addedTabs.first === new,
+                      "joins the restored window, not a window of its own")
+        XCTAssertTrue(settings.addedTabs.isEmpty)
+        drainMainQueue()
+    }
+
+    /// A window controller that shows a document, without AppKit's document
+    /// machinery (a real `NSDocument` reaches `NSDocumentController.shared`).
+    private final class ShowingDocument: NSWindowController {
+        private let shownDocument = NSObject()
+        override var document: AnyObject? { get { shownDocument } set {} }
+    }
+
+    /// A document closed before its turn (the window not freed yet) does not
+    /// come back as a tab of the group: no hand merge, sized as a window.
+    func testADocumentClosedBeforeItsTurnDoesNotComeBackAsATab() {
+        let (first, last, new) = groupOfTwoAndANewWindow()
+        let nextTurn = NextTurn()
+        var sized = 0
+        WindowConfigurator.joinAndSize(new, among: { [first, last, new] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule) { _ in sized += 1 }
+        new.fakeVisible = false  // the reader closed it
+        nextTurn.run()
+        drainMainQueue()
+        XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty, "a closed window is never merged")
+        XCTAssertEqual(sized, 1, "sized as before")
+        first.fakeTabs = nil
+        last.fakeTabs = nil
+    }
+
+    /// Where AppKit does not tab (a process launched with separate windows,
+    /// the option switched off since), nothing else adds the window: it is
+    /// merged at the attach, as before, and nothing waits.
+    func testWithoutAppKitsTabbingANewDocumentJoinsAtOnce() {
+        let (first, last, new) = groupOfTwoAndANewWindow()
+        let nextTurn = NextTurn()
+        var sized: [CGFloat] = []
+        WindowConfigurator.joinAndSize(new, among: { [first, last, new] }, appKitTabs: false, in: defaults,
+                                       later: nextTurn.schedule) { sized.append($0.frame.width) }
+        XCTAssertTrue(last.addedTabs.count == 1 && last.addedTabs.first === new, "merged at the attach")
+        XCTAssertEqual(nextTurn.pending, 0)
+        XCTAssertEqual(sized, [600])
+        first.fakeTabs = nil
+        last.fakeTabs = nil
+    }
+
+    /// A window already tabbed at the attach, or one of its own, is sized at
+    /// once whatever AppKit does: only a window a group could still take waits.
+    func testATabOrAWindowOfItsOwnDoesNotWait() {
+        let (first, last, new) = groupOfTwoAndANewWindow()
+        let nextTurn = NextTurn()
+        var sized = 0
+        for tab in [first, last, new] {
+            tab.fakeTabs = [first, last, new]
+        }
+        WindowConfigurator.joinAndSize(new, among: { [first, last, new] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule) { _ in sized += 1 }
+        XCTAssertEqual(sized, 1, "AppKit tabbed it before the attach")
+        for tab in [first, last, new] {
+            tab.fakeTabs = nil
+        }
+        setSeparateWindows(true)
+        let own = FakeWindow()
+        own.fakeVisible = true
+        WindowConfigurator.joinAndSize(own, among: { [first, own] }, appKitTabs: true, in: defaults,
+                                       later: nextTurn.schedule) { _ in sized += 1 }
+        drainMainQueue()
+        XCTAssertEqual(sized, 2, "a window of its own")
+        XCTAssertEqual(nextTurn.pending, 0)
+        XCTAssertTrue(first.addedTabs.isEmpty && last.addedTabs.isEmpty)
+    }
+
+    /// Two windows open (separate windows switched off since): a new document
+    /// joins the FRONT window's tabs whatever order the registry lists the
+    /// windows in, as AppKit's own tabbing does. A window the window server
+    /// does not list (a tab not shown) comes after the ones it lists.
+    func testANewDocumentJoinsTheFrontWindowsTabs() {
+        for registry in [[0, 1], [1, 0]] {
+            let front = FakeWindow(width: 600)
+            let back = FakeWindow(width: 600)
+            front.fakeVisible = true
+            back.fakeVisible = true
+            let new = FakeWindow(width: 600)
+            let registered = registry.map { [front, back][$0] } + [new]
+            let hosts = WindowTabbing.frontToBack(registered, ordered: [new, front, back])
+            XCTAssertTrue(WindowTabbing.joinExistingTabs(new, among: hosts, in: defaults))
+            XCTAssertTrue(front.addedTabs.count == 1 && front.addedTabs.first === new,
+                          "the front window takes it (registry order \(registry))")
+            XCTAssertTrue(back.addedTabs.isEmpty, "never the back window (registry order \(registry))")
+        }
+        let shown = FakeWindow()
+        let hidden = FakeWindow()
+        let other = FakeWindow()
+        XCTAssertTrue(WindowTabbing.frontToBack([hidden, other, shown], ordered: [shown])
+            .elementsEqual([shown, hidden, other], by: ===), "unlisted ones last, in their own order")
+    }
+
+    /// The attach itself puts the registered windows in AppKit's front-to-back
+    /// order before it picks a host: a new document joins the front window
+    /// whether it is merged at once or on the next turn, even when the
+    /// registry lists the back window first.
+    func testAnOpenedDocumentJoinsTheFrontWindowNotTheFirstRegistered() {
+        for appKitTabs in [false, true] {
+            let front = FakeWindow(width: 600)
+            let back = FakeWindow(width: 600)
+            let new = FakeWindow(width: 600)
+            for window in [front, back, new] {
+                window.fakeVisible = true
+            }
+            let nextTurn = NextTurn()
+            WindowConfigurator.joinAndSize(new, among: { [back, front, new] }, frontToBack: { [new, front, back] },
+                                           appKitTabs: appKitTabs, in: defaults, later: nextTurn.schedule,
+                                           shown: { _ in true }, sized: nil)
+            nextTurn.run()
+            XCTAssertTrue(front.addedTabs.count == 1 && front.addedTabs.first === new,
+                          "the front window takes it (AppKit tabs: \(appKitTabs))")
+            XCTAssertTrue(back.addedTabs.isEmpty, "never the back window (AppKit tabs: \(appKitTabs))")
+        }
+        drainMainQueue()
+    }
+
+    /// AppKit tabs by itself under "always" with automatic tabbing allowed,
+    /// or for a window that prefers tabs; never under "manual" / "In Full
+    /// Screen", with the global flag off, or for a window that refuses.
+    func testAppKitTabsByItselfOnlyUnderAlwaysWithAutomaticTabbing() {
+        let window = FakeWindow()
+        XCTAssertTrue(WindowTabbing.appKitTabs(window, preference: .always, automaticTabbing: true))
+        XCTAssertFalse(WindowTabbing.appKitTabs(window, preference: .manual, automaticTabbing: true))
+        XCTAssertFalse(WindowTabbing.appKitTabs(window, preference: .inFullScreen, automaticTabbing: true))
+        XCTAssertFalse(WindowTabbing.appKitTabs(window, preference: .always, automaticTabbing: false))
+        window.tabbingMode = .disallowed
+        XCTAssertFalse(WindowTabbing.appKitTabs(window, preference: .always, automaticTabbing: true))
+        window.tabbingMode = .preferred
+        XCTAssertTrue(WindowTabbing.appKitTabs(window, preference: .manual, automaticTabbing: true))
     }
 
     // MARK: - First size, then the column's floor

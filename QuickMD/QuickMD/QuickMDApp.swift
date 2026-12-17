@@ -27,6 +27,9 @@ struct QuickMDApp: App {
         // per process, so a change in Settings goes through
         // `WindowTabbing.applyWindowPreference()` instead.
         WindowTabbing.applyWindowPreferenceAtLaunch()
+        // Windows state restoration brings back keep the layout the reader
+        // left: a window kept apart is never merged into a group.
+        WindowTabbing.watchRestorationAtLaunch()
     }
 
     var body: some Scene {
