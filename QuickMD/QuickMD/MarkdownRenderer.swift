@@ -3578,7 +3578,13 @@ struct MarkdownRenderer: Sendable {
             }
             return false
         }
-        return tags.layout.contains { closes($0.tag.name) } ? line : String(rest)
+        // Each NAME is looked for once: the names are only the layout ones
+        // (`HTMLBlockSyntax.layoutTags`, a handful), so a lead of a thousand
+        // `<div>`s scans the rest a few times, never its tags times its
+        // length (rev-h12: `> ` + `<div>` x 4000 over 4000 lines took 8 s
+        // to open).
+        var asked = Set<String>()
+        return tags.layout.contains { asked.insert($0.tag.name).inserted && closes($0.tag.name) } ? line : String(rest)
     }
 
     /// The ATX heading a body line the join read as one stands for: the

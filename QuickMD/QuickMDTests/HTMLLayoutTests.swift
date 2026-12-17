@@ -957,6 +957,21 @@ extension HTMLLayoutTests {
         #endif
     }
 
+    /// A wrapper lead of many layout tags over a long paragraph that
+    /// closes none of them costs the paragraph once per tag NAME, not its
+    /// tags times its length (`withoutLoneLead`, rev-h12: `> ` + `<div>`
+    /// x 4000 over 4000 lines took 8 s to open). CPU at n and 8n
+    /// (`CostScaling`); the drawn text shows the lead is still dropped.
+    func testAWrapperLeadOfManyTagsCostsTheParagraphOnce() {
+        XCTAssertEqual(drawn("> <div><div><p>\n> word\n> word"), ["quote1 \"word word\""])
+        let cost = CostScaling.compare(small: 200, limit: 24) { n in
+            let body = String(repeating: "<div>", count: n) + "\n"
+                + Array(repeating: "word word", count: n).joined(separator: "\n")
+            return { _ = MarkdownRenderer.quotedBodyLines(body, definitions: .none) }
+        }
+        XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+
     // MARK: `<a href>` wrapper lines
 
     fileprivate func pictures(_ markdown: String) -> [String] {
