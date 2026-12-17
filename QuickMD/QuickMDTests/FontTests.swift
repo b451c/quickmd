@@ -446,6 +446,137 @@ final class FontTests: XCTestCase {
         }
     }
 
+    // MARK: - A script's ink stays inside its text
+
+    /// A sub- or superscript at a text's edge keeps its ink inside the text
+    /// view, which is as tall as the measurer says (`TaskBoxLine.scriptInkAbove`,
+    /// `scriptInkBelow`, 1.18): a subscript's g, j and brackets, two steps deep, on a block's
+    /// last line, a superscript's accent and brackets on its first, in every
+    /// kind the window draws text in, both Spacing looks, at 100 and 200 %:
+    /// the text's glyphs drawn unclipped on a 1× and a 2× bitmap leave no
+    /// ink above the view's top or below its bottom. (In Compact a
+    /// paragraph's x<sub>j</sub> lost the foot of its j at the row's edge.)
+    /// The control is the same strings laid out without the room (print's
+    /// rule, `TaskBoxLine.printRule`): in Compact every one has ink past its
+    /// height, and is that much shorter than the window's. Plain words carry
+    /// no descender or accent, so only a script's ink is counted; no pixel of
+    /// a face is pinned, only "none" against "some".
+    func testAScriptsInkAtATextsEdgeStaysInsideItsText() throws {
+        let content = "x<sup>(Á)</sup> Å<sup>Ż</sup> note a<sub>g</sub> x<sub>j</sub> c<sub>(x)</sub> n<sub>x<sub>gj</sub></sub>"
+        let kinds: [(name: String, markdown: String)] = [
+            ("paragraph", content), ("quote", "> " + content), ("alert", "> [!NOTE]\n> " + content),
+            ("item", "- " + content), ("ordered", "1. " + content), ("task", "- [ ] " + content),
+            ("summary", "<details open><summary>" + content + "</summary>\n\nInside.\n\n</details>"),
+            ("h1", "# " + content), ("h2", "## " + content), ("h3", "### " + content),
+            ("footnote", "A note[^n].\n\n[^n]: " + content), ("definition", "Term\n: " + content),
+            ("centred", "<p align=\"center\">" + content + "</p>"),
+        ]
+        let width: CGFloat = 700
+        var failures: [String] = []
+        var checked = 0
+        for spacing in [BodySpacing.compact, .comfortable] {
+            let theme = theme(body: nil).withSpacing(spacing)
+            for zoom in [CGFloat(1), 2] {
+                for kind in kinds {
+                    let blocks = MarkdownBlockParser(theme: theme).parse(kind.markdown)
+                    let converted = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: zoom,
+                                                                contentWidth: width, math: Self.noMath).converted
+                    let strings = blocks.compactMap { converted[$0.id] }.filter(Self.holdsScript)
+                    if strings.isEmpty { failures.append("\(kind.name): no text with a script") }
+                    for ns in strings {
+                        checked += 1
+                        let label = "\(kind.name) \(spacing) @\(zoom)"
+                        let view = documentView(text: ns, width: width)
+                        let (layoutManager, container) = (view.layoutManager!, view.textContainer!)
+                        let height = TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
+                        if height != BlockHeightMeasurer.exactHeight(text: ns, width: width) {
+                            failures.append("\(label): drawn \(height), measured otherwise")
+                        }
+                        for scale in [CGFloat(1), 2] {
+                            let outside = try inkOutside(layoutManager, container, height: height, width: width,
+                                                         scale: scale)
+                            if outside.count > 0 { failures.append("\(label) \(scale)x: \(outside) past the view") }
+                        }
+                        guard spacing == .compact else { continue }
+                        // The control: the same string with print's rule.
+                        let storage = NSTextStorage(attributedString: ns)
+                        let printed = NSLayoutManager()
+                        printed.delegate = TaskBoxLine.printRule(for: ns)
+                        let printedContainer = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+                        printedContainer.lineFragmentPadding = 0
+                        printed.addTextContainer(printedContainer)
+                        storage.addLayoutManager(printed)
+                        printed.ensureLayout(for: printedContainer)
+                        let printedHeight = TableTextBuilder.textHeight(layoutManager: printed,
+                                                                        container: printedContainer)
+                        if printedHeight >= height { failures.append("\(label): no room added (\(height))") }
+                        for scale in [CGFloat(1), 2] {
+                            let outside = try withExtendedLifetime(storage) {
+                                try inkOutside(printed, printedContainer, height: printedHeight, width: width,
+                                               scale: scale)
+                            }
+                            if outside.count == 0 { failures.append("\(label) \(scale)x: the control lost no ink") }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(checked, kinds.count * 4, "every kind, both looks, both zooms")
+        XCTAssertEqual(failures, [], "\(failures.count) failures in \(checked) texts")
+    }
+
+    private static func holdsScript(_ string: NSAttributedString) -> Bool {
+        var found = false
+        string.enumerateAttribute(.script, in: NSRange(location: 0, length: string.length)) { value, _, stop in
+            if value != nil { found = true; stop.pointee = true }
+        }
+        return found
+    }
+
+    /// Ink outside a text `height` tall: what a view that tall clips.
+    private struct InkOutside: CustomStringConvertible {
+        /// Pixels of ink (alpha over a quarter) above the top and below the bottom.
+        var above = 0, below = 0
+        /// The strongest of them (0 … 255).
+        var alpha = 0
+
+        var count: Int { above + below }
+        var description: String { "\(above) px above, \(below) below, alpha up to \(alpha)" }
+    }
+
+    /// The ink `layoutManager`'s glyphs, drawn unclipped `scale`× on a
+    /// transparent bitmap `width` wide, leave above the text's top or below
+    /// `height`.
+    private func inkOutside(_ layoutManager: NSLayoutManager, _ container: NSTextContainer, height: CGFloat,
+                            width: CGFloat, scale: CGFloat) throws -> InkOutside {
+        let margin: CGFloat = 16
+        let size = NSSize(width: width, height: height + 2 * margin)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(width * scale), pixelsHigh: Int(size.height * scale),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = size
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
+        context.setShouldSmoothFonts(false)
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        layoutManager.drawGlyphs(forGlyphRange: layoutManager.glyphRange(for: container),
+                                 at: NSPoint(x: 0, y: margin))
+        NSGraphicsContext.restoreGraphicsState()
+        let pixels = try XCTUnwrap(bitmap.bitmapData)
+        let top = Int(margin * scale), bottom = Int((margin + height) * scale)
+        var outside = InkOutside()
+        for y in 0..<bitmap.pixelsHigh where y < top || y >= bottom {
+            for x in 0..<bitmap.pixelsWide where pixels[y * bitmap.bytesPerRow + x * 4 + 3] > 64 {
+                if y < top { outside.above += 1 } else { outside.below += 1 }
+                outside.alpha = max(outside.alpha, Int(pixels[y * bitmap.bytesPerRow + x * 4 + 3]))
+            }
+        }
+        return outside
+    }
+
     // MARK: - Task boxes keep the plain item's line
 
     private static let boxes: [Character] = ["☐", "☑"]

@@ -52,23 +52,49 @@ extension NSAttributedString.Key {
 /// ONE rule for every TextKit stack that lays out document text: a text view
 /// (its storage's delegate, `configureForSelfSizing`), a text view's measuring stack
 /// (`addMeasuringStack`), the measurer (`BlockHeightMeasurer.laidOut`) and
-/// print's line breaks (`PrintedText.windowLines`) make it their layout
-/// manager's delegate, so the measured row is the drawn one (constraint 1) —
+/// print's line breaks (`PrintedText.windowLines`, as `printRule`) make it
+/// their layout manager's delegate, so the measured row is the drawn one (constraint 1) —
 /// but only for a string that holds one of its marks (`needsRule`; today a
 /// task box or a quote's code box): on any other the
 /// rule changes no line, and a delegate costs TextKit a callback per line
 /// fragment (cost bisect 2026-11-28: 3 % of a list's measure). A box line's
 /// change is cached per runs of metrics (`LineRuns`).
+///
+/// The window's stacks also give a script's ink room at a text's top
+/// (`scriptInkAbove`, 1.18; its bottom: `scriptInkBelow`); print's
+/// (`printRule`) do not: paper does not clip a text's ink.
 final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegate, @unchecked Sendable {
 
-    /// The one instance every stack uses (a layout manager holds its
-    /// delegate weakly).
-    static let rule = TaskBoxLine()
+    /// The one instance every window stack uses — a text view's, its
+    /// measuring stack, the measurer (a layout manager holds its delegate
+    /// weakly).
+    static let rule = TaskBoxLine(roomForScriptInk: true)
+
+    /// The instance print's stacks use (`PrintedLines.windowLines`,
+    /// `TextKitParagraph`, `PrintRhythm`'s ink): the same lines without
+    /// room for a script's ink (`scriptInkAbove`, `scriptInkBelow`). Print draws a text's lines unclipped
+    /// (`PrintRhythm.segmentClip` lets bare text's ink out, a box's text
+    /// sits inside its padding: every foot and accent of a script prints
+    /// whole, measured 2026-12-17), so a printed block keeps its height.
+    static let printRule = TaskBoxLine(roomForScriptInk: false)
+
+    /// Whether a text's first line gets `scriptInkAbove` (the window's rule).
+    private let roomForScriptInk: Bool
+
+    private init(roomForScriptInk: Bool) {
+        self.roomForScriptInk = roomForScriptInk
+        super.init()
+    }
 
     /// The delegate a stack laying out `string` takes: `rule` when the string
     /// needs it (`needsRule`), none otherwise (the rule would change no line).
     static func rule(for string: NSAttributedString) -> TaskBoxLine? {
         needsRule(string) ? rule : nil
+    }
+
+    /// `rule(for:)` for print's stacks: `printRule`.
+    static func printRule(for string: NSAttributedString) -> TaskBoxLine? {
+        needsRule(string) ? printRule : nil
     }
 
     /// The marks whose lines this rule changes, one key per mark: a string
@@ -151,7 +177,8 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         let line = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
         var changed = false
         let box = Self.box(in: storage, line: line)
-        if box != nil || Self.holdsScript(storage, line: line) {
+        let holdsScript = Self.holdsScript(storage, line: line)
+        if box != nil || holdsScript {
             let change = change(in: storage, line: line, box: box ?? NSRange(location: NSNotFound, length: 0),
                                 lineFragment: lineFragmentRect.pointee, container: textContainer)
             if change.height > 0 {
@@ -160,6 +187,18 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
                 baselineOffset.pointee -= change.baseline
                 changed = true
             }
+        }
+        // A script's ink above the text's top gets its room: the first line
+        // grows by it, its glyphs moving down with the baseline
+        // (`scriptInkAbove`; the room below is the text's height's,
+        // `scriptInkBelow`).
+        if holdsScript, roomForScriptInk, line.location == 0,
+           let room = Self.scriptInkAbove(in: storage, line: line, glyphs: glyphRange, layoutManager: layoutManager,
+                                          baseline: baselineOffset.pointee) {
+            lineFragmentRect.pointee.size.height += room
+            lineFragmentUsedRect.pointee.size.height += room
+            baselineOffset.pointee += room
+            changed = true
         }
         // The same rule lays out a quoted code box's vertical padding
         // (`QuotedCodeBox`, 1.17) on the box's first and last line
@@ -189,6 +228,114 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         guard next < NSMaxRange(line) else { return nil }
         return storage.attribute(.taskBox, at: next, longestEffectiveRange: &run, in: line) != nil ? run : nil
     }
+
+    // MARK: Room for a script's ink at a text's edges (1.18)
+    //
+    // The rule keeps a script line at the face's pitch (`change`), so a
+    // script's ink may reach past its line: a subscript's g, j, p, q, y or
+    // bracket below, a superscript's accent or bracket above. Between two
+    // lines of one text that is ink in the line next to it, as in a book. At
+    // the text's edge it is past the text view's bounds, which clip it on
+    // macOS 13 (every view clips to its bounds there; `clipsToBounds` is
+    // macOS 14's), and past its row's, which clip it in every version: in
+    // Compact a paragraph's x<sub>j</sub> lost the foot of its j (system
+    // face, 100 %: 1.46 pt below the view; Georgia, 300 %: 5.1 pt), and a
+    // superscript's Å its ring at a view's top (1.0 pt; Hiragino Sans, 300 %:
+    // 9.3 pt), measured 2026-12-17. So a text is taller by exactly the ink
+    // that leaves it, for the view and the measurer alike (one rule, one
+    // height function): a block with a script grows only where its ink needs
+    // it, and the script's size, drop and raise and the lines' pitch stay as
+    // they were. Above, the first line grows (`scriptInkAbove`, the glyphs
+    // moving down); below, the text's height takes the room after its last
+    // line (`scriptInkBelow`), so the last line's own box — a selection's or
+    // a Find match's band — stays the line's.
+    //
+    // The ink is the glyphs' outlines (`CTFontGetBoundingRectsForGlyphs`) at
+    // the run's baseline offset, and `scriptInkMargin` past them; an
+    // attachment (a formula) is its line's box already. A table's cell (a
+    // text block) has its padding around it and is left alone, as is a text
+    // ending in a line break (its empty last line is below).
+
+    /// The room the scripts of `line` (characters of `storage`, the text's
+    /// first line, laid out as `glyphs`) need above the line's top, whose
+    /// baseline is `baseline` below it: nil when none.
+    static func scriptInkAbove(in storage: NSAttributedString, line: NSRange, glyphs: NSRange,
+                               layoutManager: NSLayoutManager, baseline: CGFloat) -> CGFloat? {
+        guard !inTextBlock(storage, line: line) else { return nil }
+        var reach = -CGFloat.greatestFiniteMagnitude
+        forEachScriptPiece(in: storage, line: line, glyphs: glyphs, layoutManager: layoutManager) { ink, offset, _ in
+            reach = max(reach, offset + ink.maxY)
+        }
+        let room = reach + scriptInkMargin - baseline
+        return room > 0 ? room : nil
+    }
+
+    /// The room the scripts of the text laid out by `layoutManager` in
+    /// `container` need below its last line's used rect: 0 when none, and
+    /// always 0 for a stack without the window's rule (a string without a
+    /// mark, print's stacks). Added to the text's height
+    /// (`TableTextBuilder.textHeight`) — the view's and the measurer's.
+    static func scriptInkBelow(layoutManager: NSLayoutManager, container: NSTextContainer) -> CGFloat {
+        guard layoutManager.delegate === rule, let storage = layoutManager.textStorage, storage.length > 0,
+              !isNewline(storage.string as NSString, at: storage.length - 1) else { return 0 }
+        let glyphCount = layoutManager.numberOfGlyphs
+        guard glyphCount > 0 else { return 0 }
+        var glyphs = NSRange()
+        let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyphCount - 1, effectiveRange: &glyphs)
+        let line = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        guard holdsScript(storage, line: line), !inTextBlock(storage, line: line) else { return 0 }
+        var lowest = -CGFloat.greatestFiniteMagnitude
+        forEachScriptPiece(in: storage, line: line, glyphs: glyphs, layoutManager: layoutManager) { ink, _, first in
+            // Where TextKit set the piece: on the line's baseline, moved by its offset.
+            lowest = max(lowest, fragment.minY + layoutManager.location(forGlyphAt: first).y - ink.minY)
+        }
+        let room = lowest + scriptInkMargin - layoutManager.usedRect(for: container).maxY
+        return max(0, room)
+    }
+
+    /// Calls `body` for each run of `line`'s script characters in one font
+    /// and baseline offset that draws glyphs: their ink (the union of the
+    /// glyphs' outlines, y up from their baseline), the run's baseline
+    /// offset and its first drawn glyph.
+    private static func forEachScriptPiece(in storage: NSAttributedString, line: NSRange, glyphs: NSRange,
+                                           layoutManager: NSLayoutManager,
+                                           _ body: (CGRect, CGFloat, Int) -> Void) {
+        storage.enumerateAttribute(.script, in: line) { value, run, _ in
+            guard value != nil else { return }
+            storage.enumerateAttributes(in: run) { attributes, piece, _ in
+                guard attributes[.attachment] == nil, let font = attributes[.font] as? NSFont else { return }
+                let offset = (attributes[.baselineOffset] as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0
+                let pieceGlyphs = NSIntersectionRange(
+                    layoutManager.glyphRange(forCharacterRange: piece, actualCharacterRange: nil), glyphs)
+                var drawn: [CGGlyph] = []
+                var first = -1
+                for index in pieceGlyphs.location..<NSMaxRange(pieceGlyphs) {
+                    let property = layoutManager.propertyForGlyph(at: index)
+                    guard !property.contains(.null), !property.contains(.controlCharacter) else { continue }
+                    if first < 0 { first = index }
+                    drawn.append(layoutManager.cgGlyph(at: index))
+                }
+                guard first >= 0 else { return }
+                let ink = CTFontGetBoundingRectsForGlyphs(font as CTFont, .horizontal, drawn, nil, drawn.count)
+                guard !ink.isNull, !ink.isEmpty else { return }
+                body(ink, offset, first)
+            }
+        }
+    }
+
+    /// Whether `line` is in a table's cell (its paragraph has text blocks).
+    private static func inTextBlock(_ storage: NSAttributedString, line: NSRange) -> Bool {
+        guard line.length > 0, line.location < storage.length else { return false }
+        let style = storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle
+        return style?.textBlocks.isEmpty == false
+    }
+
+    /// The room a script's ink keeps from a text's edge: half a point.
+    /// AppKit draws a line's glyphs on its baseline rounded to the screen's
+    /// pixels, up to half a pixel from where TextKit set it; on a 1× screen
+    /// an outline touching the edge lost its last row of ink half the time
+    /// (an H1's subscript foot, measured 2026-12-17).
+    static let scriptInkMargin: CGFloat = 0.5
 
     /// Whether `line` (characters of `storage`) holds a sub- or superscript
     /// run: one attribute lookup (as `box`).

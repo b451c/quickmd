@@ -651,7 +651,8 @@ enum TableTextBuilder {
     }
 
     /// The height of a TEXT row's laid-out string (a paragraph, a quote's
-    /// or an alert's body): `ceil(usedRect)` — or, when the string ends
+    /// or an alert's body): `ceil(usedRect)`, a script's foot below the last
+    /// line included (`TaskBoxLine.scriptInkBelow`, 1.18) — or, when the string ends
     /// inside a table of a quote's body (v1.18: its last cell's "\n" is the
     /// string's last character, `QuotedTableBox`), `tableHeight`, as a table
     /// row is measured, so the extra line fragment below the table is not
@@ -663,7 +664,9 @@ enum TableTextBuilder {
            storage.attribute(.quotedTable, at: storage.length - 1, effectiveRange: nil) != nil {
             return tableHeight(layoutManager: layoutManager, container: container)
         }
-        return ceil(layoutManager.usedRect(for: container).height)
+        // A script's foot below the last line is the text's too (`TaskBoxLine.scriptInkBelow`).
+        return ceil(layoutManager.usedRect(for: container).height
+                    + TaskBoxLine.scriptInkBelow(layoutManager: layoutManager, container: container))
     }
 
     /// Height of `string` laid out at `width` by a standalone TextKit 1 stack,

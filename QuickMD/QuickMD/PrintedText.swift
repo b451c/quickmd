@@ -567,7 +567,7 @@ enum PrintedText {
         }
         let storage = NSTextStorage(attributedString: appKit)
         let manager = NSLayoutManager()
-        manager.delegate = TaskBoxLine.rule(for: appKit)
+        manager.delegate = TaskBoxLine.printRule(for: appKit)
         let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         manager.addTextContainer(container)
@@ -1483,7 +1483,7 @@ struct TextKitParagraph {
 
         let storage = NSTextStorage(attributedString: string)
         let manager = NSLayoutManager()
-        manager.delegate = TaskBoxLine.rule(for: string)
+        manager.delegate = TaskBoxLine.printRule(for: string)
         let container = NSTextContainer(size: NSSize(width: column, height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
         manager.addTextContainer(container)

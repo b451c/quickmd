@@ -6635,12 +6635,17 @@ enum BlockHeightMeasurer {
     /// every stack it lays out, and one measure pass lays out every text row —
     /// thousands in a prose document, whose peak memory grew with the row
     /// count (5000 paragraphs: 37.7 MB → 26.1 MB, no time cost).
-    static func textInk(text ns: NSAttributedString, width: CGFloat) -> BlockLayout.Spacing.TextInk {
-        autoreleasepool { textInkInPool(text: ns, width: width) }
+    ///
+    /// `printed`: laid out as print lays it out (`TaskBoxLine.printRule`:
+    /// no room for a script's ink at the text's ends), for `PrintRhythm`.
+    static func textInk(text ns: NSAttributedString, width: CGFloat,
+                        printed: Bool = false) -> BlockLayout.Spacing.TextInk {
+        autoreleasepool { textInkInPool(text: ns, width: width, printed: printed) }
     }
 
-    private static func textInkInPool(text ns: NSAttributedString, width: CGFloat) -> BlockLayout.Spacing.TextInk {
-        let (layoutManager, container, storage) = laidOut(ns, width: width)
+    private static func textInkInPool(text ns: NSAttributedString, width: CGFloat,
+                                      printed: Bool) -> BlockLayout.Spacing.TextInk {
+        let (layoutManager, container, storage) = laidOut(ns, width: width, printed: printed)
         return withExtendedLifetime(storage) {
             let height = TableTextBuilder.textHeight(layoutManager: layoutManager, container: container)
             let glyphCount = layoutManager.numberOfGlyphs
@@ -6666,12 +6671,13 @@ enum BlockHeightMeasurer {
     /// The TextKit 1 stack both functions above lay `ns` out on. The storage
     /// is returned too, and the caller must keep it alive while it reads the
     /// layout: the layout manager does not retain it.
-    private static func laidOut(_ ns: NSAttributedString, width: CGFloat)
+    private static func laidOut(_ ns: NSAttributedString, width: CGFloat, printed: Bool = false)
         -> (NSLayoutManager, NSTextContainer, NSTextStorage) {
         let storage = NSTextStorage(attributedString: ns)
         let layoutManager = NSLayoutManager()
-        // The text views' line rule, for a string that needs it (`TaskBoxLine.needsRule`).
-        layoutManager.delegate = TaskBoxLine.rule(for: ns)
+        // The text views' line rule, for a string that needs it (`TaskBoxLine.needsRule`);
+        // print's for print's ink (`textInk(printed:)`).
+        layoutManager.delegate = printed ? TaskBoxLine.printRule(for: ns) : TaskBoxLine.rule(for: ns)
         let container = NSTextContainer(size: NSSize(width: max(0, width),
                                                     height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
