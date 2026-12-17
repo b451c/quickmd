@@ -1037,3 +1037,295 @@ private final class StubImageProtocol: URLProtocol {
 
     override func stopLoading() {}
 }
+
+/// 1.18: what CoreSVG draws wrong in the most common README pictures, cured by
+/// `SVGMarkupRepair` in the one decode both SVG paths share. Pixel pins pin a
+/// ROLE (the text's box lies in the badge's middle band, two lines are drawn
+/// apart, a 30 % ink is not solid), never an exact image: every macOS draws
+/// glyphs a little differently. Byte pins pin the rewrite itself, which is a
+/// pure function of the markup.
+final class SVGMarkupRepairTests: XCTestCase {
+
+    // MARK: Fixtures
+
+    /// The shape of GitHub's own workflow badge (`…/actions/workflows/…/badge.svg`):
+    /// the position is on the `<tspan>` only, the shadow is `fill-opacity`.
+    private let workflowBadge = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="144" height="20">
+          <title>Build &amp; Test - passing</title>
+          <defs>
+            <linearGradient id="workflow-fill" x1="50%" y1="0%" x2="50%" y2="100%">
+              <stop stop-color="#444D56" offset="0%"></stop>
+              <stop stop-color="#24292E" offset="100%"></stop>
+            </linearGradient>
+            <linearGradient id="state-fill" x1="50%" y1="0%" x2="50%" y2="100%">
+              <stop stop-color="#34D058" offset="0%"></stop>
+              <stop stop-color="#28A745" offset="100%"></stop>
+            </linearGradient>
+          </defs>
+          <g fill="none" fill-rule="evenodd">
+            <g font-family="&#39;DejaVu Sans&#39;,Verdana,Geneva,sans-serif" font-size="11">
+              <path id="workflow-bg" d="M0,3 C0,1.3431 1.3552,0 3.02702703,0 L94,0 L94,20 L3.02702703,20 C1.3552,20 0,18.6569 0,17 L0,3 Z" fill="url(#workflow-fill)" fill-rule="nonzero"></path>
+              <text fill="#010101" fill-opacity=".3">
+                <tspan x="22.1981982" y="15" aria-hidden="true">Build &amp; Test</tspan>
+              </text>
+              <text fill="#FFFFFF">
+                <tspan x="22.1981982" y="14">Build &amp; Test</tspan>
+              </text>
+            </g>
+            <g transform="translate(94)" font-family="&#39;DejaVu Sans&#39;,Verdana,Geneva,sans-serif" font-size="11">
+              <path d="M0 0h46.939C48.629 0 50 1.343 50 3v14c0 1.657-1.37 3-3.061 3H0V0z" id="state-bg" fill="url(#state-fill)" fill-rule="nonzero"></path>
+              <text fill="#010101" fill-opacity=".3" aria-hidden="true">
+                <tspan x="4" y="15">passing</tspan>
+              </text>
+              <text fill="#FFFFFF">
+                <tspan x="4" y="14">passing</tspan>
+              </text>
+            </g>
+            <path fill="#959DA5" d="M11 3c-3.868 0-7 3.132-7 7s3.132 7 7 7 7-3.132 7-7-3.132-7-7-7z"></path>
+          </g>
+        </svg>
+        """
+
+    private func svg(_ body: String, width: Int = 200, height: Int = 100) -> String {
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(width)\" height=\"\(height)\" font-family=\"Helvetica\">"
+            + "<rect width=\"\(width)\" height=\"\(height)\" fill=\"#fff\"/>\(body)</svg>"
+    }
+
+    private func repaired(_ markup: String) -> String {
+        String(decoding: SVGMarkupRepair.repaired(Data(markup.utf8)), as: UTF8.self)
+    }
+
+    // MARK: Pixels
+
+    /// `image` drawn at `scale` over white: RGBA bytes, the top row first, so
+    /// row / scale is the SVG's own y.
+    private struct Drawn {
+        let width: Int, height: Int, scale: Int
+        let rgba: [UInt8]
+
+        init(_ image: NSImage, scale: Int = 4) throws {
+            self.scale = scale
+            width = Int(image.size.width) * scale
+            height = Int(image.size.height) * scale
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: width * 4, bitsPerPixel: 32))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            image.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+            NSGraphicsContext.restoreGraphicsState()
+            let bytes = try XCTUnwrap(bitmap.bitmapData)
+            rgba = Array(UnsafeBufferPointer(start: bytes, count: width * height * 4))
+        }
+
+        /// The box (in SVG units) of the pixels in the columns `xs` (SVG
+        /// units) that `matches`, nil when there are none.
+        func box(xs: ClosedRange<Double>, _ matches: (_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool)
+            -> (minX: Double, maxX: Double, minY: Double, maxY: Double)? {
+            var found: (minX: Int, maxX: Int, minY: Int, maxY: Int)?
+            let columns = Int(xs.lowerBound * Double(scale))...min(width - 1, Int(xs.upperBound * Double(scale)))
+            for row in 0..<height {
+                for column in columns {
+                    let p = (row * width + column) * 4
+                    guard matches(rgba[p], rgba[p + 1], rgba[p + 2]) else { continue }
+                    found = (min(found?.minX ?? column, column), max(found?.maxX ?? column, column),
+                             min(found?.minY ?? row, row), max(found?.maxY ?? row, row))
+                }
+            }
+            let s = Double(scale)
+            return found.map { (Double($0.minX) / s, Double($0.maxX + 1) / s, Double($0.minY) / s, Double($0.maxY + 1) / s) }
+        }
+
+        /// The darkest channel drawn in the columns `xs` (SVG units; all of
+        /// them by default): 0 black … 255 white.
+        func darkest(xs: ClosedRange<Double>? = nil) -> UInt8 {
+            let columns = xs.map { Int($0.lowerBound * Double(scale))...min(width - 1, Int($0.upperBound * Double(scale))) }
+                ?? 0...(width - 1)
+            var darkest: UInt8 = 255
+            for row in 0..<height {
+                for column in columns {
+                    let p = (row * width + column) * 4
+                    darkest = min(darkest, rgba[p], rgba[p + 1], rgba[p + 2])
+                }
+            }
+            return darkest
+        }
+    }
+
+    private static func light(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool { r > 225 && g > 225 && b > 225 }
+    private static func dark(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool { r < 110 && g < 110 && b < 110 }
+
+    // MARK: The workflow badge
+
+    /// The defect as the lead found it in QuickMD's own README: only the feet
+    /// of the letters at the top edge. Now the white text of both halves lies
+    /// in the badge's middle band, through every decode path (fenced block,
+    /// remote / `data:` bytes, the loader's sniffing), at the same size.
+    func testWorkflowBadgeTextIsDrawnInTheMiddleBand() throws {
+        let images = [
+            try XCTUnwrap(SVGImageDecoder.decode(workflowBadge)),
+            try XCTUnwrap(SVGImageDecoder.decode(data: Data(workflowBadge.utf8))),
+            try XCTUnwrap(ImageLoader.decodeImage(data: Data(workflowBadge.utf8), mediaType: "image/svg+xml",
+                                                  maxPixel: ImageLoader.displayMaxPixel)),
+        ]
+        for image in images {
+            XCTAssertEqual(image.size, NSSize(width: 144, height: 20), "the size comes from the same <svg>")
+            let drawn = try Drawn(image)
+            // The label half (after the logo) and the state half, inside their rounded corners.
+            for half in [22.0...92.0, 96.0...139.0] {
+                let text = try XCTUnwrap(drawn.box(xs: half, Self.light), "no text drawn in \(half)")
+                XCTAssertGreaterThanOrEqual(text.minY, 3, "text pushed to the top edge in \(half): \(text)")
+                XCTAssertLessThanOrEqual(text.maxY, 17, "\(half): \(text)")
+                XCTAssertGreaterThanOrEqual(text.maxY - text.minY, 5, "only part of the letters in \(half): \(text)")
+                XCTAssertGreaterThanOrEqual(text.maxX - text.minX, 20, "\(half): \(text)")
+                // The 30 % shadow over the dark gradient (#24292E at its darkest), not solid #010101.
+                XCTAssertGreaterThan(drawn.darkest(xs: half), 15, "the text's shadow drawn solid in \(half)")
+            }
+        }
+    }
+
+    /// `fill-opacity` on `<text>` (the shadow under every shields.io and
+    /// GitHub badge text) is drawn at its opacity, not solid.
+    func testTextFillOpacityIsHonoured() throws {
+        for body in [
+            ##"<text x="10" y="45" font-size="40" fill="#000" fill-opacity=".3">HH</text>"##,
+            ##"<text fill="#000" fill-opacity=".3"><tspan x="10" y="45" font-size="40">HH</tspan></text>"##,
+        ] {
+            let markup = svg(##"<g font-size="40">\##(body)</g>"##, width: 120, height: 60)
+            let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(markup)))
+            let darkest = drawn.darkest()
+            XCTAssertLessThan(darkest, 225, "nothing drawn: \(body)")
+            XCTAssertGreaterThan(darkest, 140, "30 % black drawn solid (\(darkest)): \(body)")
+        }
+    }
+
+    /// Lines placed by their tspans (Figma and Inkscape exports, star-history
+    /// style cards) are drawn where they are placed, not run together on one
+    /// line at the text's own position or at 0,0.
+    func testTspansPlacedOnLinesAreDrawnApart() throws {
+        for body in [
+            ##"<text font-size="20"><tspan x="10" y="30">HHHH</tspan><tspan x="10" y="80">HHHH</tspan></text>"##,
+            ##"<text x="10" y="30" font-size="20"><tspan x="10" y="30">HHHH</tspan><tspan x="10" y="80">HHHH</tspan></text>"##,
+            ##"<text font-size="20" xml:space="preserve">  <tspan x="10" y="30">HHHH</tspan> <tspan x="10" y="80">HHHH</tspan></text>"##,
+        ] {
+            let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(svg(body))))
+            let text = try XCTUnwrap(drawn.box(xs: 0...200, Self.dark), "nothing drawn: \(body)")
+            XCTAssertLessThanOrEqual(text.maxX, 100, "the lines ran together: \(text) \(body)")
+            XCTAssertGreaterThanOrEqual(text.minY, 10, "\(text) \(body)")
+            // Something on each line, nothing between them.
+            let rows = (0..<drawn.height).filter { row in
+                (0..<drawn.width).contains { column in
+                    let p = (row * drawn.width + column) * 4
+                    return Self.dark(drawn.rgba[p], drawn.rgba[p + 1], drawn.rgba[p + 2])
+                }
+            }.map { Double($0) / Double(drawn.scale) }
+            XCTAssertTrue(rows.contains { (12...31).contains($0) }, "no first line: \(body)")
+            XCTAssertTrue(rows.contains { (62...81).contains($0) }, "no second line: \(body)")
+            XCTAssertFalse(rows.contains { (35...58).contains($0) }, "drawn between the lines: \(body)")
+        }
+    }
+
+    // MARK: The rewrite
+
+    /// What changes, byte for byte: the position moves onto `<text>`, each
+    /// further placed tspan starts a `<text>` of its own (without the `id`),
+    /// `fill-opacity` is renamed; attribute values are copied as they are.
+    func testRewriteChangesOnlyWhatItMust() {
+        XCTAssertEqual(repaired(##"<svg><text fill="#fff"><tspan x="4" y='14'>passing</tspan></text></svg>"##),
+                       ##"<svg><text fill="#fff" x="4" y='14'><tspan x="4" y='14'>passing</tspan></text></svg>"##)
+        XCTAssertEqual(
+            repaired(##"<svg><text id="t" x="0" y="0" class="c" fill-opacity=".5"><tspan x="1" y="2">a</tspan> <tspan x = "1" y="4.5em">b<tspan>c</tspan></tspan></text></svg>"##),
+            ##"<svg><text id="t" class="c" opacity=".5" x="1" y="2"><tspan x="1" y="2">a</tspan> </text><text class="c" opacity=".5" x = "1" y="4.5em"><tspan x = "1" y="4.5em">b<tspan>c</tspan></tspan></text></svg>"##)
+        // Something drawn before the first placed tspan stays at the text's own place.
+        XCTAssertEqual(repaired(##"<svg><text x="5" y="6">Label: <tspan x="1" y="2">a</tspan></text></svg>"##),
+                       ##"<svg><text x="5" y="6">Label: </text><text x="1" y="2"><tspan x="1" y="2">a</tspan></text></svg>"##)
+        // Kept white space counts as something drawn.
+        XCTAssertEqual(repaired(##"<svg><text xml:space="preserve"> <tspan x="1" y="2">a</tspan></text></svg>"##),
+                       ##"<svg><text xml:space="preserve"> </text><text xml:space="preserve" x="1" y="2"><tspan x="1" y="2">a</tspan></text></svg>"##)
+        XCTAssertEqual(repaired(##"<svg><text x="1" y="2" fill-opacity=".3" stroke="none">a</text></svg>"##),
+                       ##"<svg><text x="1" y="2" opacity=".3" stroke="none">a</text></svg>"##)
+    }
+
+    /// The rewrite leaves these bytes exactly as they came — no shape, a shape
+    /// it must not touch, or markup it does not understand.
+    func testMarkupItMustNotTouchReachesTheDecoderUnchanged() {
+        let unchanged: [String] = [
+            // No shape at all (the cheap test).
+            svg(##"<rect width="10" height="10"/><path d="M0 0h10v10z"/>"##),
+            svg(##"<text x="10" y="20">plain text</text>"##),
+            // Already where its tspan says; positions the rewrite cannot work out.
+            svg(##"<text x="1" y="2"><tspan x="1" y="2">a</tspan></text>"##),
+            svg(##"<text x="1" y="2"><tspan x="1" dy="1.2em">a</tspan><tspan x="1" dy="1.2em">b</tspan></text>"##),
+            svg(##"<text><tspan x="1">a</tspan></text>"##),
+            svg(##"<text dx="3"><tspan x="1" y="2">a</tspan></text>"##),
+            svg(##"<text textLength="90"><tspan x="1" y="2">a</tspan><tspan x="1" y="9">b</tspan></text>"##),
+            svg(##"<text><textPath href="#p"><tspan x="1" y="2">a</tspan></textPath></text>"##),
+            // fill-opacity that must stay: in a style attribute (a value), with an opacity, with a stroke.
+            svg(##"<text x="1" y="2" style="fill-opacity:.3">a</text>"##),
+            svg(##"<text x="1" y="2" fill-opacity=".3" opacity=".5">a</text>"##),
+            svg(##"<text x="1" y="2" fill-opacity=".3" stroke="#000">a</text>"##),
+            svg(##"<g fill-opacity=".3"><text x="1" y="2">a</text></g>"##),
+            // The shape only inside a comment, CDATA, style, script, foreignObject or a value.
+            svg(##"<!-- <text><tspan x="1" y="2">a</tspan></text> fill-opacity -->"##),
+            svg(##"<style><![CDATA[ /* <text><tspan x="1" y="2"> */ ]]></style>"##),
+            svg(##"<style>text { fill-opacity: .3 } /* <tspan x="1" y="2"> */</style>"##),
+            svg(##"<script>if (a < b) { "<text><tspan x='1' y='2'>" }</script>"##),
+            svg(##"<foreignObject width="9" height="9"><p xmlns="http://www.w3.org/1999/xhtml"><text><tspan x="1" y="2">a</tspan></text></p></foreignObject>"##),
+            svg(##"<desc>&lt;text&gt;&lt;tspan x="1" y="2"&gt;</desc><rect aria-label="<tspan x='1' y='2'>"/>"##),
+            // Markup the scanner does not understand.
+            ##"<svg width="9" height="9"><text><tspan x="1" y="2">a</tspan></text>"##,
+            ##"<svg width="9" height="9"><text><tspan x="1" y="2">a</tspan></text></svg"##,
+            ##"<svg width="9" height="9"><text><tspan x="1" y="2">a</tspan></svg></text>"##,
+            ##"<svg width="9" height="9"><text fill=#fff><tspan x="1" y="2">a</tspan></text></svg>"##,
+            ##"<svg width="9" height="9"><text><tspan x="1"y="2">a</tspan></text></svg>"##,
+            ##"<svg width="9" height="9"><text><text><tspan x="1" y="2">a</tspan></text></text></svg>"##,
+            ##"<svg width="9" height="9"><!-- <text><tspan x="1" y="2">a</tspan></text></svg>"##,
+            ##"<!DOCTYPE svg [<!ENTITY t "<tspan x='1' y='2'>a</tspan>">]><svg><text>&t;</text><text><tspan x="1" y="2">a</tspan></text></svg>"##,
+        ]
+        for markup in unchanged {
+            let data = Data(markup.utf8)
+            XCTAssertEqual(SVGMarkupRepair.repaired(data), data, markup)
+        }
+        // Bytes that are not UTF-8 (Latin-1 é in the title) are never scanned.
+        let latin1 = Data(##"<svg><title>caf"##.utf8) + Data([0xE9])
+            + Data(##"</title><text><tspan x="1" y="2">a</tspan></text></svg>"##.utf8)
+        XCTAssertEqual(SVGMarkupRepair.repaired(latin1), latin1)
+    }
+
+    /// One linear pass: path-heavy markup (2 MB at the large side), texts to
+    /// repair between the paths, one text of many lines and a deep nesting
+    /// cost in proportion to their size (`CostScaling`, never the clock).
+    func testRepairCostIsLinear() {
+        let path = ##"<path fill="#123456" d="M0 0C1.5 2.5 3.5 4.5 5 6L7 8.25 9 10.5 11 12.75 13 15 17 19.25 21 23.5 25 27.75H14V16Z"/>"##
+        let inputs: [(String, (Int) -> String)] = [
+            ("paths and badge texts", { n in
+                self.svg((0..<n).map { i in
+                    i % 50 == 0 ? ##"<text fill-opacity=".3"><tspan x="1" y="2">a</tspan></text>"## : path
+                }.joined())
+            }),
+            ("one text of many lines", { n in
+                self.svg("<text>" + (0..<n).map { ##"<tspan x="1" y="\##($0)">line</tspan>"## }.joined() + "</text>")
+            }),
+            ("deep nesting", { n in
+                self.svg(String(repeating: "<g>", count: n) + ##"<text><tspan x="1" y="2">a</tspan></text>"##
+                    + String(repeating: "</g>", count: n))
+            }),
+        ]
+        for (name, build) in inputs {
+            let cost = CostScaling.compare(small: 2_500, limit: 24) { n in
+                let data = Data(build(n).utf8)
+                return { _ = SVGMarkupRepair.repaired(data) }
+            }
+            XCTAssertLessThanOrEqual(cost.ratio, 24, "\(name): \(cost)")
+        }
+        // The large path-heavy input really is repaired, all of it.
+        let large = Data(inputs[0].1(20_000).utf8)
+        XCTAssertGreaterThan(large.count, 2_000_000)
+        let out = SVGMarkupRepair.repaired(large)
+        XCTAssertEqual(out.count, large.count + 400 * (##" x="1" y="2""##.utf8.count - ##"fill-"##.utf8.count))
+    }
+}

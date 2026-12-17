@@ -22,7 +22,15 @@ enum SVGImageDecoder {
     nonisolated static func decode(_ source: String) -> NSImage? {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains("<svg") else { return nil }
-        guard let image = NSImage(data: Data(trimmed.utf8)), image.isValid,
+        return image(from: Data(trimmed.utf8))
+    }
+
+    /// The one place both decodes hand markup to CoreSVG: repaired first
+    /// (`SVGMarkupRepair` — what CoreSVG would draw wrong, e.g. the text of
+    /// GitHub's own workflow badge), then held to the same checks. The size
+    /// comes from the root `<svg>`, which the repair never touches.
+    private nonisolated static func image(from data: Data) -> NSImage? {
+        guard let image = NSImage(data: SVGMarkupRepair.repaired(data)), image.isValid,
               image.size.width > 0, image.size.height > 0 else { return nil }
         return image
     }
@@ -100,9 +108,7 @@ enum SVGImageDecoder {
     /// rule (constraints.md).
     nonisolated static func decode(data: Data) -> NSImage? {
         guard looksLikeSVG(data) else { return nil }
-        guard let image = NSImage(data: data), image.isValid,
-              image.size.width > 0, image.size.height > 0 else { return nil }
-        return image
+        return image(from: data)
     }
 
     /// After an optional UTF-8 BOM and whitespace, the data begins with `<svg`,
@@ -121,5 +127,497 @@ enum SVGImageDecoder {
             (0x41...0x5A).contains(byte) ? byte + 32 : byte
         }
         return ["<svg", "<?xml", "<!--", "<!doctype svg"].contains { head.starts(with: $0.utf8) }
+    }
+}
+
+// MARK: - Markup repair
+
+/// CoreSVG — the only SVG renderer QuickMD uses (constraints.md) — draws a few
+/// constructs of the most common README pictures wrong in a way a reader sees
+/// at once; each is cured by a small rewrite of the markup that means the same
+/// to a renderer that follows the SVG specification, so it stays right on a
+/// macOS whose CoreSVG already draws them:
+///
+/// - It positions text only by the `<text>` element's own `x` / `y` and runs
+///   every `<tspan>` on from there, ignoring the tspan's `x` / `y`. GitHub's
+///   workflow badge puts the position on the tspan alone, so its text was
+///   drawn at 0,0 — only the feet of the letters showed at the top edge; text
+///   in lines (Figma, Inkscape exports) ran together on one line. Each tspan
+///   with an absolute position starts a `<text>` of its own, at that position.
+/// - It ignores `fill-opacity` on `<text>` (not on shapes), so the 30 %
+///   shadow under every shields.io and GitHub badge text was drawn solid
+///   black. The attribute is RENAMED to `opacity` (one fill: the same look),
+///   never added, so a CoreSVG that honours it cannot apply it twice.
+///
+/// Rules (anything else = the original bytes): a cheap test first, so markup
+/// without the shapes reaches NSImage byte-identical, as does markup the
+/// rewrite leaves alone; bytes that are not UTF-8 are never scanned; one
+/// linear pass (each `<text>` is looked ahead once); attribute values,
+/// comments, CDATA, processing instructions and the content of `<style>`,
+/// `<script>` and `<foreignObject>` are copied, never changed; whatever the
+/// scanner does not understand (an unclosed or mismatched tag, an unquoted
+/// value, a DOCTYPE with an internal subset, a `<text>` inside a `<text>`)
+/// leaves the whole markup as it came.
+enum SVGMarkupRepair {
+
+    /// `data` repaired, or `data` itself when there is nothing to repair.
+    nonisolated static func repaired(_ data: Data) -> Data {
+        let result: Data? = data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard mayNeedRepair(bytes), isUTF8(bytes) else { return nil }
+            var rewriter = Rewriter(bytes)
+            return rewriter.run()
+        }
+        return result ?? data
+    }
+
+    /// The cheap test: a `<tspan`, or a `<text` and a `fill-opacity`
+    /// somewhere. Markup without them is never scanned.
+    static func mayNeedRepair(_ b: UnsafeBufferPointer<UInt8>) -> Bool {
+        var sawText = false
+        var i = 0
+        while let open = Bytes.index(of: UInt8(ascii: "<"), in: b, from: i) {
+            if Bytes.has(Name.tspan, in: b, at: open + 1) { return true }
+            if Bytes.has(Name.text, in: b, at: open + 1) { sawText = true }
+            i = open + 1
+        }
+        return sawText && Bytes.find(Name.fillOpacity, in: b, from: 0) != nil
+    }
+
+    /// Well-formed UTF-8 (no overlong forms, no surrogates, nothing above
+    /// U+10FFFF), checked without copying the bytes.
+    static func isUTF8(_ b: UnsafeBufferPointer<UInt8>) -> Bool {
+        var i = 0
+        while i < b.count {
+            let lead = b[i]
+            if lead < 0x80 { i += 1; continue }
+            let length: Int
+            var low: UInt8 = 0x80, high: UInt8 = 0xBF
+            switch lead {
+            case 0xC2...0xDF: length = 2
+            case 0xE0: length = 3; low = 0xA0
+            case 0xE1...0xEC, 0xEE...0xEF: length = 3
+            case 0xED: length = 3; high = 0x9F
+            case 0xF0: length = 4; low = 0x90
+            case 0xF1...0xF3: length = 4
+            case 0xF4: length = 4; high = 0x8F
+            default: return false
+            }
+            guard i + length <= b.count, (low...high).contains(b[i + 1]) else { return false }
+            for k in 2..<length where !(0x80...0xBF).contains(b[i + k]) { return false }
+            i += length
+        }
+        return true
+    }
+
+    // MARK: Names
+
+    fileprivate enum Name {
+        static let text = Array("text".utf8)
+        static let tspan = Array("tspan".utf8)
+        static let style = Array("style".utf8)
+        static let script = Array("script".utf8)
+        static let foreignObject = Array("foreignObject".utf8)
+        static let x = Array("x".utf8)
+        static let y = Array("y".utf8)
+        static let dx = Array("dx".utf8)
+        static let dy = Array("dy".utf8)
+        static let rotate = Array("rotate".utf8)
+        static let id = Array("id".utf8)
+        static let textLength = Array("textLength".utf8)
+        static let fillOpacity = Array("fill-opacity".utf8)
+        static let opacity = Array("opacity".utf8)
+        static let stroke = Array("stroke".utf8)
+        static let none = Array("none".utf8)
+        static let xmlSpace = Array("xml:space".utf8)
+        static let preserve = Array("preserve".utf8)
+    }
+
+    // MARK: Bytes
+
+    fileprivate enum Bytes {
+        static func index(of byte: UInt8, in b: UnsafeBufferPointer<UInt8>, from i: Int) -> Int? {
+            guard i < b.count, let base = b.baseAddress,
+                  let hit = memchr(base + i, Int32(byte), b.count - i) else { return nil }
+            return UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit))
+        }
+
+        /// The first `needle` at or after `i`.
+        static func find(_ needle: [UInt8], in b: UnsafeBufferPointer<UInt8>, from i: Int) -> Int? {
+            var from = i
+            while let hit = index(of: needle[0], in: b, from: from) {
+                if has(needle, in: b, at: hit) { return hit }
+                from = hit + 1
+            }
+            return nil
+        }
+
+        /// `needle` stands at `i`.
+        static func has(_ needle: [UInt8], in b: UnsafeBufferPointer<UInt8>, at i: Int) -> Bool {
+            guard i >= 0, i + needle.count <= b.count else { return false }
+            for k in 0..<needle.count where b[i + k] != needle[k] { return false }
+            return true
+        }
+
+        static func equal(_ range: Range<Int>, _ word: [UInt8], in b: UnsafeBufferPointer<UInt8>) -> Bool {
+            range.count == word.count && has(word, in: b, at: range.lowerBound)
+        }
+
+        static func isSpace(_ byte: UInt8) -> Bool {
+            byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+        }
+    }
+
+    // MARK: Rewriter
+
+    fileprivate struct Attribute {
+        let name: Range<Int>
+        /// Between the quotes.
+        let value: Range<Int>
+        /// From the name to the closing quote.
+        let whole: Range<Int>
+    }
+
+    fileprivate struct StartTag {
+        let name: Range<Int>
+        /// Just after `>`.
+        let end: Int
+        let selfClosing: Bool
+    }
+
+    /// A positioned `<tspan>` (both `x` and `y`) directly in a `<text>`.
+    fileprivate struct PlacedSpan {
+        let at: Int
+        let x: Attribute
+        let y: Attribute
+    }
+
+    fileprivate struct Rewriter {
+        let b: UnsafeBufferPointer<UInt8>
+        var out: [UInt8] = []
+        var changed = false
+        /// The attributes of the start tag parsed last.
+        var attributes: [Attribute] = []
+        /// Open elements: the name, whether white space in it is kept and
+        /// whether it is or is inside a `<text>` (inherited, so a deep
+        /// nesting costs nothing per tag).
+        var stack: [(name: Range<Int>, preserve: Bool, inText: Bool)] = []
+        /// In the open `<text>`: the tspans that start a `<text>` of their
+        /// own, with that text's start tag.
+        var splits: [(at: Int, tag: [UInt8])] = []
+        var nextSplit = 0
+
+        init(_ bytes: UnsafeBufferPointer<UInt8>) {
+            b = bytes
+        }
+
+        /// The repaired markup, or nil: nothing to change, or markup the
+        /// scanner does not understand.
+        mutating func run() -> Data? {
+            out.reserveCapacity(b.count + 256)
+            var i = 0
+            while i < b.count {
+                guard let next = step(at: i) else { return nil }
+                i = next
+            }
+            guard stack.isEmpty, changed else { return nil }
+            return Data(out)
+        }
+
+        // MARK: Tokens
+
+        mutating func step(at i: Int) -> Int? {
+            guard b[i] == UInt8(ascii: "<") else {
+                let end = Bytes.index(of: UInt8(ascii: "<"), in: b, from: i) ?? b.count
+                out.append(contentsOf: b[i..<end])
+                return end
+            }
+            if let end = skipNonElement(at: i) {
+                guard end > i else { return nil }
+                out.append(contentsOf: b[i..<end])
+                return end
+            }
+            if i + 1 < b.count, b[i + 1] == UInt8(ascii: "/") { return endTag(at: i) }
+            return startTag(at: i)
+        }
+
+        /// A comment, CDATA section, processing instruction or declaration at
+        /// `i`: where it ends; `i` itself for one that is unclosed or a
+        /// DOCTYPE with an internal subset (entities could define markup);
+        /// nil when there is a tag at `i`.
+        func skipNonElement(at i: Int) -> Int? {
+            func through(_ terminator: String, from start: Int) -> Int {
+                let needle = Array(terminator.utf8)
+                return Bytes.find(needle, in: b, from: start).map { $0 + needle.count } ?? i
+            }
+            if Bytes.has(Array("<!--".utf8), in: b, at: i) { return through("-->", from: i + 4) }
+            if Bytes.has(Array("<![CDATA[".utf8), in: b, at: i) { return through("]]>", from: i + 9) }
+            if Bytes.has(Array("<?".utf8), in: b, at: i) { return through("?>", from: i + 2) }
+            if Bytes.has(Array("<!".utf8), in: b, at: i) {
+                guard let close = Bytes.index(of: UInt8(ascii: ">"), in: b, from: i + 2) else { return i }
+                return b[i..<close].contains(UInt8(ascii: "[")) ? i : close + 1
+            }
+            return nil
+        }
+
+        /// The start tag at `i` (`b[i]` is `<`) into `attributes`; nil unless
+        /// it is well formed with quoted values.
+        mutating func parseStartTag(at i: Int) -> StartTag? {
+            attributes.removeAll(keepingCapacity: true)
+            var j = i + 1
+            func isNameByte(_ byte: UInt8) -> Bool {
+                !Bytes.isSpace(byte) && byte != UInt8(ascii: ">") && byte != UInt8(ascii: "/")
+                    && byte != UInt8(ascii: "=") && byte != UInt8(ascii: "<")
+                    && byte != UInt8(ascii: "\"") && byte != UInt8(ascii: "'")
+            }
+            while j < b.count, isNameByte(b[j]) { j += 1 }
+            guard j > i + 1 else { return nil }
+            let name = (i + 1)..<j
+            while true {
+                let spaced = j < b.count && Bytes.isSpace(b[j])
+                while j < b.count, Bytes.isSpace(b[j]) { j += 1 }
+                guard j < b.count else { return nil }
+                if b[j] == UInt8(ascii: ">") { return StartTag(name: name, end: j + 1, selfClosing: false) }
+                if b[j] == UInt8(ascii: "/") {
+                    guard j + 1 < b.count, b[j + 1] == UInt8(ascii: ">") else { return nil }
+                    return StartTag(name: name, end: j + 2, selfClosing: true)
+                }
+                guard spaced else { return nil }
+                let nameStart = j
+                while j < b.count, isNameByte(b[j]) { j += 1 }
+                guard j > nameStart else { return nil }
+                let attributeName = nameStart..<j
+                while j < b.count, Bytes.isSpace(b[j]) { j += 1 }
+                guard j < b.count, b[j] == UInt8(ascii: "=") else { return nil }
+                j += 1
+                while j < b.count, Bytes.isSpace(b[j]) { j += 1 }
+                guard j < b.count, b[j] == UInt8(ascii: "\"") || b[j] == UInt8(ascii: "'"),
+                      let close = Bytes.index(of: b[j], in: b, from: j + 1) else { return nil }
+                attributes.append(Attribute(name: attributeName, value: (j + 1)..<close,
+                                            whole: nameStart..<(close + 1)))
+                j = close + 1
+            }
+        }
+
+        /// `</name>` at `i`: its name and where it ends.
+        func parseEndTag(at i: Int) -> (name: Range<Int>, end: Int)? {
+            var j = i + 2
+            while j < b.count, !Bytes.isSpace(b[j]), b[j] != UInt8(ascii: ">") { j += 1 }
+            guard j > i + 2 else { return nil }
+            let name = (i + 2)..<j
+            while j < b.count, Bytes.isSpace(b[j]) { j += 1 }
+            guard j < b.count, b[j] == UInt8(ascii: ">") else { return nil }
+            return (name, j + 1)
+        }
+
+        func attribute(_ name: [UInt8], in list: [Attribute]) -> Attribute? {
+            list.first { Bytes.equal($0.name, name, in: b) }
+        }
+
+        func isRawContent(_ name: Range<Int>) -> Bool {
+            Bytes.equal(name, Name.style, in: b) || Bytes.equal(name, Name.script, in: b)
+                || Bytes.equal(name, Name.foreignObject, in: b)
+        }
+
+        /// Where the content of the raw element `name` that starts at `from`
+        /// ends: at its `</name`.
+        func rawContentEnd(_ name: Range<Int>, from: Int) -> Int? {
+            let closer = Array("</".utf8) + Array(b[name])
+            var j = from
+            while let hit = Bytes.find(closer, in: b, from: j) {
+                let after = hit + closer.count
+                if after < b.count, Bytes.isSpace(b[after]) || b[after] == UInt8(ascii: ">") { return hit }
+                j = hit + 1
+            }
+            return nil
+        }
+
+        // MARK: Elements
+
+        mutating func endTag(at i: Int) -> Int? {
+            guard let tag = parseEndTag(at: i), let open = stack.popLast(),
+                  b[open.name].elementsEqual(b[tag.name]) else { return nil }
+            if Bytes.equal(tag.name, Name.text, in: b) {
+                splits.removeAll()
+                nextSplit = 0
+            }
+            out.append(contentsOf: b[i..<tag.end])
+            return tag.end
+        }
+
+        mutating func startTag(at i: Int) -> Int? {
+            guard let tag = parseStartTag(at: i) else { return nil }
+            let inText = stack.last?.inText ?? false
+            var preserve = stack.last?.preserve ?? false
+            if let space = attribute(Name.xmlSpace, in: attributes) {
+                preserve = Bytes.equal(space.value, Name.preserve, in: b)
+            }
+            if nextSplit < splits.count, splits[nextSplit].at == i {
+                out.append(contentsOf: Array("</text>".utf8))
+                out.append(contentsOf: splits[nextSplit].tag)
+                nextSplit += 1
+            }
+            if Bytes.equal(tag.name, Name.text, in: b) {
+                guard !inText else { return nil }
+                if !tag.selfClosing { return textStart(at: i, tag: tag, preserve: preserve) }
+            }
+            out.append(contentsOf: b[i..<tag.end])
+            guard !tag.selfClosing else { return tag.end }
+            stack.append((tag.name, preserve, inText))
+            guard isRawContent(tag.name) else { return tag.end }
+            guard let close = rawContentEnd(tag.name, from: tag.end) else { return nil }
+            out.append(contentsOf: b[tag.end..<close])
+            return close
+        }
+
+        // MARK: Text
+
+        /// A `<text>` start tag: looks ahead over the content once, then
+        /// writes the tag — positioned by its first tspan, `fill-opacity`
+        /// renamed — and notes the tspans that start a text of their own.
+        mutating func textStart(at i: Int, tag: StartTag, preserve: Bool) -> Int? {
+            let own = attributes
+            guard let look = lookAhead(from: tag.end, preserve: preserve) else { return nil }
+
+            let renameFill = attribute(Name.fillOpacity, in: own) != nil
+                && attribute(Name.opacity, in: own) == nil
+                && (attribute(Name.stroke, in: own).map { Bytes.equal($0.value, Name.none, in: b) } ?? true)
+            var place = look.eligible && !look.placed.isEmpty
+                && attribute(Name.dx, in: own) == nil && attribute(Name.dy, in: own) == nil
+                && attribute(Name.rotate, in: own) == nil
+            let texts = look.placed.count + (look.leadingEmpty ? 0 : 1)
+            if texts > 1, attribute(Name.textLength, in: own) != nil { place = false }
+            if place, look.placed.count == 1, look.leadingEmpty,
+               let x = attribute(Name.x, in: own), let y = attribute(Name.y, in: own),
+               b[x.value].elementsEqual(b[look.placed[0].x.value]),
+               b[y.value].elementsEqual(b[look.placed[0].y.value]) {
+                place = false   // already where its tspan says
+            }
+
+            splits.removeAll()
+            nextSplit = 0
+            if place {
+                var later = look.placed[...]
+                if look.leadingEmpty, let first = later.popFirst() {
+                    out.append(contentsOf: textTag(own, dropping: [Name.x, Name.y],
+                                                   placedAt: first, renameFill: renameFill))
+                } else if renameFill {
+                    out.append(contentsOf: textTag(own, dropping: [], placedAt: nil, renameFill: true))
+                } else {
+                    out.append(contentsOf: b[i..<tag.end])
+                }
+                splits = later.map {
+                    (at: $0.at, tag: textTag(own, dropping: [Name.x, Name.y, Name.id],
+                                             placedAt: $0, renameFill: renameFill))
+                }
+                changed = true
+            } else if renameFill {
+                out.append(contentsOf: textTag(own, dropping: [], placedAt: nil, renameFill: true))
+                changed = true
+            } else {
+                out.append(contentsOf: b[i..<tag.end])
+            }
+            stack.append((tag.name, preserve, true))
+            return tag.end
+        }
+
+        /// A `<text>` start tag from `own`'s attributes (each copied as it
+        /// is, `fill-opacity` under the name `opacity` when `renameFill`),
+        /// without `dropping`, placed at `placedAt`'s `x` / `y`.
+        func textTag(_ own: [Attribute], dropping: [[UInt8]], placedAt: PlacedSpan?,
+                     renameFill: Bool) -> [UInt8] {
+            var tag = Array("<text".utf8)
+            for attribute in own where !dropping.contains(where: { Bytes.equal(attribute.name, $0, in: b) }) {
+                tag.append(UInt8(ascii: " "))
+                if renameFill, Bytes.equal(attribute.name, Name.fillOpacity, in: b) {
+                    tag.append(contentsOf: Name.opacity)
+                    tag.append(contentsOf: b[attribute.name.upperBound..<attribute.whole.upperBound])
+                } else {
+                    tag.append(contentsOf: b[attribute.whole])
+                }
+            }
+            if let placedAt {
+                tag.append(UInt8(ascii: " "))
+                tag.append(contentsOf: b[placedAt.x.whole])
+                tag.append(UInt8(ascii: " "))
+                tag.append(contentsOf: b[placedAt.y.whole])
+            }
+            tag.append(UInt8(ascii: ">"))
+            return tag
+        }
+
+        /// The content of a `<text>` from `start` to its `</text>`, read once:
+        /// its directly placed tspans; whether anything is drawn before the
+        /// first of them (`leadingEmpty` false); whether its children are
+        /// only text, tspans, comments and instructions, every tspan placed
+        /// by both `x` and `y` or by neither, none moved by `dx` / `dy` /
+        /// `rotate` (`eligible`). Nil for a nested `<text>` or anything the
+        /// scanner does not understand.
+        mutating func lookAhead(from start: Int, preserve: Bool)
+            -> (placed: [PlacedSpan], leadingEmpty: Bool, eligible: Bool)? {
+            var placed: [PlacedSpan] = []
+            var leadingEmpty = true
+            var eligible = true
+            var depth = 0
+            var j = start
+            while true {
+                guard j < b.count else { return nil }
+                guard b[j] == UInt8(ascii: "<") else {
+                    let end = Bytes.index(of: UInt8(ascii: "<"), in: b, from: j) ?? b.count
+                    if depth == 0, placed.isEmpty,
+                       preserve || b[j..<end].contains(where: { !Bytes.isSpace($0) }) {
+                        leadingEmpty = false
+                    }
+                    j = end
+                    continue
+                }
+                if let end = skipNonElement(at: j) {
+                    guard end > j else { return nil }
+                    if depth == 0, placed.isEmpty, Bytes.has(Array("<![CDATA[".utf8), in: b, at: j) {
+                        leadingEmpty = false
+                    }
+                    j = end
+                    continue
+                }
+                if j + 1 < b.count, b[j + 1] == UInt8(ascii: "/") {
+                    guard let tag = parseEndTag(at: j) else { return nil }
+                    if depth == 0 {
+                        return Bytes.equal(tag.name, Name.text, in: b) ? (placed, leadingEmpty, eligible) : nil
+                    }
+                    depth -= 1
+                    j = tag.end
+                    continue
+                }
+                guard let tag = parseStartTag(at: j), !Bytes.equal(tag.name, Name.text, in: b) else { return nil }
+                if depth == 0 {
+                    if Bytes.equal(tag.name, Name.tspan, in: b) {
+                        let x = attribute(Name.x, in: attributes), y = attribute(Name.y, in: attributes)
+                        if attribute(Name.dx, in: attributes) != nil || attribute(Name.dy, in: attributes) != nil
+                            || attribute(Name.rotate, in: attributes) != nil {
+                            eligible = false
+                        }
+                        if let x, let y {
+                            placed.append(PlacedSpan(at: j, x: x, y: y))
+                        } else if x != nil || y != nil {
+                            eligible = false
+                        } else if placed.isEmpty {
+                            leadingEmpty = false
+                        }
+                    } else {
+                        eligible = false
+                    }
+                }
+                if tag.selfClosing {
+                    j = tag.end
+                } else if isRawContent(tag.name) {
+                    guard let close = rawContentEnd(tag.name, from: tag.end) else { return nil }
+                    depth += 1
+                    j = close
+                } else {
+                    depth += 1
+                    j = tag.end
+                }
+            }
+        }
     }
 }
