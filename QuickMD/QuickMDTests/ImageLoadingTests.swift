@@ -1229,6 +1229,30 @@ final class SVGMarkupRepairTests: XCTestCase {
         }
     }
 
+    // MARK: Links
+
+    /// Everything inside an `<a>` (shields.io's social and linked badges) is
+    /// drawn: the `<a>` becomes a `<g>` with the same attributes. Inside text,
+    /// in HTML and in names that merely start with "a" nothing changes.
+    func testLinkedContentIsDrawn() throws {
+        let markup = svg(##"<a href="https://example.com" target="_blank"><rect x="10" y="10" width="30" height="30" fill="#000"/><text x="50" y="35" font-size="20">HH</text></a>"##)
+        let drawn = try Drawn(try XCTUnwrap(SVGImageDecoder.decode(markup)))
+        let square = try XCTUnwrap(drawn.box(xs: 0...45, Self.dark), "the linked square is not drawn")
+        XCTAssertEqual(square.minX, 10, accuracy: 1, "\(square)")
+        XCTAssertEqual(square.maxY, 40, accuracy: 1, "\(square)")
+        XCTAssertNotNil(drawn.box(xs: 48...200, Self.dark), "the linked text is not drawn")
+
+        XCTAssertEqual(repaired(##"<svg><a href="x" target="_blank"><text x="1" y="2">a</text></a><a/></svg>"##),
+                       ##"<svg><g href="x" target="_blank"><text x="1" y="2">a</text></g><g/></svg>"##)
+        for markup in [
+            svg(##"<text x="1" y="2"><a href="x">a</a></text>"##),
+            svg(##"<rect width="9" height="9"><animate attributeName="x" to="5"/></rect>"##),
+            svg(##"<foreignObject width="9" height="9"><a xmlns="http://www.w3.org/1999/xhtml" href="x">a</a></foreignObject>"##),
+        ] {
+            XCTAssertEqual(SVGMarkupRepair.repaired(Data(markup.utf8)), Data(markup.utf8), markup)
+        }
+    }
+
     // MARK: The rewrite
 
     /// What changes, byte for byte: the position moves onto `<text>`, each

@@ -148,6 +148,10 @@ enum SVGImageDecoder {
 ///   shadow under every shields.io and GitHub badge text was drawn solid
 ///   black. The attribute is RENAMED to `opacity` (one fill: the same look),
 ///   never added, so a CoreSVG that honours it cannot apply it twice.
+/// - It draws nothing inside an `<a>` — no shape, no text — so a shields.io
+///   badge with a link (`?style=social`, `&link=`) lost its text. A picture
+///   is never clicked inside, so an `<a>` outside text becomes a `<g>` with
+///   the same attributes.
 ///
 /// Rules (anything else = the original bytes): a cheap test first, so markup
 /// without the shapes reaches NSImage byte-identical, as does markup the
@@ -171,13 +175,17 @@ enum SVGMarkupRepair {
         return result ?? data
     }
 
-    /// The cheap test: a `<tspan`, or a `<text` and a `fill-opacity`
-    /// somewhere. Markup without them is never scanned.
+    /// The cheap test: a `<tspan`, an `<a`, or a `<text` and a
+    /// `fill-opacity` somewhere. Markup without them is never scanned.
     static func mayNeedRepair(_ b: UnsafeBufferPointer<UInt8>) -> Bool {
         var sawText = false
         var i = 0
         while let open = Bytes.index(of: UInt8(ascii: "<"), in: b, from: i) {
             if Bytes.has(Name.tspan, in: b, at: open + 1) { return true }
+            if open + 2 < b.count, b[open + 1] == UInt8(ascii: "a"),
+               Bytes.isSpace(b[open + 2]) || b[open + 2] == UInt8(ascii: ">") || b[open + 2] == UInt8(ascii: "/") {
+                return true
+            }
             if Bytes.has(Name.text, in: b, at: open + 1) { sawText = true }
             i = open + 1
         }
@@ -215,6 +223,7 @@ enum SVGMarkupRepair {
     fileprivate enum Name {
         static let text = Array("text".utf8)
         static let tspan = Array("tspan".utf8)
+        static let a = Array("a".utf8)
         static let style = Array("style".utf8)
         static let script = Array("script".utf8)
         static let foreignObject = Array("foreignObject".utf8)
@@ -298,10 +307,10 @@ enum SVGMarkupRepair {
         var changed = false
         /// The attributes of the start tag parsed last.
         var attributes: [Attribute] = []
-        /// Open elements: the name, whether white space in it is kept and
+        /// Open elements: the name, whether white space in it is kept,
         /// whether it is or is inside a `<text>` (inherited, so a deep
-        /// nesting costs nothing per tag).
-        var stack: [(name: Range<Int>, preserve: Bool, inText: Bool)] = []
+        /// nesting costs nothing per tag) and whether it was renamed `g`.
+        var stack: [(name: Range<Int>, preserve: Bool, inText: Bool, renamed: Bool)] = []
         /// In the open `<text>`: the tspans that start a `<text>` of their
         /// own, with that text's start tag.
         var splits: [(at: Int, tag: [UInt8])] = []
@@ -441,7 +450,11 @@ enum SVGMarkupRepair {
                 splits.removeAll()
                 nextSplit = 0
             }
-            out.append(contentsOf: b[i..<tag.end])
+            if open.renamed {
+                out.append(contentsOf: Array("</g>".utf8))
+            } else {
+                out.append(contentsOf: b[i..<tag.end])
+            }
             return tag.end
         }
 
@@ -461,9 +474,16 @@ enum SVGMarkupRepair {
                 guard !inText else { return nil }
                 if !tag.selfClosing { return textStart(at: i, tag: tag, preserve: preserve) }
             }
-            out.append(contentsOf: b[i..<tag.end])
+            let renamed = !inText && Bytes.equal(tag.name, Name.a, in: b)
+            if renamed {
+                out.append(contentsOf: Array("<g".utf8))
+                out.append(contentsOf: b[tag.name.upperBound..<tag.end])
+                changed = true
+            } else {
+                out.append(contentsOf: b[i..<tag.end])
+            }
             guard !tag.selfClosing else { return tag.end }
-            stack.append((tag.name, preserve, inText))
+            stack.append((tag.name, preserve, inText, renamed))
             guard isRawContent(tag.name) else { return tag.end }
             guard let close = rawContentEnd(tag.name, from: tag.end) else { return nil }
             out.append(contentsOf: b[tag.end..<close])
@@ -517,7 +537,7 @@ enum SVGMarkupRepair {
             } else {
                 out.append(contentsOf: b[i..<tag.end])
             }
-            stack.append((tag.name, preserve, true))
+            stack.append((tag.name, preserve, true, false))
             return tag.end
         }
 
