@@ -1345,6 +1345,33 @@ extension HTMLTableTests {
         }
     }
 
+    /// The anchors of a row of pictures with captions land on the row (at
+    /// its top, as a heading's do), whichever way the row is written: an
+    /// `id` on a caption's cell, a picture's cell or an `<img>`, an
+    /// `<a name>` inside a caption — never on what follows the table,
+    /// never nowhere. The control: an anchor below the table lands there.
+    func testAnAnchorInACaptionedRowLandsOnTheRow() {
+        let below = "\n</table>\n\n<a id=\"below\"></a>Below."
+        let twoRows = "<table>\n<tr>\n<td><img src=\"a.png\" id=\"pic-a\"></td>\n<td><img src=\"b.png\"></td>\n</tr>\n"
+            + "<tr>\n<td id=\"cap-a\">Light</td>\n<td><a name=\"cap-b\"></a>Dark</td>\n</tr>" + below
+        let oneCell = "<table>\n<tr>\n<td id=\"cell-a\"><img src=\"a.png\" id=\"pic-a\"><br>Light<a id=\"cap-a\"></a></td>\n"
+            + "<td id=\"cell-b\"><img src=\"b.png\"><br><a name=\"cap-b\"></a>Dark</td>\n"
+            + "<td id=\"cell-c\"><img src=\"c.png\" id=\"pic-c\"></td>\n</tr>" + below
+        let cases = [(twoRows, ["pic-a", "cap-a", "cap-b"]), (oneCell, ["cell-a", "pic-a", "cap-a", "cell-b", "cap-b", "cell-c", "pic-c"])]
+        for (markdown, names) in cases {
+            let blocks = parse(markdown)
+            guard case .imageRow(let images)? = blocks.first?.content else {
+                XCTFail("no row: \(markdown)")
+                continue
+            }
+            XCTAssertEqual(images.compactMap(\.caption).count, 2, markdown)
+            let anchors = HeadingAnchors.targets(of: blocks, renderer: MarkdownRenderer(theme: theme)).anchors
+            XCTAssertEqual(anchors.filter { $0.row == 0 }.map(\.name).sorted(), names.sorted(), markdown)
+            XCTAssertEqual(anchors.filter { $0.row == 0 }.map(\.place), Array(repeating: .top, count: names.count))
+            XCTAssertEqual(anchors.filter { $0.name == "below" }.map(\.row), [1], markdown)
+        }
+    }
+
     /// A caption fits its column (`captionFits`): four lines of 16
     /// characters under a picture up to 120 pt wide (64 characters, tags
     /// and repeated spaces not counted), more under a wider one in

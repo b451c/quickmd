@@ -1749,6 +1749,21 @@ struct MarkdownBlockParser: Sendable {
                                                 cells: cells.map { $0.caption == nil ? nil : lineMap[$0.line] },
                                                 aligned: cells.map { $0.open.alignment != nil },
                                                 endLine: lineMap[last.line]))
+                // The anchors of its cells and pictures (`<td id>`, `<img
+                // id>`, an `<a name>` the picture's tags hold — `<img><br><a
+                // name="x"></a>Caption` reads the `<a>` with them): the
+                // row's, at its top, as a line of pictures' are
+                // (`pictureLineAnchors`); a caption's own go to the row with
+                // it (`anchorsMovedToRows`).
+                var anchors: [String] = []
+                for cell in cells {
+                    anchors += [cell.open.id, cell.picture.id].compactMap { $0 }
+                    guard HTMLAnchors.mayHoldAnchor(lines[cell.line]) else { continue }
+                    let captioned = cell.caption.map(activeRenderer.inlineAnchorNames) ?? []
+                    anchors += activeRenderer.inlineAnchorNames(lines[cell.line])
+                        .filter { !anchors.contains($0) && !captioned.contains($0) }
+                }
+                if !anchors.isEmpty { anchorsBefore[blocks.count, default: []] += anchors }
                 let images = cells.indices.map { index in
                     RowImage(url: cells[index].picture.url, alt: cells[index].picture.alt,
                              link: cells[index].picture.link.flatMap { MarkdownRenderer.linkURL(for: $0) },
@@ -1766,7 +1781,10 @@ struct MarkdownBlockParser: Sendable {
                         applyLayout(cell.close, ownedByItem: false)
                         continue
                     }
-                    let events: [HTMLBlockSyntax.ContainerEvent] = (index == 0 ? [] : [.layout(cell.open)])
+                    // Its `id` is the row's already (above).
+                    var open = cell.open
+                    open.id = nil
+                    let events: [HTMLBlockSyntax.ContainerEvent] = (index == 0 ? [] : [.layout(open)])
                         + [.text(caption), .layout(cell.close)]
                     _ = takeContainerLine(HTMLBlockSyntax.ContainerLine(events: events, end: cell.line + 1,
                                                                         opensComment: false,
@@ -2764,9 +2782,15 @@ struct MarkdownBlockParser: Sendable {
             ? [] : Self.foldingCaptions(captionFolds, into: &blocks, drawingNothing: drawingNothing.positions)
         // Last of all position-keyed work: rows that draw nothing go.
         if !anchorLines.isEmpty { Self.anchorPositions(anchorLines, in: blocks, into: &anchorsBefore) }
+        var anchorsDrawingNothing = drawingNothing.anchors
+        if !captionParagraphs.isEmpty {
+            Self.anchorsMovedToRows(captionParagraphs, blocks: blocks, before: &anchorsBefore,
+                                    drawingNothing: &anchorsDrawingNothing)
+        }
         Self.removingRowsThatDrawNothing(captionParagraphs.isEmpty
-                                            ? drawingNothing.positions : drawingNothing.positions + captionParagraphs,
-                                         anchors: drawingNothing.anchors,
+                                            ? drawingNothing.positions
+                                            : drawingNothing.positions + captionParagraphs.map(\.paragraph),
+                                         anchors: anchorsDrawingNothing,
                                          before: anchorsBefore, from: &blocks)
 
         // Append footnotes block at end of document if any definitions exist
@@ -9435,8 +9459,9 @@ struct MarkdownBlockParser: Sendable {
     /// up as its paragraph was (its cell's, row's, table's or `<div>`'s
     /// `align`), centred where nothing said (`left` on the cell or its row
     /// says: a `left` around the table reads as nothing said, the
-    /// paragraph cannot tell it from none). Their positions are returned:
-    /// they go with the rows that draw nothing. Anything else folds nothing
+    /// paragraph cannot tell it from none). Their positions are returned,
+    /// each with its row's: they go with the rows that draw nothing, their
+    /// anchors to the row (`anchorsMovedToRows`). Anything else folds nothing
     /// and the row and the paragraphs stay as drawn: a paragraph missing or
     /// on another line, another kind of block, one a list item or another
     /// container owns, one opening a container, a formula (the math engine
@@ -9444,9 +9469,9 @@ struct MarkdownBlockParser: Sendable {
     /// block after the captions still on the caption row's lines. A cell
     /// whose text draws nothing (`drawingNothing`) has no caption.
     static func foldingCaptions(_ folds: [CaptionFold], into blocks: inout [MarkdownBlock],
-                                drawingNothing: [Int]) -> [Int] {
+                                drawingNothing: [Int]) -> [(paragraph: Int, row: Int)] {
         let drawsNothing = Set(drawingNothing)
-        var taken: [Int] = []
+        var taken: [(paragraph: Int, row: Int)] = []
         for fold in folds {
             guard fold.row < blocks.count, case .imageRow(var images) = blocks[fold.row].content,
                   images.count == fold.cells.count else { continue }
@@ -9476,9 +9501,27 @@ struct MarkdownBlockParser: Sendable {
                   position >= blocks.count || blocks[position].sourceLine > fold.endLine else { continue }
             for index in images.indices { images[index].caption = captions[index] }
             blocks[fold.row] = row.replacingContent(.imageRow(images: images), substitutesFormula: row.substitutesFormula)
-            taken += paragraphs
+            taken += paragraphs.map { ($0, fold.row) }
         }
         return taken
+    }
+
+    /// The anchors of the caption paragraphs `folded` (`foldingCaptions`)
+    /// moved to their picture rows, at the row's top: an `id` on a caption's
+    /// line (`<td id="x">`, placed by `anchorPositions` on its paragraph),
+    /// the anchors of a caption that draws nothing, and the `<a name>` /
+    /// `<a id>` inside a caption's text — which, folded into the row, no
+    /// longer stands in any text a link can scroll to. Without this they
+    /// went to the block after the table (the removed paragraph's next
+    /// block), or nowhere.
+    static func anchorsMovedToRows(_ folded: [(paragraph: Int, row: Int)], blocks: [MarkdownBlock],
+                                   before: inout [Int: [String]], drawingNothing: inout [Int: [String]]) {
+        for (paragraph, row) in folded {
+            var names = before.removeValue(forKey: paragraph) ?? []
+            names += drawingNothing.removeValue(forKey: paragraph) ?? []
+            if case .text(let text) = blocks[paragraph].content { names += InlineAnchorAttribute.names(in: text) }
+            if !names.isEmpty { before[row, default: []] += names }
+        }
     }
 
     /// `blocks` without the text rows at `positions` (ascending), which
