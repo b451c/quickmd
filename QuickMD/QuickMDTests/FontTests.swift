@@ -327,6 +327,47 @@ final class FontTests: XCTestCase {
         return false
     }
 
+    // MARK: - Scripts keep the paragraph's pitch
+
+    /// #68 T2: a line holding scripts (`<sup>`, `<sub>`, two steps deep,
+    /// code in a script) is exactly as tall as the paragraph's plain lines,
+    /// with the baseline in the same place, as a well-set book keeps its
+    /// pitch: in a five-line paragraph broken by hand with the scripts on
+    /// the middle line, in both Spacing looks, with the system font, a serif
+    /// and a CJK family at 50 % and at every zoom step, with every other
+    /// shipped family at 100 %. In Comfortable a script's place adds to the
+    /// line's raise (`raiseLines`), never replaces it.
+    func testAScriptLineKeepsTheParagraphsPitch() throws {
+        var cases: [(String?, CGFloat)] = []
+        for family in Self.installedShippedFamilies {
+            let everyStep = family == nil || family == Self.body || family == "Hiragino Sans"
+            cases += (everyStep ? [0.5] + MarkdownZoom.steps : [1]).map { (family, CGFloat($0)) }
+        }
+        let markdown = ["Plain words on the first line", "Plain words on the second line",
+                        "E = mc<sup>2</sup>, H<sub>2</sub>O, 2<sup>2<sup>n</sup></sup>, x<sub>i<sub>j</sub></sub>, T<sup>`c`</sup>",
+                        "Plain words on the fourth line", "Plain words on the fifth line"].joined(separator: "  \n")
+        var failures: [String] = []
+        for (family, scale) in cases {
+            for spacing in [BodySpacing.compact, .comfortable] {
+                let lines = lineBoxes(documentView(markdown, theme: theme(body: family).withSpacing(spacing),
+                                                   fontScale: scale, width: 600 * scale))
+                if lines.count != 5 || lines.contains(where: { !$0.matches(lines[0]) }) {
+                    failures.append("\(label(family)) @\(scale) \(spacing): \(lines)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(cases.count, MarkdownZoom.steps.count, "the system font at least")
+        XCTAssertEqual(failures, [], "\(failures.count) failures in \(cases.count * 2) cases")
+
+        let theme = theme(body: nil).withSpacing(.comfortable)
+        let attributed = MarkdownRenderer(theme: theme, fontScale: 1).render("x<sup>2</sup>")
+        let text = BlockTextConverter.makeNSAttributedString(from: attributed, hasInlineMath: false, theme: theme,
+                                                             fontScale: 1, math: Self.noMath)
+        let raise = try XCTUnwrap((text.attribute(.baselineOffset, at: 0, effectiveRange: nil) as? NSNumber)?.doubleValue)
+        XCTAssertGreaterThan(raise, 0, "Comfortable raises the line")
+        XCTAssertEqual((text.attribute(.baselineOffset, at: 1, effectiveRange: nil) as? NSNumber)?.doubleValue, raise + 5)
+    }
+
     // MARK: - Task boxes keep the plain item's line
 
     private static let boxes: [Character] = ["☐", "☑"]
