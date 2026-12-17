@@ -299,6 +299,16 @@ enum SVGMarkupRepair {
             return true
         }
 
+        /// `needle` stands somewhere inside `range`.
+        static func occurs(_ needle: [UInt8], in range: Range<Int>, of b: UnsafeBufferPointer<UInt8>) -> Bool {
+            var i = range.lowerBound
+            while i + needle.count <= range.upperBound {
+                if has(needle, in: b, at: i) { return true }
+                i += 1
+            }
+            return false
+        }
+
         static func equal(_ range: Range<Int>, _ word: [UInt8], in b: UnsafeBufferPointer<UInt8>) -> Bool {
             range.count == word.count && has(word, in: b, at: range.lowerBound)
         }
@@ -341,11 +351,15 @@ enum SVGMarkupRepair {
         /// Open elements: the name, whether white space in it is kept,
         /// whether it is or is inside a `<text>` (inherited, so a deep
         /// nesting costs nothing per tag) and whether it was renamed `g`.
-        var stack: [(name: Range<Int>, preserve: Bool, inText: Bool, renamed: Bool)] = []
+        var stack: [(name: Range<Int>, preserve: Bool, inText: Bool, renamed: Bool, stroked: Bool)] = []
         /// In the open `<text>`: the tspans that start a `<text>` of their
         /// own, with that text's start tag.
         var splits: [(at: Int, tag: [UInt8])] = []
         var nextSplit = 0
+        /// Bytes the copied `<text>` start tags add, at most the input's own
+        /// size (64 KB at least): a hostile `<text>` — a long attribute and
+        /// many placed tspans — must not multiply the markup.
+        var grown = 0
 
         init(_ bytes: UnsafeBufferPointer<UInt8>) {
             b = bytes
@@ -395,7 +409,19 @@ enum SVGMarkupRepair {
             if Bytes.has(Array("<?".utf8), in: b, at: i) { return through("?>", from: i + 2) }
             if Bytes.has(Array("<!".utf8), in: b, at: i) {
                 guard let close = Bytes.index(of: UInt8(ascii: ">"), in: b, from: i + 2) else { return i }
-                return b[i..<close].contains(UInt8(ascii: "[")) ? i : close + 1
+                // An internal subset, or the first `>` inside a quoted literal
+                // (`SYSTEM "a>b"`): where it ends is not known for sure.
+                var quote: UInt8?
+                for c in b[(i + 2)..<close] {
+                    if let q = quote {
+                        if c == q { quote = nil }
+                    } else if c == UInt8(ascii: "\"") || c == UInt8(ascii: "'") {
+                        quote = c
+                    } else if c == UInt8(ascii: "[") {
+                        return i
+                    }
+                }
+                return quote == nil ? close + 1 : i
             }
             return nil
         }
@@ -505,6 +531,7 @@ enum SVGMarkupRepair {
             if let space = attribute(Name.xmlSpace, in: attributes) {
                 preserve = Bytes.equal(space.value, Name.preserve, in: b)
             }
+            let stroked = mayBeStroked(attributes, inherited: stack.last?.stroked ?? false)
             if nextSplit < splits.count, splits[nextSplit].at == i {
                 out.append(contentsOf: Array("</text>".utf8))
                 out.append(contentsOf: splits[nextSplit].tag)
@@ -512,11 +539,15 @@ enum SVGMarkupRepair {
             }
             if Bytes.equal(tag.name, Name.text, in: b) {
                 guard !inText else { return nil }
-                if !tag.selfClosing { return textStart(at: i, tag: tag, preserve: preserve) }
+                if !tag.selfClosing { return textStart(at: i, tag: tag, preserve: preserve, stroked: stroked) }
             }
+            // An alternative of a switch that stays is left as it is: where a
+            // CoreSVG picks one (draw.io's "Text is not SVG" note is an `<a>`),
+            // it draws what it drew before.
+            let inKeptSwitch = stack.last.map { Bytes.equal($0.name, Name.switch, in: b) && !$0.renamed } ?? false
             let renamed = Bytes.equal(tag.name, Name.switch, in: b)
                 ? !inText && !tag.selfClosing && switchFallsBack(from: tag.end)
-                : (!inText && Bytes.equal(tag.name, Name.a, in: b))
+                : (!inText && !inKeptSwitch && Bytes.equal(tag.name, Name.a, in: b))
                     || (Bytes.equal(tag.name, Name.image, in: b) && imageDrawsNothing(attributes))
             if renamed {
                 out.append(contentsOf: Array("<g".utf8))
@@ -526,11 +557,26 @@ enum SVGMarkupRepair {
                 out.append(contentsOf: b[i..<tag.end])
             }
             guard !tag.selfClosing else { return tag.end }
-            stack.append((tag.name, preserve, inText, renamed))
+            stack.append((tag.name, preserve, inText, renamed, stroked))
             guard isRawContent(tag.name) else { return tag.end }
             guard let close = rawContentEnd(tag.name, from: tag.end) else { return nil }
             out.append(contentsOf: b[tag.end..<close])
             return close
+        }
+
+        /// Whether a stroke may reach an element with the attributes `list`
+        /// (inside a parent a stroke may reach, `inherited`): a `stroke` other
+        /// than `none`, or a `style` that names one. `opacity` would fade that
+        /// stroke too, `fill-opacity` not.
+        func mayBeStroked(_ list: [Attribute], inherited: Bool) -> Bool {
+            var stroked = inherited
+            if let stroke = attribute(Name.stroke, in: list) {
+                stroked = !Bytes.equal(stroke.value, Name.none, in: b)
+            }
+            if let style = attribute(Name.style, in: list), Bytes.occurs(Name.stroke, in: style.value, of: b) {
+                return true
+            }
+            return stroked
         }
 
         /// An `<image>` (with `list` its attributes) that a browser draws
@@ -541,20 +587,24 @@ enum SVGMarkupRepair {
                Bytes.equal(visibility.value, Name.hidden, in: b) { return true }
             if let display = attribute(Name.display, in: list),
                Bytes.equal(display.value, Name.none, in: b) { return true }
-            let reference = list.first {
-                Bytes.equal($0.name, Name.href, in: b)
-                    || ($0.name.count > Name.xlinkHref.count
-                        && Bytes.has(Name.xlinkHref, in: b, at: $0.name.upperBound - Name.xlinkHref.count))
+            // CoreSVG takes the LAST of `href` / `xlink:href`, a browser `href`:
+            // a picture any of them gives may be drawn, so such an image stays.
+            return !list.contains { reference in
+                guard Bytes.equal(reference.name, Name.href, in: b)
+                    || (reference.name.count > Name.xlinkHref.count
+                        && Bytes.has(Name.xlinkHref, in: b, at: reference.name.upperBound - Name.xlinkHref.count))
+                else { return false }
+                var start = reference.value.lowerBound
+                let end = reference.value.upperBound
+                while start < end, Bytes.isSpace(b[start]) { start += 1 }
+                guard end - start >= Name.data.count else { return false }
+                for k in 0..<Name.data.count {
+                    let byte = b[start + k]
+                    let lower = (0x41...0x5A).contains(byte) ? byte + 32 : byte
+                    if lower != Name.data[k] { return false }
+                }
+                return true
             }
-            guard var start = reference?.value.lowerBound, let end = reference?.value.upperBound else { return true }
-            while start < end, Bytes.isSpace(b[start]) { start += 1 }
-            guard end - start >= Name.data.count else { return true }
-            for k in 0..<Name.data.count {
-                let byte = b[start + k]
-                let lower = (0x41...0x5A).contains(byte) ? byte + 32 : byte
-                if lower != Name.data[k] { return true }
-            }
-            return false
         }
 
         /// The content of a `<switch>` (from `start`, after its start tag) is
@@ -658,13 +708,12 @@ enum SVGMarkupRepair {
         /// A `<text>` start tag: looks ahead over the content once, then
         /// writes the tag — positioned by its first tspan, `fill-opacity`
         /// renamed — and notes the tspans that start a text of their own.
-        mutating func textStart(at i: Int, tag: StartTag, preserve: Bool) -> Int? {
+        mutating func textStart(at i: Int, tag: StartTag, preserve: Bool, stroked: Bool) -> Int? {
             let own = attributes
             guard let look = lookAhead(from: tag.end, preserve: preserve) else { return nil }
 
             let renameFill = attribute(Name.fillOpacity, in: own) != nil
-                && attribute(Name.opacity, in: own) == nil
-                && (attribute(Name.stroke, in: own).map { Bytes.equal($0.value, Name.none, in: b) } ?? true)
+                && attribute(Name.opacity, in: own) == nil && !stroked
             var place = look.eligible && !look.placed.isEmpty
                 && attribute(Name.dx, in: own) == nil && attribute(Name.dy, in: own) == nil
                 && attribute(Name.rotate, in: own) == nil
@@ -689,6 +738,8 @@ enum SVGMarkupRepair {
                 } else {
                     out.append(contentsOf: b[i..<tag.end])
                 }
+                grown += (tag.end - i + 7) * later.count
+                guard grown <= max(b.count, 1 << 16) else { return nil }
                 splits = later.map {
                     (at: $0.at, tag: textTag(own, dropping: [Name.x, Name.y, Name.id],
                                              placedAt: $0, renameFill: renameFill))
@@ -700,7 +751,7 @@ enum SVGMarkupRepair {
             } else {
                 out.append(contentsOf: b[i..<tag.end])
             }
-            stack.append((tag.name, preserve, true, false))
+            stack.append((tag.name, preserve, true, false, stroked))
             return tag.end
         }
 

@@ -625,7 +625,11 @@ enum ImageLoader {
     /// may keep the bytes, and a file edited on disk must not change them
     /// under it.
     private nonisolated static func svgFileBytes(_ url: URL) -> Data? {
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+        // The size NOW: a URL keeps the resource values it was first asked
+        // for, so a file edited since would be read only up to its old size.
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = (attributes[.size] as? NSNumber)?.intValue,
               size > 0, size <= maxRemoteBytes,
               let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }

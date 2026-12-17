@@ -1412,6 +1412,7 @@ final class SVGMarkupRepairTests: XCTestCase {
             "<svg><switch>\(foreign)<![CDATA[x]]><text>A</text></switch></svg>",
             "<svg><switch>\(foreign)<text>A<switch/></text></switch></svg>",
             "<svg><switch><g requiredFeatures=\"f\"/><text>Text is not SVG - cannot display</text></switch></svg>",
+            "<svg><switch><g requiredFeatures=\"f\"/><a href=\"x\"><text>Text is not SVG - cannot display</text></a></switch></svg>",
             "<svg><text>A<switch>\(foreign)<tspan>B</tspan></switch></text></svg>",
             "<svg><switch>\(foreign)<text>A</text></svg>",
             "<svg><switch>\(foreign)<text>A</text></switch>",
@@ -1460,6 +1461,11 @@ final class SVGMarkupRepairTests: XCTestCase {
             svg(##"<text x="1" y="2" fill-opacity=".3" opacity=".5">a</text>"##),
             svg(##"<text x="1" y="2" fill-opacity=".3" stroke="#000">a</text>"##),
             svg(##"<g fill-opacity=".3"><text x="1" y="2">a</text></g>"##),
+            // A stroke may reach the text: `opacity` would fade it too (a 0 would hide outlined text).
+            svg(##"<g stroke="#000"><text x="1" y="2" fill-opacity="0">a</text></g>"##),
+            svg(##"<text x="1" y="2" fill-opacity="0" style="stroke:#000">a</text>"##),
+            // CoreSVG draws the data: picture of the LAST reference: an image with one stays.
+            svg(##"<image href="x.png" xlink:href="data:image/png;base64,AA"/>"##),
             // The shape only inside a comment, CDATA, style, script, foreignObject or a value.
             svg(##"<!-- <text><tspan x="1" y="2">a</tspan></text> fill-opacity -->"##),
             svg(##"<style><![CDATA[ /* <text><tspan x="1" y="2"> */ ]]></style>"##),
@@ -1476,6 +1482,7 @@ final class SVGMarkupRepairTests: XCTestCase {
             ##"<svg width="9" height="9"><text><text><tspan x="1" y="2">a</tspan></text></text></svg>"##,
             ##"<svg width="9" height="9"><!-- <text><tspan x="1" y="2">a</tspan></text></svg>"##,
             ##"<!DOCTYPE svg [<!ENTITY t "<tspan x='1' y='2'>a</tspan>">]><svg><text>&t;</text><text><tspan x="1" y="2">a</tspan></text></svg>"##,
+            ##"<!DOCTYPE svg SYSTEM "a>b" [<!ENTITY t "<image href='u.png'/>">]><svg><text>&t;</text><image href="u.png"/></svg>"##,
         ]
         for markup in unchanged {
             let data = Data(markup.utf8)
@@ -1485,6 +1492,16 @@ final class SVGMarkupRepairTests: XCTestCase {
         let latin1 = Data(##"<svg><title>caf"##.utf8) + Data([0xE9])
             + Data(##"</title><text><tspan x="1" y="2">a</tspan></text></svg>"##.utf8)
         XCTAssertEqual(SVGMarkupRepair.repaired(latin1), latin1)
+    }
+
+    /// A `<text>` with a long attribute and many placed tspans: the copies of
+    /// its start tag stay within the input's own size, so hostile markup cannot
+    /// multiply itself (111 KB came out as 80 MB, a 2 MB file as tens of GB).
+    func testTextCopiesAreBounded() {
+        let markup = "<svg><text class=\"" + String(repeating: "a", count: 20_000) + "\">"
+            + (0..<4_000).map { "<tspan x=\"1\" y=\"\($0)\"/>" }.joined() + "</text></svg>"
+        let data = Data(markup.utf8)
+        XCTAssertLessThanOrEqual(SVGMarkupRepair.repaired(data).count, 3 * data.count)
     }
 
     /// One linear pass: path-heavy markup (2 MB at the large side), texts to
