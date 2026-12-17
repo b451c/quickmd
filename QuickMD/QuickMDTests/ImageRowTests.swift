@@ -856,8 +856,10 @@ final class PictureCaptionTests: XCTestCase {
     }
 
     /// What is no row of pictures over captions stays as it was drawn:
-    /// the all-contributors cell (its link opened before the picture and
-    /// closed in the caption), a caption holding a picture, text before
+    /// a link opened before the picture that nothing closes (the
+    /// all-contributors cell, whose caption closes it, is one: `HTMLTableTests
+    /// .testTheAllContributorsTableIsARowOfAvatarsWithTheirNamesUnder`), a
+    /// caption holding a picture, text before
     /// the picture, a picture beside its text with no `<br>`, a blank line
     /// between two cells, a single cell, a row that goes on with other
     /// lines, a Markdown picture (no picture on an HTML line), a row in a
@@ -868,8 +870,8 @@ final class PictureCaptionTests: XCTestCase {
         }
         let good = "<td><img src=\"a.png\"><br>A</td>\n<td><img src=\"b.png\"><br>B</td>"
         let refused = [
-            table("<td><a href=\"https://x\"><img src=\"a.png\"/><br /><sub><b>A</b></sub></a></td>\n"
-                  + "<td><a href=\"https://y\"><img src=\"b.png\"/><br /><sub><b>B</b></sub></a></td>"),
+            table("<td><a href=\"https://x\"><img src=\"a.png\"/><br /><sub><b>A</b></sub></td>\n"
+                  + "<td><a href=\"https://y\"><img src=\"b.png\"/><br /><sub><b>B</b></sub></td>"),
             table("<td><img src=\"a.png\"><br>A <img src=\"c.png\"></td>\n<td><img src=\"b.png\"><br>B</td>"),
             table("<td>A <img src=\"a.png\"><br>A</td>\n<td><img src=\"b.png\"><br>B</td>"),
             table("<td><img src=\"a.png\"> A</td>\n<td><img src=\"b.png\"> B</td>"),

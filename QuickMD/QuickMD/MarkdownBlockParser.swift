@@ -5429,12 +5429,17 @@ struct MarkdownBlockParser: Sendable {
     /// inline text, or the picture alone. Two cells or more, one caption at
     /// least, on consecutive lines (at most `captionRowLineLimit`), and the
     /// row ends right under them (`</tr>`, `<tr>`, `</table>`, a table
-    /// section's tag). Anything else is nil and the lines are read as they
-    /// always were: a caption holding a picture, text before the picture,
-    /// a link opened before the picture and closed in the caption (the
-    /// all-contributors cell), a blank line between two cells, another
-    /// tag on a cell's line. A Markdown picture in such a cell is no
-    /// picture (GitHub reads no Markdown on an HTML block's line).
+    /// section's tag). The all-contributors cell is one too: its link
+    /// opened before the picture closes in the caption (`<a href><img …/>
+    /// <br /><sub><b>Ana</b></sub></a><br /><a href="#code">💻</a>`), the
+    /// name under the avatar linked as the avatar is. Every caption fits
+    /// its column (`captionFits`): a cell of long text keeps the layout
+    /// lane's look, its picture over its text at the page's width.
+    /// Anything else is nil and the lines are read as they always were: a
+    /// caption holding a picture, text before the picture, a blank line
+    /// between two cells, another tag on a cell's line. A Markdown picture
+    /// in such a cell is no picture (GitHub reads no Markdown on an HTML
+    /// block's line).
     static func picturesOverCaptions(at start: Int, in lines: [String]) -> [PictureOverCaption]? {
         guard mayHoldPicturesOverCaptions(at: start, in: lines) else { return nil }
         var cells: [PictureOverCaption] = []
@@ -5465,7 +5470,9 @@ struct MarkdownBlockParser: Sendable {
                                             close: close, endsInText: html.endsInText))
             index += 1
         }
-        guard cells.count > 1, cells.contains(where: { $0.caption != nil }), index < lines.count,
+        guard cells.count > 1, cells.contains(where: { $0.caption != nil }),
+              cells.allSatisfy({ cell in cell.caption.map { captionFits($0, under: cell.picture) } ?? true }),
+              index < lines.count,
               case .tags(let tags)? = HTMLImageSyntax.scan(lines[index].drop(while: { $0 == " " || $0 == "\t" })),
               tags.images.isEmpty, let first = tags.layout.first?.tag,
               ["tr", "table", "thead", "tbody", "tfoot"].contains(first.name) else { return nil }
@@ -5523,10 +5530,69 @@ struct MarkdownBlockParser: Sendable {
         let tags = String(decoding: body.utf8.prefix(body.utf8.count - rest.utf8.count), as: UTF8.self).lowercased()
         func count(_ tag: String) -> Int { tags.components(separatedBy: tag).count - 1 }
         guard let image = tags.range(of: "<img"), tags[image.upperBound...].contains("<br"),
-              count("<a ") + count("<a>") + count("<a\t") + count("<a\n") == count("</a"),
               !rest.contains("!["), rest.range(of: "<img", options: .caseInsensitive) == nil else { return nil }
-        return (picture, rest)
+        let opened = count("<a ") + count("<a>") + count("<a\t") + count("<a\n")
+        if opened == count("</a") { return (picture, rest) }
+        // One link opened before the picture and closed in the caption
+        // (the all-contributors cell: the avatar and the name are one
+        // link): the picture split opens it again before the caption, so
+        // the name is linked as the avatar is and no `</a>` is drawn raw.
+        // One nothing closes stays refused (its opener would be text).
+        let closes = rest.lowercased()
+        guard opened == count("</a") + 1, closes.contains("</a>") || closes.contains("</a "),
+              let pieces = HTMLImageSyntax.pictureSplit(body[...]), pieces.count == 2,
+              case .pictures(let run) = pieces[0], run.count == 1, let linked = run.first,
+              case .text(let caption) = pieces[1] else { return nil }
+        return (linked, caption)
     }
+
+    /// Whether `caption` (a cell's source text, `pictureOverCaption`) fits
+    /// under `picture` in a captioned row: at most `captionLines` lines of
+    /// its column, counted at 16 characters per
+    /// `BlockLayout.ImageRow.captionMinimumWidth` (120 pt × zoom holds
+    /// about 16 characters of body text). The column is the picture's
+    /// `width` in points, at least that minimum; the minimum when the
+    /// width is a percentage or none. Characters inside tags are not
+    /// counted, a run of white space counts once. Read from the reader's
+    /// seat: a label, a name and its emoji, a feature's line of a few words
+    /// read side by side as a grid; a paragraph in a 120 pt column is a
+    /// narrow ribbon of a word or two per line, worse than its text at the
+    /// page's width under its picture (the layout lane's look).
+    static func captionFits(_ caption: String, under picture: HTMLImageSyntax.Tag) -> Bool {
+        let minimum = BlockLayout.ImageRow.captionMinimumWidth
+        var column = minimum
+        if case .points(let width)? = picture.width { column = max(width, minimum) }
+        let limit = Int(column / minimum * 16) * captionLines
+        var count = 0
+        var inTag = false
+        var spaced = true
+        var characters = caption.makeIterator()
+        var pending = characters.next()
+        while let character = pending {
+            pending = characters.next()
+            if inTag {
+                if character == ">" { inTag = false }
+                continue
+            }
+            if character == "<", let next = pending, next.isLetter || next == "/" || next == "!" {
+                inTag = true
+                continue
+            }
+            if character.isWhitespace {
+                if spaced { continue }
+                spaced = true
+            } else {
+                spaced = false
+            }
+            count += 1
+            if count > limit { return false }
+        }
+        return true
+    }
+
+    /// The most lines a caption of the one-cell form takes in its column
+    /// (`captionFits`).
+    static let captionLines = 4
 
     /// The most lines `captionRow` reads under a row of pictures: a row of
     /// four cells written `<td>⏎text⏎</td>`, a line each, with a blank

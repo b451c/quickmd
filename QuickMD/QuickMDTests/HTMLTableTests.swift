@@ -1018,20 +1018,10 @@ extension HTMLTableTests {
 /// draws its pictures — a run of them one row — and its text as paragraphs
 /// above or below them in source order (`HTMLImageSyntax.pictureSplit`):
 /// never the `<img …>` source, never half of a tag the pictures cut. An
-/// opener nothing closes is the layout its line applied, never text.
+/// opener nothing closes is the layout its line applied, never text. A
+/// row whose every cell is ONE picture over its text is a row of pictures
+/// with captions instead (section 10).
 extension HTMLTableTests {
-
-    /// The all-contributors table (two people), as its bot writes it.
-    private static let contributors = """
-        <table>
-          <tbody>
-            <tr>
-              <td align="center" valign="top" width="14.28%"><a href="https://a.example/ana"><img src="https://avatars.example/u/1?v=4" width="100px;" alt="Ana"/><br /><sub><b>Ana</b></sub></a><br /><a href="#code-ana" title="Code">💻</a></td>
-              <td align="center" valign="top" width="14.28%"><a href="https://a.example/bo"><img src="https://avatars.example/u/2?v=4" width="100px;" alt="Bo"/><br /><sub><b>Bo</b></sub></a><br /><a href="#doc-bo" title="Documentation">📖</a></td>
-            </tr>
-          </tbody>
-        </table>
-        """
 
     /// Each text block's links as "words→destination", in order.
     private func links(_ markdown: String) -> [String] {
@@ -1049,25 +1039,6 @@ extension HTMLTableTests {
             guard case .image(let url, _, _, let link) = block.content else { return nil }
             return "\(url)→\(link?.absoluteString ?? "-")"
         }
-    }
-
-    /// The all-contributors table: each person's linked picture, then the
-    /// name (bold, linked as the picture is) and the contribution's emoji
-    /// below it, centred as the cell is — no raw `<img`, `<sub>` or `</a>`.
-    func testTheAllContributorsTableDrawsEachPictureAndItsName() {
-        XCTAssertEqual(roles(Self.contributors), [
-            "img https://avatars.example/u/1?v=4 @C", "text \"Ana\u{2028}💻\" @C",
-            "img https://avatars.example/u/2?v=4 @C", "text \"Bo\u{2028}📖\" @C",
-        ])
-        XCTAssertEqual(pictureLinks(Self.contributors), ["https://avatars.example/u/1?v=4→https://a.example/ana",
-                                                         "https://avatars.example/u/2?v=4→https://a.example/bo"])
-        XCTAssertEqual(links(Self.contributors), ["Ana→https://a.example/ana", "💻→#code-ana",
-                                                  "Bo→https://a.example/bo", "📖→#doc-bo"])
-        let name = parse(Self.contributors).compactMap { block -> AttributedString? in
-            if case .text(let text) = block.content { return text } else { return nil }
-        }.first
-        XCTAssertEqual(name.map { InlineSyntaxTests.structure(of: $0) }?.hasPrefix("B<https://a.example/ana>{Ana}"),
-                       true, "the name stays bold and linked")
     }
 
     /// Picture and caption in one cell or one `<p align>` line, text
@@ -1285,5 +1256,121 @@ extension HTMLTableTests {
         XCTAssertTrue(heading.contains("h1 Heading"), "\(heading)")
         let below = roles("see[^f]\n\n[^f]: Note\n<table>\n<tr><th>A</th></tr>\n<tr><td>x</td></tr>\n</table>")
         XCTAssertTrue(below.contains("table [A]|[x]"), "\(below)")
+    }
+}
+
+// MARK: - 10. Each cell a picture over its text: a row with captions (#68, O28)
+
+/// A table row whose cells each hold ONE picture and then its text — the
+/// all-contributors table, a row of icons over their labels — is one row
+/// of pictures, each cell's text the caption under its own picture
+/// (`MarkdownBlockParser.picturesOverCaptions`), as long as every caption
+/// fits its column (`captionFits`); a cell of long text keeps the layout
+/// lane's look, its picture over its text at the page's width.
+extension HTMLTableTests {
+
+    /// The all-contributors table as its bot writes it: `count` people,
+    /// seven to a row, each with two contributions.
+    private static func contributors(_ count: Int) -> String {
+        var rows: [String] = []
+        for start in stride(from: 0, to: count, by: 7) {
+            let cells = (start..<min(start + 7, count)).map { n in
+                "      <td align=\"center\" valign=\"top\" width=\"14.28%\"><a href=\"https://a.example/p\(n)\">"
+                    + "<img src=\"https://avatars.example/u/\(n)?v=4\" width=\"100px;\" alt=\"Person \(n)\"/>"
+                    + "<br /><sub><b>Person \(n)</b></sub></a><br /><a href=\"#code-p\(n)\" title=\"Code\">💻</a> "
+                    + "<a href=\"#doc-p\(n)\" title=\"Documentation\">📖</a></td>"
+            }
+            rows.append("    <tr>\n" + cells.joined(separator: "\n") + "\n    </tr>")
+        }
+        return "<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->\n"
+            + "<!-- prettier-ignore-start -->\n<!-- markdownlint-disable -->\n<table>\n  <tbody>\n"
+            + rows.joined(separator: "\n") + "\n  </tbody>\n</table>\n\n<!-- markdownlint-restore -->\n"
+            + "<!-- prettier-ignore-end -->\n\n<!-- ALL-CONTRIBUTORS-LIST:END -->"
+    }
+
+    /// The pictures of each row block: (url, width, alt, link) and the
+    /// characters of its caption.
+    private func captionedRows(_ markdown: String)
+        -> [[(url: String, width: ImageWidth?, alt: String, link: String?, caption: String?)]] {
+        parse(markdown).compactMap { block in
+            guard case .imageRow(let images) = block.content else { return nil }
+            return images.map { ($0.url, $0.width, $0.alt, $0.link?.absoluteString,
+                                 $0.caption.map { String($0.text.characters) }) }
+        }
+    }
+
+    /// Each caption's links as "words→destination", in order.
+    private func captionLinks(_ markdown: String) -> [String] {
+        parse(markdown).flatMap { block -> [String] in
+            guard case .imageRow(let images) = block.content else { return [] }
+            return images.compactMap(\.caption).flatMap { caption in
+                caption.text.runs.compactMap { run in
+                    run.link.map { "\(String(caption.text[run.range].characters))→\($0.absoluteString)" }
+                }
+            }
+        }
+    }
+
+    /// The all-contributors table: each row of people is ONE row of
+    /// pictures, every avatar 100 wide and linked to its person, the name
+    /// (bold, linked as the avatar is) and the contributions' emoji (each
+    /// its own link) its caption. The name is drawn once: no picture of
+    /// its own with the alt under it, no paragraph — the alt stays the
+    /// picture's (VoiceOver, copy). Seven and fourteen people: one row and
+    /// two, seven captions each.
+    func testTheAllContributorsTableIsARowOfAvatarsWithTheirNamesUnder() {
+        let two = Self.contributors(2)
+        XCTAssertEqual(roles(two), ["row https://avatars.example/u/0?v=4 https://avatars.example/u/1?v=4 @C"])
+        let row = captionedRows(two).first ?? []
+        XCTAssertEqual(row.map(\.width), [.points(100), .points(100)])
+        XCTAssertEqual(row.map(\.alt), ["Person 0", "Person 1"])
+        XCTAssertEqual(row.map(\.link), ["https://a.example/p0", "https://a.example/p1"])
+        XCTAssertEqual(row.map(\.caption), ["Person 0\u{2028}💻 📖", "Person 1\u{2028}💻 📖"])
+        XCTAssertEqual(captionLinks(two), ["Person 0→https://a.example/p0", "💻→#code-p0", "📖→#doc-p0",
+                                           "Person 1→https://a.example/p1", "💻→#code-p1", "📖→#doc-p1"])
+        guard case .imageRow(let images)? = parse(two).first?.content,
+              let name = images.first?.caption?.text else { return XCTFail("no caption") }
+        XCTAssertTrue(InlineSyntaxTests.structure(of: name).hasPrefix("B<https://a.example/p0>{Person 0}"),
+                      "the name stays bold and linked: \(InlineSyntaxTests.structure(of: name))")
+        // Copy (`SelectionRows.pieces`): each avatar's alt, then its
+        // caption, so a selected row copies each name twice.
+        let whole = DocumentSelection(anchor: SelectionPoint(row: 0, offset: 0), focus: SelectionPoint(row: 0, offset: 1))
+        let pieces = SelectionRows.pieces(of: whole, blocks: parse(two), text: { _ in nil }, table: { _ in nil })
+        XCTAssertEqual(DocumentCopyBuilder.build(pieces).plain, "Person 0\nPerson 0\n💻 📖\n\nPerson 1\nPerson 1\n💻 📖")
+        for (people, rows) in [(7, [7]), (14, [7, 7])] {
+            let blocks = captionedRows(Self.contributors(people))
+            XCTAssertEqual(blocks.map(\.count), rows, "\(people) people")
+            XCTAssertEqual(blocks.joined().compactMap(\.caption).count, people, "\(people) people: every name")
+            XCTAssertEqual(parse(Self.contributors(people)).count, rows.count, "\(people) people: nothing else drawn")
+        }
+    }
+
+    /// A caption fits its column (`captionFits`): four lines of 16
+    /// characters under a picture up to 120 pt wide (64 characters, tags
+    /// and repeated spaces not counted), more under a wider one in
+    /// proportion (240 pt: 128). A cell with more text keeps the layout
+    /// lane's look — each picture, then its text at the page's width —
+    /// the whole row, never half of it.
+    func testACellOfLongTextKeepsItsPictureOverItsTextAtThePagesWidth() {
+        func row(_ texts: [String], width: String = "48") -> String {
+            "<table>\n<tr>\n" + texts.enumerated().map { index, text in
+                "<td align=\"center\"><img src=\"i\(index).png\" width=\"\(width)\"><br>\(text)</td>"
+            }.joined(separator: "\n") + "\n</tr>\n</table>"
+        }
+        let fits = String(repeating: "a", count: 60) + "  <b>abc</b>"   // 64 counted
+        let over = String(repeating: "a", count: 61) + "  <b>abc</b>"   // 65 counted
+        XCTAssertEqual(roles(row(["<b>Fast</b><br>Opens in a blink", fits])), ["row i0.png i1.png @C"])
+        XCTAssertEqual(roles(row(["<b>Fast</b><br>Opens in a blink", over])),
+                       ["img i0.png @C", "text \"Fast\u{2028}Opens in a blink\" @C",
+                        "img i1.png @C", "text \"\(String(repeating: "a", count: 61))  abc\" @C"])
+        let wide = String(repeating: "a", count: 128)
+        XCTAssertEqual(roles(row(["Label", wide], width: "240")), ["row i0.png i1.png @C"])
+        XCTAssertEqual(roles(row(["Label", wide + "a"], width: "240")).count, 4)
+        // A percentage or no width: the 120 pt column.
+        XCTAssertEqual(roles(row(["Label", over], width: "50%")).count, 4)
+        // A feature grid of paragraphs.
+        let paragraph = "QuickMD opens a ten megabyte file in under a second, scrolls smoothly through a hundred "
+            + "thousand lines and never stalls on a formula or a diagram."
+        XCTAssertEqual(roles(row([paragraph, paragraph, paragraph])).filter { $0.hasPrefix("text") }.count, 3)
     }
 }
