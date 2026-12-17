@@ -27,7 +27,12 @@ jobs:
       - name: Failure details
         # Parallel test output carries no assertion messages; print them from the result bundle.
         if: failure()
-        run: xcrun xcresulttool get test-results summary --path TestResults.xcresult || true
+        # The summary names one failure per test; the second command prints them all.
+        run: |
+          xcrun xcresulttool get test-results summary --path TestResults.xcresult || true
+          xcrun xcresulttool get test-results tests --path TestResults.xcresult \
+            | jq -r '.. | objects | select(.nodeType? == "Test Case" and .result? == "Failed")
+                     | .name as $test | .children[]? | select(.nodeType == "Failure Message") | "\($test): \(.name)"' || true
 
   build-release:
     name: Build Release (GitHub flavor)

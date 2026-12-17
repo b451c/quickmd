@@ -1081,6 +1081,11 @@ struct MarkdownRenderer: Sendable {
         // a layout line with text led it (`<p align="center">Hello`).
         var ledByHTML: Int?
         var ledByLayoutText = false
+        // The joined line a paragraph starting right after a closer that
+        // ended a layout line's paragraph takes (`<p>a⏎</p>⏎b`): the page
+        // reads it as that HTML block's text, which no underline makes a
+        // heading (`<p>a⏎</p>⏎b⏎---` is "a", "b" and a rule there).
+        var afterLayoutCloser: Int?
         /// The next line (`next`) joins the last joined line after a soft
         /// break; `dropped`: that line's `droppedWhiteSpace`.
         func joinSoftly(_ text: String, of next: Int, dropped: Int?) {
@@ -1217,7 +1222,7 @@ struct MarkdownRenderer: Sendable {
             if let headingLine, inParagraph, emptyItemColumn == nil, !(quoteBody && fences.opens[index]),
                standIns?[index] != true, let underline = MarkdownBlockParser.SetextUnderline(line),
                underline.underlines(ownerColumn: nesting.openParagraphColumn),
-               !nesting.paragraphIsHTML,
+               !nesting.paragraphIsHTML, !(inPlainParagraph && afterLayoutCloser == joined.count - 1),
                !MarkdownBlockParser.takesHTMLLine(lines, at: index - 1),
                !(joined.last.map { holdsTable(from: $0.first, to: index) } ?? false) {
                 // A Setext underline under the open paragraph: a line of its
@@ -1345,6 +1350,7 @@ struct MarkdownRenderer: Sendable {
                     nesting.block(startingAt: line)
                     if paragraphWasOpen, ledByHTML == joined.count - 1 {
                         joinSoftly(text, of: index, dropped: droppedBefore)
+                        if ledByLayoutText { afterLayoutCloser = joined.count }
                     } else {
                         htmlLine?(index, .hidden(ids: []))
                         joined.append((line, index))
@@ -1389,7 +1395,10 @@ struct MarkdownRenderer: Sendable {
             var read = asBeforeLeading.isEmpty ? line : Self.spacingBlocks(line, leading: asBeforeLeading)
             // Not where a code span from the line above goes on: there it is
             // code (the page's HTML block would have ended the paragraph).
-            if layoutLineReadOn, !codeLineEnds.contains(index - 1) {
+            // Not for a reader writing the lines back (`lineJoined`,
+            // `ReferenceLinks.inlined`): a line written back without its
+            // openers lost them, and their ids, for every later reader.
+            if layoutLineReadOn, lineJoined == nil, !codeLineEnds.contains(index - 1) {
                 var ids: [String] = []
                 // A later block's `id` is no target on the page either.
                 read = Self.withoutLoneOpeners(read, leading: asBeforeLeading,
@@ -3672,6 +3681,16 @@ struct MarkdownRenderer: Sendable {
                     MarkdownBlockParser.layoutCloserBelow($0, from: entry.first + 1, in: raw)
                 }) {
                     if firstBlock, let id = HTMLBlockSyntax.layoutTag($0)?.id { ids.append(id) }
+                }
+                // Without its openers the paragraph must still be text: the
+                // page draws `<center>---` as the text "---" and `<p>- a` as
+                // "- a", which a body line reads as a rule or an item (a task
+                // box). Such a paragraph keeps its openers, as 1.17 drew it.
+                if shown.utf8.count != rest.utf8.count, isThematicBreak(shown) || ListMarker.read(shown) != nil {
+                    if !laterIds.isEmpty { anchors?(entry.first, laterIds) }
+                    bodyLine((String(rest), entry.first), under: previous, raw: raw, headingLines: headingLines,
+                             definitions: definitions, columns: &columns, into: &result)
+                    return
                 }
                 ids += laterIds
                 if !ids.isEmpty { anchors?(entry.first, ids) }

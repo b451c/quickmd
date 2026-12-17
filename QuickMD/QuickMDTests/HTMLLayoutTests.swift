@@ -1570,9 +1570,14 @@ extension HTMLLayoutTests {
         for y in 0..<bitmap.pixelsHigh {
             for x in 0..<bitmap.pixelsWide {
                 let index = y * bitmap.bytesPerRow + x * 4
-                let (r, g, b, a) = (Int(pixels[index]), Int(pixels[index + 1]), Int(pixels[index + 2]), Int(pixels[index + 3]))
-                guard a > 100 else { continue }
-                if b > 200, r < 80, g > 40, g < 120 { widen(&picture, x) } else { widen(&other, x) }
+                let (r, b, a) = (Int(pixels[index]), Int(pixels[index + 2]), Int(pixels[index + 3]))
+                // The picture's blue by its hue, however soft an enlarged
+                // picture's edge is (macOS 15 fades it over two pixels).
+                if a > 12, b * 10 > a * 8, r * 10 < a * 3 {
+                    widen(&picture, x)
+                } else if a > 100 {
+                    widen(&other, x)
+                }
             }
         }
         result.picture = picture.map { CGFloat($0.0) / scale...CGFloat($0.1 + 1) / scale }
@@ -2645,5 +2650,69 @@ extension HTMLLayoutTests {
             return { _ = self.parse(markdown) }
         }
         XCTAssertLessThanOrEqual(cost.ratio, 24, cost.description)
+    }
+}
+
+// MARK: - Quoted openers and block syntax
+
+extension HTMLLayoutTests {
+    /// A quoted layout paragraph whose text, without the openers nothing
+    /// closes, would be read as a rule or an item (a task box) keeps them,
+    /// as 1.17 drew it: the page draws `<center>---` as the text "---",
+    /// never a rule, and `<center>- [ ] x` as text, never a box. Text that
+    /// stays text still loses them (`<center># Title`).
+    func testAQuotedLayoutParagraphThatWouldReadAsABlockKeepsItsOpeners() {
+        for quoted in ["> <center>---", "> <p>***", "> <div><center>* * *", "> <center>- a", "> <center>+ a",
+                       "> <center>1. a", "> <center>2) a", "> <center>- [ ] task", "> <center>- a\n> b"] {
+            let text = quoted.split(separator: "\n").map { $0.dropFirst(2) }.joined(separator: " ")
+            XCTAssertEqual(drawn(quoted), ["quote1 \"\(text)\""], quoted.debugDescription)
+        }
+        XCTAssertEqual(drawn("> [!NOTE]\n> <center>---"), ["alert.note \"<center>---\""])
+        XCTAssertEqual(drawn("> text\n> <center>---"), ["quote1 \"text\n \n<center>---\""])
+        XCTAssertEqual(drawn("> <center># Title"), ["quote1 \"# Title\""])
+        XCTAssertEqual(drawn("> <center>Hello\n> world\n> ---"), ["quote1 \"Hello world\n\(Self.ruleCharacters)\""])
+    }
+
+    /// A reference definition changes no reading of a quote's line read on
+    /// into a paragraph left open (K12): `ReferenceLinks.inlined` writes the
+    /// line back with its openers, which the body then drops as it does
+    /// without a definition — never a heading or an item of its own.
+    func testAReferenceDefinitionChangesNoQuotedReadOnLayoutLine() {
+        for quoted in ["> <p>one\n> <p>## two [a]", "> <p>one\n> <center>- item [a]",
+                       "> <p id=\"a\">one\n> <p id=\"b\">two [a]"] {
+            let without = drawn(quoted)
+            XCTAssertEqual(drawn(quoted + "\n\n[a]: http://u"),
+                           without.map { $0.replacingOccurrences(of: "[a]", with: "a") }, quoted.debugDescription)
+            XCTAssertEqual(without.count, 1, quoted.debugDescription)
+            XCTAssertFalse(without[0].contains("<"), quoted.debugDescription)
+        }
+    }
+
+    /// The paragraph right after the closer that ended a quoted layout
+    /// paragraph (`> <p>a⏎> </p>⏎> b`) is that HTML block's text on the
+    /// page, which no underline makes a heading: `---` is a rule, `===` text,
+    /// as in the twin. An item's paragraph there keeps its heading.
+    func testAnUnderlineAfterAQuotedLayoutClosersParagraphMakesNoHeading() {
+        let rule = Self.ruleCharacters
+        XCTAssertEqual(drawn("> <p>a\n> </p>\n> b\n> ---"), ["quote1 \"a\n \nb\n\(rule)\""])
+        XCTAssertEqual(drawn("<p>a\n</p>\nb\n---"), ["text \"a\"", "text \"b\"", "text \"\(rule)\""])
+        XCTAssertEqual(drawn("> <div>a\n> </div>\n> b\n> ==="), ["quote1 \"a\n \nb ===\""])
+        XCTAssertEqual(drawn("<div>a\n</div>\nb\n==="), ["text \"a\"", "text \"b ===\""])
+        XCTAssertEqual(drawn("> <p>a\n> </p>\n>\n> b\n> ---"), drawn("> a\n>\n> b\n> ---"))
+    }
+
+    /// A closer ABOVE a read-on line answers nothing for it: the last
+    /// `<center>` has no closer below, so it is layout, not text.
+    func testACloserAboveAQuotedReadOnLineKeepsNoOpener() {
+        let text = drawn("> <div>a\n> <center>b\n> </center> x\n> <center>c").joined()
+        XCTAssertFalse(text.contains("<center>c"), text)
+        XCTAssertTrue(text.contains("c"), text)
+    }
+
+    /// Inside a code span that goes on from the line above, an opener is
+    /// code and stays.
+    func testAnOpenerInsideACodeSpanFromTheLineAboveStays() {
+        let text = drawn("> <p>a `x  \n> <center>y` z").joined()
+        XCTAssertTrue(text.contains("<center>y"), text)
     }
 }

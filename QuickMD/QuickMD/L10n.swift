@@ -34,7 +34,7 @@ import Foundation
 //
 // One English text with two meanings ("Open" the verb and "Open" the state)
 // needs two keys: `L10n.tr(resource: LocalizedStringResource("folder.open",
-// defaultValue: "Open", bundle: L10n.tablesBundle, comment: "…"))`. The
+// defaultValue: "Open", bundle: .atURL(L10n.tablesBundle.bundleURL), comment: "…"))`. The
 // compiler extracts key, English value and comment from that call site (the
 // bundle need not be a literal); a wrapper of ours taking a key and a default
 // would extract the default as a key of its own. A resource's bundle cannot

@@ -1214,9 +1214,10 @@ final class QuotedTableTests: XCTestCase {
     }
 
     private func columns(_ count: Int) -> String {
-        "| " + (1...count).map { "c\($0)" }.joined(separator: " | ") + " |\n|"
-            + String(repeating: "---|", count: count) + "\n| " + Array(repeating: "x", count: count)
-            .joined(separator: " | ") + " |"
+        let names: String = (1...count).map { "c\($0)" }.joined(separator: " | ")
+        let cells: String = Array(repeating: "x", count: count).joined(separator: " | ")
+        let separator = String(repeating: "---|", count: count)
+        return "| \(names) |\n|\(separator)\n| \(cells) |"
     }
 
     /// A column narrower than its cell's paddings (more columns than the
