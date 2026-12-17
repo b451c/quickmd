@@ -1571,8 +1571,7 @@ extension HTMLLayoutTests {
             for x in 0..<bitmap.pixelsWide {
                 let index = y * bitmap.bytesPerRow + x * 4
                 let (r, b, a) = (Int(pixels[index]), Int(pixels[index + 2]), Int(pixels[index + 3]))
-                // The picture's blue by its hue, however soft an enlarged
-                // picture's edge is (macOS 15 fades it over two pixels).
+                // The picture's blue by its hue, however soft its edge is.
                 if a > 12, b * 10 > a * 8, r * 10 < a * 3 {
                     widen(&picture, x)
                 } else if a > 100 {
@@ -1609,7 +1608,9 @@ extension HTMLLayoutTests {
     /// draws at that side of the column — the caption too — and its row is
     /// exactly as tall as the measurer says and as the same picture without
     /// the container: five widths, both spacings, three zooms. Without the
-    /// container it draws at the leading edge, as always.
+    /// container it draws at the leading edge, as always. On a Retina and on
+    /// a 1x display, whatever the machine has: SwiftUI rounds to the display's
+    /// pixels, so a 97 pt picture may stand one 1x pixel off its edge.
     @MainActor
     func testAnAlignedPictureDrawsAtItsSideAndIsMeasuredAsDrawn() throws {
         let pixels = CGSize(width: 160, height: 60)
@@ -1628,14 +1629,16 @@ extension HTMLLayoutTests {
                 let blocks = MarkdownBlockParser(theme: theme).parse(markdown)
                 let block = try XCTUnwrap(blocks.first)
                 XCTAssertEqual(block.drawnAlignment, alignment)
-                for scale in [CGFloat(1), 1.5, 2] {
+                let looks: [(display: CGFloat, zoom: CGFloat)] = [(2, 1), (2, 1.5), (2, 2), (1, 1), (1, 1.5), (1, 2)]
+                for (display, scale) in looks {
+                    let pixel = 1 / display
                     for width in [CGFloat(97), 180, 320, 520, 800] {
-                        let label = "\(alignment) \(spacing) ×\(scale) @\(Int(width))"
+                        let label = "\(alignment) \(spacing) ×\(scale) @\(Int(width)) on \(Int(display))x"
                         let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: scale,
                                                                    contentWidth: width,
                                                                    imageSizes: ["pic.png": pixels], math: nil)
                         let drawn = try ink(of: imageRow(block, theme: theme, scale: scale, width: width,
-                                                         documentURL: document), width: width)
+                                                         documentURL: document).environment(\.displayScale, display), width: width)
                         XCTAssertEqual(measured.table.heights[0], drawn.height, accuracy: 0.5, label)
                         let shown = BlockLayout.ImageBlock.pictureSize(imageSize: pixels, htmlWidth: nil,
                                                                        fontScale: scale, contentWidth: width)
@@ -1644,13 +1647,13 @@ extension HTMLLayoutTests {
                         let caption = try XCTUnwrap(drawn.other, "\(label): the caption")
                         switch alignment {
                         case .natural:
-                            XCTAssertEqual(span.lowerBound, 0, accuracy: 0.5, label)
+                            XCTAssertEqual(span.lowerBound, 0, accuracy: pixel, label)
                             XCTAssertLessThan(caption.lowerBound, 2, label)
                         case .center:
-                            XCTAssertEqual((span.lowerBound + span.upperBound) / 2, width / 2, accuracy: 0.5, label)
+                            XCTAssertEqual((span.lowerBound + span.upperBound) / 2, width / 2, accuracy: pixel, label)
                             XCTAssertEqual((caption.lowerBound + caption.upperBound) / 2, width / 2, accuracy: 2, label)
                         case .right:
-                            XCTAssertEqual(span.upperBound, width, accuracy: 0.5, label)
+                            XCTAssertEqual(span.upperBound, width, accuracy: pixel, label)
                             XCTAssertGreaterThan(caption.upperBound, width - 2, label)
                         }
                         checked += 1
@@ -1658,7 +1661,7 @@ extension HTMLLayoutTests {
                 }
             }
         }
-        XCTAssertEqual(checked, 90)
+        XCTAssertEqual(checked, 180)
     }
 
     /// A picture that cannot be shown draws its placeholder where the
