@@ -431,6 +431,29 @@ final class WindowTabbingTests: XCTestCase {
             .elementsEqual([shown, hidden, other], by: ===), "unlisted ones last, in their own order")
     }
 
+    /// The attach itself puts the registered windows in AppKit's front-to-back
+    /// order before it picks a host: a new document joins the front window
+    /// whether it is merged at once or on the next turn, even when the
+    /// registry lists the back window first.
+    func testAnOpenedDocumentJoinsTheFrontWindowNotTheFirstRegistered() {
+        for appKitTabs in [false, true] {
+            let front = FakeWindow(width: 600)
+            let back = FakeWindow(width: 600)
+            let new = FakeWindow(width: 600)
+            for window in [front, back, new] {
+                window.fakeVisible = true
+            }
+            let nextTurn = NextTurn()
+            WindowConfigurator.joinAndSize(new, among: { [back, front, new] }, frontToBack: { [new, front, back] },
+                                           appKitTabs: appKitTabs, in: defaults, later: nextTurn.schedule, sized: nil)
+            nextTurn.run()
+            XCTAssertTrue(front.addedTabs.count == 1 && front.addedTabs.first === new,
+                          "the front window takes it (AppKit tabs: \(appKitTabs))")
+            XCTAssertTrue(back.addedTabs.isEmpty, "never the back window (AppKit tabs: \(appKitTabs))")
+        }
+        drainMainQueue()
+    }
+
     /// AppKit tabs by itself under "always" with automatic tabbing allowed,
     /// or for a window that prefers tabs; never under "manual" / "In Full
     /// Screen", with the global flag off, or for a window that refuses.

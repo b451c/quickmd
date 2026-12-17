@@ -48,13 +48,24 @@ struct WindowConfigurator: NSViewRepresentable {
     /// left alone is merged by hand. In a process where AppKit does not tab
     /// (launched with separate windows, then switched off) nothing else will
     /// add the window: it is merged at once, as before.
-    /// `windows`, `appKitTabs` and `later` are the tests' seams.
+    ///
+    /// The hosts are tried front to back (`WindowTabbing.frontToBack`), so a
+    /// new document joins the FRONT window's tabs, as AppKit's own tabbing
+    /// does. In registry (pointer) order it joined whichever window came
+    /// first — with separate windows switched off while two were open,
+    /// documents went into the back window as often as the front one
+    /// (measured, issue #74); every tab of a group reports `isVisible`, so
+    /// visibility alone picks no group.
+    /// `windows` (the registered document windows), `ordered` (AppKit's
+    /// front-to-back list), `appKitTabs` and `later` are the tests' seams.
     static func joinAndSize(_ window: NSWindow,
-                            among windows: @escaping () -> [NSWindow] = { WindowTabbing.documentWindowsFrontToBack },
+                            among registered: @escaping () -> [NSWindow] = { WindowTabbing.documentWindows },
+                            frontToBack ordered: @escaping () -> [NSWindow] = { NSApplication.shared.orderedWindows },
                             appKitTabs: Bool? = nil,
                             in defaults: UserDefaults = .standard,
                             later: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
                             sized: ((NSWindow) -> Void)?) {
+        let windows = { WindowTabbing.frontToBack(registered(), ordered: ordered()) }
         let candidates = windows()
         let waitsForAppKit = WindowTabbing.joining(window, among: candidates, in: defaults) == .merge
             && (appKitTabs ?? WindowTabbing.appKitTabs(window))
@@ -248,17 +259,6 @@ enum WindowTabbing {
 
     static var documentWindows: [NSWindow] { registeredDocumentWindows.allObjects }
 
-    /// The document windows front to back: the hosts the fallback merge
-    /// tries, so a new document joins the FRONT window's tabs, as AppKit's
-    /// own tabbing does. In registry (pointer) order it joined whichever
-    /// window came first — with separate windows switched off while two were
-    /// open, documents went into the back window as often as the front one
-    /// (measured, issue #74); every tab of a group reports `isVisible`, so
-    /// visibility alone picks no group.
-    static var documentWindowsFrontToBack: [NSWindow] {
-        frontToBack(documentWindows, ordered: NSApp.orderedWindows)
-    }
-
     /// `windows` in the order of `ordered` (front to back, as
     /// `NSApp.orderedWindows` lists them); the ones it does not list (a tab
     /// that is not shown, a window still being ordered in) after them, in
@@ -323,8 +323,8 @@ enum WindowTabbing {
     }
 
     /// The fallback's host: the first visible document window of the list
-    /// other than the new one (the list comes front to back,
-    /// `documentWindowsFrontToBack`).
+    /// other than the new one (`WindowConfigurator.joinAndSize` passes the
+    /// list front to back).
     private static func host(for newWindow: NSWindow, among documentWindows: [NSWindow]) -> NSWindow? {
         documentWindows.first { other in other !== newWindow && other.isVisible }
     }
