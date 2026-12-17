@@ -250,6 +250,13 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
     // line (`scriptInkBelow`), so the last line's own box — a selection's or
     // a Find match's band — stays the line's.
     //
+    // The room above is whole points (`wholeRoom`): TextKit sets a line's
+    // baseline on a whole point, and a first line moved by a fraction drew
+    // its glyphs off the pixel grid and made a heading's row fractional,
+    // shifting every row below it off whole points (measured 2026-12-17).
+    // The room below needs no rounding: the text's height is whole points
+    // (`TableTextBuilder.textHeight` rounds up).
+    //
     // The ink is the glyphs' outlines (`CTFontGetBoundingRectsForGlyphs`) at
     // the run's baseline offset, and `scriptInkMargin` past them; an
     // attachment (a formula) is its line's box already. A table's cell (a
@@ -266,9 +273,20 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         forEachScriptPiece(in: storage, line: line, glyphs: glyphs, layoutManager: layoutManager) { ink, offset, _ in
             reach = max(reach, offset + ink.maxY)
         }
-        let room = reach + scriptInkMargin - baseline
+        let room = wholeRoom(reach + scriptInkMargin - baseline)
         return room > 0 ? room : nil
     }
+
+    /// `room` in whole points, up: what is left over a whole point by less
+    /// than `scriptInkTolerance` (float noise between two reads of one
+    /// baseline) is not another point — `scriptInkMargin` is still there.
+    private static func wholeRoom(_ room: CGFloat) -> CGFloat {
+        max(0, (room - scriptInkTolerance).rounded(.up))
+    }
+
+    /// Float noise between two reads of one baseline (a layout's, a
+    /// title's fonts'): a 64th of a point.
+    private static let scriptInkTolerance: CGFloat = 1.0 / 64
 
     /// The room the scripts of the text laid out by `layoutManager` in
     /// `container` need below its last line's used rect: 0 when none, and
@@ -291,6 +309,28 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         }
         let room = lowest + scriptInkMargin - layoutManager.usedRect(for: container).maxY
         return max(0, room)
+    }
+
+    /// Where the window's rule sets the first baseline of `string`, whose
+    /// first line's own baseline is `baseline`, for its scripts' ink
+    /// (`scriptInkAbove`): lower by the room the highest script ink in it
+    /// needs, read from the whole string as if on one line (glyphs only, no
+    /// layout); `baseline` when no ink needs room. For a heading title's copy
+    /// button and fold chevron, which sit on the first baseline
+    /// (`BlockLayout.Heading.titleFirstBaseline(of:headerFont:shown:)`).
+    static func firstBaselineForScriptInk(of string: NSAttributedString, baseline: CGFloat) -> CGFloat {
+        guard string.length > 0 else { return baseline }
+        let storage = NSTextStorage(attributedString: string)
+        let layoutManager = NSLayoutManager()
+        storage.addLayoutManager(layoutManager)
+        let whole = NSRange(location: 0, length: storage.length)
+        let glyphs = layoutManager.glyphRange(forCharacterRange: whole, actualCharacterRange: nil)
+        var reach: CGFloat?
+        forEachScriptPiece(in: storage, line: whole, glyphs: glyphs, layoutManager: layoutManager) { ink, offset, _ in
+            reach = max(reach ?? -.greatestFiniteMagnitude, offset + ink.maxY)
+        }
+        guard let reach else { return baseline }
+        return baseline + wholeRoom(reach + scriptInkMargin - baseline)
     }
 
     /// Calls `body` for each run of `line`'s script characters in one font

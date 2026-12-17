@@ -577,6 +577,49 @@ final class FontTests: XCTestCase {
         return outside
     }
 
+    /// A heading's copy button and fold chevron sit on the title's first
+    /// baseline, read from its fonts (`titleFirstBaseline(of:headerFont:shown:)`).
+    /// A superscript whose ink reaches above the title moves that line down
+    /// (`TaskBoxLine.scriptInkAbove`); the baseline read follows it, so the
+    /// button stays on the line. Control: the fonts alone (the read without
+    /// the script's room) are higher than the laid-out line in an H1 and H2.
+    func testAHeadingsFirstBaselineFollowsAScriptsRoom() {
+        let theme = MarkdownTheme.cached(for: .light)
+        var checked = 0
+        for scale in [1.0, 2.0] as [CGFloat] {
+            let renderer = MarkdownRenderer(theme: theme, fontScale: scale)
+            for level in 1...6 {
+                let attributed = renderer.renderHeader("x<sup>(Á)</sup> Title", level: level)
+                let ns = BlockTextConverter.headingTitle(attributed, level: level, renderer: renderer, math: .none)
+                XCTAssertTrue(Self.holdsScript(ns), "H\(level): the title holds its superscript")
+                let storage = NSTextStorage(attributedString: ns)
+                let layoutManager = NSLayoutManager()
+                layoutManager.delegate = TaskBoxLine.rule(for: ns)
+                storage.addLayoutManager(layoutManager)
+                let container = NSTextContainer(size: NSSize(width: 2000, height: CGFloat.greatestFiniteMagnitude))
+                container.lineFragmentPadding = 0
+                layoutManager.addTextContainer(container)
+                layoutManager.ensureLayout(for: container)
+                // The baseline of the line's plain text (a script glyph's own
+                // location is moved by its offset).
+                let text = layoutManager.glyphIndexForCharacter(at: (ns.string as NSString).range(of: "Title").location)
+                let fragment = layoutManager.lineFragmentRect(forGlyphAt: text, effectiveRange: nil)
+                let laidOut = fragment.minY + layoutManager.location(forGlyphAt: text).y
+                let headerFont = renderer.headerAppKitFont(level: level)
+                let computed = BlockLayout.Heading.titleFirstBaseline(of: attributed, headerFont: headerFont,
+                                                                      shown: { ns })
+                XCTAssertEqual(computed, laidOut, accuracy: 0.01, "H\(level) @\(scale)")
+                if level <= 2 {
+                    XCTAssertGreaterThan(laidOut, BlockLayout.Heading.titleFirstBaseline(of: attributed,
+                                                                                         headerFont: headerFont),
+                                         "H\(level) @\(scale): the superscript's ink moves the line down")
+                }
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 12)
+    }
+
     // MARK: - Task boxes keep the plain item's line
 
     private static let boxes: [Character] = ["☐", "☑"]

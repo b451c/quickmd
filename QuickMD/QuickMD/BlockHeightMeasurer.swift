@@ -933,16 +933,28 @@ enum BlockLayout {
         /// natural size — width-independent, so the view and the measurer
         /// agree before layout; it differs from the laid-out first line only
         /// when a tall formula sits on a later line or is shrunk to fit.
+        /// A sub- or superscript whose ink reaches above the title's top
+        /// moves the first line down by as much, in whole points
+        /// (`TaskBoxLine.scriptInkAbove`, 1.18), so the baseline read moves
+        /// with it (`TaskBoxLine.firstBaselineForScriptInk`), from the whole
+        /// title the same way: the button and the fold chevron stay on the
+        /// line, and a small heading's title inset takes the room first.
         static func titleFirstBaseline(of title: AttributedString, headerFont: NSFont,
                                        shown: () -> NSAttributedString) -> CGFloat {
             let fonts = titleFirstBaseline(of: title, headerFont: headerFont)
-            guard BlockTextConverter.needsMath(title) else { return fonts }
+            let (math, scripts) = BlockTextConverter.mathAndScripts(title)
+            guard math || scripts else { return fonts }
             let string = shown()
-            var ascent: CGFloat = 0
-            string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
-                if let attachment = value as? NSTextAttachment { ascent = max(ascent, attachment.bounds.maxY) }
+            var baseline = fonts
+            if math {
+                string.enumerateAttribute(.attachment, in: NSRange(location: 0, length: string.length)) { value, _, _ in
+                    if let attachment = value as? NSTextAttachment { baseline = max(baseline, attachment.bounds.maxY) }
+                }
             }
-            return max(fonts, ascent)
+            if scripts {
+                baseline = TaskBoxLine.firstBaselineForScriptInk(of: string, baseline: baseline)
+            }
+            return baseline
         }
 
         // MARK: Folding (v1.17)
