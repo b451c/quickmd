@@ -270,7 +270,9 @@
 		A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000003B /* RecentDocumentsStore.swift */; };
 		A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */; };
 		A1B2C3D401000DA3 /* RecentNoteGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA3 /* RecentNoteGate.swift */; };
+		C181A00000000011 /* ReadOnlyBookmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A00000000001 /* ReadOnlyBookmark.swift */; };
 		A1B2C3D401000DA4 /* RecentNoteGate.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA3 /* RecentNoteGate.swift */; };
+		C181A00000000012 /* ReadOnlyBookmark.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A00000000001 /* ReadOnlyBookmark.swift */; };
 		A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA5 /* RecentNoteGateTests.swift */; };
 		A1B2C3D401000DA6 /* StableHash.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
 		A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
@@ -432,6 +434,7 @@
 		A1B2C3D400000D56 /* ExportPanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPanelTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentDocumentsStoreTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA3 /* RecentNoteGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGate.swift; sourceTree = "<group>"; };
+		C181A00000000001 /* ReadOnlyBookmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadOnlyBookmark.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA5 /* RecentNoteGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGateTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA6 /* StableHash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHash.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA8 /* StableHashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHashTests.swift; sourceTree = "<group>"; };
@@ -856,6 +859,7 @@
 				A1B2C3D40000003A /* CustomThemeStore.swift */,
 				A1B2C3D40000003B /* RecentDocumentsStore.swift */,
 				A1B2C3D400000DA3 /* RecentNoteGate.swift */,
+				C181A00000000001 /* ReadOnlyBookmark.swift */,
 				A1B2C3D400000DA6 /* StableHash.swift */,
 				A1B2C3D400000DF0 /* BundledDocuments.swift */,
 				A1B2C3D400000DF6 /* PrintedText.swift */,
@@ -1127,6 +1131,7 @@
 				A1B2C3D401000036 /* CustomThemeStore.swift in Sources */,
 				A1B2C3D401000037 /* RecentDocumentsStore.swift in Sources */,
 				A1B2C3D401000DA3 /* RecentNoteGate.swift in Sources */,
+				C181A00000000011 /* ReadOnlyBookmark.swift in Sources */,
 				A1B2C3D401000DA6 /* StableHash.swift in Sources */,
 				A1B2C3D401000DF0 /* BundledDocuments.swift in Sources */,
 				A1B2C3D401000DF6 /* PrintedText.swift in Sources */,
@@ -1384,6 +1389,7 @@
 				A1B2C3D401000D55 /* ExportPanel.swift in Sources (Tests) */,
 				A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */,
 				A1B2C3D401000DA4 /* RecentNoteGate.swift in Sources (Tests) */,
+				C181A00000000012 /* ReadOnlyBookmark.swift in Sources (Tests) */,
 				A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */,
 				A1B2C3D401000DF1 /* BundledDocuments.swift in Sources (Tests) */,
 				A1B2C3D401000DF7 /* PrintedText.swift in Sources (Tests) */,
