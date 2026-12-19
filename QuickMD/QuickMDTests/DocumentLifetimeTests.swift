@@ -208,6 +208,33 @@ final class DocumentLifetimeTests: XCTestCase {
         XCTAssertFalse(recorder.monitorInstalled)
     }
 
+    /// A document restored through its read-only bookmark (sandboxed build,
+    /// `DocumentWindowRestoration`) holds the access it was opened with until
+    /// ITS window closes: the one close point stops it, after the release.
+    @MainActor
+    func testTheAccessARestoredDocumentWasOpenedWithStopsAtItsWindowsClose() {
+        final class TextDocument: NSDocument {
+            override func read(from data: Data, ofType typeName: String) throws {}
+        }
+        let recorder = CloseRecorder()
+        let window = Self.offscreenWindow()
+        let controller = NSWindowController(window: window)
+        let document = TextDocument()
+        controller.document = document
+        window.contentView = NSHostingView(rootView: ClosingDocument(recorder: recorder))
+        Self.spin(until: { recorder.knowsWindow }, window: window)
+        let access = RestoredDocumentAccess.shared
+        let before = access.heldCount
+        access.hold(URL(fileURLWithPath: "/nonexistent/restored.md"), for: document)
+        XCTAssertEqual(access.heldCount, before + 1)
+
+        window.close()
+        Self.spin(until: { recorder.events.contains("close") })
+        Self.spin(until: { access.heldCount == before })
+        XCTAssertEqual(access.heldCount, before, "stopped at the document window's close")
+        withExtendedLifetime(controller) {}
+    }
+
     /// Only the `willClose` of the view's own window counts: hiding it, a
     /// miniaturise, another window's close (a sheet, another tab) do nothing.
     @MainActor
