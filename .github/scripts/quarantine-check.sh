@@ -19,6 +19,8 @@
 set -u
 
 APP="${1:?usage: quarantine-check.sh APP [clean|marked]}"
+# `open -a` takes a path only when it is absolute ("Unable to find application named" otherwise).
+APP=$(cd "$APP" 2>/dev/null && pwd) || { echo "FAIL: no application at $1"; exit 2; }
 EXPECT="${2:-clean}"
 HOLD="${HOLD:-30}"
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist") || exit 2

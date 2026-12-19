@@ -30,6 +30,8 @@
 set -u
 
 APP="${1:?usage: open-recent-check.sh APP [SECONDS]}"
+# `open -a` takes a path only when it is absolute ("Unable to find application named" otherwise).
+APP=$(cd "$APP" 2>/dev/null && pwd) || { echo "FAIL: no application at $1"; exit 2; }
 WAIT="${2:-6}"
 LIMIT=$((WAIT + 60))
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist") || exit 2

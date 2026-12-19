@@ -69,19 +69,17 @@ jobs:
   sandboxed:
     # The App Store build is sandboxed; the two checks below only mean something
     # there. Debug, because the menu dump is DEBUG-only; ad hoc signed, which
-    # keeps the entitlements. Both macOS versions the runners offer: the
-    # development Mac runs a newer one, where the File menu differs.
+    # keeps the entitlements. Two macOS versions of the runners (macos-14 was
+    # retired in 2026-11): the development Mac runs a newer one, where the File
+    # menu differs.
     name: Sandboxed build on ${{ matrix.os }} (Open Recent, quarantine)
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15]
+        os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Xcode 16 on macos-14
-        if: matrix.os == 'macos-14'
-        run: sudo xcode-select -s /Applications/Xcode_16.2.app
       - name: Build Debug, sandboxed, ad hoc signed
         run: |
           xcodebuild \
@@ -108,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15]
+        os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -116,9 +114,6 @@ jobs:
         with:
           ref: v1.18.0
           path: old
-      - name: Xcode 16 on macos-14
-        if: matrix.os == 'macos-14'
-        run: sudo xcode-select -s /Applications/Xcode_16.2.app
       - name: Build 1.18.0 Debug, sandboxed, ad hoc signed
         run: |
           xcodebuild \
