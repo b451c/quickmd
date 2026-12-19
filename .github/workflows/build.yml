@@ -65,3 +65,68 @@ jobs:
             OTHER_SWIFT_FLAGS="-DAPPSTORE" \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+  sandboxed:
+    # The App Store build is sandboxed; the two checks below only mean something
+    # there. Debug, because the menu dump is DEBUG-only; ad hoc signed, which
+    # keeps the entitlements. Both macOS versions the runners offer: the
+    # development Mac runs a newer one, where the File menu differs.
+    name: Sandboxed build on ${{ matrix.os }} (Open Recent, quarantine)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode 16 on macos-14
+        if: matrix.os == 'macos-14'
+        run: sudo xcode-select -s /Applications/Xcode_16.2.app
+      - name: Build Debug, sandboxed, ad hoc signed
+        run: |
+          xcodebuild \
+            -project QuickMD/QuickMD.xcodeproj \
+            -scheme QuickMD \
+            -configuration Debug \
+            -derivedDataPath dd \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
+            build
+      - name: The build is sandboxed
+        run: codesign -d --entitlements - dd/Build/Products/Debug/QuickMD.app | grep -q app-sandbox
+      - name: File > Open Recent lists the app's own recent documents
+        run: .github/scripts/open-recent-check.sh dd/Build/Products/Debug/QuickMD.app 6
+      - name: Shown documents carry no quarantine attribute
+        run: .github/scripts/quarantine-check.sh dd/Build/Products/Debug/QuickMD.app clean
+
+  sandboxed-control:
+    # The control of the quarantine check: 1.18.0 marked every document it
+    # showed, so the same script must see the attribute on a build of that tag.
+    # If it does not, the check above proves nothing on that runner. Allowed to
+    # fail: it tells about the runner, not about this commit.
+    name: Control on ${{ matrix.os }} (1.18.0 marks its documents)
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: v1.18.0
+          path: old
+      - name: Xcode 16 on macos-14
+        if: matrix.os == 'macos-14'
+        run: sudo xcode-select -s /Applications/Xcode_16.2.app
+      - name: Build 1.18.0 Debug, sandboxed, ad hoc signed
+        run: |
+          xcodebuild \
+            -project old/QuickMD/QuickMD.xcodeproj \
+            -scheme QuickMD \
+            -configuration Debug \
+            -derivedDataPath dd-old \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
+            build
+      - name: 1.18.0 marks the documents it shows
+        run: .github/scripts/quarantine-check.sh dd-old/Build/Products/Debug/QuickMD.app marked
