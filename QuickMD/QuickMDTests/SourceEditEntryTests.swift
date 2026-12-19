@@ -150,10 +150,10 @@ final class SourceEditEntryTests: XCTestCase {
                 said.append(message)
                 return said
             case .askForFolder:
-                guard let refusal else { XCTFail("asked without a refusal"); return said }
+                let documentName = location.documentURL.lastPathComponent
                 let answer = await broker.requestEditAccess(forFileAt: location.contentURL,
-                                                            documentName: location.documentURL.lastPathComponent)
-                switch SourceEditEntry.next(after: answer, refusal: refusal) {
+                                                            documentName: documentName)
+                switch SourceEditEntry.next(after: answer, documentName: documentName) {
                 case .enterAgain:
                     folderAsked = true
                 case .say(let message):
@@ -174,14 +174,19 @@ final class SourceEditEntryTests: XCTestCase {
         SourceEditSession.EnterRefusal.readOnly(fileName: name).message
     }
 
+    private func noAccess(_ documentName: String) -> String {
+        SourceEditEntry.noAccessToTheFolder(of: documentName)
+    }
+
     // MARK: - WriteBarrier: the pure decision
 
     private let me = WriteBarrier.User(uid: 501, isMember: { $0 == 20 || $0 == 12 })
 
+    /// `acl`: the file's ACL has an entry that may allow writing.
     private func facts(_ mode: mode_t, owner: uid_t = 501, group: gid_t = 20, flags: Int32 = 0,
                        readOnlyVolume: Bool = false, acl: Bool = false) -> WriteBarrier.Facts {
         WriteBarrier.Facts(mode: S_IFREG | mode, owner: owner, group: group, flags: UInt32(flags),
-                           volumeIsReadOnly: readOnlyVolume, hasACLEntries: acl)
+                           volumeIsReadOnly: readOnlyVolume, aclMayAllowWriting: acl)
     }
 
     private func barrier(_ facts: WriteBarrier.Facts?, user: WriteBarrier.User? = nil,
@@ -244,8 +249,82 @@ final class SourceEditEntryTests: XCTestCase {
         XCTAssertEqual(barrier(facts(0o644, readOnlyVolume: true, acl: true)), .fileSystem)
     }
 
+    /// Membership in the file's group that the system cannot tell (review
+    /// MINOR 1: `getgroups` stops at 16 groups and knows no nested ones; the
+    /// kernel asks the directory too): either class may apply, so the
+    /// group's OR the others' write bit puts writing in doubt: the sandbox
+    /// case (one panel at worst, then the read-only refusal once), never an
+    /// untrue "is read-only" with no way out.
+    func testAMembershipTheSystemCannotTellIsInDoubt() {
+        let unknown = WriteBarrier.User(uid: 501, isMember: { _ in nil })
+        XCTAssertEqual(barrier(facts(0o664, owner: 0, group: 400), user: unknown), .sandbox, "group write")
+        XCTAssertEqual(barrier(facts(0o646, owner: 0, group: 400), user: unknown), .sandbox, "others' write")
+        XCTAssertEqual(barrier(facts(0o644, owner: 0, group: 400), user: unknown), .fileSystem, "neither")
+        XCTAssertEqual(barrier(facts(0o644, owner: 0, group: 400, acl: true), user: unknown), .sandbox)
+        // Told: a member gets the group's bits, a non-member the others'.
+        let member = WriteBarrier.User(uid: 501, isMember: { _ in true })
+        let outsider = WriteBarrier.User(uid: 501, isMember: { _ in false })
+        XCTAssertEqual(barrier(facts(0o664, owner: 0, group: 400), user: member), .sandbox)
+        XCTAssertEqual(barrier(facts(0o646, owner: 0, group: 400), user: member), .fileSystem)
+        XCTAssertEqual(barrier(facts(0o664, owner: 0, group: 400), user: outsider), .fileSystem)
+        XCTAssertEqual(barrier(facts(0o646, owner: 0, group: 400), user: outsider), .sandbox)
+        // The owner's class: membership is never asked.
+        let asked = WriteBarrier.User(uid: 501, isMember: { _ in XCTFail("membership asked for the owner"); return nil })
+        XCTAssertEqual(barrier(facts(0o464, owner: 501, group: 400), user: asked), .fileSystem)
+    }
+
+    /// The process's user: the credential's groups, then the directory. Every
+    /// group the directory lists for the user is a member's (where the user
+    /// has more than 16, as an account on this Mac had, the credential alone
+    /// misses some). An unknown group is a told "no" (the directory gives
+    /// every id a UUID, membership.h).
+    func testTheCurrentUsersMembershipAsksTheDirectory() throws {
+        let user = WriteBarrier.User.current
+        XCTAssertEqual(user.uid, geteuid())
+        XCTAssertEqual(user.isMember(getegid()), true)
+        for group in WriteBarrier.User.credentialGroups() {
+            XCTAssertEqual(user.isMember(group), true, "credential group \(group)")
+        }
+        let name = try XCTUnwrap(getpwuid(geteuid())).pointee.pw_name
+        var count: Int32 = 256
+        var listed = [Int32](repeating: 0, count: Int(count))
+        XCTAssertEqual(getgrouplist(name, Int32(bitPattern: getegid()), &listed, &count), 0)
+        for group in listed.prefix(Int(count)).map({ gid_t(bitPattern: $0) }) {
+            XCTAssertEqual(user.isMember(group), true, "directory group \(group)")
+        }
+        let unknown: gid_t = 4_000_000_123
+        XCTAssertFalse(WriteBarrier.User.credentialGroups().contains(unknown), "precondition")
+        XCTAssertEqual(user.isMember(unknown), false, "told by the directory")
+        XCTAssertEqual(WriteBarrier.User.directoryMembership(uid: geteuid(), group: getegid()), true)
+    }
+
+    /// The user is looked up only when the bits are read (review NIT 10):
+    /// never for a writable file, unsandboxed, without facts, for a flag or
+    /// a read-only volume.
+    func testTheUserIsLookedUpOnlyWhenTheBitsAreRead() {
+        var lookups = 0
+        func counted() -> WriteBarrier.User {
+            lookups += 1
+            return me
+        }
+        XCTAssertNil(WriteBarrier.barrier(isWritable: true, isSandboxed: true, facts: facts(0o644), user: counted()))
+        XCTAssertEqual(WriteBarrier.barrier(isWritable: false, isSandboxed: false, facts: facts(0o644),
+                                            user: counted()), .fileSystem)
+        XCTAssertEqual(WriteBarrier.barrier(isWritable: false, isSandboxed: true, facts: nil, user: counted()),
+                       .fileSystem)
+        XCTAssertEqual(WriteBarrier.barrier(isWritable: false, isSandboxed: true, facts: facts(0o644, flags: UF_IMMUTABLE),
+                                            user: counted()), .fileSystem)
+        XCTAssertEqual(WriteBarrier.barrier(isWritable: false, isSandboxed: true,
+                                            facts: facts(0o644, readOnlyVolume: true), user: counted()), .fileSystem)
+        XCTAssertEqual(lookups, 0)
+        XCTAssertEqual(WriteBarrier.barrier(isWritable: false, isSandboxed: true, facts: facts(0o644), user: counted()),
+                       .sandbox)
+        XCTAssertEqual(lookups, 1)
+    }
+
     /// ACLs are not evaluated: bits that forbid writing with an ACL entry
-    /// present are in doubt, so the sandbox case (the grant settles it).
+    /// that may allow it are in doubt, so the sandbox case (the grant
+    /// settles it).
     func testAnACLEntryAgainstTheBitsIsInDoubt() {
         XCTAssertEqual(barrier(facts(0o444, acl: true)), .sandbox)
         XCTAssertEqual(barrier(facts(0o644, owner: 0, group: 80, acl: true)), .sandbox)
@@ -268,7 +347,7 @@ final class SourceEditEntryTests: XCTestCase {
         XCTAssertEqual(read.owner, geteuid())
         XCTAssertEqual(read.flags & WriteBarrier.protectingFlags, 0)
         XCTAssertFalse(read.volumeIsReadOnly)
-        XCTAssertFalse(read.hasACLEntries)
+        XCTAssertFalse(read.aclMayAllowWriting)
         XCTAssertNil(WriteBarrier.barrier(forFileAt: plain.path, isSandboxed: true), "writable here")
 
         let locked = try file("docs/locked.md")
@@ -281,15 +360,31 @@ final class SourceEditEntryTests: XCTestCase {
         XCTAssertEqual(WriteBarrier.barrier(forFileAt: readOnly.path, isSandboxed: true), .fileSystem)
         XCTAssertEqual(WriteBarrier.barrier(forFileAt: readOnly.path, isSandboxed: false), .fileSystem)
 
-        // Any ACL entry is seen (here "everyone allow read", harmless).
-        let text = "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:allow:read\n"
+        // Only an entry that ALLOWS writing data is a doubt (review NOTE 3):
+        // "everyone allow read" or "everyone deny write" on a 0444 file is
+        // the file system's refusal at once, no needless panel.
+        for entries in ["allow:read", "deny:write"] {
+            try setACL(readOnly, entries)
+            XCTAssertFalse(WriteBarrier.aclMayAllowWriting(atPath: readOnly.path), entries)
+            XCTAssertEqual(WriteBarrier.barrier(forFileAt: readOnly.path, isSandboxed: true), .fileSystem, entries)
+        }
+        // An allow entry for writing (after a deny that still keeps this
+        // process out): in doubt, whoever it names.
+        try setACL(readOnly, "deny:write", "allow:write")
+        XCTAssertFalse(FileManager.default.isWritableFile(atPath: readOnly.path), "precondition: the deny comes first")
+        XCTAssertTrue(WriteBarrier.aclMayAllowWriting(atPath: readOnly.path))
+        XCTAssertEqual(WriteBarrier.barrier(forFileAt: readOnly.path, isSandboxed: true), .sandbox,
+                       "0444 with an allow entry for writing: in doubt")
+        XCTAssertEqual(WriteBarrier.barrier(forFileAt: readOnly.path, isSandboxed: false), .fileSystem)
+        XCTAssertNil(WriteBarrier.facts(atPath: directory.appendingPathComponent("gone.md").path))
+    }
+
+    /// Replaces the ACL of `file` with entries for "everyone" ("allow:read", …).
+    private func setACL(_ file: URL, _ entries: String...) throws {
+        let text = "!#acl 1\n" + entries.map { "group:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:\($0)\n" }.joined()
         let acl = try XCTUnwrap(acl_from_text(text), "the ACL text parses")
         defer { acl_free(UnsafeMutableRawPointer(acl)) }
-        XCTAssertEqual(acl_set_file(readOnly.path, ACL_TYPE_EXTENDED, acl), 0)
-        XCTAssertTrue(WriteBarrier.hasACLEntries(atPath: readOnly.path))
-        XCTAssertEqual(WriteBarrier.facts(atPath: readOnly.path).flatMap { barrier($0, user: .current) }, .sandbox,
-                       "0444 with an ACL entry: in doubt")
-        XCTAssertNil(WriteBarrier.facts(atPath: directory.appendingPathComponent("gone.md").path))
+        XCTAssertEqual(acl_set_file(file.path, ACL_TYPE_EXTENDED, acl), 0)
     }
 
     // MARK: - SourceEditEntry: what follows
@@ -312,11 +407,16 @@ final class SourceEditEntryTests: XCTestCase {
         }
     }
 
+    /// Another folder chosen: the file is not read-only, QuickMD lacks its
+    /// folder (review NOTE 6), naming the document as the panel did.
     func testWhatFollowsTheFolderQuestion() {
-        let refusal = SourceEditSession.EnterRefusal.needsFolderAccess(fileName: "doc.md")
-        XCTAssertEqual(SourceEditEntry.next(after: .granted, refusal: refusal), .enterAgain)
-        XCTAssertEqual(SourceEditEntry.next(after: .declined, refusal: refusal), .nothing, "the reader said no")
-        XCTAssertEqual(SourceEditEntry.next(after: .grantedElsewhere, refusal: refusal), .say(readOnly("doc.md")))
+        XCTAssertEqual(SourceEditEntry.next(after: .granted, documentName: "doc.md"), .enterAgain)
+        XCTAssertEqual(SourceEditEntry.next(after: .declined, documentName: "doc.md"), .nothing, "the reader said no")
+        XCTAssertEqual(SourceEditEntry.next(after: .grantedElsewhere, documentName: "doc.md"),
+                       .say("QuickMD has no access to the folder of \u{201C}doc.md\u{201D}."))
+        XCTAssertEqual(noAccess("Notes.textbundle"),
+                       "QuickMD has no access to the folder of \u{201C}Notes.textbundle\u{201D}.")
+        XCTAssertNotEqual(noAccess("doc.md"), readOnly("doc.md"))
     }
 
     /// The new refusal says, if ever, the read-only sentence, in both forms.
@@ -454,9 +554,10 @@ final class SourceEditEntryTests: XCTestCase {
         XCTAssertEqual(world.prompts.count, 2)
     }
 
-    /// The reader granted ANOTHER folder: the read-only refusal, once, and no
-    /// second panel.
-    func testAnotherFolderIsTheReadOnlyRefusalOnce() async throws {
+    /// The reader granted ANOTHER folder: "QuickMD has no access to the
+    /// folder of …" once (never the untrue "is read-only"), and no second
+    /// panel.
+    func testAnotherFolderSaysTheFolderIsMissingOnce() async throws {
         let world = World()
         let elsewhere = directory.appendingPathComponent("elsewhere", isDirectory: true)
         try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
@@ -466,9 +567,30 @@ final class SourceEditEntryTests: XCTestCase {
         let location = DocumentLocation(documentURL: doc)
         let edit = session(location)
         let said = await press(edit, at: location, through: broker(world))
-        XCTAssertEqual(said, [readOnly("doc.md")])
+        XCTAssertEqual(said, [noAccess("doc.md")])
         XCTAssertFalse(edit.isActive)
         XCTAssertEqual(world.prompts.count, 1)
+    }
+
+    /// A document that is a symbolic link into another folder (review NOTE
+    /// 5): the folder asked for is its TARGET's, the path coverage is judged
+    /// on; granting it enters. Asking for the link's folder covered nothing
+    /// and showed the same panel on every press.
+    func testASymbolicLinkAsksForTheFolderOfItsTarget() async throws {
+        let world = World()
+        let access = broker(world)
+        SourceEditSession.writeBarrierForEnter = sandbox(world)
+        let target = try file("elsewhere/real.md", numbered(5))
+        let link = directory.appendingPathComponent("docs/link.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let location = DocumentLocation(documentURL: link)
+        let edit = session(location)
+        let said = await press(edit, at: location, through: access, line: 2)
+        XCTAssertEqual(said, [])
+        XCTAssertTrue(edit.isActive)
+        XCTAssertEqual(edit.editor.caretLine, 2)
+        XCTAssertEqual(world.prompts, [FolderAccessBroker.canonicalPath(directory.appendingPathComponent("elsewhere"))])
+        XCTAssertEqual(world.purposes, [.editing(documentName: "link.md")], "the panel names the document as opened")
     }
 
     /// A grant that covers the file but does not make it writable (an ACL
@@ -512,14 +634,14 @@ final class SourceEditEntryTests: XCTestCase {
         XCTAssertEqual(world.prompts, [FolderAccessBroker.canonicalPath(directory.appendingPathComponent("docs"))])
         XCTAssertEqual(world.purposes, [.editing(documentName: "Notes.textbundle")])
 
-        // Another folder granted: the refusal names the text file in its bundle.
+        // Another folder granted: the sentence names the bundle, as the panel did.
         let other = World()
         let assets = directory.appendingPathComponent("docs/Notes.textbundle/assets", isDirectory: true)
         other.answer = { _ in assets }
         SourceEditSession.writeBarrierForEnter = sandbox(other)
         let refused = session(location)
         let message = await press(refused, at: location, through: broker(other))
-        XCTAssertEqual(message, [readOnly(location.savedFileName)])
+        XCTAssertEqual(message, [noAccess("Notes.textbundle")])
     }
 
     /// The folder rule for writing: the file's folder, lifted out of the
@@ -567,26 +689,53 @@ final class SourceEditEntryTests: XCTestCase {
         XCTAssertTrue(world.prompts.isEmpty)
     }
 
-    /// While this window edits nothing is asked (`enter` answers first). The
-    /// question is the reader's press (explicit), so it is asked while ANOTHER
-    /// window edits, as every explicit request is (constraint 26 rules out
-    /// only automatic ones then).
-    func testTheQuestionIsOnlyEverThePress() async throws {
+    /// The question is the reader's press (explicit), so it is asked while
+    /// ANOTHER window edits (constraint 26 rules out only automatic panels
+    /// then): window A edits, a picture of B's folder raises no panel by
+    /// itself, window B's press asks once and enters; A's editor is
+    /// untouched. The manager hands the press to the broker with no editing
+    /// gate (pinned on its source: its broker shows real panels).
+    func testThePressAsksWhileAnotherWindowEdits() async throws {
         let world = World()
+        world.saved = [directory.appendingPathComponent("granted", isDirectory: true)]
         let access = broker(world)
         SourceEditSession.writeBarrierForEnter = sandbox(world)
-        let doc = try file("docs/doc.md")
-        let location = DocumentLocation(documentURL: doc)
-        let edit = session(location)
-        _ = await press(edit, at: location, through: access)
-        XCTAssertTrue(edit.isActive)
-        XCTAssertEqual(world.prompts.count, 1)
-        let again = await press(edit, at: location, through: access)
-        XCTAssertEqual(again, [SourceEditSession.EnterRefusal.alreadyEditing.message])
-        XCTAssertEqual(world.prompts.count, 1)
-        XCTAssertTrue(SandboxAccessManager.shared.mayRaisePanel(explicit: true))
-        let manager = try String(contentsOf: sourceURL("SandboxAccessManager.swift"), encoding: .utf8)
-        XCTAssertTrue(manager.contains("await broker.requestEditAccess(forFileAt: file, documentName: documentName)"),
+        let first = try file("granted/a.md", "# A\n")
+        let firstLocation = DocumentLocation(documentURL: first)
+        let editingA = session(firstLocation)
+        let entered = await press(editingA, at: firstLocation, through: access)
+        XCTAssertEqual(entered, [])
+        XCTAssertTrue(editingA.isActive)
+        XCTAssertTrue(world.prompts.isEmpty, "A's folder was granted in an earlier launch")
+
+        // Window A edits, as its view reports it.
+        let manager = SandboxAccessManager.shared
+        let windowA = UUID()
+        manager.setEditing(first, window: windowA, true)
+        defer { manager.setEditing(nil, window: windowA, false) }
+        XCTAssertFalse(manager.mayRaisePanel(explicit: false))
+        let second = try file("docs/b.md", "# B\n")
+        let picture = await access.requestAccess(forFileAt: directory.appendingPathComponent("docs/p.png"),
+                                                 documentURL: second, explicit: false,
+                                                 mayAsk: manager.mayRaisePanel(explicit: false))
+        XCTAssertFalse(picture)
+        XCTAssertTrue(world.prompts.isEmpty, "nothing automatic asks while A edits")
+
+        // Window B's press asks, and enters.
+        let secondLocation = DocumentLocation(documentURL: second)
+        let editingB = session(secondLocation)
+        let said = await press(editingB, at: secondLocation, through: access)
+        XCTAssertEqual(said, [])
+        XCTAssertTrue(editingB.isActive)
+        XCTAssertEqual(world.prompts, [FolderAccessBroker.canonicalPath(directory.appendingPathComponent("docs"))])
+        XCTAssertEqual(world.purposes, [.editing(documentName: "b.md")])
+        XCTAssertTrue(editingA.isActive)
+        XCTAssertEqual(editingA.editor.text, "# A\n")
+        let source = try String(contentsOf: sourceURL("SandboxAccessManager.swift"), encoding: .utf8)
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        XCTAssertTrue(source.contains("func requestEditAccess(forFileAt file: URL, documentName: String) async "
+                                      + "-> FolderAccessBroker.EditAccess { "
+                                      + "await broker.requestEditAccess(forFileAt: file, documentName: documentName) }"),
                       "no editing gate in front of the press")
     }
 
@@ -602,16 +751,18 @@ final class SourceEditEntryTests: XCTestCase {
     }
 
     /// The view enters at ONE place and follows `SourceEditEntry` (the view
-    /// cannot run in a test; pinned on its source).
+    /// cannot run in a test; pinned on its source, whitespace squeezed so a
+    /// reformat does not break it). The panel and the sentence after it name
+    /// the document alike.
     func testTheViewEntersThroughTheEntryRules() throws {
         let view = try String(contentsOf: sourceURL("MarkdownView.swift"), encoding: .utf8)
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         XCTAssertEqual(view.components(separatedBy: "editSession.enter(").count - 1, 1, "one entry point")
         XCTAssertTrue(view.contains("SourceEditEntry.next(after: refusal, folderAsked: folderAsked)"))
-        XCTAssertTrue(view.contains("SourceEditEntry.next(after: answer, refusal: refusal)"))
-        XCTAssertTrue(view.contains("""
-            SandboxAccessManager.shared.requestEditAccess(
-                            forFileAt: location.contentURL, documentName: location.documentURL.lastPathComponent)
-            """))
+        XCTAssertTrue(view.contains("let documentName = location.documentURL.lastPathComponent"))
+        XCTAssertTrue(view.contains("SandboxAccessManager.shared.requestEditAccess( "
+                                    + "forFileAt: location.contentURL, documentName: documentName)"))
+        XCTAssertTrue(view.contains("SourceEditEntry.next(after: answer, documentName: documentName)"))
         XCTAssertTrue(view.contains("enterSourceEdit(atLine: line, sideBySide: sideBySide, folderAsked: true)"))
     }
 

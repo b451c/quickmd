@@ -192,7 +192,12 @@ final class FolderAccessBrokerTests: XCTestCase {
     }
 
     /// One panel at a time: a press while a picture's panel for the same
-    /// folder is up takes that panel's answer, granted or declined.
+    /// folder is up takes that panel's answer, granted or declined. Driven
+    /// by conditions, not by a number of yields (rule 28): the picture's
+    /// panel is held at its gate before the press starts, and the press
+    /// waits for that panel before the gate opens (else, on a starved
+    /// thread, the declined panel could end first and the press, explicit,
+    /// would rightly ask again).
     func testEditAccessSharesAPanelThatIsUp() async {
         for grants in [true, false] {
             let world = World()
@@ -201,16 +206,38 @@ final class FolderAccessBrokerTests: XCTestCase {
             let access = broker(world)
             async let picture = access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
                                                      explicit: false)
-            for _ in 0..<50 { await Task.yield() }
-            async let edit = access.requestEditAccess(forFileAt: document, documentName: "README.md")
-            for _ in 0..<50 { await Task.yield() }
+            await until("the picture's panel is up") { world.gates.count == 1 }
+            // The press runs on the main actor from its first line to its
+            // wait for the panel up, with no suspension in between: once it
+            // has started, it waits for that panel.
+            let pressed = Flag()
+            let edit = Task { @MainActor in
+                pressed.isSet = true
+                return await access.requestEditAccess(forFileAt: document, documentName: "README.md")
+            }
+            await until("the press waits for the panel") { pressed.isSet }
             world.holdPanels = false
             world.gates.forEach { $0.resume() }
             world.gates.removeAll()
-            let results = await (picture, edit)
+            let results = await (picture, edit.value)
             XCTAssertEqual(results.0, grants)
             XCTAssertEqual(results.1, grants ? .granted : .declined)
             XCTAssertEqual(world.prompts.count, 1, "one panel")
+        }
+    }
+
+    private final class Flag { var isSet = false }
+
+    /// Waits until `condition` holds; the deadline is an upper bound only (a
+    /// passing wait ends as soon as it holds). Fails the test when it never does.
+    private func until(_ what: String, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(15)
+        while !condition() {
+            guard Date() < deadline else {
+                XCTFail("never: \(what)")
+                return
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000)
         }
     }
 

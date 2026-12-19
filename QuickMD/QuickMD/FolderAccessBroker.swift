@@ -437,9 +437,14 @@ final class FolderAccessBroker {
     /// folder, also after a relaunch, asks nothing), one panel at a time, a
     /// decline is remembered for automatic requests. Unsandboxed: `.declined`,
     /// never a panel (`SourceEditSession.enter` never gets here there).
+    /// The folder asked for holds the file ON DISK (`canonicalPath`: symbolic
+    /// links resolved), the path coverage is judged on: for a document that
+    /// is a link into another folder, the link's folder would be granted and
+    /// still not cover it, and the same panel would come back on every press.
     func requestEditAccess(forFileAt file: URL, documentName: String) async -> EditAccess {
+        let onDisk = URL(fileURLWithPath: Self.canonicalPath(file))
         let answer = await ask(forFileAt: file, explicit: true, mayAsk: true,
-                               purpose: .editing(documentName: documentName)) { Self.folderToEdit(fileAt: file) }
+                               purpose: .editing(documentName: documentName)) { Self.folderToEdit(fileAt: onDisk) }
         switch answer {
         case .covered: return .granted
         case .notCovered: return .declined
