@@ -165,10 +165,17 @@ final class OwnRecentList {
     /// Once at launch (`RecentDocumentsStore.dropGoneEntries`): every entry
     /// on the startup volume whose file is gone leaves the list
     /// (`Environment.findGone`, off the main thread; an entry on another
-    /// volume waits for a click, `dropIfGone`). `dropped` gets their URLs,
-    /// for the session list.
-    func dropGoneEntriesAtLaunch(_ dropped: @escaping @MainActor ([URL]) -> Void) {
-        dropGone(entries, atLaunch: true, dropped)
+    /// volume waits for a click, `dropIfGone`), except an entry whose file
+    /// a document shows when the answer is applied (`shown`: the open
+    /// documents' files, compared by `RecentDocumentsStore.fileKey` as the
+    /// click's `RecentFileOpening.plan(shown:)` does). Why: a document whose
+    /// file went to the Trash while it was open keeps its row at the Trash
+    /// path, and its window is restored from there at the next launch; the
+    /// row belongs to that window, as a click on it brings that window
+    /// forward. `dropped` gets the URLs that went, for the session list.
+    func dropGoneEntriesAtLaunch(sparing shown: @escaping @MainActor () -> [URL],
+                                 _ dropped: @escaping @MainActor ([URL]) -> Void) {
+        dropGone(entries, atLaunch: true, sparing: shown, dropped)
     }
 
     /// The open of `url` failed (`DocumentOpener`): if it is listed and its
@@ -215,11 +222,22 @@ final class OwnRecentList {
     /// clear gate then runs NO clear policy (it would empty this list, the
     /// removed rows and the reading places) — and the flag is set. A launch
     /// that ends before that migrates again (nothing is listed twice).
+    ///
+    /// A file whose row the reader removed (`isRemoved`: the store's removed
+    /// keys) does not move at all: no path stored, no bookmark made, its file
+    /// not touched. Why: 1.17 and 1.18.0 left a removed row on the system's
+    /// list by design (hidden by the store's filter only), and a row removed
+    /// in 1.18.1 while a migration was still waiting for its bookmarks is on
+    /// the system's list again at the next launch; moving them would store
+    /// the path and a fresh bookmark of a file the reader took off the list,
+    /// where only a hash of its path may stay (PRIVACY.md). The system's list
+    /// is still emptied, so nothing of them is left there either.
     func migrateOnce(from systemList: @MainActor () -> [URL],
+                     skipping isRemoved: @MainActor (URL) -> Bool,
                      clearSystemList: @escaping @MainActor () -> Void,
                      listed: @MainActor () -> Void) {
         guard !environment.defaults.bool(forKey: Self.migratedDefaultsKey) else { return }
-        let system = systemList()
+        let system = systemList().filter { !isRemoved($0) }
         for url in system {
             let key = RecentDocumentsStore.fileKey(url)
             guard index(of: key) == nil else { continue }
@@ -263,20 +281,23 @@ final class OwnRecentList {
         entries.firstIndex { Self.key(of: $0) == key }
     }
 
-    /// Asks which of `asked` are gone; the answer drops those still listed
-    /// and not noted, moved or found again since (`goneChecks`).
-    private func dropGone(_ asked: [Entry], atLaunch: Bool,
+    /// Asks which of `asked` are gone; the answer drops those still listed,
+    /// not noted, moved or found again since (`goneChecks`) and not shown by
+    /// a document at that moment (`shown`, when given).
+    private func dropGone(_ asked: [Entry], atLaunch: Bool, sparing shown: (@MainActor () -> [URL])? = nil,
                           _ dropped: @escaping @MainActor ([URL]) -> Void) {
         guard !asked.isEmpty else { return }
         let check = UUID()
         goneChecks[check] = []
         environment.findGone(asked, atLaunch) { [weak self] gonePaths in
             guard let self, let touched = self.goneChecks.removeValue(forKey: check) else { return }
+            let shownKeys = Set((gonePaths.isEmpty ? [] : shown?() ?? []).map(RecentDocumentsStore.fileKey))
             var keys: [String] = []
             var urls: [URL] = []
             for path in gonePaths {
                 let key = RecentDocumentsStore.fileKey(path: path)
-                guard !touched.contains(key), !keys.contains(key), let index = self.index(of: key) else { continue }
+                guard !touched.contains(key), !shownKeys.contains(key), !keys.contains(key),
+                      let index = self.index(of: key) else { continue }
                 keys.append(key)
                 urls.append(URL(fileURLWithPath: self.entries[index].path, isDirectory: false))
             }
@@ -397,6 +418,13 @@ extension OwnRecentList.Environment {
 ///
 /// The rule, in this order (each step only when the one before did not
 /// decide):
+/// 0. an entry WITHOUT a bookmark whose stored path runs through a symbolic
+///    link (`Probe.throughLink`): UNKNOWN, nothing else looked at. Its
+///    volume can only be guessed from the path, and the guess is wrong
+///    behind a link (`~/Work` → `/Volumes/Ext/Work` with the disk away is
+///    "missing on the startup volume"); following the link could also wake
+///    or mount the volume it points to. An entry with a bookmark is judged
+///    by the volume the bookmark recorded, as below;
 /// 1. the stored path exists: PRESENT, unless a Trash holds it (`isInTrash`:
 ///    the row followed an open document there): GONE. Only `ENOENT` /
 ///    `ENOTDIR` count as missing; any other answer (the sandbox refusing a
@@ -436,12 +464,16 @@ enum RecentFilePresence {
         /// A Trash holds this file (`RecentFilePresence.isInTrash`).
         /// TOUCHES THE FILE SYSTEM.
         var isInTrash: (URL) -> Bool
+        /// Some component of the path is a symbolic link
+        /// (`RecentFilePresence.passesThroughLink`). TOUCHES THE FILE SYSTEM.
+        var throughLink: (String) -> Bool
     }
 
     /// The startup volume's mount point.
     static let startupVolume = "/"
 
     static func judge(path: String, bookmark: Data?, probe: Probe) -> Answer {
+        if bookmark == nil, probe.throughLink(path) { return .unknown }
         switch probe.pathState(path) {
         case .exists: return probe.isInTrash(URL(fileURLWithPath: path, isDirectory: false)) ? .gone : .present
         case .unknown: return .unknown
@@ -476,6 +508,29 @@ enum RecentFilePresence {
         return relationship == .contains
     }
 
+    /// Some component of `path` is a symbolic link: `lstat` of each prefix
+    /// from the root, stopping at the first link, so no link is ever
+    /// followed (nothing resolved, nothing mounted beyond real folders). The
+    /// system's three `/private` links (`/tmp`, `/var`, `/etc`, the store's
+    /// own spelling of `/private/tmp` …, `RecentDocumentsStore.fileKey`) are
+    /// read in their `/private` form: they are fixed links on the startup
+    /// volume and lead to no other volume. A prefix that does not exist ends
+    /// the walk (false: no link before it); a look the system refuses counts
+    /// as a link (true: the entry is kept, as for any doubt). Off the main
+    /// thread only.
+    static func passesThroughLink(_ path: String) -> Bool {
+        var parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        if let first = parts.first, ["tmp", "var", "etc"].contains(first) { parts.insert("private", at: 0) }
+        var prefix = ""
+        for part in parts {
+            prefix += "/" + part
+            var info = stat()
+            guard lstat(prefix, &info) == 0 else { return !(errno == ENOENT || errno == ENOTDIR) }
+            if info.st_mode & S_IFMT == S_IFLNK { return true }
+        }
+        return false
+    }
+
     /// The entry's file is on the startup volume (by its bookmark's record,
     /// else by its path): the launch check judges only those, so no other
     /// volume is woken, mounted or asked for permission without a click.
@@ -504,8 +559,9 @@ extension RecentFilePresence.Probe {
     /// UUID for a file there, `/Volumes/<name>` and that disk's UUID for one
     /// on an external disk, and keeps them after the file is deleted), and
     /// the bookmark resolved as `ReadOnlyBookmark.resolve` does but never
-    /// mounting a volume or showing a dialog (a judgement is no click), and
-    /// `RecentFilePresence.isInTrash`. Off the main thread only.
+    /// mounting a volume or showing a dialog (a judgement is no click),
+    /// `RecentFilePresence.isInTrash` and `RecentFilePresence.passesThroughLink`.
+    /// Off the main thread only.
     static var live: Self {
         Self(
             pathState: { path in
@@ -533,6 +589,7 @@ extension RecentFilePresence.Probe {
                 return try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI, .withoutMounting],
                                 relativeTo: nil, bookmarkDataIsStale: &isStale)
             },
-            isInTrash: RecentFilePresence.isInTrash)
+            isInTrash: RecentFilePresence.isInTrash,
+            throughLink: RecentFilePresence.passesThroughLink)
     }
 }

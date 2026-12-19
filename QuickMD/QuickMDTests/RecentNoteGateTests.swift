@@ -251,6 +251,22 @@ final class RecentNoteGateTests: XCTestCase {
         XCTAssertEqual(sandboxedGate.heldCount, 1)
     }
 
+    /// The unsandboxed build's `App.init` evaluates nothing of the launch
+    /// gate: the class and the gate are autoclosures, asked only after the
+    /// build check (a default argument evaluated by the caller would make
+    /// the shared gate and load `NSDocumentController`'s class at
+    /// `App.init`, unlike 1.18.0). `App.init` itself calls it only inside
+    /// `if SandboxAccessManager.isSandboxed` (not compiled in this target).
+    func testTheUnsandboxedCallEvaluatesNeitherTheClassNorTheGate() {
+        var classesAsked = 0
+        var gatesAsked = 0
+        func cls() -> AnyClass { classesAsked += 1; return LaunchGateTargetUnsandboxed.self }
+        func gate() -> LaunchNoteGate { gatesAsked += 1; return LaunchNoteGate() }
+        XCTAssertFalse(RecentDocumentsStore.installLaunchNoteGate(isSandboxed: false, on: cls(), gate: gate()))
+        XCTAssertEqual(classesAsked, 0, "the class is not asked")
+        XCTAssertEqual(gatesAsked, 0, "no gate is made")
+    }
+
     func testAMissingMethodOrAnotherShapeIsReportedAndChangesNothing() throws {
         let target = GateTargetD()
         let cls: AnyClass = try XCTUnwrap(object_getClass(target))
