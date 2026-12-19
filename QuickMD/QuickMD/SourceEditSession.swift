@@ -135,6 +135,13 @@ final class SourceEditSession: ObservableObject {
         case unreadable(fileName: SavedFileName)
         case tooLarge(fileName: SavedFileName)
         case readOnly(fileName: SavedFileName)
+        /// Only the App Sandbox keeps the app from writing the file (1.18.1:
+        /// a document reached through a read-only bookmark; `WriteBarrier`),
+        /// and every other check passed. The view asks for the document's
+        /// folder and enters again (`SourceEditEntry`). Its message is
+        /// `.readOnly`'s, said only when no folder grant made the file
+        /// writable.
+        case needsFolderAccess(fileName: SavedFileName)
         /// Re-encoding the unchanged text would not reproduce the file's
         /// bytes (the decoder repaired something): a save would rewrite bytes
         /// the user never touched (S-D8 entry check).
@@ -161,7 +168,7 @@ final class SourceEditSession: ObservableObject {
                     inBundle: { L10n.tr("""
                         \u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} is too large to edit here (the limit is 2 MB).
                         """) })
-            case .readOnly(let name):
+            case .readOnly(let name), .needsFolderAccess(let name):
                 return name.says(
                     { L10n.tr("\u{201C}\($0)\u{201D} is read-only.") },
                     inBundle: { L10n.tr("\u{201C}\($0)\u{201D} in \u{201C}\($1)\u{201D} is read-only.") })
@@ -233,6 +240,13 @@ final class SourceEditSession: ObservableObject {
     /// itself refuses a FIFO or a device, so only a recorded read shows that
     /// the session's own kind check ran first (it holds on every Foundation).
     static var readForEnter: (URL) throws -> Data = { try Data(contentsOf: $0) }
+
+    /// Whether `enter` may write the file at the path, and if not who
+    /// refuses (`WriteBarrier`; nil: writable). Replaced in tests: the test
+    /// process is not sandboxed, so only a seam shows the sandbox's answer.
+    static var writeBarrierForEnter: (String) -> WriteBarrier? = {
+        WriteBarrier.barrier(forFileAt: $0, isSandboxed: SandboxAccessManager.isSandboxed)
+    }
 
     init() {
         editor.onChange = { [weak self] in
@@ -310,7 +324,12 @@ final class SourceEditSession: ObservableObject {
     /// otherwise the caret goes to `line` as without one. Returns nil when it
     /// entered; otherwise nothing changed and the refusal says why. Checks in
     /// the spec's order: no file, missing, unreadable, read-only, too large,
-    /// unsafe. The view requests focus after mounting the editor (`focusEditor`).
+    /// unsafe. A file only the SANDBOX keeps from writing (1.18.1,
+    /// `WriteBarrier.sandbox`) is no read-only file: it goes through every
+    /// later check and only then is refused `.needsFolderAccess`, so the
+    /// folder is never asked for a file that would be refused anyway (too
+    /// large, unsafe). The view requests focus after mounting the editor
+    /// (`focusEditor`).
     @discardableResult
     func enter(atLine line: Int?, selection: (() -> SelectionHint?)? = nil) -> EnterRefusal? {
         guard !isActive, !isPrompting else { return .alreadyEditing }
@@ -321,7 +340,8 @@ final class SourceEditSession: ObservableObject {
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: path) else { return .missing(fileName: name) }
         guard fileManager.isReadableFile(atPath: path) else { return .unreadable(fileName: name) }
-        guard fileManager.isWritableFile(atPath: path) else { return .readOnly(fileName: name) }
+        let barrier = Self.writeBarrierForEnter(path)
+        if barrier == .fileSystem { return .readOnly(fileName: name) }
         // The KIND, before any read: a folder passes all three checks above
         // (a TextBundle handed over as the file did), and a FIFO or a device
         // is no document; never left to how a Foundation version reads one.
@@ -340,6 +360,7 @@ final class SourceEditSession: ObservableObject {
         guard data.count <= Self.maximumEditableBytes else { return .tooLarge(fileName: name) }
         guard let decoded = DocumentFileFormat.decode(data) else { return .unreadable(fileName: name) }
         guard decoded.isLosslessDecode else { return .unsafe(fileName: name) }
+        if barrier == .sandbox { return .needsFolderAccess(fileName: name) }
 
         adopt(decoded, bytes: data)
         hasSavedOnce = false

@@ -322,7 +322,7 @@ final class PictureViewTests: XCTestCase {
             savedFolders: { [] },
             restore: { _ in .notSaved },
             waitUntilReady: {},
-            prompt: { folder in
+            prompt: { folder, _ in
                 // The first load's panel is declined; the click's grants:
                 // the picture is readable now, and its retry's decode held.
                 panels.asked.append(FolderAccessBroker.canonicalPath(folder))
@@ -600,7 +600,7 @@ final class PictureViewTests: XCTestCase {
             savedFolders: { [] },
             restore: { _ in .notSaved },
             waitUntilReady: {},
-            prompt: { folder in
+            prompt: { folder, _ in
                 panels.asked.append(FolderAccessBroker.canonicalPath(folder))
                 return nil
             },

@@ -3684,6 +3684,23 @@
         }
       }
     },
+    "QuickMD needs access to this folder to edit “%@”. This is a one-time prompt per folder." : {
+      "comment" : "Message of the folder chooser that asks for access to the document's folder so that Source Edit can save the document (App Store build, a document reopened from an earlier session). %@ is the document's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD potrzebuje dostępu do tego folderu, aby edytować „%@”. To pytanie pojawia się raz dla każdego folderu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD需要访问此文件夹，才能编辑“%@”。每个文件夹只会询问一次。"
+          }
+        }
+      }
+    },
     "QuickMD will open documents in this app when you press ⌘E.\nYou can change it anytime in Settings → Editor." : {
       "comment" : "Text of the first-use \"Choose Your External Editor\" alert, two lines; \"Settings → Editor\" names the Settings tab: use the same words as there.",
       "localizations" : {
