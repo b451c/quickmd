@@ -5,6 +5,18 @@ All notable changes to QuickMD will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.18.1] - 2026-12-20
+
+A fix for the Mac App Store version: opening a file no longer leaves a quarantine mark on it.
+
+### Fixed
+- **Mac App Store version: opening a file no longer leaves a quarantine mark on it.** macOS marked every document QuickMD opened (the `com.apple.quarantine` attribute), and some programs then refused to open the file. Reading a file now leaves it untouched: QuickMD keeps its recent documents and restored windows in a way macOS does not mark. Thanks to the App Store reviewer who reported it. The GitHub and Homebrew version was never affected.
+  - Files marked by an earlier version keep the mark; `xattr -d com.apple.quarantine file.md` in Terminal removes it.
+  - A file you SAVE from Source Edit in the Mac App Store version is still marked: macOS marks every file a sandboxed app writes.
+
+### Changed
+- **Mac App Store version:** to edit a document opened from Open Recent or restored at launch, QuickMD asks once for access to its folder. The Dock menu lists recent documents while QuickMD is running.
+
 ## [1.18.0] - 2026-12-17
 
 HTML in documents, the interface in Polish and Simplified Chinese, TextBundles, tables inside quotes and alerts, and many files opened at once keep their own tabs.
