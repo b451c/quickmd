@@ -24,7 +24,10 @@ import UniformTypeIdentifiers
 /// The sandboxed build (1.18.1) also TAKES OVER a healthy system Open Recent
 /// (macOS 13 to 26), by the same rules: its list is the own list
 /// (`OwnRecentList`), while the system's submenu would show the system's
-/// list, which that build no longer fills (`takesOverSystemMenu`).
+/// list, which that build no longer fills (`takesOverSystemMenu`). For the
+/// same reason it gives the Dock its menu (`dockMenu()`, asked through the
+/// app delegate's `applicationDockMenu(_:)`): the entries of this submenu,
+/// built by the same code, without Clear Menu.
 ///
 /// The submenu never touches the file system when it opens: a recent file
 /// may sit on an unmounted volume. Names come from the URL, icons from the
@@ -54,7 +57,9 @@ final class OpenRecentMenu: NSObject, NSMenuDelegate {
     private let mainMenu: @MainActor () -> NSMenu?
     private let environment: Environment
     /// The sandboxed build: the system's healthy Open Recent gets our
-    /// submenu too (`systemRecentSlot`). False: only the blank is repaired.
+    /// submenu too (`systemRecentSlot`), and the Dock gets our entries
+    /// (`dockMenu()`). False: only the blank is repaired, and the Dock keeps
+    /// AppKit's own recent list (ours there would list every file twice).
     private let takesOverSystemMenu: Bool
     private var isInstalled = false
     /// Set while the repair mutates the slot: setting `title` / `submenu`
@@ -206,6 +211,33 @@ final class OpenRecentMenu: NSObject, NSMenuDelegate {
 
     private func fill(_ menu: NSMenu) {
         menu.removeAllItems()
+        let hasEntries = addEntries(to: menu)
+        if hasEntries { menu.addItem(.separator()) }
+        let clear = NSMenuItem(title: Self.clearTitle, action: #selector(clearMenu(_:)), keyEquivalent: "")
+        clear.target = self
+        clear.isEnabled = hasEntries
+        menu.addItem(clear)
+    }
+
+    /// The Dock's menu in the sandboxed build: the entries of Open Recent,
+    /// same titles, order and action, without Clear Menu; nil when there are
+    /// none (the Dock then shows only its own items) and always nil in the
+    /// unsandboxed build, where AppKit lists the system's recent documents
+    /// in the Dock itself. Built anew each time: AppKit asks for it every
+    /// time the Dock menu opens, and the list may have changed since.
+    func dockMenu() -> NSMenu? {
+        guard takesOverSystemMenu else { return nil }
+        let menu = NSMenu(title: Self.title)
+        menu.autoenablesItems = false
+        return addEntries(to: menu) ? menu : nil
+    }
+
+    /// The recent list's entries, the one builder for Open Recent and the
+    /// Dock: a file's name (with its folder's when another entry shares the
+    /// name), its type's icon, opened through `environment.open`. Whether
+    /// any were added.
+    @discardableResult
+    private func addEntries(to menu: NSMenu) -> Bool {
         let urls = environment.recents()
         var nameCounts: [String: Int] = [:]
         for url in urls { nameCounts[url.lastPathComponent, default: 0] += 1 }
@@ -224,11 +256,7 @@ final class OpenRecentMenu: NSObject, NSMenuDelegate {
             item.isEnabled = true
             menu.addItem(item)
         }
-        if !urls.isEmpty { menu.addItem(.separator()) }
-        let clear = NSMenuItem(title: Self.clearTitle, action: #selector(clearMenu(_:)), keyEquivalent: "")
-        clear.target = self
-        clear.isEnabled = !urls.isEmpty
-        menu.addItem(clear)
+        return !urls.isEmpty
     }
 
     /// The KVC key of `NSMenuItem.preferredImageVisibility` (macOS 27 SDK).

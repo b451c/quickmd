@@ -583,6 +583,61 @@ final class OpenRecentMenuTests: XCTestCase {
         }
     }
 
+    // MARK: - The Dock's menu (1.18.1)
+
+    /// The Dock lists Open Recent's entries, built by the same code: same
+    /// titles (a shared name says its folder), same order, same action and
+    /// target, so a Dock entry opens through `environment.open`
+    /// (`DocumentOpener` in the app). No separator, no Clear Menu.
+    func testTheSandboxedBuildsDockMenuHasOpenRecentsEntriesWithoutClearMenu() throws {
+        world.recents = [url("/Notes/a.md"), url("/Work/same.md"), url("/Home/same.md")]
+        let slot = systemRecentMenuItem()
+        let tree = makeFileMenu(slot: slot)
+        let repair = makeRepair(for: tree, takesOver: true)
+        repair.install()
+        let submenu = try XCTUnwrap(slot.submenu)
+        repair.menuNeedsUpdate(submenu)
+
+        let dock = try XCTUnwrap(repair.dockMenu())
+        let entries = Array(submenu.items.prefix(while: { !$0.isSeparatorItem }))
+        XCTAssertEqual(dock.items.map(\.title), entries.map(\.title))
+        XCTAssertEqual(dock.items.map(\.title),
+                       ["a.md", OpenRecentMenu.sharedNameTitle("same.md", folder: "Work"),
+                        OpenRecentMenu.sharedNameTitle("same.md", folder: "Home")])
+        XCTAssertEqual(dock.items.compactMap { $0.representedObject as? URL }, world.recents)
+        XCTAssertEqual(dock.items.map(\.action), entries.map(\.action))
+        XCTAssertTrue(dock.items.allSatisfy { $0.target === repair && $0.isEnabled && $0.image != nil })
+        XCTAssertFalse(dock.items.contains { $0.isSeparatorItem || $0.title == OpenRecentMenu.clearTitle },
+                       "no Clear Menu in the Dock")
+        XCTAssertFalse(dock.autoenablesItems)
+
+        perform(dock.items[2])
+        XCTAssertEqual(world.opened, [url("/Home/same.md")])
+        XCTAssertEqual(world.clears, 0)
+    }
+
+    /// Asked each time the Dock menu opens: it shows the list as it is then,
+    /// and nothing while the list is empty.
+    func testTheDockMenuIsBuiltFromTheListAsItIsWhenAsked() throws {
+        let repair = makeRepair(for: makeFileMenu(slot: systemRecentMenuItem()), takesOver: true)
+        XCTAssertNil(repair.dockMenu(), "an empty list: the Dock shows only its own items")
+        world.recents = [url("/Notes/a.md")]
+        XCTAssertEqual(try XCTUnwrap(repair.dockMenu()).items.map(\.title), ["a.md"])
+        world.recents = [url("/Notes/b.md"), url("/Notes/a.md")]
+        XCTAssertEqual(try XCTUnwrap(repair.dockMenu()).items.map(\.title), ["b.md", "a.md"])
+        XCTAssertEqual(repair.submenusBuilt, 0, "the File menu is not touched")
+    }
+
+    /// The unsandboxed build gives the Dock nothing: AppKit lists the
+    /// system's recent documents there itself, and a list of ours would
+    /// show every file twice. The list is not even read.
+    func testTheUnsandboxedBuildGivesTheDockNoMenu() {
+        world.recents = [url("/Notes/a.md")]
+        let repair = makeRepair(for: makeFileMenu(slot: systemRecentMenuItem()), takesOver: false)
+        XCTAssertNil(repair.dockMenu())
+        XCTAssertEqual(world.recentsReads, 0)
+    }
+
     #if DEBUG
     func testTheMenuDumpDescribesEveryItemAndSubmenu() {
         world.recents = [url("/Notes/b.md")]

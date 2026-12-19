@@ -292,6 +292,17 @@ extension QuickMDAppDelegate {
         OpenRecentMenuDump.runIfAsked()
         #endif
     }
+
+    /// The Dock's menu: in the sandboxed build the recent documents of the
+    /// own list (`OpenRecentMenu.dockMenu`), which the system's list no
+    /// longer holds; nil in the unsandboxed build, where AppKit lists the
+    /// system's recent documents in the Dock itself. SwiftUI's application
+    /// delegate passes this on to the adaptor's delegate (measured on
+    /// macOS 27.2.1 through `NSApp.delegate`, the object AppKit asks).
+    @MainActor
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        OpenRecentMenu.shared.dockMenu()
+    }
 }
 
 #if DEBUG
