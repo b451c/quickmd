@@ -31,7 +31,7 @@ enum SourceEditEntry {
         /// Show this toast and stop.
         case say(String)
         /// Ask for the document's folder, then decide with
-        /// `next(after:refusal:)`.
+        /// `next(after:documentName:)`.
         case askForFolder
         /// Enter again as the reader asked, the folder now asked for.
         case enterAgain

@@ -4,7 +4,8 @@
 # Checks File > Open Recent and the Dock menu of a SANDBOXED Debug build of
 # QuickMD on the macOS it runs on (CI runs it on the versions the development
 # Mac cannot: 13 to 26). Builds nothing. Starts APP in the background with
-# `-QMDMenuDump SECONDS` (DEBUG only, `OpenRecentMenuDump` in QuickMDApp.swift):
+# `-QMDMenuDump SECONDS -QMDMenuDumpClear YES` (DEBUG only, `OpenRecentMenuDump`
+# in QuickMDApp.swift; without the second argument the app clears nothing):
 # the app lists two files it creates on its own recent list, waits, does what
 # opening the File menu does, asks the Dock menu as AppKit does (through
 # NSApp.delegate), chooses Open Recent's Clear Menu, does both again, writes
@@ -21,13 +22,21 @@
 #      "Clear Menu", with nothing of the system's recent menu back in File,
 #   8. after it the Dock gets no entries: no menu, or (measured on macOS 27:
 #      SwiftUI's delegate wraps the app's nil) a menu without items.
-# Exit 0 = pass, 1 = a check failed, 2 = no dump (the app did not answer).
+# Exit 0 = pass, 1 = a check failed, 2 = no dump (the app did not answer) or
+# refused: Clear Menu empties the app's recent lists, removed rows and reading
+# places, and a Debug build carries the production bundle id, so outside CI
+# (`CI` unset or empty; GitHub Actions sets CI=true) APP must have another
+# bundle id, or the installed QuickMD's data would be wiped.
 set -u
 
 APP="${1:?usage: open-recent-check.sh APP [SECONDS]}"
 WAIT="${2:-6}"
 LIMIT=$((WAIT + 60))
 ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist") || exit 2
+if [ -z "${CI:-}" ] && [ "$ID" = "pl.falami.studio.QuickMD" ]; then
+    echo "refused: $ID is the production bundle id and CI is not set; its Clear Menu would empty the installed QuickMD's recent lists and reading places (build the copy with another bundle id)"
+    exit 2
+fi
 BIN="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/open-recent-check.XXXXXX") || exit 2
 OUT="$WORK/stdout.txt"
@@ -37,7 +46,7 @@ OUT="$WORK/stdout.txt"
 # the wait if it never does.
 perl -e 'alarm shift; exec @ARGV' "$LIMIT" \
     open -W -g -n --stdout "$OUT" --stderr "$WORK/stderr.txt" -a "$APP" \
-    --args -ApplePersistenceIgnoreState YES -AppleLanguages '(en)' -QMDMenuDump "$WAIT"
+    --args -ApplePersistenceIgnoreState YES -AppleLanguages '(en)' -QMDMenuDump "$WAIT" -QMDMenuDumpClear YES
 status=$?
 if pgrep -f "$BIN" >/dev/null 2>&1; then
     echo "the app did not quit by itself (open status $status): ending it"

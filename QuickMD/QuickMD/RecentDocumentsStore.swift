@@ -103,9 +103,11 @@ final class RecentDocumentsStore: ObservableObject {
         /// bookmark), so only the sandboxed build's own list needs it.
         var fileMoved: @MainActor (_ oldKeys: [String], _ new: URL, _ entryFollows: Bool) -> Void = { _, _, _ in }
         /// The sandboxed build's one-time move of the system's list to its
-        /// own (`migrateSystemListOnce`); `listed` runs once the rows are
+        /// own (`migrateSystemListOnce`); a file `isRemoved` names (a row the
+        /// reader removed) does not move; `listed` runs once the rows are
         /// there. Nil: nothing to move (the unsandboxed build).
-        var migrateSystemList: (@MainActor (_ listed: @MainActor () -> Void) -> Void)? = nil
+        var migrateSystemList: (@MainActor (_ isRemoved: @MainActor (URL) -> Bool,
+                                            _ listed: @MainActor () -> Void) -> Void)? = nil
         /// The reader removed the rows of these files (`hide`, every key:
         /// at once and the late canonical one): the sandboxed build's own
         /// list drops their entries, path and bookmark. The system's list
@@ -327,7 +329,14 @@ final class RecentDocumentsStore: ObservableObject {
     func shownSystemRecents() -> [URL] {
         let system = environment.systemRecents()
         guard !removedKeys.isEmpty else { return system }
-        return system.filter { !removedKeys.contains(Self.removalKey(for: $0)) }
+        return system.filter { !isRemovedRow($0) }
+    }
+
+    /// The reader removed `url`'s row (its `removalKey` is stored): the one
+    /// test behind the filter above and the sandboxed build's migration
+    /// (`migrateSystemListOnce`), so both hide exactly the same files.
+    private func isRemovedRow(_ url: URL) -> Bool {
+        removedKeys.contains(Self.removalKey(for: url))
     }
 
     /// The Open Recent repair's environment: its entries come through
@@ -377,18 +386,24 @@ final class RecentDocumentsStore: ObservableObject {
     /// `applicationDidFinishLaunching` (after `installGates`): the system's
     /// list moves to the own list (`OwnRecentList.migrateOnce`) and the
     /// session list shows the moved entries at once, after its own rows
-    /// (they are older), capped. No clear policy runs. A no-op in the
+    /// (they are older), capped. A row the reader removed (in 1.17, 1.18.0,
+    /// or in 1.18.1 before an earlier migration finished) does not move: its
+    /// fingerprint stays the only trace. No clear policy runs. A no-op in the
     /// unsandboxed build (`Environment.migrateSystemList` nil).
     func migrateSystemListOnce() {
-        environment.migrateSystemList? { [weak self] in self?.adoptSystemList() }
+        environment.migrateSystemList?({ [weak self] in self?.isRemovedRow($0) ?? false }) { [weak self] in
+            self?.adoptSystemList()
+        }
     }
 
     /// The sandboxed build, once at launch (`applicationDidFinishLaunching`,
-    /// a main-queue turn after the migration): the own list's entries on the
-    /// startup volume whose file is gone leave it, judged off the main
-    /// thread (`OwnRecentList.dropGoneEntriesAtLaunch`), and their rows leave
-    /// the session list. A no-op in the unsandboxed build (the system's list
-    /// does this by itself).
+    /// a main-queue turn after the migration, and once window restoration is
+    /// over): the own list's entries on the startup volume whose file is
+    /// gone leave it, judged off the main thread
+    /// (`OwnRecentList.dropGoneEntriesAtLaunch`), except those whose file an
+    /// open document shows (a window restored from the Trash keeps its row),
+    /// and their rows leave the session list. A no-op in the unsandboxed
+    /// build (the system's list does this by itself).
     func dropGoneEntries() {
         environment.dropGone?(nil) { [weak self] in self?.dropRows($0) }
     }
@@ -851,7 +866,7 @@ extension RecentDocumentsStore.Environment {
     @MainActor
     static var appKit: Self {
         forBuild(isSandboxed: SandboxAccessManager.isSandboxed, system: .systemList,
-                 ownList: .shared, access: .shared, launchGate: .shared)
+                 ownList: .shared, access: .shared, launchGate: .shared, restoration: .shared)
     }
 
     /// THE switch between the two builds' recent lists (1.18.1).
@@ -880,16 +895,21 @@ extension RecentDocumentsStore.Environment {
     ///   opener's access; `migrateSystemList` ends the launch for the own
     ///   list (its cap) and moves the system's list once;
     /// - `entriesRemoved` drops a removed row's own entry, `dropGone` the
-    ///   entries whose file is gone.
+    ///   entries whose file is gone: after a failed open at once; at launch
+    ///   once window restoration is over (`restoration`, observed from
+    ///   `QuickMDApp.init`; nil: at once), sparing the files the open
+    ///   documents show when its answer comes.
     @MainActor
     static func forBuild(isSandboxed: Bool, system: Self,
                          ownList: @autoclosure () -> OwnRecentList,
                          access: @autoclosure () -> RecentFileAccess,
-                         launchGate: @autoclosure () -> LaunchNoteGate? = nil) -> Self {
+                         launchGate: @autoclosure () -> LaunchNoteGate? = nil,
+                         restoration: @autoclosure () -> RestoredWindowsWait? = nil) -> Self {
         guard isSandboxed else { return system }
         let own = ownList()
         let access = access()
         let launchGate = launchGate()
+        let restoration = restoration()
         let fileURL = system.fileURL
         let noteOnOwnList: @MainActor (AnyObject) -> Void = { document in
             if let url = fileURL(document) { own.note(url) }
@@ -931,16 +951,31 @@ extension RecentDocumentsStore.Environment {
             access.fileMoved(fromKeys: oldKeys, to: new)
             if entryFollows { own.move(fromKeys: oldKeys, to: new) }
         }
-        environment.migrateSystemList = { listed in
+        environment.migrateSystemList = { isRemoved, listed in
             own.launchDidEnd()
-            own.migrateOnce(from: system.systemRecents, clearSystemList: system.clearSystem, listed: listed)
+            own.migrateOnce(from: system.systemRecents, skipping: isRemoved, clearSystemList: system.clearSystem,
+                            listed: listed)
         }
         environment.entriesRemoved = { own.remove(keys: $0) }
         environment.dropGone = { url, dropped in
             if let url {
                 own.dropIfGone(url, dropped)
             } else {
-                own.dropGoneEntriesAtLaunch(dropped)
+                // The documents open when the answer comes (a restored
+                // window among them) keep their entries.
+                let pass: @MainActor () -> Void = {
+                    own.dropGoneEntriesAtLaunch(sparing: { system.openDocuments().compactMap { fileURL($0) } }, dropped)
+                }
+                guard let restoration else { return pass() }
+                restoration.whenOver {
+                    // AppKit posts the end of restoration on the main thread
+                    // (measured); anything else catches up there.
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated { pass() }
+                    } else {
+                        Task { @MainActor in pass() }
+                    }
+                }
             }
         }
         return environment
@@ -1023,19 +1058,94 @@ extension RecentDocumentsStore {
     /// so the gate holds whatever comes earlier. Until the
     /// store adopts it (`Environment.forBuild`) the gate holds every note
     /// and AppKit's original never runs. The unsandboxed build installs
-    /// nothing here (its gates go in at launch end, as in 1.18.0). Returns
-    /// whether the gate is in place.
+    /// nothing here (its gates go in at launch end, as in 1.18.0), and
+    /// evaluates neither the class nor the gate: both are autoclosures, so a
+    /// default argument is never evaluated before the check (`App.init` also
+    /// calls this only in the sandboxed build). Returns whether the gate is
+    /// in place.
     @discardableResult
     nonisolated static func installLaunchNoteGate(isSandboxed: Bool,
-                                                  on cls: AnyClass = NSDocumentController.self,
-                                                  gate: LaunchNoteGate = .shared) -> Bool {
+                                                  on cls: @autoclosure () -> AnyClass = NSDocumentController.self,
+                                                  gate: @autoclosure () -> LaunchNoteGate = .shared) -> Bool {
         guard isSandboxed else { return false }
-        let installed = gate.install(#selector(NSDocumentController.noteNewRecentDocument(_:)), on: cls)
+        let installed = gate().install(#selector(NSDocumentController.noteNewRecentDocument(_:)), on: cls())
         // Cold path, once per process: Release logs it too.
         if !installed {
             recentsLog.error("Recent list note gate not installed at launch: noteNewRecentDocument: not found or of another shape; this sandboxed (App Store) build would let AppKit note documents on the system's recent list, which makes macOS mark each file with com.apple.quarantine")
         }
         return installed
+    }
+}
+
+/// The end of window restoration at launch, for the sandboxed build's launch
+/// pass over the own recent list (`RecentDocumentsStore.dropGoneEntries`,
+/// through `Environment.forBuild`), which spares the files the open
+/// documents show: a restored window's document must be open by then.
+///
+/// Why it waits (measured on macOS 27.2.1, sandboxed copy, timeline): AppKit
+/// asks a window's restoration class BEFORE `applicationDidFinishLaunching`,
+/// but the document comes back asynchronously (`DocumentWindowRestorer`
+/// resolves its bookmark off the main thread, then reopens it) and joined
+/// the controller about 0.1 s after launch ended, AFTER the pass's answer
+/// (which dropped the entry of a window restored from the Trash; the
+/// document's own note then listed it again, a new bookmark made). AppKit posts
+/// `NSApplication.didFinishRestoringWindowsNotification` once every
+/// restoration answered (about 15 ms after the last), and BEFORE
+/// `applicationDidFinishLaunching` when there is nothing to restore (no
+/// saved state, the state ignored, windows not kept): measured in all four,
+/// as `WindowTabbing.watchRestorationAtLaunch` found on 27.2. So it is
+/// observed from `QuickMDApp.init`, before anything is restored, and the
+/// pass runs once both happened. Were it never posted, the pass would not
+/// run in that session: a gone entry would leave only after a failed click
+/// (`dropIfGone`); nothing else depends on it. Thread-safe (a lock); the
+/// work runs outside it.
+final class RestoredWindowsWait: @unchecked Sendable {
+    static let shared = RestoredWindowsWait()
+
+    private let lock = NSLock()
+    private var isOver = false
+    private var waiting: [() -> Void] = []
+    private var token: NSObjectProtocol?
+
+    /// Listens for the end of restoration, once (`QuickMDApp.init`, the
+    /// sandboxed build only). `center`: the tests' seam.
+    func observe(center: NotificationCenter = .default) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard token == nil, !isOver else { return }
+        token = center.addObserver(forName: NSApplication.didFinishRestoringWindowsNotification, object: nil,
+                                   queue: nil) { [weak self] _ in
+            self?.restorationEnded(center: center)
+        }
+    }
+
+    /// Runs `work` once restoration is over: at once when it is, otherwise
+    /// right after the notification, on the thread that posts it.
+    func whenOver(_ work: @escaping () -> Void) {
+        lock.lock()
+        guard isOver else {
+            waiting.append(work)
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        work()
+    }
+
+    private func restorationEnded(center: NotificationCenter) {
+        lock.lock()
+        guard !isOver else {
+            lock.unlock()
+            return
+        }
+        isOver = true
+        let work = waiting
+        waiting = []
+        let token = self.token
+        self.token = nil
+        lock.unlock()
+        if let token { center.removeObserver(token) }
+        work.forEach { $0() }
     }
 }
 

@@ -438,20 +438,32 @@ final class FolderAccessBrokerTests: XCTestCase {
     /// Final review N6: an automatic panel is up (or waiting for the app to
     /// become active) when the reader clicks — the click's explicit request
     /// takes that panel's answer: one click, one panel. A later click asks.
+    /// Driven by conditions, not by a number of yields (rule 28), as
+    /// `testEditAccessSharesAPanelThatIsUp`: the automatic panel is held at
+    /// its gate before the click starts, and the click waits for that panel
+    /// before the gate opens (else, on a starved thread, the declined panel
+    /// could end first and the click, explicit, would rightly ask again).
     func testExplicitRequestSharesAnAutomaticPanelsAnswer() async {
         let world = World()
         world.holdPanels = true
         let access = broker(world)
         async let automatic = access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
                                                    explicit: false)
-        for _ in 0..<50 { await Task.yield() }
-        async let click = access.requestAccess(forFileAt: file("docs/other.md"), documentURL: document,
-                                               explicit: true)
-        for _ in 0..<50 { await Task.yield() }
+        await until("the automatic panel is up") { world.gates.count == 1 }
+        // The click runs on the main actor from its first line to its wait
+        // for the panel up, with no suspension in between: once it has
+        // started, it waits for that panel.
+        let clicked = Flag()
+        let click = Task { @MainActor in
+            clicked.isSet = true
+            return await access.requestAccess(forFileAt: file("docs/other.md"), documentURL: document,
+                                              explicit: true)
+        }
+        await until("the click waits for the panel") { clicked.isSet }
         world.holdPanels = false
         world.gates.forEach { $0.resume() }
         world.gates.removeAll()
-        let results = await [automatic, click]
+        let results = await [automatic, click.value]
         XCTAssertEqual(results, [false, false])
         XCTAssertEqual(world.prompts.count, 1, "the click shared the declined panel")
         let again = await access.requestAccess(forFileAt: file("docs/other.md"), documentURL: document,
