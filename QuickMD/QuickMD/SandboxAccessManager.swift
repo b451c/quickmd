@@ -47,7 +47,7 @@ final class SandboxAccessManager {
         savedFolders: { Self.bookmarkedFolders() },
         restore: { [unowned self] in self.startAccessThroughBookmark(of: $0) },
         waitUntilReady: { await Self.waitUntilAppIsActive() },
-        prompt: { [unowned self] in self.promptForFolder(at: $0) },
+        prompt: { [unowned self] in self.promptForFolder(at: $0, purpose: $1) },
         save: { [unowned self] in self.saveGrant($0) },
         didGrant: { NotificationCenter.default.post(name: Self.folderAccessGranted, object: $0) }))
 
@@ -121,6 +121,15 @@ final class SandboxAccessManager {
                                                     mayAsk: mayAsk && mayRaisePanel(explicit: explicit))
     }
 
+    /// Source Edit of a document the sandbox lets the app read but not write
+    /// (1.18.1: reached through a read-only bookmark): asks for its folder
+    /// once, on the reader's press (`FolderAccessBroker.requestEditAccess`;
+    /// what follows: `SourceEditEntry`). `documentName`: the document as the
+    /// reader knows it, for the panel's message.
+    func requestEditAccess(forFileAt file: URL, documentName: String) async -> FolderAccessBroker.EditAccess {
+        await broker.requestEditAccess(forFileAt: file, documentName: documentName)
+    }
+
     /// File ▸ Open Folder: the folder the reader picked in the chooser is
     /// also a folder grant — bookmark saved, access started, the broker's
     /// bookkeeping told, `folderAccessGranted` posted — so pictures and links
@@ -184,8 +193,9 @@ final class SandboxAccessManager {
 
     /// Present an NSOpenPanel pre-navigated to the target directory.
     /// The user must click "Grant Access" to allow the app to read from that
-    /// folder. The folder chosen (the reader may pick another), or nil.
-    private func promptForFolder(at directoryURL: URL) -> URL? {
+    /// folder. The folder chosen (the reader may pick another), or nil. The
+    /// one folder panel of the broker; its message says why it asks.
+    private func promptForFolder(at directoryURL: URL, purpose: FolderAccessBroker.Purpose) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -193,9 +203,20 @@ final class SandboxAccessManager {
         panel.canCreateDirectories = false
         panel.directoryURL = directoryURL
         panel.prompt = L10n.tr("Grant Access")
-        panel.message = L10n.tr("QuickMD needs access to this folder to display local images and open linked files. This is a one-time prompt per folder.")
+        panel.message = Self.panelMessage(for: purpose)
         guard panel.runModal() == .OK, let selectedURL = panel.url else { return nil }
         return selectedURL
+    }
+
+    /// The folder panel's message: why it asks. One sentence per purpose;
+    /// Source Edit names the document (1.18.1).
+    static func panelMessage(for purpose: FolderAccessBroker.Purpose) -> String {
+        switch purpose {
+        case .localFiles:
+            return L10n.tr("QuickMD needs access to this folder to display local images and open linked files. This is a one-time prompt per folder.")
+        case .editing(let name):
+            return L10n.tr("QuickMD needs access to this folder to edit \u{201C}\(name)\u{201D}. This is a one-time prompt per folder.")
+        }
     }
 
     /// Saves the bookmark of a granted folder and starts access — once: a

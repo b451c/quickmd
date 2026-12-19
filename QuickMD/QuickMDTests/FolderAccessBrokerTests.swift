@@ -13,6 +13,8 @@ final class FolderAccessBrokerTests: XCTestCase {
         var saved: [URL] = []
         var answer: (URL) -> URL? = { _ in nil }
         var prompts: [String] = []
+        /// Why each panel asked, in order (its message).
+        var purposes: [FolderAccessBroker.Purpose] = []
         var granted: [URL] = []
         var restored: [URL] = []
         var saves: [URL] = []
@@ -36,8 +38,9 @@ final class FolderAccessBrokerTests: XCTestCase {
                 guard world.holdPanels else { return }
                 await withCheckedContinuation { world.gates.append($0) }
             },
-            prompt: { folder in
+            prompt: { folder, purpose in
                 world.prompts.append(FolderAccessBroker.canonicalPath(folder))
+                world.purposes.append(purpose)
                 return world.answer(folder)
             },
             save: { folder in world.saves.append(folder); return true },
@@ -164,6 +167,60 @@ final class FolderAccessBrokerTests: XCTestCase {
         let granted = await access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
                                                  explicit: true)
         XCTAssertFalse(granted)
+        XCTAssertTrue(world.prompts.isEmpty)
+    }
+
+    /// Source Edit (1.18.1): the press asks for the document's folder with
+    /// its own message, even after the folder was declined for a picture
+    /// (explicit); a picture's panel keeps its message.
+    func testEditAccessAsksForTheDocumentsFolderAndSaysWhy() async {
+        let world = World()
+        let access = broker(world)
+        let picture = await access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
+                                                 explicit: false)
+        XCTAssertFalse(picture)
+        world.answer = { $0 }
+        let edit = await access.requestEditAccess(forFileAt: document, documentName: "README.md")
+        XCTAssertEqual(edit, .granted)
+        let docs = FolderAccessBroker.canonicalPath(file("docs"))
+        XCTAssertEqual(world.prompts, [docs, docs])
+        XCTAssertEqual(world.purposes, [.localFiles, .editing(documentName: "README.md")])
+        XCTAssertTrue(access.declinedFolders.isEmpty, "the grant cleared the picture's decline")
+        let second = await access.requestEditAccess(forFileAt: file("docs/other.md"), documentName: "other.md")
+        XCTAssertEqual(second, .granted)
+        XCTAssertEqual(world.prompts.count, 2, "a second document in the granted folder asks nothing")
+    }
+
+    /// One panel at a time: a press while a picture's panel for the same
+    /// folder is up takes that panel's answer, granted or declined.
+    func testEditAccessSharesAPanelThatIsUp() async {
+        for grants in [true, false] {
+            let world = World()
+            world.holdPanels = true
+            world.answer = { grants ? $0 : nil }
+            let access = broker(world)
+            async let picture = access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
+                                                     explicit: false)
+            for _ in 0..<50 { await Task.yield() }
+            async let edit = access.requestEditAccess(forFileAt: document, documentName: "README.md")
+            for _ in 0..<50 { await Task.yield() }
+            world.holdPanels = false
+            world.gates.forEach { $0.resume() }
+            world.gates.removeAll()
+            let results = await (picture, edit)
+            XCTAssertEqual(results.0, grants)
+            XCTAssertEqual(results.1, grants ? .granted : .declined)
+            XCTAssertEqual(world.prompts.count, 1, "one panel")
+        }
+    }
+
+    /// Unsandboxed: the edit request never asks.
+    func testEditAccessUnsandboxedNeverAsks() async {
+        let world = World()
+        world.answer = { $0 }
+        let edit = await broker(world, sandboxed: false).requestEditAccess(forFileAt: document,
+                                                                           documentName: "README.md")
+        XCTAssertEqual(edit, .declined)
         XCTAssertTrue(world.prompts.isEmpty)
     }
 
