@@ -11,21 +11,29 @@ import AppKit
 /// The one replacement of AppKit's method (`RestorableStateGate`) lasts for
 /// the test process; it runs AppKit's implementation unless `isActive`
 /// answers true, which only these tests switch on, and set back in
-/// `tearDown`.
+/// `tearDown` (as is `DocumentWindowRestorer.appKitsRestoration`).
+///
+/// The tests that make REAL security-scoped bookmarks (the system's bookmark
+/// agent makes them, also outside the sandbox) skip, naming that
+/// precondition, where none can be made (`readOnlyBookmarkOrSkip`): they
+/// never pass without one.
 final class DocumentWindowRestorationTests: XCTestCase {
 
     private var folder: URL!
     private var savedIsActive: (() -> Bool)!
+    private var savedAppKitsRestoration: (() -> NSWindowRestoration.Type)!
 
     override func setUpWithError() throws {
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("DocumentWindowRestorationTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         savedIsActive = RestorableStateGate.isActive
+        savedAppKitsRestoration = DocumentWindowRestorer.appKitsRestoration
     }
 
     override func tearDownWithError() throws {
         RestorableStateGate.isActive = savedIsActive
+        DocumentWindowRestorer.appKitsRestoration = savedAppKitsRestoration
         try? FileManager.default.removeItem(at: folder)
     }
 
@@ -65,6 +73,19 @@ final class DocumentWindowRestorationTests: XCTestCase {
     private final class FakeDocument {}
     private final class FakeWindow {}
     private struct OpenFailed: Error {}
+    private struct AppKitsAnswer: Error {}
+
+    /// AppKit's own restoration class, faked: records each window it is
+    /// asked for and answers with an error of its own (so that the answer
+    /// the caller gets is visibly AppKit's).
+    private final class RecordingRestoration: NSObject, NSWindowRestoration {
+        static var asked: [(identifier: NSUserInterfaceItemIdentifier, state: NSCoder)] = []
+        static func restoreWindow(withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder,
+                                  completionHandler: @escaping (NSWindow?, Error?) -> Void) {
+            asked.append((identifier, state))
+            completionHandler(nil, AppKitsAnswer())
+        }
+    }
 
     /// Counts the access a restore starts and stops (no real bookmarks).
     private final class AccessCounter {
@@ -137,6 +158,20 @@ final class DocumentWindowRestorationTests: XCTestCase {
         return url
     }
 
+    /// `ReadOnlyBookmark.make(for: url)`, or a SKIP naming the measured
+    /// precondition when this machine cannot make a security-scoped bookmark
+    /// (the system's bookmark agent is not reachable, as on a build machine
+    /// without a user session): a test that needs a real one never passes
+    /// without it.
+    private func readOnlyBookmarkOrSkip(_ url: URL) throws -> Data {
+        do {
+            return try ReadOnlyBookmark.make(for: url)
+        } catch {
+            throw XCTSkip("ReadOnlyBookmark.make cannot make a security-scoped bookmark of a file in the "
+                          + "temporary folder here (the system's bookmark agent may be unreachable): \(error)")
+        }
+    }
+
     // MARK: - What the state carries
 
     /// The document's part of its window's state is its read-only bookmark,
@@ -156,16 +191,32 @@ final class DocumentWindowRestorationTests: XCTestCase {
         XCTAssertFalse(coder.entries.contains { $0.value is URL || $0.value is NSURL }, "a URL is never encoded")
     }
 
-    /// The bookmark is the one `ReadOnlyBookmark` makes (the only way a
-    /// document's file is bookmarked; read access only).
-    func testTheBookmarkIsTheReadOnlyOne() throws {
+    /// THE choice that keeps a restored document's file unmarked: the
+    /// bookmark the gate writes, through AppKit's own call, is the READ-ONLY
+    /// one. A read-write bookmark resolves and restores the same, and marks
+    /// every file, so only its bytes tell it apart: the state is byte for
+    /// byte the file's `ReadOnlyBookmark` and not its read-write bookmark.
+    func testTheGateWritesTheReadOnlyBookmarkNeverAReadWriteOne() throws {
         XCTAssertTrue(ReadOnlyBookmark.creationOptions.contains(.securityScopeAllowOnlyReadAccess))
+        XCTAssertTrue(RestorableStateGate.install())
+        RestorableStateGate.isActive = { true }
         let url = try file("a.md")
-        let coder = RecordingCoder()
-        DocumentRestorationState.encode(fileURL: url, into: coder, queue: nil)
-        // Made for real outside the sandbox too; resolved, it is the file.
-        let bookmark = try XCTUnwrap(coder.entries.first?.value as? Data)
-        XCTAssertEqual(try ReadOnlyBookmark.resolve(bookmark).url.standardizedFileURL.resolvingSymlinksInPath(),
+        let readOnly = try readOnlyBookmarkOrSkip(url)
+        let readWrite = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil,
+                                             relativeTo: nil)
+        // Measured on macOS 27.2.1: one file's bookmarks of one kind are the
+        // same bytes (also seconds apart), and the two kinds differ.
+        try XCTSkipUnless(try ReadOnlyBookmark.make(for: url) == readOnly && readWrite != readOnly,
+                          "a file's bookmarks are not the same bytes twice here, or both kinds are: "
+                          + "the kind cannot be told from the bytes")
+
+        let state = encodedState(of: document(at: url))
+        XCTAssertEqual(state.keys, [DocumentRestorationState.bookmarkKey])
+        let written = try XCTUnwrap(state.entries.first?.value as? Data)
+        XCTAssertEqual(written, readOnly, "the read-only bookmark")
+        XCTAssertNotEqual(written, readWrite, "a read-write bookmark marks the file")
+        // Resolved, it is the file.
+        XCTAssertEqual(try ReadOnlyBookmark.resolve(written).url.standardizedFileURL.resolvingSymlinksInPath(),
                        url.standardizedFileURL.resolvingSymlinksInPath())
     }
 
@@ -259,11 +310,16 @@ final class DocumentWindowRestorationTests: XCTestCase {
     func testTheReplacedMethodWritesOnlyOurBookmarkWhileActiveAndAppKitsStateOtherwise() throws {
         XCTAssertTrue(RestorableStateGate.install())
         XCTAssertTrue(RestorableStateGate.install(), "installed once; a second call finds it")
-        let document = document(at: try file("a.md"))
+        let url = try file("a.md")
+        _ = try readOnlyBookmarkOrSkip(url)
+        let document = document(at: url)
 
         RestorableStateGate.isActive = { false }
         let appKits = encodedState(of: document)
-        XCTAssertTrue(appKits.keys.contains("NSDocumentType"), "AppKit's own state: \(appKits.keys)")
+        // No key of AppKit's is named (they are its own business): that it
+        // wrote a state of its own, and none of ours, shows its
+        // implementation ran.
+        XCTAssertFalse(appKits.keys.isEmpty, "AppKit's own state")
         XCTAssertFalse(appKits.keys.contains(DocumentRestorationState.bookmarkKey))
 
         RestorableStateGate.isActive = { true }
@@ -272,10 +328,13 @@ final class DocumentWindowRestorationTests: XCTestCase {
         XCTAssertTrue(ours.entries.first?.value is Data)
     }
 
-    /// The plain variant, which stays AppKit's, writes no object at all on
-    /// this macOS (measured in the sandboxed app as well): the file URL is
-    /// written only by the replaced variant. If AppKit ever moves it there,
-    /// this fails.
+    /// The plain variant, which stays AppKit's, writes no object at all.
+    /// What this proves is narrow: the test runs UNSANDBOXED, where AppKit
+    /// writes no sandbox URL in either variant, so it shows that the plain
+    /// variant writes nothing outside the sandbox on the macOS it runs on,
+    /// NOT that a sandboxed macOS 13 to 26 writes no URL there. Inside the
+    /// sandbox only macOS 27.2.1 was measured (no object). If AppKit moves
+    /// other state into the plain variant, this fails.
     func testAppKitsPlainVariantWritesNothing() throws {
         let coder = RecordingCoder()
         document(at: try file("a.md")).encodeRestorableState(with: coder)
@@ -305,11 +364,117 @@ final class DocumentWindowRestorationTests: XCTestCase {
         XCTAssertTrue(RestorableStateGate.isActive())
     }
 
+    /// `install()` and `adopt(_:)` as the app calls them (no argument) follow
+    /// the build's one switch, `SandboxAccessManager.isSandboxed`, both ways:
+    /// a default of `false` would mark every file again, one of `true` would
+    /// change the unsandboxed build. The switch reads the sandbox's
+    /// environment variable at every call, so setting it is the only way an
+    /// unsandboxed test process can show the sandboxed half; it is put back
+    /// as it was before the test ends.
+    func testWithoutAnArgumentTheSwitchIsTheBuildsSandbox() throws {
+        let key = "APP_SANDBOX_CONTAINER_ID"
+        let saved = getenv(key).map { String(cString: $0) }
+        defer {
+            if let saved { setenv(key, saved, 1) } else { unsetenv(key) }
+        }
+        func documentWindow() -> NSWindow {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+                                  styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.restorationClass = NSDocumentController.self
+            return window
+        }
+
+        unsetenv(key)
+        XCTAssertFalse(SandboxAccessManager.isSandboxed)
+        let unsandboxed = documentWindow()
+        DocumentWindowRestoration.adopt(unsandboxed)
+        XCTAssertTrue(unsandboxed.restorationClass == NSDocumentController.self, "unsandboxed: AppKit's class")
+        RestorableStateGate.isActive = { false }
+        DocumentWindowRestoration.install()
+        XCTAssertFalse(RestorableStateGate.isActive(), "unsandboxed: AppKit's state")
+
+        setenv(key, "pl.falami.studio.QuickMD.tests", 1)
+        try XCTSkipUnless(SandboxAccessManager.isSandboxed,
+                          "this process does not see an environment variable set while it runs: "
+                          + "the sandboxed default cannot be shown unsandboxed")
+        let sandboxed = documentWindow()
+        DocumentWindowRestoration.adopt(sandboxed)
+        XCTAssertTrue(sandboxed.restorationClass == DocumentWindowRestorer.self, "sandboxed: our class")
+        DocumentWindowRestoration.install()
+        XCTAssertTrue(RestorableStateGate.isActive(), "sandboxed: our state")
+    }
+
     /// AppKit stores the class by its name and looks it up by name at the
     /// next launch: the name is fixed.
     func testTheRestorationClassHasAFixedName() {
         XCTAssertEqual(NSStringFromClass(DocumentWindowRestorer.self), "QMDDocumentWindowRestorer")
         XCTAssertTrue(NSClassFromString("QMDDocumentWindowRestorer") == DocumentWindowRestorer.self)
+    }
+
+    // MARK: - Which restore a window's state goes to
+
+    private func savedState(_ write: (NSKeyedArchiver) -> Void) throws -> NSKeyedUnarchiver {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: true)
+        write(archiver)
+        archiver.finishEncoding()
+        return try NSKeyedUnarchiver(forReadingFrom: archiver.encodedData)
+    }
+
+    /// A state without our bookmark goes to AppKit's own class, as it is:
+    /// the path of a window whose bookmark could not be made, and of every
+    /// window on a macOS where the gate does not install (AppKit's state,
+    /// our class). The same identifier, the same state, AppKit's answer
+    /// handed back once.
+    func testAStateWithoutOurBookmarkGoesToAppKitsOwnClass() throws {
+        DocumentWindowRestorer.appKitsRestoration = { RecordingRestoration.self }
+        let states = [
+            try savedState { _ in },
+            try savedState { $0.encode(Double(800), forKey: WindowSizeMemory.widthToGiveBackKey) },
+        ]
+        let restorer: NSWindowRestoration.Type = DocumentWindowRestorer.self
+        for state in states {
+            RecordingRestoration.asked = []
+            var answers: [Error?] = []
+            restorer.restoreWindow(withIdentifier: NSUserInterfaceItemIdentifier("w"), state: state) { window, error in
+                XCTAssertNil(window)
+                answers.append(error)
+            }
+            XCTAssertEqual(RecordingRestoration.asked.count, 1)
+            XCTAssertEqual(RecordingRestoration.asked.first?.identifier.rawValue, "w")
+            XCTAssertTrue(RecordingRestoration.asked.first?.state === state)
+            XCTAssertEqual(answers.count, 1)
+            XCTAssertTrue(answers.first.flatMap { $0 } is AppKitsAnswer, "AppKit's answer, handed back")
+        }
+    }
+
+    /// A state with our bookmark is restored by us, never by AppKit's class
+    /// (which would find no file in it and bring nothing back). Here the
+    /// bookmark does not resolve: no window, answered once, on the main
+    /// thread.
+    func testAStateWithOurBookmarkIsRestoredByUsNeverByAppKitsClass() throws {
+        DocumentWindowRestorer.appKitsRestoration = { RecordingRestoration.self }
+        RecordingRestoration.asked = []
+        let state = try savedState { DocumentRestorationState.encode(Data([1, 2, 3]), into: $0) }
+        let answered = expectation(description: "answered")
+        var answers = 0
+        let restorer: NSWindowRestoration.Type = DocumentWindowRestorer.self
+        restorer.restoreWindow(withIdentifier: NSUserInterfaceItemIdentifier("w"), state: state) { window, error in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertNil(window)
+            XCTAssertNil(error)
+            answers += 1
+            answered.fulfill()
+        }
+        wait(for: [answered], timeout: 15)
+        XCTAssertEqual(answers, 1)
+        XCTAssertEqual(RecordingRestoration.asked.count, 0)
+    }
+
+    /// AppKit's own class is the shared document controller's, whatever
+    /// class that is: the one AppKit would have called for the window.
+    func testAppKitsOwnClassIsTheSharedDocumentControllersClass() {
+        XCTAssertTrue(savedAppKitsRestoration() == type(of: NSDocumentController.shared))
     }
 
     // MARK: - A restore

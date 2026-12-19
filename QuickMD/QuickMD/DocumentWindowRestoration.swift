@@ -63,7 +63,8 @@ enum DocumentWindowRestoration {
     /// Installs the replacement of the document's restorable state, once per
     /// process, in the sandboxed build only. Before the first document window
     /// exists (`QuickMDApp.init`): it touches `NSDocument`'s class, never the
-    /// shared document controller.
+    /// shared document controller. The app passes no argument: the default
+    /// is the build's one switch (pinned both ways by a test, as `adopt`'s).
     static func install(isSandboxed: Bool = SandboxAccessManager.isSandboxed) {
         guard isSandboxed else { return }
         RestorableStateGate.isActive = { true }
@@ -179,10 +180,15 @@ enum DocumentRestorationState {
     }
 
     /// The document's part of its window's state, written on AppKit's
-    /// background queue (`queue`; at once without one): its file's read-only
-    /// bookmark. A document without a file writes nothing.
+    /// background queue (`queue`; at once without one): the bookmark
+    /// `makeBookmark` makes of its file. A document without a file writes
+    /// nothing. No default maker: the one caller that ships
+    /// (`RestorableStateGate`) names `ReadOnlyBookmark.make` itself, where a
+    /// reader of the gate sees it, and a test pins that the state it writes
+    /// is the read-only bookmark (a read-write one restores the same and
+    /// marks every file).
     static func encode(fileURL: URL?, into coder: NSCoder, queue: OperationQueue?,
-                       makeBookmark: @escaping (URL) throws -> Data = ReadOnlyBookmark.make) {
+                       makeBookmark: @escaping (URL) throws -> Data) {
         guard let fileURL else { return }
         let work = { encode(try? makeBookmark(fileURL), into: coder) }
         if let queue { queue.addOperation(work) } else { work() }
@@ -196,9 +202,15 @@ enum DocumentRestorationState {
 /// list): while `isActive` answers true, the document's part of its window's
 /// state is ours (`DocumentRestorationState`) and AppKit's implementation
 /// does not run; otherwise AppKit's runs, unchanged. The plain
-/// `encodeRestorableStateWithCoder:` stays AppKit's: it writes no object
-/// (measured on macOS 27.2.1; pinned by a test on every macOS the tests run
-/// on).
+/// `encodeRestorableStateWithCoder:` stays AppKit's: in the sandboxed app on
+/// macOS 27.2.1 it writes no object (measured), so the URL is written only by
+/// the replaced variant. Its test (`testAppKitsPlainVariantWritesNothing`)
+/// proves less: it runs UNSANDBOXED, where AppKit writes no sandbox URL in
+/// either variant, so it shows only that the plain variant writes nothing
+/// outside the sandbox on the macOS the tests run on. A sandboxed macOS 13 to
+/// 26 was not measured: if its plain variant wrote the URL, the files would
+/// be marked as by 1.18.0, and the windows would still come back through our
+/// bookmark.
 enum RestorableStateGate {
     private typealias Original = @convention(c) (AnyObject, Selector, AnyObject?, AnyObject?) -> Void
     private typealias Replacement = @convention(block) (AnyObject, AnyObject?, AnyObject?) -> Void
@@ -230,8 +242,11 @@ enum RestorableStateGate {
                 original(document, selector, coder, queue)
                 return
             }
+            // READ-ONLY: a read-write bookmark is what marks the file
+            // (`ReadOnlyBookmark`; pinned by
+            // `testTheGateWritesTheReadOnlyBookmarkNeverAReadWriteOne`).
             DocumentRestorationState.encode(fileURL: (document as? NSDocument)?.fileURL, into: coder,
-                                            queue: queue as? OperationQueue)
+                                            queue: queue as? OperationQueue, makeBookmark: ReadOnlyBookmark.make)
         }
         // As an Objective-C block object (see `ObjCMethodGate.install`).
         method_setImplementation(method, imp_implementationWithBlock(unsafeBitCast(replacement, to: AnyObject.self)))
@@ -253,6 +268,13 @@ enum RestorableStateGate {
 /// stores it in the saved state and looks it up by name at the next launch.
 @objc(QMDDocumentWindowRestorer)
 final class DocumentWindowRestorer: NSObject, NSWindowRestoration {
+    /// AppKit's own restoration class for document windows: the shared
+    /// document controller's class (SwiftUI's `PlatformDocumentController`,
+    /// which overrides none of it), the one AppKit itself would have called
+    /// for a window it gave that controller's class. Read at every call; the
+    /// tests switch it.
+    static var appKitsRestoration: () -> NSWindowRestoration.Type = { type(of: NSDocumentController.shared) }
+
     /// AppKit passes the window's identifier (nil for SwiftUI's document
     /// windows; "" here) and the window's combined state (window, window
     /// controller, document). A state without our bookmark (it could not be
@@ -263,8 +285,8 @@ final class DocumentWindowRestorer: NSObject, NSWindowRestoration {
     static func restoreWindow(withIdentifier identifier: NSUserInterfaceItemIdentifier, state: NSCoder,
                               completionHandler: @escaping (NSWindow?, Error?) -> Void) {
         guard let bookmark = DocumentRestorationState.bookmark(in: state) else {
-            type(of: NSDocumentController.shared).restoreWindow(withIdentifier: identifier, state: state,
-                                                                completionHandler: completionHandler)
+            appKitsRestoration().restoreWindow(withIdentifier: identifier, state: state,
+                                               completionHandler: completionHandler)
             return
         }
         DocumentWindowRestoration.restore(bookmark: bookmark, access: .shared,
