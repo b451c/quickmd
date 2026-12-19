@@ -458,4 +458,204 @@ final class OpenRecentMenuTests: XCTestCase {
         XCTAssertEqual(submenu.items.map(\.title), ["Clear Menu"], "the emptied list shows at once")
         XCTAssertFalse(submenu.items[0].isEnabled)
     }
+
+    // MARK: - The sandboxed build takes over the system's Open Recent (1.18.1)
+
+    /// The system's Open Recent as AppKit builds it where it is healthy
+    /// (macOS 13 to 26): entries, a separator, and Clear Menu sending
+    /// `clearRecentDocuments:`.
+    private func systemRecentMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "Open Recent")
+        submenu.addItem(NSMenuItem(title: "old.md", action: #selector(NSDocumentController.openDocument(_:)), keyEquivalent: ""))
+        submenu.addItem(.separator())
+        submenu.addItem(NSMenuItem(title: "Clear Menu",
+                                   action: #selector(NSDocumentController.clearRecentDocuments(_:)), keyEquivalent: ""))
+        item.submenu = submenu
+        return item
+    }
+
+    private func makeRepair(for tree: Tree, takesOver: Bool) -> OpenRecentMenu {
+        let main = tree.main
+        return OpenRecentMenu(mainMenu: { main }, takesOverSystemMenu: takesOver, environment: world.environment)
+    }
+
+    func testTheSandboxedBuildTakesOverTheSystemsOpenRecentInPlace() throws {
+        world.recents = [url("/Notes/b.md"), url("/Notes/a.md")]
+        let slot = systemRecentMenuItem()
+        let tree = makeFileMenu(slot: slot)
+        let repair = makeRepair(for: tree, takesOver: true)
+        repair.install()
+
+        XCTAssertTrue(tree.file.item(at: 2) === slot, "the same object, never replaced")
+        XCTAssertEqual(tree.file.numberOfItems, 5)
+        XCTAssertEqual(slot.title, "Open Recent", "the system's title stays")
+        XCTAssertTrue(slot.isEnabled)
+        let submenu = try XCTUnwrap(slot.submenu)
+        XCTAssertTrue(submenu.delegate === repair)
+        XCTAssertEqual(submenu.items.map(\.title), ["b.md", "a.md", "", "Clear Menu"])
+        XCTAssertFalse(submenu.items.contains { $0.action == #selector(NSDocumentController.clearRecentDocuments(_:)) },
+                       "nothing of the system's recent menu is left")
+        XCTAssertEqual(repair.submenusBuilt, 1)
+    }
+
+    func testTheUnsandboxedBuildLeavesTheSystemsOpenRecentAlone() {
+        let slot = systemRecentMenuItem()
+        let systemSubmenu = slot.submenu
+        let tree = makeFileMenu(slot: slot)
+        let repair = makeRepair(for: tree, takesOver: false)
+        repair.install()
+        slot.title = "Open Recent"
+        tree.file.addItem(NSMenuItem(title: "Other", action: nil, keyEquivalent: ""))
+
+        XCTAssertTrue(slot.submenu === systemSubmenu)
+        XCTAssertEqual(repair.submenusBuilt, 0)
+    }
+
+    func testTheTakeoverIsIdempotentAndOneEventTakesOverOnce() {
+        let slot = systemRecentMenuItem()
+        let systemSubmenu = slot.submenu
+        let tree = makeFileMenu(slot: slot)
+        let repair = makeRepair(for: tree, takesOver: true)
+        repair.install()
+        let ours = slot.submenu
+        XCTAssertEqual(repair.submenusBuilt, 1)
+
+        // Installing again, unrelated changes, a change of the slot itself.
+        repair.install()
+        tree.file.addItem(NSMenuItem(title: "Print", action: #selector(NSView.printView(_:)), keyEquivalent: "p"))
+        slot.title = "Open Recent"
+        XCTAssertTrue(slot.submenu === ours, "a submenu of ours is left alone")
+        XCTAssertEqual(repair.submenusBuilt, 1)
+
+        // AppKit puts its own submenu back: one event, one takeover.
+        slot.submenu = systemSubmenu
+        XCTAssertTrue(slot.submenu?.delegate === repair)
+        XCTAssertFalse(slot.submenu === systemSubmenu)
+        XCTAssertEqual(repair.submenusBuilt, 2)
+    }
+
+    func testTheSandboxedBuildStillRepairsTheBlankAndItsRebuild() {
+        let tree = makeFileMenu(slot: systemRecentMenuItem())
+        let repair = makeRepair(for: tree, takesOver: true)
+        repair.install()
+        XCTAssertEqual(repair.submenusBuilt, 1, "taken over at launch (macOS 27 too, before SwiftUI's update)")
+
+        let blank = simulateSwiftUIRebuild(tree.file)
+        XCTAssertTrue(tree.file.item(at: 2) === blank)
+        XCTAssertEqual(blank.title, "Open Recent")
+        XCTAssertTrue(blank.submenu?.delegate === repair)
+        XCTAssertEqual(repair.submenusBuilt, 2)
+        XCTAssertEqual(tree.file.items.filter { $0.title == "Open Recent" }.count, 1)
+    }
+
+    func testOnlyTheSystemsRecentMenuDirectlyAfterOpenIsTakenOver() {
+        // A submenu right after Open… that is not the system's recent menu.
+        do {
+            let slot = systemOpenRecent()
+            slot.submenu?.addItem(NSMenuItem(title: "Item", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: ""))
+            let submenu = slot.submenu
+            let tree = makeFileMenu(slot: slot)
+            let repair = makeRepair(for: tree, takesOver: true)
+            repair.install()
+            XCTAssertTrue(slot.submenu === submenu)
+            XCTAssertEqual(repair.submenusBuilt, 0)
+        }
+        // The system's recent menu, but not directly after Open….
+        do {
+            let recent = systemRecentMenuItem()
+            let submenu = recent.submenu
+            let tree = makeTree([openItem(), .separator(), recent])
+            let repair = makeRepair(for: tree, takesOver: true)
+            repair.install()
+            XCTAssertTrue(recent.submenu === submenu)
+            XCTAssertEqual(repair.submenusBuilt, 0)
+        }
+        // A recent menu of another instance of ours stays as it is.
+        do {
+            let tree = makeFileMenu(slot: systemRecentMenuItem())
+            let first = makeRepair(for: tree, takesOver: true)
+            first.install()
+            let second = makeRepair(for: tree, takesOver: true)
+            second.install()
+            XCTAssertTrue(tree.file.item(at: 2)?.submenu?.delegate === first)
+            XCTAssertEqual(second.submenusBuilt, 0)
+        }
+    }
+
+    // MARK: - The Dock's menu (1.18.1)
+
+    /// The Dock lists Open Recent's entries, built by the same code: same
+    /// titles (a shared name says its folder), same order, same action and
+    /// target, so a Dock entry opens through `environment.open`
+    /// (`DocumentOpener` in the app). No separator, no Clear Menu.
+    func testTheSandboxedBuildsDockMenuHasOpenRecentsEntriesWithoutClearMenu() throws {
+        world.recents = [url("/Notes/a.md"), url("/Work/same.md"), url("/Home/same.md")]
+        let slot = systemRecentMenuItem()
+        let tree = makeFileMenu(slot: slot)
+        let repair = makeRepair(for: tree, takesOver: true)
+        repair.install()
+        let submenu = try XCTUnwrap(slot.submenu)
+        repair.menuNeedsUpdate(submenu)
+
+        let dock = try XCTUnwrap(repair.dockMenu())
+        let entries = Array(submenu.items.prefix(while: { !$0.isSeparatorItem }))
+        XCTAssertEqual(dock.items.map(\.title), entries.map(\.title))
+        XCTAssertEqual(dock.items.map(\.title),
+                       ["a.md", OpenRecentMenu.sharedNameTitle("same.md", folder: "Work"),
+                        OpenRecentMenu.sharedNameTitle("same.md", folder: "Home")])
+        XCTAssertEqual(dock.items.compactMap { $0.representedObject as? URL }, world.recents)
+        XCTAssertEqual(dock.items.map(\.action), entries.map(\.action))
+        XCTAssertTrue(dock.items.allSatisfy { $0.target === repair && $0.isEnabled && $0.image != nil })
+        XCTAssertFalse(dock.items.contains { $0.isSeparatorItem || $0.title == OpenRecentMenu.clearTitle },
+                       "no Clear Menu in the Dock")
+        XCTAssertFalse(dock.autoenablesItems)
+
+        perform(dock.items[2])
+        XCTAssertEqual(world.opened, [url("/Home/same.md")])
+        XCTAssertEqual(world.clears, 0)
+    }
+
+    /// Asked each time the Dock menu opens: it shows the list as it is then,
+    /// and nothing while the list is empty.
+    func testTheDockMenuIsBuiltFromTheListAsItIsWhenAsked() throws {
+        let repair = makeRepair(for: makeFileMenu(slot: systemRecentMenuItem()), takesOver: true)
+        XCTAssertNil(repair.dockMenu(), "an empty list: the Dock shows only its own items")
+        world.recents = [url("/Notes/a.md")]
+        XCTAssertEqual(try XCTUnwrap(repair.dockMenu()).items.map(\.title), ["a.md"])
+        world.recents = [url("/Notes/b.md"), url("/Notes/a.md")]
+        XCTAssertEqual(try XCTUnwrap(repair.dockMenu()).items.map(\.title), ["b.md", "a.md"])
+        XCTAssertEqual(repair.submenusBuilt, 0, "the File menu is not touched")
+    }
+
+    /// The unsandboxed build gives the Dock nothing: AppKit lists the
+    /// system's recent documents there itself, and a list of ours would
+    /// show every file twice. The list is not even read.
+    func testTheUnsandboxedBuildGivesTheDockNoMenu() {
+        world.recents = [url("/Notes/a.md")]
+        let repair = makeRepair(for: makeFileMenu(slot: systemRecentMenuItem()), takesOver: false)
+        XCTAssertNil(repair.dockMenu())
+        XCTAssertEqual(world.recentsReads, 0)
+    }
+
+    #if DEBUG
+    func testTheMenuDumpDescribesEveryItemAndSubmenu() {
+        world.recents = [url("/Notes/b.md")]
+        let tree = makeFileMenu(slot: systemRecentMenuItem())
+        let repair = makeRepair(for: tree, takesOver: true)
+        repair.install()
+
+        XCTAssertEqual(OpenRecentMenu.dumpLines(of: tree.file), [
+            "0\tNew\t-\t0\t0\t-",
+            "1\tOpen\u{2026}\topenDocument:\t0\t0\t-",
+            // AppKit gives an item with a submenu that action.
+            "2\tOpen Recent\tsubmenuAction:\t0\t1\tOpenRecentMenu",
+            "2/0\tb.md\topenEntry:\t0\t0\t-",
+            "2/1\t\t-\t1\t0\t-",
+            "2/2\tClear Menu\tclearMenu:\t0\t0\t-",
+            "3\t\t-\t1\t0\t-",
+            "4\tClose\tperformClose:\t0\t0\t-",
+        ])
+    }
+    #endif
 }

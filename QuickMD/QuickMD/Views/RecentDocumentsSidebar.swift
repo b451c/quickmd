@@ -229,8 +229,56 @@ struct RecentDocumentsSidebar: View {
 /// a moment ago. A success tells the recent list (`noteOpenedAgain`): an
 /// already open document that a clear or a remove took off the lists is
 /// listed again, because the reader opened it.
+///
+/// The sandboxed build (1.18.1) opens a file its own recent list holds a
+/// bookmark for THROUGH that bookmark (`RecentFileOpening`: resolved off the
+/// main thread, access started and held by `RecentFileAccess`, the resolved
+/// file opened, the bookmark made again when stale); anything else by its
+/// path, as before. The unsandboxed build takes the path every time.
 enum DocumentOpener {
     static func open(_ url: URL, onFailure: @escaping (String) -> Void) {
+        guard SandboxAccessManager.isSandboxed else {
+            return openFile(url, onFailure: onFailure)
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { openThroughOwnList(url, onFailure: onFailure) }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { openThroughOwnList(url, onFailure: onFailure) }
+            }
+        }
+    }
+
+    @MainActor
+    private static func openThroughOwnList(_ url: URL, onFailure: @escaping (String) -> Void) {
+        let route = RecentFileOpening.route(isSandboxed: true, bookmark: OwnRecentList.shared.bookmark(for: url))
+        guard case .bookmark(let bookmark) = route else {
+            return openFile(url, onFailure: onFailure)
+        }
+        RecentFileOpening.resolutionQueue.async {
+            let resolved = try? ReadOnlyBookmark.resolve(bookmark)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let plan = RecentFileOpening.plan(stored: url, resolved: resolved?.url,
+                                                      isStale: resolved?.isStale ?? false)
+                    let begun = plan.startsAccess && RecentFileAccess.shared.begin(plan.target)
+                    if plan.moved {
+                        RecentDocumentsStore.shared.entryMoved(from: url, to: plan.target)
+                    } else if plan.remakesBookmark {
+                        OwnRecentList.shared.refreshBookmark(for: plan.target)
+                    }
+                    openFile(plan.target, onFailure: onFailure) {
+                        RecentFileAccess.shared.openFailed(plan.target, begun: begun)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The open itself, as 1.18.0 does it; `failed` runs on the main queue
+    /// before the failure is reported.
+    private static func openFile(_ url: URL, onFailure: @escaping (String) -> Void,
+                                 failed: (@MainActor () -> Void)? = nil) {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         NSWorkspace.shared.open(
@@ -243,7 +291,10 @@ enum DocumentOpener {
                     return
                 }
                 let message = LocalLinkOpening.message(for: .openFailed, name: url.lastPathComponent)
-                DispatchQueue.main.async { onFailure(message) }
+                DispatchQueue.main.async {
+                    if let failed { MainActor.assumeIsolated { failed() } }
+                    onFailure(message)
+                }
             }
         )
     }

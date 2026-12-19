@@ -281,6 +281,11 @@
 		C181A20000000011 /* DocumentWindowRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A20000000001 /* DocumentWindowRestoration.swift */; };
 		C181A20000000012 /* DocumentWindowRestoration.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A20000000001 /* DocumentWindowRestoration.swift */; };
 		C181A20000000021 /* DocumentWindowRestorationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A20000000002 /* DocumentWindowRestorationTests.swift */; };
+		C181A10000000011 /* OwnRecentList.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A10000000001 /* OwnRecentList.swift */; };
+		C181A10000000012 /* OwnRecentList.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A10000000001 /* OwnRecentList.swift */; };
+		C181A10000000021 /* RecentFileAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A10000000002 /* RecentFileAccess.swift */; };
+		C181A10000000022 /* RecentFileAccess.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A10000000002 /* RecentFileAccess.swift */; };
+		C181A10000000031 /* OwnRecentListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A10000000003 /* OwnRecentListTests.swift */; };
 		A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA5 /* RecentNoteGateTests.swift */; };
 		A1B2C3D401000DA6 /* StableHash.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
 		A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
@@ -441,6 +446,7 @@
 		A1B2C3D400000D54 /* ExportPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPanel.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D56 /* ExportPanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPanelTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentDocumentsStoreTests.swift; sourceTree = "<group>"; };
+		C181A10000000003 /* OwnRecentListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnRecentListTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA3 /* RecentNoteGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGate.swift; sourceTree = "<group>"; };
 		C181A00000000001 /* ReadOnlyBookmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadOnlyBookmark.swift; sourceTree = "<group>"; };
 		C181A30000000001 /* WriteBarrier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WriteBarrier.swift; sourceTree = "<group>"; };
@@ -448,6 +454,8 @@
 		C181A30000000003 /* SourceEditEntryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceEditEntryTests.swift; sourceTree = "<group>"; };
 		C181A20000000001 /* DocumentWindowRestoration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentWindowRestoration.swift; sourceTree = "<group>"; };
 		C181A20000000002 /* DocumentWindowRestorationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentWindowRestorationTests.swift; sourceTree = "<group>"; };
+		C181A10000000001 /* OwnRecentList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnRecentList.swift; sourceTree = "<group>"; };
+		C181A10000000002 /* RecentFileAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentFileAccess.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA5 /* RecentNoteGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGateTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA6 /* StableHash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHash.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA8 /* StableHashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHashTests.swift; sourceTree = "<group>"; };
@@ -718,6 +726,7 @@
 				A1B2C3D400000D5E /* PrintedLinksTests.swift */,
 				A1B2C3D400000D56 /* ExportPanelTests.swift */,
 				A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */,
+				C181A10000000003 /* OwnRecentListTests.swift */,
 				A1B2C3D400000DA5 /* RecentNoteGateTests.swift */,
 				C181A20000000002 /* DocumentWindowRestorationTests.swift */,
 				A1B2C3D400000DA8 /* StableHashTests.swift */,
@@ -878,6 +887,8 @@
 				C181A30000000001 /* WriteBarrier.swift */,
 				C181A30000000002 /* SourceEditEntry.swift */,
 				C181A20000000001 /* DocumentWindowRestoration.swift */,
+				C181A10000000001 /* OwnRecentList.swift */,
+				C181A10000000002 /* RecentFileAccess.swift */,
 				A1B2C3D400000DA6 /* StableHash.swift */,
 				A1B2C3D400000DF0 /* BundledDocuments.swift */,
 				A1B2C3D400000DF6 /* PrintedText.swift */,
@@ -1153,6 +1164,8 @@
 				C181A30000000011 /* WriteBarrier.swift in Sources */,
 				C181A30000000021 /* SourceEditEntry.swift in Sources */,
 				C181A20000000011 /* DocumentWindowRestoration.swift in Sources */,
+				C181A10000000011 /* OwnRecentList.swift in Sources */,
+				C181A10000000021 /* RecentFileAccess.swift in Sources */,
 				A1B2C3D401000DA6 /* StableHash.swift in Sources */,
 				A1B2C3D401000DF0 /* BundledDocuments.swift in Sources */,
 				A1B2C3D401000DF6 /* PrintedText.swift in Sources */,
@@ -1344,6 +1357,7 @@
 				A1B2C3D401000D5E /* PrintedLinksTests.swift in Sources */,
 				A1B2C3D401000D56 /* ExportPanelTests.swift in Sources */,
 				A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */,
+				C181A10000000031 /* OwnRecentListTests.swift in Sources */,
 				A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */,
 				C181A20000000021 /* DocumentWindowRestorationTests.swift in Sources */,
 				A1B2C3D401000DA8 /* StableHashTests.swift in Sources */,
@@ -1416,6 +1430,8 @@
 				C181A30000000012 /* WriteBarrier.swift in Sources (Tests) */,
 				C181A30000000022 /* SourceEditEntry.swift in Sources (Tests) */,
 				C181A20000000012 /* DocumentWindowRestoration.swift in Sources (Tests) */,
+				C181A10000000012 /* OwnRecentList.swift in Sources (Tests) */,
+				C181A10000000022 /* RecentFileAccess.swift in Sources (Tests) */,
 				A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */,
 				A1B2C3D401000DF1 /* BundledDocuments.swift in Sources (Tests) */,
 				A1B2C3D401000DF7 /* PrintedText.swift in Sources (Tests) */,

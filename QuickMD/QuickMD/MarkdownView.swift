@@ -1396,6 +1396,10 @@ struct MarkdownView: View {
         history = NavigationHistory()
         graphicPreview = nil
         isClosed = true
+        // The document has left the controller by now: an access the opener
+        // started through the own recent list goes once no open document
+        // shows its file (the sandboxed build; nothing held otherwise).
+        RecentFileAccess.shared.documentClosed()
     }
 
     // MARK: - Menu commands
