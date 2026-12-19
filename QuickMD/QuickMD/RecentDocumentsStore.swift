@@ -549,7 +549,8 @@ final class RecentDocumentsStore: ObservableObject {
     /// another path; `RecentFileOpening.Plan.moved`): the row follows IN
     /// PLACE, as `documentMoved` renames a window's row, and so do the
     /// removed key and the list's entry. A fact about the file, never a late
-    /// answer.
+    /// answer. Never a move into a Trash: the plan treats a file there as
+    /// deleted (`RecentFileOpening.plan`), so it is dropped, not renamed.
     func entryMoved(from stored: URL, to new: URL) {
         let new = Self.entryURL(new)
         let oldKey = Self.fileKey(stored)

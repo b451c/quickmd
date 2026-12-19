@@ -391,10 +391,16 @@ extension OwnRecentList.Environment {
 /// file on a volume that is merely NOT MOUNTED (an external disk, a server)
 /// looks the same from its path, and its entry must stay.
 ///
+/// A file in a Trash counts as DELETED (1.18.1): the reader threw it away,
+/// and a bookmark follows a file into the Trash, so without this rule the
+/// entry would stay listed (and open from the Trash) until it is emptied.
+///
 /// The rule, in this order (each step only when the one before did not
 /// decide):
-/// 1. the stored path exists: PRESENT. Only `ENOENT` / `ENOTDIR` count as
-///    missing; any other answer (the sandbox refusing a look) is UNKNOWN;
+/// 1. the stored path exists: PRESENT, unless a Trash holds it (`isInTrash`:
+///    the row followed an open document there): GONE. Only `ENOENT` /
+///    `ENOTDIR` count as missing; any other answer (the sandbox refusing a
+///    look) is UNKNOWN;
 /// 2. the file's volume: the mount point and UUID the bookmark recorded
 ///    (read from its data; nothing resolved, nothing mounted), else from the
 ///    path: `/Volumes/<name>` for a path below it, none for a path below
@@ -403,7 +409,8 @@ extension OwnRecentList.Environment {
 ///    folder on another device than its parent folder) and, when the
 ///    bookmark recorded a UUID, be that volume (not another disk under the
 ///    same name); otherwise UNKNOWN (the volume is away);
-/// 3. the bookmark still resolves (the file was moved or renamed): PRESENT;
+/// 3. the bookmark still resolves (the file was moved or renamed): PRESENT,
+///    unless it resolves into a Trash: GONE;
 /// 4. otherwise GONE.
 /// Only GONE drops an entry; UNKNOWN keeps it.
 enum RecentFilePresence {
@@ -423,8 +430,12 @@ enum RecentFilePresence {
         /// The volume a bookmark recorded (mount point, UUID), read from its
         /// data alone; nil when it holds none.
         var recordedVolume: (Data) -> (mountPoint: String, uuid: String?)?
-        /// The bookmark resolves to a file now. TOUCHES THE FILE SYSTEM.
-        var resolves: (Data) -> Bool
+        /// Where the bookmark finds its file now; nil when it does not.
+        /// TOUCHES THE FILE SYSTEM.
+        var resolves: (Data) -> URL?
+        /// A Trash holds this file (`RecentFilePresence.isInTrash`).
+        /// TOUCHES THE FILE SYSTEM.
+        var isInTrash: (URL) -> Bool
     }
 
     /// The startup volume's mount point.
@@ -432,7 +443,7 @@ enum RecentFilePresence {
 
     static func judge(path: String, bookmark: Data?, probe: Probe) -> Answer {
         switch probe.pathState(path) {
-        case .exists: return .present
+        case .exists: return probe.isInTrash(URL(fileURLWithPath: path, isDirectory: false)) ? .gone : .present
         case .unknown: return .unknown
         case .missing: break
         }
@@ -441,8 +452,28 @@ enum RecentFilePresence {
             guard case .mounted(let uuid) = probe.mountState(volume.mountPoint) else { return .unknown }
             if let recorded = volume.uuid, uuid != recorded { return .unknown }
         }
-        if let bookmark, probe.resolves(bookmark) { return .present }
+        if let bookmark, let found = probe.resolves(bookmark) { return probe.isInTrash(found) ? .gone : .present }
         return .gone
+    }
+
+    /// A Trash holds `url`'s file: the Trash the system names for the file's
+    /// volume (`FileManager.url(for: .trashDirectory, in: .userDomainMask,
+    /// appropriateFor:create: false)`: `~/.Trash` on the startup volume, the
+    /// volume's `.Trashes/<uid>` on another) contains it, as the file system
+    /// compares them (`getRelationship(_:ofDirectoryAt:toItemAt:)`), never by
+    /// the path's spelling. Measured on macOS 27.2.1: the shorter
+    /// `getRelationship(_:of: .trashDirectory, in:toItemAt:)` answers "other"
+    /// for a file in `/Volumes/<name>/.Trashes/<uid>`, so it is not used; the
+    /// sandboxed build is given the reader's own `~/.Trash`, not its
+    /// container's, and may look there. A missing file, or a volume without a
+    /// Trash: false. Off the main thread only (it touches the file system).
+    static func isInTrash(_ url: URL) -> Bool {
+        let files = FileManager.default
+        guard let trash = try? files.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: url, create: false)
+        else { return false }
+        var relationship = FileManager.URLRelationship.other
+        guard (try? files.getRelationship(&relationship, ofDirectoryAt: trash, toItemAt: url)) != nil else { return false }
+        return relationship == .contains
     }
 
     /// The entry's file is on the startup volume (by its bookmark's record,
@@ -473,8 +504,8 @@ extension RecentFilePresence.Probe {
     /// UUID for a file there, `/Volumes/<name>` and that disk's UUID for one
     /// on an external disk, and keeps them after the file is deleted), and
     /// the bookmark resolved as `ReadOnlyBookmark.resolve` does but never
-    /// mounting a volume or showing a dialog (a judgement is no click).
-    /// Off the main thread only.
+    /// mounting a volume or showing a dialog (a judgement is no click), and
+    /// `RecentFilePresence.isInTrash`. Off the main thread only.
     static var live: Self {
         Self(
             pathState: { path in
@@ -499,8 +530,9 @@ extension RecentFilePresence.Probe {
             },
             resolves: { data in
                 var isStale = false
-                return (try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI, .withoutMounting],
-                                 relativeTo: nil, bookmarkDataIsStale: &isStale)) != nil
-            })
+                return try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI, .withoutMounting],
+                                relativeTo: nil, bookmarkDataIsStale: &isStale)
+            },
+            isInTrash: RecentFilePresence.isInTrash)
     }
 }

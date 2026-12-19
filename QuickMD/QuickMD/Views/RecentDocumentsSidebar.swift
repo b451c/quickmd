@@ -236,8 +236,10 @@ struct RecentDocumentsSidebar: View {
 /// file opened, the bookmark made again when stale); anything else by its
 /// path, as before. After a failed open (its one message) a listed file that
 /// is gone leaves the own list and the sidebar (`dropIfGone`), as the
-/// system's list let a deleted file go in 1.18.0. The unsandboxed build takes
-/// the path every time.
+/// system's list let a deleted file go in 1.18.0. A listed file in a Trash
+/// counts as deleted: it is never opened from there nor followed there
+/// (`RecentFileOpening.plan`), with the same one message. The unsandboxed
+/// build takes the path every time.
 enum DocumentOpener {
     static func open(_ url: URL, onFailure: @escaping (String) -> Void) {
         guard SandboxAccessManager.isSandboxed else {
@@ -267,10 +269,20 @@ enum DocumentOpener {
         }
         RecentFileOpening.resolutionQueue.async {
             let resolved = try? ReadOnlyBookmark.resolve(bookmark)
+            // Where a Trash holds the file (it touches the file system: here,
+            // off the main thread); the stored path only when it is tried.
+            let resolvedInTrash = resolved.map { RecentFilePresence.isInTrash($0.url) } ?? false
+            let trash = RecentFileOpening.TrashLook(
+                stored: (resolved == nil || resolvedInTrash) && RecentFilePresence.isInTrash(url),
+                resolved: resolvedInTrash)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     let plan = RecentFileOpening.plan(stored: url, resolved: resolved?.url,
-                                                      isStale: resolved?.isStale ?? false)
+                                                      isStale: resolved?.isStale ?? false, trash: trash,
+                                                      shown: NSDocumentController.shared.documents.compactMap(\.fileURL))
+                    guard plan.opens else {
+                        return onFailure(LocalLinkOpening.message(for: .openFailed, name: url.lastPathComponent))
+                    }
                     let begun = plan.startsAccess && RecentFileAccess.shared.begin(plan.target)
                     if plan.moved {
                         RecentDocumentsStore.shared.entryMoved(from: url, to: plan.target)

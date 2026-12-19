@@ -26,7 +26,10 @@ import AppKit
 /// `testALateGoneAnswerKeepsAFileListedOrMovedSinceAndAClearWins`; no `dropRows` →
 /// `testAGoneFileLeavesTheListAtLaunchAndAfterAFailedOpen`; `documentClosed` ignoring `unshown` →
 /// `testAnOpenInFlightKeepsItsAccessThroughAnotherWindowsClose`; no `adopt` in `forBuild` →
-/// `testANoteBeforeTheStoreReachesTheOwnListAndNeverAppKit`.
+/// `testANoteBeforeTheStoreReachesTheOwnListAndNeverAppKit`; (a file in a Trash) no Trash check on
+/// the resolved bookmark or on an existing stored path in `judge` → `testAFileInATrashCountsAsDeleted`;
+/// `plan` following a bookmark into a Trash, or opening a stored path in a Trash →
+/// `testAFileInATrashIsNeitherFollowedNorOpenedFromThere`.
 /// `testTheLiveProbeTellsAPresentFileFromADeletedOne` alone touches the file
 /// system (a temporary folder of its own).
 @MainActor
@@ -638,6 +641,39 @@ final class OwnRecentListTests: XCTestCase {
                        "another spelling of the same path is no move")
     }
 
+    /// A file in a Trash counts as deleted when the reader picks its row:
+    /// the entry never follows it there (no `entryMoved` into a Trash), the
+    /// stored path is tried as for a deleted file (its failure drops the
+    /// entry), and a stored path in a Trash is not opened at all. A window
+    /// that shows the file still comes forward, and nothing moves.
+    func testAFileInATrashIsNeitherFollowedNorOpenedFromThere() {
+        typealias Plan = RecentFileOpening.Plan
+        typealias Trash = RecentFileOpening.TrashLook
+        let trashed = doc(".Trash/a")
+        XCTAssertEqual(RecentFileOpening.plan(stored: doc("a"), resolved: trashed, isStale: false,
+                                              trash: Trash(resolved: true)),
+                       Plan(target: doc("a"), startsAccess: false, remakesBookmark: false, moved: false),
+                       "as if its bookmark had not resolved: no move into the Trash")
+        XCTAssertEqual(RecentFileOpening.plan(stored: doc("a"), resolved: trashed, isStale: true,
+                                              trash: Trash(resolved: true)).remakesBookmark, false)
+        XCTAssertEqual(RecentFileOpening.plan(stored: trashed, resolved: trashed, isStale: false,
+                                              trash: Trash(stored: true, resolved: true)),
+                       Plan(target: trashed, startsAccess: false, remakesBookmark: false, moved: false, opens: false),
+                       "a row that followed its document into the Trash: not opened from there")
+        XCTAssertFalse(RecentFileOpening.plan(stored: trashed, resolved: nil, isStale: false,
+                                              trash: Trash(stored: true)).opens)
+        XCTAssertEqual(RecentFileOpening.plan(stored: doc("a"), resolved: trashed, isStale: false,
+                                              trash: Trash(resolved: true), shown: [trashed]),
+                       Plan(target: trashed, startsAccess: false, remakesBookmark: false, moved: false),
+                       "an open window shows it: that window comes forward, nothing moves")
+        XCTAssertTrue(RecentFileOpening.plan(stored: trashed, resolved: nil, isStale: false,
+                                             trash: Trash(stored: true), shown: [trashed]).opens)
+        XCTAssertEqual(RecentFileOpening.plan(stored: trashed, resolved: doc("a"), isStale: false,
+                                              trash: Trash(stored: true)),
+                       Plan(target: doc("a"), startsAccess: true, remakesBookmark: false, moved: true),
+                       "put back from the Trash: the entry follows it out")
+    }
+
     func testAccessIsStartedOncePerFileAndStoppedOnlyWhenNothingShowsIt() {
         let access = makeAccess()
         access.documentClosed(doc("z"))
@@ -829,11 +865,15 @@ final class OwnRecentListTests: XCTestCase {
 
     private typealias Presence = RecentFilePresence
 
+    /// `resolves`: the bookmark finds its file (at `found`, else a moved
+    /// one); `trash`: the paths a Trash holds.
     private func probe(path: Presence.PathState = .missing, mounts: [String: Presence.MountState] = [:],
                        recorded: (mountPoint: String, uuid: String?)? = nil,
-                       resolves: Bool = false) -> Presence.Probe {
-        Presence.Probe(pathState: { _ in path }, mountState: { mounts[$0] ?? .absent },
-                       recordedVolume: { _ in recorded }, resolves: { _ in resolves })
+                       resolves: Bool = false, found: URL? = nil, trash: Set<String> = []) -> Presence.Probe {
+        let found = found ?? URL(fileURLWithPath: "/Users/someone/moved/a.md", isDirectory: false)
+        return Presence.Probe(pathState: { _ in path }, mountState: { mounts[$0] ?? .absent },
+                       recordedVolume: { _ in recorded }, resolves: { _ in resolves ? found : nil },
+                       isInTrash: { trash.contains($0.path) })
     }
 
     /// Deleted versus away: a missing path is GONE only on a volume that is
@@ -877,6 +917,41 @@ final class OwnRecentListTests: XCTestCase {
         XCTAssertEqual(Presence.judge(path: "/Volumes/a.md", bookmark: nil, probe: probe()), .unknown)
     }
 
+    /// A file in a Trash counts as deleted: a bookmark that follows it there
+    /// (`~/.Trash`, or a volume's `.Trashes/<uid>`) does not keep its entry,
+    /// and neither does a stored path in a Trash (the row followed an open
+    /// document there). A move anywhere else still keeps it.
+    func testAFileInATrashCountsAsDeleted() {
+        let bookmark = Data("bookmark".utf8)
+        let home = "/Users/someone/a.md"
+        let homeTrash = URL(fileURLWithPath: "/Users/someone/.Trash/a.md", isDirectory: false)
+        XCTAssertEqual(Presence.judge(path: home, bookmark: bookmark,
+                                      probe: probe(recorded: ("/", "BOOT"), resolves: true, found: homeTrash,
+                                                   trash: [homeTrash.path])),
+                       .gone, "its bookmark resolves into the Trash")
+        XCTAssertEqual(Presence.judge(path: home, bookmark: bookmark,
+                                      probe: probe(recorded: ("/", "BOOT"), resolves: true, found: homeTrash)),
+                       .present, "the same place outside a Trash: moved, kept")
+        XCTAssertEqual(Presence.judge(path: homeTrash.path, bookmark: bookmark,
+                                      probe: probe(path: .exists, recorded: ("/", "BOOT"), resolves: true,
+                                                   found: homeTrash, trash: [homeTrash.path])),
+                       .gone, "its stored path is in the Trash")
+        XCTAssertEqual(Presence.judge(path: homeTrash.path, bookmark: nil,
+                                      probe: probe(path: .exists, trash: [homeTrash.path])), .gone)
+
+        let disk = "/Volumes/Disk/notes/a.md"
+        let diskTrash = URL(fileURLWithPath: "/Volumes/Disk/.Trashes/501/a.md", isDirectory: false)
+        let recorded: (mountPoint: String, uuid: String?) = ("/Volumes/Disk", "D1")
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: bookmark,
+                                      probe: probe(mounts: ["/Volumes/Disk": .mounted(uuid: "D1")], recorded: recorded,
+                                                   resolves: true, found: diskTrash, trash: [diskTrash.path])),
+                       .gone, "a volume's Trash too")
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: bookmark,
+                                      probe: probe(recorded: recorded, resolves: true, found: diskTrash,
+                                                   trash: [diskTrash.path])),
+                       .unknown, "its volume is away: nothing is looked at, kept")
+    }
+
     func testTheLaunchCheckJudgesOnlyTheStartupVolume() {
         let bookmark = Data("bookmark".utf8)
         XCTAssertTrue(Presence.isOnStartupVolume(path: "/Users/someone/a.md", bookmark: nil, probe: probe()))
@@ -907,7 +982,10 @@ final class OwnRecentListTests: XCTestCase {
         XCTAssertEqual(live.pathState(file.appendingPathComponent("b.md").path), .missing, "ENOTDIR is missing")
         XCTAssertEqual(live.mountState(folder.path), .unknown, "a folder on its parent's device is no mount point")
         XCTAssertEqual(live.mountState(folder.appendingPathComponent("absent").path), .absent)
+        XCTAssertFalse(live.isInTrash(file), "a file in the temporary folder is in no Trash")
+        XCTAssertFalse(live.isInTrash(folder), "nor is a folder")
         try FileManager.default.removeItem(at: file)
+        XCTAssertFalse(live.isInTrash(file), "a missing file: false")
         XCTAssertEqual(Presence.judge(path: file.path, bookmark: bookmark, probe: live), .gone)
         XCTAssertEqual(Presence.judge(path: file.path, bookmark: nil, probe: live), .gone)
     }

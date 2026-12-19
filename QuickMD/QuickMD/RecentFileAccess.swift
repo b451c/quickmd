@@ -10,6 +10,8 @@ import AppKit
 /// opened — it follows a file moved or renamed since. No bookmark, or one
 /// that does not resolve: the stored path, as 1.18.0 opens it (a file in an
 /// allowed folder still opens; anything else fails with the existing toast).
+/// A file in a Trash counts as deleted (`RecentFilePresence.isInTrash`):
+/// never followed there, never opened from there.
 enum RecentFileOpening {
     /// What to do before the open.
     enum Route: Equatable {
@@ -29,7 +31,22 @@ enum RecentFileOpening {
         var remakesBookmark: Bool
         /// The file is no longer at the stored path: the list's entry follows
         /// it (`RecentDocumentsStore.entryMoved`, which makes a fresh bookmark).
+        /// Never into a Trash.
         var moved: Bool
+        /// False: nothing is opened. The file is in a Trash at its stored
+        /// path and no window shows it: it counts as deleted, so the opener
+        /// shows the one failure message and the entry and its row go
+        /// (`RecentDocumentsStore.dropIfGone`).
+        var opens = true
+    }
+
+    /// Where a Trash holds the file (`RecentFilePresence.isInTrash`, looked
+    /// at off the main thread, before the plan).
+    struct TrashLook: Equatable {
+        /// At its stored path (a row that followed an open document there).
+        var stored = false
+        /// Where its bookmark resolved.
+        var resolved = false
     }
 
     /// Only the sandboxed build, and only for a file the own list holds a
@@ -41,9 +58,25 @@ enum RecentFileOpening {
 
     /// `resolved`: where the bookmark points now, nil when it did not
     /// resolve (then the stored path, no access, nothing remade).
-    static func plan(stored: URL, resolved: URL?, isStale: Bool) -> Plan {
+    /// A bookmark that resolved into a Trash counts as one that did not: the
+    /// file counts as deleted, the entry never follows it there (a move into
+    /// a Trash is a removal, never a rename) and the stored path is tried as
+    /// for a deleted file — its failure drops the entry. A stored path a
+    /// Trash holds is not opened (`Plan.opens`). Either way a file an open
+    /// window shows (`shown`: the open documents' files) is not refused: the
+    /// click brings that window forward, as before, and nothing moves.
+    static func plan(stored: URL, resolved: URL?, isStale: Bool,
+                     trash: TrashLook = TrashLook(), shown: [URL] = []) -> Plan {
+        let shownKeys = Set(shown.map(RecentDocumentsStore.fileKey))
+        func isShown(_ url: URL) -> Bool { shownKeys.contains(RecentDocumentsStore.fileKey(url)) }
+        var resolved = resolved
+        if let found = resolved, trash.resolved {
+            if isShown(found) { return Plan(target: found, startsAccess: false, remakesBookmark: false, moved: false) }
+            resolved = nil
+        }
         guard let resolved else {
-            return Plan(target: stored, startsAccess: false, remakesBookmark: false, moved: false)
+            return Plan(target: stored, startsAccess: false, remakesBookmark: false, moved: false,
+                        opens: !trash.stored || isShown(stored))
         }
         let moved = RecentDocumentsStore.fileKey(resolved) != RecentDocumentsStore.fileKey(stored)
         return Plan(target: resolved, startsAccess: true, remakesBookmark: isStale && !moved, moved: moved)
