@@ -79,10 +79,14 @@ struct DocumentWindowClosing: ViewModifier {
         content.onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             guard Self.isClosing(note.object, window: window()) else { return }
             let closing = note.object as? NSWindow
-            Self.close(beforeRelease: beforeRelease) { [weak closing] in
+            let closedDocument = closing?.windowController?.document as AnyObject?
+            Self.close(beforeRelease: beforeRelease) { [weak closing, weak closedDocument] in
                 onClose()
                 // After the document: what it left in process-wide caches.
                 ClosedDocumentCaches.documentClosed(closing)
+                // The file access a restored document was opened with
+                // (sandboxed build; nothing held otherwise).
+                RestoredDocumentAccess.shared.documentClosed(closedDocument)
             }
         }
     }

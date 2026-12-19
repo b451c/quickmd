@@ -30,6 +30,11 @@ struct QuickMDApp: App {
         // Windows that state restoration brings back keep the layout the
         // reader left: a window kept apart is never merged into a group.
         WindowTabbing.watchRestorationAtLaunch()
+        // Sandboxed build: a window's restorable state carries the document's
+        // read-only bookmark instead of AppKit's read-write one, which made
+        // macOS mark the file (`DocumentWindowRestoration`). Before the first
+        // document encodes its state.
+        DocumentWindowRestoration.install()
     }
 
     var body: some Scene {
