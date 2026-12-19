@@ -1,0 +1,136 @@
+import AppKit
+
+/// How `DocumentOpener` opens a file in the sandboxed build (1.18.1): PURE,
+/// so the choice is tested without a file, a bookmark or the sandbox.
+///
+/// Why: the sandboxed build no longer notes anything on the system's recent
+/// list (`OwnRecentList`), so the system no longer hands the app access to a
+/// listed file at the next launch. The own list's READ-ONLY bookmark is that
+/// access: resolved (off the main thread), access started, the RESOLVED file
+/// opened — it follows a file moved or renamed since. No bookmark, or one
+/// that does not resolve: the stored path, as 1.18.0 opens it (a file in an
+/// allowed folder still opens; anything else fails with the existing toast).
+enum RecentFileOpening {
+    /// What to do before the open.
+    enum Route: Equatable {
+        /// Open the path as it is (1.18.0).
+        case path
+        /// Resolve this bookmark first, then follow `plan`.
+        case bookmark(Data)
+    }
+
+    /// The open after a resolution.
+    struct Plan: Equatable {
+        /// The file to open: the bookmark's file, or the stored path.
+        var target: URL
+        /// Access to `target` is started (`RecentFileAccess.begin`).
+        var startsAccess: Bool
+        /// The bookmark is made again (it resolved but is stale).
+        var remakesBookmark: Bool
+        /// The file is no longer at the stored path: the list's entry follows
+        /// it (`RecentDocumentsStore.entryMoved`, which makes a fresh bookmark).
+        var moved: Bool
+    }
+
+    /// Only the sandboxed build, and only for a file the own list holds a
+    /// bookmark for, resolves. The unsandboxed build always opens the path.
+    static func route(isSandboxed: Bool, bookmark: Data?) -> Route {
+        guard isSandboxed, let bookmark else { return .path }
+        return .bookmark(bookmark)
+    }
+
+    /// `resolved`: where the bookmark points now, nil when it did not
+    /// resolve (then the stored path, no access, nothing remade).
+    static func plan(stored: URL, resolved: URL?, isStale: Bool) -> Plan {
+        guard let resolved else {
+            return Plan(target: stored, startsAccess: false, remakesBookmark: false, moved: false)
+        }
+        let moved = RecentDocumentsStore.fileKey(resolved) != RecentDocumentsStore.fileKey(stored)
+        return Plan(target: resolved, startsAccess: true, remakesBookmark: isStale && !moved, moved: moved)
+    }
+
+    /// Where the opener resolves bookmarks: off the main thread (a volume
+    /// that went away blocks the resolution, never the app), and not on the
+    /// recent list's own queue, so a click never waits behind its work.
+    static let resolutionQueue = DispatchQueue(label: "pl.falami.studio.QuickMD.recent-open", qos: .userInitiated)
+}
+
+/// The security-scoped access the opener started through the own list's
+/// bookmarks, held while a document shows the file and BALANCED: at most one
+/// started access per file whatever the number of opens (an open of a file
+/// already held starts nothing), stopped when no open document shows that
+/// file any more — checked at the one close point (`DocumentWindowClosing`'s
+/// release, `documentClosed`), never while one does — or at once when the
+/// open failed and nothing shows it. A document renamed while open keeps its
+/// access under its new name (`fileMoved`, from the store's `documentMoved`).
+/// Files are compared by `RecentDocumentsStore.fileKey` (pure).
+@MainActor
+final class RecentFileAccess {
+    struct Environment {
+        /// `startAccessingSecurityScopedResource`.
+        var start: @MainActor (URL) -> Bool
+        /// `stopAccessingSecurityScopedResource`, on the URL that started.
+        var stop: @MainActor (URL) -> Void
+        /// The files the open documents show (`NSDocument.fileURL`).
+        var openFiles: @MainActor () -> [URL]
+    }
+
+    private let environment: Environment
+    /// Started accesses by file key; more than one only when a renamed
+    /// document took the name of another held file.
+    private var held: [String: [URL]] = [:]
+
+    init(environment: Environment) {
+        self.environment = environment
+    }
+
+    /// Files whose access is held (tests).
+    var heldCount: Int { held.count }
+
+    /// Starts access to `url` unless one is held for its file already. True
+    /// when THIS call started it (the caller then reports a failed open).
+    func begin(_ url: URL) -> Bool {
+        let key = RecentDocumentsStore.fileKey(url)
+        guard held[key] == nil, environment.start(url) else { return false }
+        held[key] = [url]
+        return true
+    }
+
+    /// The open of `url` failed: the access this open started goes, unless a
+    /// document shows the file.
+    func openFailed(_ url: URL, begun: Bool) {
+        guard begun else { return }
+        releaseUnshown([RecentDocumentsStore.fileKey(url)])
+    }
+
+    /// A document window closed (after its document went): every held
+    /// access whose file no open document shows goes. Nothing held: nothing
+    /// asked (the unsandboxed build).
+    func documentClosed() {
+        guard !held.isEmpty else { return }
+        releaseUnshown(Array(held.keys))
+    }
+
+    /// An open document's file was renamed or moved: its access follows.
+    func fileMoved(fromKeys oldKeys: [String], to new: URL) {
+        guard let key = oldKeys.first(where: { held[$0] != nil }),
+              let urls = held.removeValue(forKey: key) else { return }
+        held[RecentDocumentsStore.fileKey(new), default: []].append(contentsOf: urls)
+    }
+
+    private func releaseUnshown(_ keys: [String]) {
+        let shown = Set(environment.openFiles().map(RecentDocumentsStore.fileKey))
+        for key in keys where !shown.contains(key) {
+            for url in held.removeValue(forKey: key) ?? [] { environment.stop(url) }
+        }
+    }
+}
+
+extension RecentFileAccess {
+    /// The app's ledger (`DocumentOpener`, `MarkdownView`'s close, the
+    /// store's `documentMoved` in the sandboxed build).
+    static let shared = RecentFileAccess(environment: .init(
+        start: { $0.startAccessingSecurityScopedResource() },
+        stop: { $0.stopAccessingSecurityScopedResource() },
+        openFiles: { NSDocumentController.shared.documents.compactMap(\.fileURL) }))
+}

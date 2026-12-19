@@ -47,6 +47,12 @@ private let recentsLog = Logger(subsystem: "pl.falami.studio.QuickMD", category:
 /// AppKit is reached only through `Environment`, so tests never touch
 /// `NSDocumentController.shared` (the live one is `Environment.appKit`).
 ///
+/// "The system list" is the SYSTEM's only in the unsandboxed build. The
+/// sandboxed (App Store) build keeps its own, with read-only bookmarks
+/// (`OwnRecentList`, 1.18.1: a note on the system's list makes macOS mark the
+/// file with `com.apple.quarantine`), composed behind the same seams
+/// (`Environment.forBuild`): every rule above reads it unchanged.
+///
 /// Originally contributed by COSMAX-JYP (https://github.com/COSMAX-JYP/quickmd).
 @MainActor
 final class RecentDocumentsStore: ObservableObject {
@@ -87,6 +93,16 @@ final class RecentDocumentsStore: ObservableObject {
         /// a removed row that file's. Nil: none are kept (tests that are not
         /// about them).
         var readingPlaces: ReadingPlacesStore? = nil
+        /// A window's file was renamed or moved (`documentMoved`, keys of its
+        /// old spellings) or a listed file was found elsewhere
+        /// (`entryMoved`). `entryFollows`: the system list's entry is this
+        /// file's and follows it — the system's does by itself (a
+        /// bookmark), so only the sandboxed build's own list needs it.
+        var fileMoved: @MainActor (_ oldKeys: [String], _ new: URL, _ entryFollows: Bool) -> Void = { _, _, _ in }
+        /// The sandboxed build's one-time move of the system's list to its
+        /// own (`migrateSystemListOnce`); `listed` runs once the rows are
+        /// there. Nil: nothing to move (the unsandboxed build).
+        var migrateSystemList: (@MainActor (_ listed: @MainActor () -> Void) -> Void)? = nil
     }
 
     /// What the store knows of a window: the file it shows (in the entry
@@ -344,6 +360,28 @@ final class RecentDocumentsStore: ObservableObject {
             { [weak self] in self?.documentOpenedAgain($0) })
     }
 
+    /// The sandboxed build, once per installation, at
+    /// `applicationDidFinishLaunching` (after `installGates`): the system's
+    /// list moves to the own list (`OwnRecentList.migrateOnce`) and the
+    /// session list shows the moved entries at once, after its own rows
+    /// (they are older), capped. No clear policy runs. A no-op in the
+    /// unsandboxed build (`Environment.migrateSystemList` nil).
+    func migrateSystemListOnce() {
+        environment.migrateSystemList? { [weak self] in self?.adoptSystemList() }
+    }
+
+    /// The list's entries the session list does not show yet join it at the
+    /// end (the removed rows' filter applies, `shownSystemRecents`).
+    private func adoptSystemList() {
+        var listed = Set(documents.map(Self.fileKey))
+        var merged = documents
+        for url in shownSystemRecents() where listed.insert(Self.fileKey(url)).inserted {
+            merged.append(Self.entryURL(url))
+        }
+        guard merged.count != documents.count else { return }
+        documents = Array(merged.prefix(Self.maxEntries))
+    }
+
     /// A document inside the app's bundle (Help ▸ Acknowledgements,
     /// `BundledDocuments`): AppKit's own notes for it are refused at the note
     /// gate, so it never reaches the system's list or the Dock's. Judged on
@@ -457,27 +495,64 @@ final class RecentDocumentsStore: ObservableObject {
         }
         guard old.key != newKey else { return }
         noteChange(opened: oldKeys + [newKey], removed: oldKeys + [newKey])
-        let oldHash = StableHash.fnv1a64(old.key)
+        let wasRemoved = followRemovedKey(from: old.key, to: newKey)
+        let ownedKey = oldKeys.first(where: { rowOwners[$0] == window })
+        if let ownedKey {
+            renameRow(ownedKey, to: new, owner: window)
+        }
+        // The sandboxed build's own entry follows only where the system's
+        // bookmark would: the file of this window's row, or a removed one
+        // (its key moved above). The access the opener holds always does.
+        environment.fileMoved(oldKeys, new, ownedKey != nil || wasRemoved)
+    }
+
+    /// The opener found a listed file elsewhere (its bookmark resolved to
+    /// another path; `RecentFileOpening.Plan.moved`): the row follows IN
+    /// PLACE, as `documentMoved` renames a window's row, and so do the
+    /// removed key and the list's entry. A fact about the file, never a late
+    /// answer.
+    func entryMoved(from stored: URL, to new: URL) {
+        let new = Self.entryURL(new)
+        let oldKey = Self.fileKey(stored)
+        let newKey = Self.fileKey(new)
+        guard oldKey != newKey else { return }
+        noteChange(opened: [oldKey, newKey], removed: [oldKey, newKey])
+        followRemovedKey(from: oldKey, to: newKey)
+        renameRow(oldKey, to: new, owner: rowOwners[oldKey])
+        environment.fileMoved([oldKey], new, true)
+    }
+
+    /// A renamed file's removed key: a REMOVED file's key moves to the new
+    /// name in place (else its entry would come back under that name); a file
+    /// that was not removed takes the new name's key out of the removed rows
+    /// (the reader's file now has that name). True when it was removed.
+    @discardableResult
+    private func followRemovedKey(from oldKey: String, to newKey: String) -> Bool {
+        let oldHash = StableHash.fnv1a64(oldKey)
         let newHash = StableHash.fnv1a64(newKey)
         if removedKeys.contains(oldHash) {
             // In place; the new key once.
             setRemovedKeys(removedOrder.compactMap { key in
                 key == oldHash ? newHash : (key == newHash ? nil : key)
             })
-        } else {
-            setRemovedKeys(removedOrder.filter { $0 != newHash })
+            return true
         }
-        if let ownedKey = oldKeys.first(where: { rowOwners[$0] == window }),
-           let index = documents.firstIndex(where: { Self.fileKey($0) == ownedKey }) {
-            var moved = documents
-            moved[index] = new
-            // The new name listed before (another file had it): no duplicate.
-            documents = moved.enumerated()
-                .filter { $0.offset == index || Self.fileKey($0.element) != newKey }
-                .map(\.element)
-            rowOwners[ownedKey] = nil
-            rowOwners[newKey] = window
-        }
+        setRemovedKeys(removedOrder.filter { $0 != newHash })
+        return false
+    }
+
+    /// The row of `oldKey` shows `new` in place, owned by `owner`.
+    private func renameRow(_ oldKey: String, to new: URL, owner: UUID?) {
+        guard let index = documents.firstIndex(where: { Self.fileKey($0) == oldKey }) else { return }
+        let newKey = Self.fileKey(new)
+        var moved = documents
+        moved[index] = new
+        // The new name listed before (another file had it): no duplicate.
+        documents = moved.enumerated()
+            .filter { $0.offset == index || Self.fileKey($0.element) != newKey }
+            .map(\.element)
+        rowOwners[oldKey] = nil
+        rowOwners[newKey] = owner
     }
 
     /// The sidebar's per-row remove: off the session list, and its key goes
@@ -726,9 +801,90 @@ extension RecentDocumentsStore {
 #endif
 
 extension RecentDocumentsStore.Environment {
-    /// The system's list and documents through the document controller
-    /// SwiftUI installs.
+    /// The app's environment: the system's list in the unsandboxed build
+    /// (exactly as 1.18.0), the own list in the sandboxed one. The process
+    /// is asked here once; tests pass the switch to `forBuild`.
+    @MainActor
     static var appKit: Self {
+        forBuild(isSandboxed: SandboxAccessManager.isSandboxed, system: .systemList,
+                 ownList: .shared, access: .shared)
+    }
+
+    /// THE switch between the two builds' recent lists (1.18.1).
+    ///
+    /// Unsandboxed: `system`, untouched (the own list and the access ledger
+    /// are never created).
+    ///
+    /// Sandboxed: the own list stands where the system's list stood —
+    /// - `systemRecents` = its stored paths (no file touched);
+    /// - `noteSystem` = a note on it;
+    /// - `clearSystem` = it emptied AND AppKit's clear still sent (that runs
+    ///   the clear gate, the ONE clear policy, and empties whatever an older
+    ///   version left on the system's list);
+    /// - the note gate: a note the store's policy allows (not refused, not
+    ///   bundled) goes on the own list with the document's file, and AppKit's
+    ///   ORIGINAL `noteNewRecentDocument:` never runs (its note would make the
+    ///   system's read-write bookmark: the mark). A refused note stays
+    ///   refused;
+    /// - the clear gate empties the own list too (AppKit's own Clear Menu,
+    ///   wherever one is left), except while the migration empties the
+    ///   system's list (`OwnRecentList.isMigrating`): no clear policy then;
+    /// - `fileMoved` moves the own entry (when it is the file's) and the
+    ///   opener's access; `migrateSystemList` ends the launch for the own
+    ///   list (its cap) and moves the system's list once.
+    @MainActor
+    static func forBuild(isSandboxed: Bool, system: Self,
+                         ownList: @autoclosure () -> OwnRecentList,
+                         access: @autoclosure () -> RecentFileAccess) -> Self {
+        guard isSandboxed else { return system }
+        let own = ownList()
+        let access = access()
+        let fileURL = system.fileURL
+        let noteOnOwnList: @MainActor (AnyObject) -> Void = { document in
+            if let url = fileURL(document) { own.note(url) }
+        }
+        var environment = system
+        environment.systemRecents = { own.urls }
+        environment.noteSystem = { own.note($0) }
+        environment.clearSystem = {
+            own.removeAll()
+            system.clearSystem()
+        }
+        environment.installGates = { allowsNote, willClear, openedAgain in
+            system.installGates(
+                { document in
+                    guard let document, allowsNote(document) else { return false }
+                    // AppKit notes on the main thread (measured); anything
+                    // else catches up there.
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated { noteOnOwnList(document) }
+                    } else {
+                        Task { @MainActor in noteOnOwnList(document) }
+                    }
+                    return false
+                },
+                {
+                    guard !own.isMigrating else { return }
+                    own.removeAll()
+                    willClear()
+                },
+                openedAgain)
+        }
+        environment.fileMoved = { oldKeys, new, entryFollows in
+            access.fileMoved(fromKeys: oldKeys, to: new)
+            if entryFollows { own.move(fromKeys: oldKeys, to: new) }
+        }
+        environment.migrateSystemList = { listed in
+            own.launchDidEnd()
+            own.migrateOnce(from: system.systemRecents, clearSystemList: system.clearSystem, listed: listed)
+        }
+        return environment
+    }
+
+    /// The system's list and documents through the document controller
+    /// SwiftUI installs (the unsandboxed build's whole environment, and the
+    /// AppKit side of the sandboxed one).
+    static var systemList: Self {
         Self(
             systemRecents: { NSDocumentController.shared.recentDocumentURLs },
             noteSystem: { NSDocumentController.shared.noteNewRecentDocumentURL($0) },

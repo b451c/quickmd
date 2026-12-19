@@ -263,10 +263,13 @@ extension OpenRecentMenu {
     /// setting for the number of items) through the store's one filter
     /// (rows the reader removed stay hidden), opened through
     /// `DocumentOpener`, cleared through `RecentDocumentsStore` (session list
-    /// and system list together, as the sidebar's trash button does).
+    /// and system list together, as the sidebar's trash button does). In the
+    /// sandboxed build "the system's list" is the own list, so the system's
+    /// own Open Recent (healthy on macOS 13 to 26) is taken over too.
     /// Created at `install()` in `applicationDidFinishLaunching`.
     static let shared = OpenRecentMenu(
         mainMenu: { NSApp.mainMenu },
+        takesOverSystemMenu: SandboxAccessManager.isSandboxed,
         environment: RecentDocumentsStore.shared.openRecentMenuEnvironment(
             open: { url, onFailure in DocumentOpener.open(url, onFailure: onFailure) },
             reportFailure: { MessageAlert.run($0) }))
@@ -278,13 +281,79 @@ extension QuickMDAppDelegate {
     /// Not earlier than this: SwiftUI installs its document controller in
     /// its own `applicationWillFinishLaunching`.
     /// The recent list's gates go in here too, before any reader's action can
-    /// clear (`RecentDocumentsStore.installGates`).
+    /// clear (`RecentDocumentsStore.installGates`), then the sandboxed build's
+    /// one-time move of the system's list to its own (a no-op unsandboxed).
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
         OpenRecentMenu.shared.install()
         RecentDocumentsStore.shared.installGates()
+        RecentDocumentsStore.shared.migrateSystemListOnce()
+        #if DEBUG
+        OpenRecentMenuDump.runIfAsked()
+        #endif
     }
 }
+
+#if DEBUG
+/// CI's check of File ▸ Open Recent on the macOS versions the development
+/// Mac cannot run (13 to 26; `.github/scripts/open-recent-check.sh`).
+/// Launched with `-QMDMenuDump <seconds>`, the app puts two files it creates
+/// in its temporary directory on the own list (alone: the list is emptied
+/// first; the sandboxed build's list, so meant for a sandboxed Debug build),
+/// waits, does what opening the File menu does (`menuNeedsUpdate` of the
+/// File menu, then of its submenus), writes the File menu
+/// (`OpenRecentMenu.dumpLines`) to standard output and to
+/// `open-recent-dump.txt` in its temporary directory, and quits.
+@MainActor
+enum OpenRecentMenuDump {
+    static let argument = "QMDMenuDump"
+    static let fileNames = ["open-recent-check-1.md", "open-recent-check-2.md"]
+
+    static func runIfAsked() {
+        guard let value = UserDefaults.standard.string(forKey: argument), let seconds = Double(value) else { return }
+        let folder = FileManager.default.temporaryDirectory
+        if SandboxAccessManager.isSandboxed {
+            OwnRecentList.shared.removeAll()
+            for name in fileNames {
+                let file = folder.appendingPathComponent(name, isDirectory: false)
+                try? "# Open Recent check\n".write(to: file, atomically: true, encoding: .utf8)
+                OwnRecentList.shared.note(file)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            var lines = ["# QMDMenuDump: File menu at launch"]
+            lines += (fileMenu().map { OpenRecentMenu.dumpLines(of: $0) } ?? ["# no File menu"]).map { "# " + $0 }
+            if let file = fileMenu() {
+                file.delegate?.menuNeedsUpdate?(file)
+                file.update()
+            }
+            lines.append("# QMDMenuDump: File menu after the update opening it makes")
+            if let file = fileMenu() {
+                for case let submenu? in file.items.map(\.submenu) {
+                    submenu.delegate?.menuNeedsUpdate?(submenu)
+                }
+                lines += OpenRecentMenu.dumpLines(of: file)
+            } else {
+                lines.append("# no File menu")
+            }
+            lines.append("# QMDMenuDump: end")
+            let text = lines.joined(separator: "\n") + "\n"
+            FileHandle.standardOutput.write(Data(text.utf8))
+            try? text.write(to: folder.appendingPathComponent("open-recent-dump.txt", isDirectory: false),
+                            atomically: true, encoding: .utf8)
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// The top-level menu holding Open… (`openDocument:`): File, by action,
+    /// whatever its title's language.
+    private static func fileMenu() -> NSMenu? {
+        let openDocument = #selector(NSDocumentController.openDocument(_:))
+        return NSApp.mainMenu?.items.lazy.compactMap(\.submenu)
+            .first { $0.items.contains { $0.action == openDocument } }
+    }
+}
+#endif
 
 /// View ▸ Bigger / Smaller / Actual Size — scales the rendered text of the
 /// frontmost document only, via @FocusedValue (same routing as ⌘F and ⌘⇧T),
