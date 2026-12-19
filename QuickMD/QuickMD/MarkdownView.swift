@@ -1398,8 +1398,9 @@ struct MarkdownView: View {
         isClosed = true
         // The document has left the controller by now: an access the opener
         // started through the own recent list goes once no open document
-        // shows its file (the sandboxed build; nothing held otherwise).
-        RecentFileAccess.shared.documentClosed()
+        // shows its file (the sandboxed build; nothing held otherwise). This
+        // document's file was shown: an open of it is no longer in flight.
+        RecentFileAccess.shared.documentClosed(documentURL)
     }
 
     // MARK: - Menu commands

@@ -97,6 +97,71 @@ extension RecentNotePolicy {
 }
 #endif
 
+/// The sandboxed build's gate in front of AppKit's `noteNewRecentDocument:`
+/// from the start of the process (1.18.1; installed from `QuickMDApp.init`
+/// by `RecentDocumentsStore.installLaunchNoteGate`).
+///
+/// Why: in the sandboxed build one note on the system's recent list makes
+/// macOS mark the file with `com.apple.quarantine`, and a document opened
+/// or restored at launch can be noted before `applicationDidFinishLaunching`
+/// (Apple documents `application:openFiles:` before it), where the store
+/// and its gates come into being. So the gate goes in first and decides
+/// nothing by itself:
+/// - before the store ADOPTS it (`adopt`, from `installGates` through
+///   `Environment.forBuild`), every note is HELD (the document, in order,
+///   once) and answered false: AppKit's original never runs;
+/// - from then on each note goes to the store's step (the sandboxed build's:
+///   the own list, never AppKit's original), the held ones first.
+/// The documents are held strongly only until the store adopts the gate
+/// (launch end): they are open documents, and a weak one could lose its
+/// file before it is listed. Thread-safe (a lock); the step runs outside it.
+final class LaunchNoteGate: @unchecked Sendable {
+    static let shared = LaunchNoteGate()
+
+    private let lock = NSLock()
+    private var step: ((AnyObject?) -> Bool)?
+    private var held: [AnyObject] = []
+
+    /// Puts this gate in front of `selector` (shape `- (void)name:(id)arg`)
+    /// in `cls`'s chain (`ObjCMethodGate.install`); true when it is in
+    /// place now or from an earlier install of the method.
+    @discardableResult
+    func install(_ selector: Selector, on cls: AnyClass) -> Bool {
+        ObjCMethodGate.install(selector, on: cls) { [self] in note($0) }
+    }
+
+    /// One of AppKit's notes: held (false) until the store adopts the gate,
+    /// then the store's step answers.
+    func note(_ document: AnyObject?) -> Bool {
+        lock.lock()
+        guard let step else {
+            if let document, !held.contains(where: { $0 === document }) { held.append(document) }
+            lock.unlock()
+            return false
+        }
+        lock.unlock()
+        return step(document)
+    }
+
+    /// The store's step from now on (a later call replaces it); the held
+    /// notes go through it first, in the order they came.
+    func adopt(_ newStep: @escaping (AnyObject?) -> Bool) {
+        lock.lock()
+        let early = held
+        held = []
+        step = newStep
+        lock.unlock()
+        for document in early { _ = newStep(document) }
+    }
+
+    /// Notes held right now (tests).
+    var heldCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return held.count
+    }
+}
+
 /// Puts a step in front of one Objective-C method of the shape
 /// `- (void)name:(id)argument`, without subclassing: the method's
 /// implementation is replaced at runtime by a block that calls `before` with
@@ -108,7 +173,8 @@ extension RecentNotePolicy {
 /// - `noteNewRecentDocument:`, the documented customisation point for keeping
 ///   documents off the list ("subclasses might override this method"): every
 ///   note AppKit makes by itself (open, close, quit, restore) — `before` asks
-///   `RecentNotePolicy`;
+///   `RecentNotePolicy`; in the sandboxed build it is installed from
+///   `QuickMDApp.init` already, as `LaunchNoteGate`, which the store adopts;
 /// - `clearRecentDocuments:`, every clear of the system list, AppKit's own
 ///   Clear Menu included (macOS 13 to 26, where the system's Open Recent is
 ///   healthy and never reaches our code) — `before` runs the store's clear

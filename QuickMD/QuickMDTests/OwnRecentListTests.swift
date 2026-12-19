@@ -12,14 +12,26 @@ import AppKit
 /// side (the system list, its notes through the installed gates, its
 /// clears), a bookmark maker that answers only when the test says so, and
 /// the sandbox switch as a value. Nothing touches `NSDocumentController`,
-/// the real defaults, a real bookmark, the file system or the clock.
+/// the real defaults or the clock; one test touches a file (see below).
 ///
 /// Negative controls (each checked by breaking the code on purpose; see the
 /// report of task R1):
 /// the sandboxed note gate answering `allowsNote` → `testTheSandboxedBuildNeverRunsAppKitsNoteAndListsOnItsOwnList`;
 /// no `isMigrating` check in the clear gate → `testTheMigrationMovesTheSystemListOnceInOrderWithoutTheClearPolicy`;
 /// no ticket check in `askBookmark` → `testABookmarkJoinsItsEntryLaterAndAClearOrANewerAskSinceWins`;
-/// `begin` starting again for a held file → `testAccessIsStartedOncePerFileAndStoppedOnlyWhenNothingShowsIt`.
+/// `begin` starting again for a held file → `testAccessIsStartedOncePerFileAndStoppedOnlyWhenNothingShowsIt`;
+/// (1.18.1 fix round) no `entriesRemoved` in `hide` → `testARemovedRowForgetsItsFileOnTheOwnListAcrossARenameAndALaunch`,
+/// `testTheLateCanonicalKeyOfARemovedRowRemovesItsEntryToo`; no mount check in `RecentFilePresence.judge` →
+/// `testAFileIsGoneOnlyWhenMissingOnAVolumeThatIsThere`; no `touched` check in `dropGone` →
+/// `testALateGoneAnswerKeepsAFileListedOrMovedSinceAndAClearWins`; no `dropRows` →
+/// `testAGoneFileLeavesTheListAtLaunchAndAfterAFailedOpen`; `documentClosed` ignoring `unshown` →
+/// `testAnOpenInFlightKeepsItsAccessThroughAnotherWindowsClose`; no `adopt` in `forBuild` →
+/// `testANoteBeforeTheStoreReachesTheOwnListAndNeverAppKit`; (a file in a Trash) no Trash check on
+/// the resolved bookmark or on an existing stored path in `judge` → `testAFileInATrashCountsAsDeleted`;
+/// `plan` following a bookmark into a Trash, or opening a stored path in a Trash →
+/// `testAFileInATrashIsNeitherFollowedNorOpenedFromThere`.
+/// `testTheLiveProbeTellsAPresentFileFromADeletedOne` alone touches the file
+/// system (a temporary folder of its own).
 @MainActor
 final class OwnRecentListTests: XCTestCase {
 
@@ -41,6 +53,12 @@ final class OwnRecentListTests: XCTestCase {
         var gatesAnswer = RecentDocumentsStore.Gates(notes: true, clears: true, opens: true)
         var noteGate: ((AnyObject?) -> Bool)?
         var clearGate: (@MainActor () -> Void)?
+        /// The note method was replaced before the store (the sandboxed
+        /// build's launch gate): a later install keeps that gate, as
+        /// `ObjCMethodGate.install` does.
+        var noteMethodReplacedEarly = false
+        /// Canonical-path questions, answered by the test (`answerCanonical`).
+        var canonicalAsked: [(url: URL, answer: @MainActor (String?) -> Void)] = []
         let defaults: UserDefaults
 
         init(defaults: UserDefaults) {
@@ -55,13 +73,21 @@ final class OwnRecentListTests: XCTestCase {
                 openDocuments: { [unowned self] in open },
                 fileURL: { ($0 as? FakeDocument)?.url },
                 installGates: { [unowned self] allowsNote, willClear, _ in
-                    if gatesAnswer.notes { noteGate = allowsNote }
+                    if gatesAnswer.notes, !noteMethodReplacedEarly { noteGate = allowsNote }
                     if gatesAnswer.clears { clearGate = willClear }
                     return gatesAnswer
                 },
                 defaults: defaults,
-                // Never answered: canonical spellings are not what this is about.
-                resolveCanonicalPath: { _, _ in })
+                // Answered only where a test says so.
+                resolveCanonicalPath: { [unowned self] url, answer in canonicalAsked.append((url, answer)) })
+        }
+
+        /// Answers the canonical-path question asked last about `url`.
+        func answerCanonical(of url: URL, with path: String) {
+            guard let index = canonicalAsked.lastIndex(where: { $0.url.path == url.path }) else {
+                return XCTFail("no canonical path asked for \(url.path)")
+            }
+            canonicalAsked.remove(at: index).answer(path)
         }
 
         private func put(_ url: URL) {
@@ -114,6 +140,18 @@ final class OwnRecentListTests: XCTestCase {
         static func data(_ url: URL) -> Data { Data("bookmark:\(url.path)".utf8) }
     }
 
+    /// The gone-file judge (`OwnRecentList.Environment.findGone`), answered
+    /// by the test.
+    @MainActor
+    private final class GoneFinder {
+        var asked: [(paths: [String], atLaunch: Bool)] = []
+        var pending: [@MainActor ([String]) -> Void] = []
+
+        func answer(gone urls: [URL]) {
+            pending.removeFirst()(urls.map(\.path))
+        }
+    }
+
     private var suite: TemporaryDefaults!
     private var appKit: AppKitSide!
     private var bookmarks: Bookmarks!
@@ -145,13 +183,17 @@ final class OwnRecentListTests: XCTestCase {
         URL(fileURLWithPath: "/OwnRecentListTests/\(name).md", isDirectory: false)
     }
 
-    private func makeOwnList() -> OwnRecentList {
+    private func makeOwnList(finder: GoneFinder? = nil) -> OwnRecentList {
         OwnRecentList(environment: .init(
             defaults: suite.defaults,
             maximumCount: { [unowned self] in bookmarks.maximumReads += 1; return bookmarks.maximumCount },
             makeBookmark: { [unowned self] url, done in
                 bookmarks.asked.append(url)
                 bookmarks.pending.append((url, done))
+            },
+            findGone: { entries, atLaunch, answer in
+                finder?.asked.append((entries.map(\.path), atLaunch))
+                finder?.pending.append(answer)
             }))
     }
 
@@ -471,10 +513,10 @@ final class OwnRecentListTests: XCTestCase {
 
         // The access follows: not stopped while the renamed document shows it.
         openFiles = [doc("a2")]
-        access.documentClosed()
+        access.documentClosed(doc("b"))
         XCTAssertEqual(stops, [])
         openFiles = []
-        access.documentClosed()
+        access.documentClosed(doc("a2"))
         XCTAssertEqual(stops, [doc("a")], "the URL that started")
     }
 
@@ -490,26 +532,72 @@ final class OwnRecentListTests: XCTestCase {
         XCTAssertEqual(store.documents, [doc("x")])
     }
 
-    func testTheRemovedRowsFilterWorksOnTheOwnListAcrossALaunchAndARename() {
+    /// The stored paths and bookmarks of the own list's defaults.
+    private func storedEntries() -> (paths: [String], bookmarks: [Data]) {
+        let stored = suite.defaults.array(forKey: OwnRecentList.defaultsKey) as? [[String: Any]] ?? []
+        return (stored.compactMap { $0["path"] as? String }, stored.compactMap { $0["bookmark"] as? Data })
+    }
+
+    func testARemovedRowForgetsItsFileOnTheOwnListAcrossARenameAndALaunch() {
         let own = makeOwnList()
         let store = makeStore(sandboxed: true, own: own)
         let windowA = UUID()
+        let a = appKit.openDocument(doc("a"))
         store.noteOpened(doc("a"), window: windowA)
+        _ = appKit.openDocument(doc("b"))
         store.noteOpened(doc("b"), window: UUID())
+        bookmarks.answerAll()
         store.remove(doc("a"))
         XCTAssertEqual(store.shownSystemRecents(), [doc("b")])
-        XCTAssertEqual(own.urls, [doc("b"), doc("a")], "the list itself is never rebuilt")
+        XCTAssertEqual(own.urls, [doc("b")], "the entry goes at once")
+        XCTAssertNil(own.bookmark(for: doc("a")))
+        XCTAssertEqual(storedEntries().paths, [doc("b").path], "no path of the removed file is kept")
+        XCTAssertEqual(storedEntries().bookmarks, [Bookmarks.data(doc("b"))], "nor its bookmark")
+        XCTAssertNotNil(suite.defaults.object(forKey: RecentDocumentsStore.removedKeysDefaultsKey),
+                        "the fingerprint is the only trace")
 
-        // A removed file renamed: its entry follows and stays hidden.
+        // The removed file renamed while open, then closed: nothing comes back.
         store.documentMoved(window: windowA, to: doc("a2"))
-        XCTAssertEqual(own.urls, [doc("b"), doc("a2")])
+        appKit.close(a)
+        XCTAssertEqual(own.urls, [doc("b")])
         XCTAssertEqual(store.shownSystemRecents(), [doc("b")])
 
-        let next = makeStore(sandboxed: true, own: makeOwnList())
-        XCTAssertEqual(next.documents, [doc("b")], "hidden after a relaunch")
+        let nextOwn = makeOwnList()
+        let next = makeStore(sandboxed: true, own: nextOwn)
+        XCTAssertEqual(nextOwn.urls, [doc("b")], "not on the list after a relaunch")
+        XCTAssertEqual(next.documents, [doc("b")])
+        _ = appKit.openDocument(doc("a2"))
         next.noteOpened(doc("a2"), window: UUID())
-        XCTAssertEqual(next.documents, [doc("a2"), doc("b")], "opened again, shown again")
+        XCTAssertEqual(nextOwn.urls, [doc("a2"), doc("b")], "opened again, listed again")
+        XCTAssertEqual(next.documents, [doc("a2"), doc("b")])
         XCTAssertEqual(next.shownSystemRecents(), [doc("a2"), doc("b")])
+        XCTAssertEqual(appKit.originalNotes, 0)
+    }
+
+    /// A row in one spelling of a file listed in another (a symlinked
+    /// folder): the canonical key is known only when its late answer comes,
+    /// and that answer removes the entry too; a bookmark still to come for
+    /// it joins nothing.
+    func testTheLateCanonicalKeyOfARemovedRowRemovesItsEntryToo() {
+        let own = makeOwnList()
+        let store = makeStore(sandboxed: true, own: own)
+        let link = URL(fileURLWithPath: "/OwnRecentListTests/link/c.md", isDirectory: false)
+        let real = URL(fileURLWithPath: "/OwnRecentListTests/real/c.md", isDirectory: false)
+        own.note(doc("b"))
+        own.note(real)
+        bookmarks.answerAll()
+        own.refreshBookmark(for: real)
+        store.noteOpened(link, window: UUID())
+        XCTAssertEqual(store.documents.first, link)
+
+        store.remove(link)
+        XCTAssertEqual(own.urls, [real, doc("b")], "the immediate key is the link's: the entry waits for the answer")
+        appKit.answerCanonical(of: link, with: real.path)
+        XCTAssertEqual(own.urls, [doc("b")], "the late canonical key removes it")
+        bookmarks.answerAll()
+        XCTAssertEqual(storedEntries().paths, [doc("b").path])
+        XCTAssertEqual(storedEntries().bookmarks, [Bookmarks.data(doc("b"))], "the late bookmark joined nothing")
+        XCTAssertEqual(makeOwnList().urls, [doc("b")], "and after a relaunch")
     }
 
     func testAListedFileFoundElsewhereMovesItsRowAndEntryInPlace() {
@@ -553,22 +641,55 @@ final class OwnRecentListTests: XCTestCase {
                        "another spelling of the same path is no move")
     }
 
+    /// A file in a Trash counts as deleted when the reader picks its row:
+    /// the entry never follows it there (no `entryMoved` into a Trash), the
+    /// stored path is tried as for a deleted file (its failure drops the
+    /// entry), and a stored path in a Trash is not opened at all. A window
+    /// that shows the file still comes forward, and nothing moves.
+    func testAFileInATrashIsNeitherFollowedNorOpenedFromThere() {
+        typealias Plan = RecentFileOpening.Plan
+        typealias Trash = RecentFileOpening.TrashLook
+        let trashed = doc(".Trash/a")
+        XCTAssertEqual(RecentFileOpening.plan(stored: doc("a"), resolved: trashed, isStale: false,
+                                              trash: Trash(resolved: true)),
+                       Plan(target: doc("a"), startsAccess: false, remakesBookmark: false, moved: false),
+                       "as if its bookmark had not resolved: no move into the Trash")
+        XCTAssertEqual(RecentFileOpening.plan(stored: doc("a"), resolved: trashed, isStale: true,
+                                              trash: Trash(resolved: true)).remakesBookmark, false)
+        XCTAssertEqual(RecentFileOpening.plan(stored: trashed, resolved: trashed, isStale: false,
+                                              trash: Trash(stored: true, resolved: true)),
+                       Plan(target: trashed, startsAccess: false, remakesBookmark: false, moved: false, opens: false),
+                       "a row that followed its document into the Trash: not opened from there")
+        XCTAssertFalse(RecentFileOpening.plan(stored: trashed, resolved: nil, isStale: false,
+                                              trash: Trash(stored: true)).opens)
+        XCTAssertEqual(RecentFileOpening.plan(stored: doc("a"), resolved: trashed, isStale: false,
+                                              trash: Trash(resolved: true), shown: [trashed]),
+                       Plan(target: trashed, startsAccess: false, remakesBookmark: false, moved: false),
+                       "an open window shows it: that window comes forward, nothing moves")
+        XCTAssertTrue(RecentFileOpening.plan(stored: trashed, resolved: nil, isStale: false,
+                                             trash: Trash(stored: true), shown: [trashed]).opens)
+        XCTAssertEqual(RecentFileOpening.plan(stored: trashed, resolved: doc("a"), isStale: false,
+                                              trash: Trash(stored: true)),
+                       Plan(target: doc("a"), startsAccess: true, remakesBookmark: false, moved: true),
+                       "put back from the Trash: the entry follows it out")
+    }
+
     func testAccessIsStartedOncePerFileAndStoppedOnlyWhenNothingShowsIt() {
         let access = makeAccess()
-        access.documentClosed()
+        access.documentClosed(doc("z"))
         XCTAssertEqual(openFilesReads, 0, "nothing held: nothing asked (the unsandboxed build)")
 
         XCTAssertTrue(access.begin(doc("a")))
         XCTAssertFalse(access.begin(doc("a")), "a second open starts nothing")
         XCTAssertEqual(starts, [doc("a")])
         openFiles = [doc("a")]
-        access.documentClosed()
+        access.documentClosed(doc("a"))
         XCTAssertEqual(stops, [], "never while a document shows it")
         openFiles = []
-        access.documentClosed()
+        access.documentClosed(doc("z"))
         XCTAssertEqual(stops, [doc("a")])
         XCTAssertEqual(access.heldCount, 0)
-        access.documentClosed()
+        access.documentClosed(doc("a"))
         XCTAssertEqual(stops, [doc("a")], "stopped once")
 
         // A failed open gives back the access it started, unless shown.
@@ -581,6 +702,292 @@ final class OwnRecentListTests: XCTestCase {
         access.openFailed(doc("c"), begun: false)
         XCTAssertEqual(stops, [doc("a"), doc("b")])
         XCTAssertEqual(starts.count, stops.count + access.heldCount, "balanced")
+    }
+
+    /// An open in flight (begun, its document not yet in the controller)
+    /// keeps its access through another window's close; once its document
+    /// showed, the usual rule (released when nothing shows the file).
+    func testAnOpenInFlightKeepsItsAccessThroughAnotherWindowsClose() {
+        let access = makeAccess()
+        XCTAssertTrue(access.begin(doc("a")))
+        openFiles = []
+        access.documentClosed(doc("b"))
+        XCTAssertEqual(stops, [], "a's document has not joined yet: its access stays")
+
+        openFiles = [doc("a")]
+        access.documentClosed(doc("c"))
+        XCTAssertFalse(access.begin(doc("a")))
+        XCTAssertEqual(starts, [doc("a")], "started exactly once")
+        XCTAssertEqual(stops, [])
+        XCTAssertEqual(access.heldCount, 1)
+
+        openFiles = []
+        access.documentClosed(doc("a"))
+        XCTAssertEqual(stops, [doc("a")], "its own close releases it")
+        XCTAssertEqual(access.heldCount, 0)
+
+        // Renamed while in flight: the mark follows the file.
+        XCTAssertTrue(access.begin(doc("d")))
+        access.fileMoved(fromKeys: [RecentDocumentsStore.fileKey(doc("d"))], to: doc("d2"))
+        access.documentClosed(doc("b"))
+        XCTAssertEqual(stops, [doc("a")])
+        access.documentClosed(doc("d2"))
+        XCTAssertEqual(stops, [doc("a"), doc("d")])
+        XCTAssertEqual(starts.count, stops.count + access.heldCount, "balanced")
+    }
+
+    func testAFailedOpenGivesItsAccessBackAtOnceThroughOtherCloses() {
+        let access = makeAccess()
+        XCTAssertTrue(access.begin(doc("a")))
+        access.documentClosed(doc("b"))
+        XCTAssertEqual(stops, [])
+        access.openFailed(doc("a"), begun: true)
+        XCTAssertEqual(stops, [doc("a")], "at once")
+        XCTAssertEqual(access.heldCount, 0)
+        access.documentClosed(doc("b"))
+        XCTAssertEqual(stops, [doc("a")], "once")
+        XCTAssertTrue(access.begin(doc("a")), "a new open starts again")
+        XCTAssertEqual(starts, [doc("a"), doc("a")])
+    }
+
+    // MARK: - Notes before launch ends
+
+    /// The sandboxed build's launch gate (`QuickMDApp.init`) holds a note
+    /// AppKit makes before the store exists, and the store's own list gets
+    /// it when the store installs its gates; AppKit's original never runs.
+    func testANoteBeforeTheStoreReachesTheOwnListAndNeverAppKit() {
+        let gate = LaunchNoteGate()
+        appKit.noteGate = { gate.note($0) }
+        appKit.noteMethodReplacedEarly = true
+        let early = appKit.openDocument(doc("early"))
+        XCTAssertEqual(appKit.originalNotes, 0, "AppKit's original never runs")
+        XCTAssertEqual(gate.heldCount, 1)
+        let own = makeOwnList()
+        XCTAssertEqual(own.urls, [])
+
+        let store = RecentDocumentsStore(environment: .forBuild(
+            isSandboxed: true, system: appKit.environment, ownList: own, access: makeAccess(), launchGate: gate))
+        store.installGates()
+        XCTAssertEqual(own.urls, [doc("early")], "the held note reaches the own list")
+        XCTAssertEqual(gate.heldCount, 0)
+        _ = appKit.openDocument(doc("later"))
+        appKit.close(early)
+        XCTAssertEqual(own.urls, [doc("early"), doc("later")])
+        XCTAssertEqual(appKit.originalNotes, 0)
+        XCTAssertEqual(appKit.urls, [], "the system's list is never written")
+    }
+
+    func testTheUnsandboxedBuildNeverAsksForTheLaunchGate() {
+        var gatesMade = 0
+        func launchGate() -> LaunchNoteGate? { gatesMade += 1; return LaunchNoteGate() }
+        let store = RecentDocumentsStore(environment: .forBuild(
+            isSandboxed: false, system: appKit.environment, ownList: makeOwnList(), access: makeAccess(),
+            launchGate: launchGate()))
+        store.installGates()
+        _ = appKit.openDocument(doc("a"))
+        XCTAssertEqual(gatesMade, 0)
+        XCTAssertEqual(appKit.originalNotes, 1, "AppKit's own note, as in 1.18.0")
+    }
+
+    // MARK: - Gone files
+
+    func testAGoneFileLeavesTheListAtLaunchAndAfterAFailedOpen() {
+        let finder = GoneFinder()
+        let own = makeOwnList(finder: finder)
+        own.note(doc("a"))
+        own.note(doc("b"))
+        own.note(doc("c"))
+        bookmarks.answerAll()
+        let store = makeStore(sandboxed: true, own: own)
+        XCTAssertEqual(store.documents, [doc("c"), doc("b"), doc("a")])
+
+        store.dropGoneEntries()
+        XCTAssertEqual(finder.asked.map(\.paths), [[doc("c").path, doc("b").path, doc("a").path]])
+        XCTAssertEqual(finder.asked.map(\.atLaunch), [true])
+        XCTAssertEqual(own.urls.count, 3, "nothing goes before the answer")
+        finder.answer(gone: [doc("b")])
+        XCTAssertEqual(own.urls, [doc("c"), doc("a")])
+        XCTAssertEqual(storedEntries().paths, [doc("c").path, doc("a").path])
+        XCTAssertEqual(store.documents, [doc("c"), doc("a")], "its row goes too")
+        XCTAssertEqual(store.shownSystemRecents(), [doc("c"), doc("a")])
+        XCTAssertNil(suite.defaults.object(forKey: RecentDocumentsStore.removedKeysDefaultsKey),
+                     "no fingerprint: it was not removed by the reader")
+
+        // A failed open asks about that file alone, not at launch.
+        store.dropIfGone(doc("a"))
+        XCTAssertEqual(finder.asked.last?.paths, [doc("a").path])
+        XCTAssertEqual(finder.asked.last?.atLaunch, false)
+        finder.answer(gone: [])
+        XCTAssertEqual(own.urls, [doc("c"), doc("a")], "not gone (a volume away): kept")
+        store.dropIfGone(doc("a"))
+        finder.answer(gone: [doc("a")])
+        XCTAssertEqual(own.urls, [doc("c")])
+        XCTAssertEqual(store.documents, [doc("c")])
+        store.dropIfGone(doc("unlisted"))
+        XCTAssertEqual(finder.asked.count, 3, "a file not listed: nothing asked")
+        XCTAssertEqual(appKit.originalNotes, 0)
+    }
+
+    /// THE rule for late answers: a file listed again, renamed or moved
+    /// since the question is never dropped by its answer, nor anything after
+    /// a clear.
+    func testALateGoneAnswerKeepsAFileListedOrMovedSinceAndAClearWins() {
+        let finder = GoneFinder()
+        let own = makeOwnList(finder: finder)
+        own.note(doc("a"))
+        own.note(doc("b"))
+        own.note(doc("c"))
+        let store = makeStore(sandboxed: true, own: own)
+
+        store.dropGoneEntries()
+        own.note(doc("a"))
+        own.move(fromKeys: [RecentDocumentsStore.fileKey(doc("b"))], to: doc("b2"))
+        finder.answer(gone: [doc("a"), doc("b2"), doc("c")])
+        XCTAssertEqual(own.urls, [doc("a"), doc("b2")], "only c, untouched since, goes")
+
+        store.dropGoneEntries()
+        store.clear()
+        XCTAssertEqual(own.urls, [])
+        finder.answer(gone: [doc("a")])
+        XCTAssertEqual(own.urls, [])
+        XCTAssertEqual(store.documents, [])
+    }
+
+    func testTheUnsandboxedBuildDropsNothingItself() {
+        let finder = GoneFinder()
+        appKit.urls = [doc("a")]
+        let store = makeStore(sandboxed: false, own: makeOwnList(finder: finder))
+        store.dropGoneEntries()
+        store.dropIfGone(doc("a"))
+        XCTAssertTrue(finder.asked.isEmpty)
+        XCTAssertEqual(store.documents, [doc("a")])
+    }
+
+    private typealias Presence = RecentFilePresence
+
+    /// `resolves`: the bookmark finds its file (at `found`, else a moved
+    /// one); `trash`: the paths a Trash holds.
+    private func probe(path: Presence.PathState = .missing, mounts: [String: Presence.MountState] = [:],
+                       recorded: (mountPoint: String, uuid: String?)? = nil,
+                       resolves: Bool = false, found: URL? = nil, trash: Set<String> = []) -> Presence.Probe {
+        let found = found ?? URL(fileURLWithPath: "/Users/someone/moved/a.md", isDirectory: false)
+        return Presence.Probe(pathState: { _ in path }, mountState: { mounts[$0] ?? .absent },
+                       recordedVolume: { _ in recorded }, resolves: { _ in resolves ? found : nil },
+                       isInTrash: { trash.contains($0.path) })
+    }
+
+    /// Deleted versus away: a missing path is GONE only on a volume that is
+    /// there now (the startup volume, or a mounted one that is the volume the
+    /// bookmark recorded) and when the bookmark does not find the file.
+    func testAFileIsGoneOnlyWhenMissingOnAVolumeThatIsThere() {
+        let bookmark = Data("bookmark".utf8)
+        let home = "/Users/someone/a.md"
+        XCTAssertEqual(Presence.judge(path: home, bookmark: nil, probe: probe(path: .exists)), .present)
+        XCTAssertEqual(Presence.judge(path: home, bookmark: nil, probe: probe()), .gone, "deleted on the startup volume")
+        XCTAssertEqual(Presence.judge(path: home, bookmark: bookmark, probe: probe(recorded: ("/", "BOOT"))), .gone)
+        XCTAssertEqual(Presence.judge(path: home, bookmark: bookmark, probe: probe(recorded: ("/", "BOOT"), resolves: true)),
+                       .present, "moved: its bookmark finds it")
+        XCTAssertEqual(Presence.judge(path: home, bookmark: nil, probe: probe(path: .unknown)), .unknown,
+                       "a look refused: kept")
+
+        let disk = "/Volumes/Disk/notes/a.md"
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: nil, probe: probe()), .unknown, "the disk is not mounted: kept")
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: nil, probe: probe(mounts: ["/Volumes/Disk": .unknown])),
+                       .unknown)
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: nil,
+                                      probe: probe(mounts: ["/Volumes/Disk": .mounted(uuid: "D1")])), .gone)
+        let recorded: (mountPoint: String, uuid: String?) = ("/Volumes/Disk", "D1")
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: bookmark,
+                                      probe: probe(mounts: ["/Volumes/Disk": .mounted(uuid: "OTHER")], recorded: recorded)),
+                       .unknown, "another disk under the same name: kept")
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: bookmark,
+                                      probe: probe(mounts: ["/Volumes/Disk": .mounted(uuid: nil)], recorded: recorded)),
+                       .unknown, "its UUID unreadable: kept")
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: bookmark,
+                                      probe: probe(mounts: ["/Volumes/Disk": .mounted(uuid: "D1")], recorded: recorded)),
+                       .gone)
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: bookmark,
+                                      probe: probe(mounts: ["/Volumes/Disk": .mounted(uuid: "D1")], recorded: recorded,
+                                                   resolves: true)), .present)
+        XCTAssertEqual(Presence.judge(path: "/Volumes/Disk 1/notes/a.md", bookmark: bookmark,
+                                      probe: probe(mounts: ["/Volumes/Disk 1": .mounted(uuid: "D2")], recorded: recorded)),
+                       .unknown, "the volume the bookmark recorded decides, not the path")
+        XCTAssertEqual(Presence.judge(path: "/net/server/a.md", bookmark: nil, probe: probe()), .unknown)
+        XCTAssertEqual(Presence.judge(path: "/Network/Servers/a.md", bookmark: nil, probe: probe()), .unknown)
+        XCTAssertEqual(Presence.judge(path: "/Volumes/a.md", bookmark: nil, probe: probe()), .unknown)
+    }
+
+    /// A file in a Trash counts as deleted: a bookmark that follows it there
+    /// (`~/.Trash`, or a volume's `.Trashes/<uid>`) does not keep its entry,
+    /// and neither does a stored path in a Trash (the row followed an open
+    /// document there). A move anywhere else still keeps it.
+    func testAFileInATrashCountsAsDeleted() {
+        let bookmark = Data("bookmark".utf8)
+        let home = "/Users/someone/a.md"
+        let homeTrash = URL(fileURLWithPath: "/Users/someone/.Trash/a.md", isDirectory: false)
+        XCTAssertEqual(Presence.judge(path: home, bookmark: bookmark,
+                                      probe: probe(recorded: ("/", "BOOT"), resolves: true, found: homeTrash,
+                                                   trash: [homeTrash.path])),
+                       .gone, "its bookmark resolves into the Trash")
+        XCTAssertEqual(Presence.judge(path: home, bookmark: bookmark,
+                                      probe: probe(recorded: ("/", "BOOT"), resolves: true, found: homeTrash)),
+                       .present, "the same place outside a Trash: moved, kept")
+        XCTAssertEqual(Presence.judge(path: homeTrash.path, bookmark: bookmark,
+                                      probe: probe(path: .exists, recorded: ("/", "BOOT"), resolves: true,
+                                                   found: homeTrash, trash: [homeTrash.path])),
+                       .gone, "its stored path is in the Trash")
+        XCTAssertEqual(Presence.judge(path: homeTrash.path, bookmark: nil,
+                                      probe: probe(path: .exists, trash: [homeTrash.path])), .gone)
+
+        let disk = "/Volumes/Disk/notes/a.md"
+        let diskTrash = URL(fileURLWithPath: "/Volumes/Disk/.Trashes/501/a.md", isDirectory: false)
+        let recorded: (mountPoint: String, uuid: String?) = ("/Volumes/Disk", "D1")
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: bookmark,
+                                      probe: probe(mounts: ["/Volumes/Disk": .mounted(uuid: "D1")], recorded: recorded,
+                                                   resolves: true, found: diskTrash, trash: [diskTrash.path])),
+                       .gone, "a volume's Trash too")
+        XCTAssertEqual(Presence.judge(path: disk, bookmark: bookmark,
+                                      probe: probe(recorded: recorded, resolves: true, found: diskTrash,
+                                                   trash: [diskTrash.path])),
+                       .unknown, "its volume is away: nothing is looked at, kept")
+    }
+
+    func testTheLaunchCheckJudgesOnlyTheStartupVolume() {
+        let bookmark = Data("bookmark".utf8)
+        XCTAssertTrue(Presence.isOnStartupVolume(path: "/Users/someone/a.md", bookmark: nil, probe: probe()))
+        XCTAssertTrue(Presence.isOnStartupVolume(path: "/private/tmp/a.md", bookmark: bookmark,
+                                                 probe: probe(recorded: ("/", "BOOT"))))
+        XCTAssertFalse(Presence.isOnStartupVolume(path: "/Volumes/Disk/a.md", bookmark: nil, probe: probe()))
+        XCTAssertFalse(Presence.isOnStartupVolume(path: "/Users/someone/a.md", bookmark: bookmark,
+                                                  probe: probe(recorded: ("/Volumes/Disk", "D1"))),
+                       "the bookmark's record decides")
+        XCTAssertFalse(Presence.isOnStartupVolume(path: "/net/server/a.md", bookmark: nil, probe: probe()))
+    }
+
+    /// The live probe on a real file in the temporary folder (the startup
+    /// volume): present, then gone once deleted. The only test here that
+    /// touches the file system.
+    func testTheLiveProbeTellsAPresentFileFromADeletedOne() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OwnRecentListTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("a.md", isDirectory: false)
+        try Data("# a\n".utf8).write(to: file)
+        let bookmark = try? ReadOnlyBookmark.make(for: file)
+        let live = Presence.Probe.live
+
+        XCTAssertEqual(Presence.judge(path: file.path, bookmark: bookmark, probe: live), .present)
+        XCTAssertTrue(Presence.isOnStartupVolume(path: file.path, bookmark: bookmark, probe: live))
+        XCTAssertEqual(live.pathState(file.appendingPathComponent("b.md").path), .missing, "ENOTDIR is missing")
+        XCTAssertEqual(live.mountState(folder.path), .unknown, "a folder on its parent's device is no mount point")
+        XCTAssertEqual(live.mountState(folder.appendingPathComponent("absent").path), .absent)
+        XCTAssertFalse(live.isInTrash(file), "a file in the temporary folder is in no Trash")
+        XCTAssertFalse(live.isInTrash(folder), "nor is a folder")
+        try FileManager.default.removeItem(at: file)
+        XCTAssertFalse(live.isInTrash(file), "a missing file: false")
+        XCTAssertEqual(Presence.judge(path: file.path, bookmark: bookmark, probe: live), .gone)
+        XCTAssertEqual(Presence.judge(path: file.path, bookmark: nil, probe: live), .gone)
     }
 
     func testTheReadOnlyBookmarkAllowsOnlyReading() {

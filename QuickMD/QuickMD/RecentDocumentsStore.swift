@@ -51,7 +51,10 @@ private let recentsLog = Logger(subsystem: "pl.falami.studio.QuickMD", category:
 /// sandboxed (App Store) build keeps its own, with read-only bookmarks
 /// (`OwnRecentList`, 1.18.1: a note on the system's list makes macOS mark the
 /// file with `com.apple.quarantine`), composed behind the same seams
-/// (`Environment.forBuild`): every rule above reads it unchanged.
+/// (`Environment.forBuild`): every rule above reads it unchanged. Two things
+/// differ because the own list CAN do them: a removed row's entry leaves it
+/// (`entriesRemoved`), and an entry whose file is gone leaves it as the
+/// system's list let it go (`dropGoneEntries`, `dropIfGone`).
 ///
 /// Originally contributed by COSMAX-JYP (https://github.com/COSMAX-JYP/quickmd).
 @MainActor
@@ -103,6 +106,16 @@ final class RecentDocumentsStore: ObservableObject {
         /// own (`migrateSystemListOnce`); `listed` runs once the rows are
         /// there. Nil: nothing to move (the unsandboxed build).
         var migrateSystemList: (@MainActor (_ listed: @MainActor () -> Void) -> Void)? = nil
+        /// The reader removed the rows of these files (`hide`, every key:
+        /// at once and the late canonical one): the sandboxed build's own
+        /// list drops their entries, path and bookmark. The system's list
+        /// has no call for one entry (the unsandboxed build: nothing).
+        var entriesRemoved: @MainActor (_ keys: [String]) -> Void = { _ in }
+        /// The sandboxed build's own list drops the entries whose file is
+        /// gone (`OwnRecentList.dropGoneEntriesAtLaunch` for `nil`,
+        /// `dropIfGone` for a URL) and gives their URLs to `dropped`, later.
+        /// Nil: the system's list drops them by itself (unsandboxed).
+        var dropGone: (@MainActor (_ only: URL?, _ dropped: @escaping @MainActor ([URL]) -> Void) -> Void)? = nil
     }
 
     /// What the store knows of a window: the file it shows (in the entry
@@ -370,6 +383,32 @@ final class RecentDocumentsStore: ObservableObject {
         environment.migrateSystemList? { [weak self] in self?.adoptSystemList() }
     }
 
+    /// The sandboxed build, once at launch (`applicationDidFinishLaunching`,
+    /// a main-queue turn after the migration): the own list's entries on the
+    /// startup volume whose file is gone leave it, judged off the main
+    /// thread (`OwnRecentList.dropGoneEntriesAtLaunch`), and their rows leave
+    /// the session list. A no-op in the unsandboxed build (the system's list
+    /// does this by itself).
+    func dropGoneEntries() {
+        environment.dropGone?(nil) { [weak self] in self?.dropRows($0) }
+    }
+
+    /// The sandboxed build, after a failed open of `url` (`DocumentOpener`,
+    /// after its message): if the file is listed and gone, its entry and its
+    /// row go. A fact about the file, like `entryMoved`: no removed key.
+    func dropIfGone(_ url: URL) {
+        environment.dropGone?(url) { [weak self] in self?.dropRows($0) }
+    }
+
+    /// The rows of files that are gone leave the session list (no removed
+    /// key: nothing to hide, the file is not there).
+    private func dropRows(_ urls: [URL]) {
+        let keys = urls.map(Self.fileKey)
+        noteChange(removed: keys)
+        documents.removeAll { keys.contains(Self.fileKey($0)) }
+        for key in keys { rowOwners[key] = nil }
+    }
+
     /// The list's entries the session list does not show yet join it at the
     /// end (the removed rows' filter applies, `shownSystemRecents`).
     private func adoptSystemList() {
@@ -510,7 +549,8 @@ final class RecentDocumentsStore: ObservableObject {
     /// another path; `RecentFileOpening.Plan.moved`): the row follows IN
     /// PLACE, as `documentMoved` renames a window's row, and so do the
     /// removed key and the list's entry. A fact about the file, never a late
-    /// answer.
+    /// answer. Never a move into a Trash: the plan treats a file there as
+    /// deleted (`RecentFileOpening.plan`), so it is dropped, not renamed.
     func entryMoved(from stored: URL, to new: URL) {
         let new = Self.entryURL(new)
         let oldKey = Self.fileKey(stored)
@@ -562,9 +602,11 @@ final class RecentDocumentsStore: ObservableObject {
     /// (`remove` never calls `clearSystem`): AppKit has no call that removes
     /// one entry, and emptying it and noting the rest again lost entries in
     /// the GUI (the oldest re-noted one, both builds; a standalone AppKit
-    /// probe confirmed the sequence is not reliable). If the file is open,
-    /// its document goes to the same policy a clear uses, so its close does
-    /// not move it to the top of the system list.
+    /// probe confirmed the sequence is not reliable). The sandboxed build's
+    /// OWN list can drop one entry, and does (`entriesRemoved`): no path and
+    /// no bookmark of a removed file stays in its defaults. If the file is
+    /// open, its document goes to the same policy a clear uses, so its close
+    /// does not move it to the top of the list.
     ///
     /// Both spellings of the file count (a symlinked folder, another letter
     /// case). Everything known without touching the file happens at once:
@@ -658,7 +700,8 @@ final class RecentDocumentsStore: ObservableObject {
 
     /// Off the session list and into the removed rows, for these keys: their
     /// rows (and their owners), the open documents showing them (refused),
-    /// their hashes.
+    /// their hashes; the sandboxed build's own entries of them go, path and
+    /// bookmark (`entriesRemoved`), so only the hash is kept.
     private func hide(_ keys: [String]) {
         noteChange(removed: keys)
         documents.removeAll { keys.contains(Self.fileKey($0)) }
@@ -666,6 +709,7 @@ final class RecentDocumentsStore: ObservableObject {
         notePolicy.refuse(openDocuments(matching: keys))
         let hashes = keys.map(StableHash.fnv1a64)
         setRemovedKeys(removedOrder.filter { !hashes.contains($0) } + hashes)
+        environment.entriesRemoved(keys)
         // And the file's remembered reading place, in every spelling known.
         environment.readingPlaces?.forget(fileKeys: keys)
     }
@@ -807,7 +851,7 @@ extension RecentDocumentsStore.Environment {
     @MainActor
     static var appKit: Self {
         forBuild(isSandboxed: SandboxAccessManager.isSandboxed, system: .systemList,
-                 ownList: .shared, access: .shared)
+                 ownList: .shared, access: .shared, launchGate: .shared)
     }
 
     /// THE switch between the two builds' recent lists (1.18.1).
@@ -825,20 +869,27 @@ extension RecentDocumentsStore.Environment {
     ///   bundled) goes on the own list with the document's file, and AppKit's
     ///   ORIGINAL `noteNewRecentDocument:` never runs (its note would make the
     ///   system's read-write bookmark: the mark). A refused note stays
-    ///   refused;
+    ///   refused. The gate itself is in place from `QuickMDApp.init` on
+    ///   (`launchGate`, installed by `installLaunchNoteGate`): the notes it
+    ///   held until now (a document opened or restored at launch) go through
+    ///   this step first, then every later one;
     /// - the clear gate empties the own list too (AppKit's own Clear Menu,
     ///   wherever one is left), except while the migration empties the
     ///   system's list (`OwnRecentList.isMigrating`): no clear policy then;
     /// - `fileMoved` moves the own entry (when it is the file's) and the
     ///   opener's access; `migrateSystemList` ends the launch for the own
-    ///   list (its cap) and moves the system's list once.
+    ///   list (its cap) and moves the system's list once;
+    /// - `entriesRemoved` drops a removed row's own entry, `dropGone` the
+    ///   entries whose file is gone.
     @MainActor
     static func forBuild(isSandboxed: Bool, system: Self,
                          ownList: @autoclosure () -> OwnRecentList,
-                         access: @autoclosure () -> RecentFileAccess) -> Self {
+                         access: @autoclosure () -> RecentFileAccess,
+                         launchGate: @autoclosure () -> LaunchNoteGate? = nil) -> Self {
         guard isSandboxed else { return system }
         let own = ownList()
         let access = access()
+        let launchGate = launchGate()
         let fileURL = system.fileURL
         let noteOnOwnList: @MainActor (AnyObject) -> Void = { document in
             if let url = fileURL(document) { own.note(url) }
@@ -851,18 +902,24 @@ extension RecentDocumentsStore.Environment {
             system.clearSystem()
         }
         environment.installGates = { allowsNote, willClear, openedAgain in
-            system.installGates(
-                { document in
-                    guard let document, allowsNote(document) else { return false }
-                    // AppKit notes on the main thread (measured); anything
-                    // else catches up there.
-                    if Thread.isMainThread {
-                        MainActor.assumeIsolated { noteOnOwnList(document) }
-                    } else {
-                        Task { @MainActor in noteOnOwnList(document) }
-                    }
-                    return false
-                },
+            let noteStep: (AnyObject?) -> Bool = { document in
+                guard let document, allowsNote(document) else { return false }
+                // AppKit notes on the main thread (measured); anything
+                // else catches up there.
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { noteOnOwnList(document) }
+                } else {
+                    Task { @MainActor in noteOnOwnList(document) }
+                }
+                return false
+            }
+            // The gate in place since launch now asks this step. The
+            // install below then finds the method replaced already and
+            // keeps that gate (`ObjCMethodGate` replaces a method once);
+            // without it (not installed at launch), it installs this step.
+            launchGate?.adopt(noteStep)
+            return system.installGates(
+                noteStep,
                 {
                     guard !own.isMigrating else { return }
                     own.removeAll()
@@ -877,6 +934,14 @@ extension RecentDocumentsStore.Environment {
         environment.migrateSystemList = { listed in
             own.launchDidEnd()
             own.migrateOnce(from: system.systemRecents, clearSystemList: system.clearSystem, listed: listed)
+        }
+        environment.entriesRemoved = { own.remove(keys: $0) }
+        environment.dropGone = { url, dropped in
+            if let url {
+                own.dropIfGone(url, dropped)
+            } else {
+                own.dropGoneEntriesAtLaunch(dropped)
+            }
         }
         return environment
     }
@@ -931,7 +996,7 @@ extension RecentDocumentsStore.Environment {
                     recentsLog.error("Recent list open gate not installed: openDocumentWithContentsOfURL:display:completionHandler: not found or of another shape; a removed or cleared open document opened again from outside is not listed")
                 }
                 if !notes {
-                    recentsLog.error("Recent list note gate not installed: noteNewRecentDocument: not found or of another shape; documents open at a clear are listed again when they close")
+                    recentsLog.error("Recent list note gate not installed: noteNewRecentDocument: not found or of another shape; documents open at a clear are listed again when they close, and the sandboxed (App Store) build lets AppKit note every document on the system's recent list, which makes macOS mark the file with com.apple.quarantine again")
                 }
                 if !clears {
                     recentsLog.error("Recent list clear gate not installed: clearRecentDocuments: not found or of another shape; the system's own Clear Menu does not clear the sidebar")
@@ -941,6 +1006,36 @@ extension RecentDocumentsStore.Environment {
             defaults: .standard,
             resolveCanonicalPath: { url, done in RecentDocumentsStore.resolveCanonicalPath(url, done) },
             readingPlaces: .shared)
+    }
+}
+
+extension RecentDocumentsStore {
+    /// The sandboxed build's note gate, from `QuickMDApp.init` on (1.18.1):
+    /// AppKit's `noteNewRecentDocument:` is replaced on
+    /// `NSDocumentController` itself — the CLASS, so the shared controller is
+    /// not touched before launch ends (constraint 32) — before any document
+    /// can be opened. Why: Apple documents `application:openFiles:` (the
+    /// launch document) before `applicationDidFinishLaunching:`, where the
+    /// store's gates go in, and AppKit notes a document when it joins the
+    /// controller; one note on the system's list is enough to mark the file.
+    /// On macOS 27.2.1 no note came before it (measured: a document given at
+    /// launch, a restored window); macOS 13 to 26 cannot be measured here,
+    /// so the gate holds whatever comes earlier. Until the
+    /// store adopts it (`Environment.forBuild`) the gate holds every note
+    /// and AppKit's original never runs. The unsandboxed build installs
+    /// nothing here (its gates go in at launch end, as in 1.18.0). Returns
+    /// whether the gate is in place.
+    @discardableResult
+    nonisolated static func installLaunchNoteGate(isSandboxed: Bool,
+                                                  on cls: AnyClass = NSDocumentController.self,
+                                                  gate: LaunchNoteGate = .shared) -> Bool {
+        guard isSandboxed else { return false }
+        let installed = gate.install(#selector(NSDocumentController.noteNewRecentDocument(_:)), on: cls)
+        // Cold path, once per process: Release logs it too.
+        if !installed {
+            recentsLog.error("Recent list note gate not installed at launch: noteNewRecentDocument: not found or of another shape; this sandboxed (App Store) build would let AppKit note documents on the system's recent list, which makes macOS mark each file with com.apple.quarantine")
+        }
+        return installed
     }
 }
 

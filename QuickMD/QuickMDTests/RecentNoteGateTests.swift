@@ -4,8 +4,9 @@ import ObjectiveC
 /// `RecentNotePolicy` (which documents AppKit may note after a clear) and
 /// `ObjCMethodGate` (the runtime replacement that asks it). The gate is
 /// tested only on test-only NSObject subclasses defined here, each test with
-/// its own class (a replacement lasts for the process); nothing here touches
-/// `NSDocumentController`. No waits, no clock.
+/// its own class (a replacement lasts for the process); of
+/// `NSDocumentController` only the shapes of the two methods the app
+/// replaces are read (no instance, nothing replaced). No waits, no clock.
 final class RecentNoteGateTests: XCTestCase {
 
     private final class FakeDocument: NSObject {}
@@ -174,6 +175,82 @@ final class RecentNoteGateTests: XCTestCase {
         XCTAssertEqual(target.count(3), 3)
     }
 
+    // MARK: - AppKit's methods
+
+    /// The gates replace these two methods of AppKit's document controller
+    /// as `- (void)name:(id)sender`; if a macOS changed either, the gate
+    /// would not be installed (logged) and the sandboxed build would let
+    /// AppKit note files on the system's list, which marks them with
+    /// `com.apple.quarantine`. This says so in CI, on every macOS it runs.
+    func testTheDocumentControllersRecentListMethodsHaveTheShapeTheGatesReplace() throws {
+        for selector in [#selector(NSDocumentController.noteNewRecentDocument(_:)),
+                         #selector(NSDocumentController.clearRecentDocuments(_:))] {
+            let method = try XCTUnwrap(class_getInstanceMethod(NSDocumentController.self, selector),
+                                       "\(NSStringFromSelector(selector)) exists")
+            let encoding = String(cString: try XCTUnwrap(method_getTypeEncoding(method)))
+            XCTAssertEqual(encoding.filter { !$0.isNumber }, "v@:@", "\(NSStringFromSelector(selector)): \(encoding)")
+        }
+    }
+
+    // MARK: - The launch gate
+
+    /// Before the store adopts it, a note is held (each document once, in
+    /// order) and AppKit's original never runs; adopting drains the held
+    /// notes through the store's step first; from then on the step answers.
+    func testTheLaunchGateHoldsNotesUntilAdoptedThenTheStepGetsThemInOrder() {
+        let gate = LaunchNoteGate()
+        XCTAssertTrue(gate.install(#selector(LaunchGateTarget.noteNewRecentDocument(_:)), on: LaunchGateTarget.self))
+        let target = LaunchGateTarget()
+        let a = FakeDocument()
+        let b = FakeDocument()
+        target.noteNewRecentDocument(a)
+        target.noteNewRecentDocument(b)
+        target.noteNewRecentDocument(a)
+        target.noteNewRecentDocument(nil)
+        XCTAssertEqual(target.received.count, 0, "AppKit's original never runs before the store")
+        XCTAssertEqual(gate.heldCount, 2, "each document once")
+
+        var stepped: [AnyObject?] = []
+        gate.adopt { stepped.append($0); return false }
+        XCTAssertEqual(stepped.count, 2)
+        XCTAssertTrue(stepped.first! === a && stepped.last! === b, "in the order they came")
+        XCTAssertEqual(gate.heldCount, 0)
+        target.noteNewRecentDocument(b)
+        XCTAssertEqual(stepped.count, 3)
+        XCTAssertEqual(target.received.count, 0, "the sandboxed step never lets the original run")
+
+        // A step that allows (no such step in the app): the original runs.
+        gate.adopt { _ in true }
+        target.noteNewRecentDocument(a)
+        XCTAssertEqual(target.received.count, 1)
+    }
+
+    /// Installed from `QuickMDApp.init` in the sandboxed build only: the
+    /// unsandboxed build keeps AppKit's method untouched (1.18.0's timing).
+    func testTheLaunchGateIsInstalledInTheSandboxedBuildOnly() throws {
+        let selector = #selector(LaunchGateTargetUnsandboxed.noteNewRecentDocument(_:))
+        let unsandboxedGate = LaunchNoteGate()
+        let before = method_getImplementation(try XCTUnwrap(class_getInstanceMethod(LaunchGateTargetUnsandboxed.self,
+                                                                                    selector)))
+        XCTAssertFalse(RecentDocumentsStore.installLaunchNoteGate(isSandboxed: false, on: LaunchGateTargetUnsandboxed.self,
+                                                                  gate: unsandboxedGate))
+        let after = method_getImplementation(try XCTUnwrap(class_getInstanceMethod(LaunchGateTargetUnsandboxed.self,
+                                                                                   selector)))
+        XCTAssertEqual(before, after, "nothing replaced")
+        let unsandboxed = LaunchGateTargetUnsandboxed()
+        unsandboxed.noteNewRecentDocument(FakeDocument())
+        XCTAssertEqual(unsandboxed.received.count, 1)
+        XCTAssertEqual(unsandboxedGate.heldCount, 0)
+
+        let sandboxedGate = LaunchNoteGate()
+        XCTAssertTrue(RecentDocumentsStore.installLaunchNoteGate(isSandboxed: true, on: LaunchGateTargetSandboxed.self,
+                                                                 gate: sandboxedGate))
+        let sandboxed = LaunchGateTargetSandboxed()
+        sandboxed.noteNewRecentDocument(FakeDocument())
+        XCTAssertEqual(sandboxed.received.count, 0)
+        XCTAssertEqual(sandboxedGate.heldCount, 1)
+    }
+
     func testAMissingMethodOrAnotherShapeIsReportedAndChangesNothing() throws {
         let target = GateTargetD()
         let cls: AnyClass = try XCTUnwrap(object_getClass(target))
@@ -246,4 +323,21 @@ private class GateTargetE: NSObject {
 private class GateTargetD: NSObject {
     /// Another shape (returns a value, takes an integer): never replaced.
     @objc dynamic func count(_ value: Int) -> Int { value }
+}
+
+/// AppKit's note method by name (`noteNewRecentDocument:`), on classes of
+/// their own.
+private class LaunchGateTarget: NSObject {
+    var received: [AnyObject?] = []
+    @objc dynamic func noteNewRecentDocument(_ document: AnyObject?) { received.append(document) }
+}
+
+private class LaunchGateTargetUnsandboxed: NSObject {
+    var received: [AnyObject?] = []
+    @objc dynamic func noteNewRecentDocument(_ document: AnyObject?) { received.append(document) }
+}
+
+private class LaunchGateTargetSandboxed: NSObject {
+    var received: [AnyObject?] = []
+    @objc dynamic func noteNewRecentDocument(_ document: AnyObject?) { received.append(document) }
 }
