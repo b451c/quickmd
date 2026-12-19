@@ -15,9 +15,12 @@ import Foundation
 /// - the folder is asked for at most once per press: an entry that still
 ///   fails after the question says why, never a second panel;
 /// - the reader declined (or closed the panel): nothing at all, no toast;
-/// - the reader granted another folder, or a grant that does not make the
-///   file writable after all (an ACL entry that denies): the read-only
-///   refusal, once.
+/// - the reader granted another folder: QuickMD says it has no access to
+///   the document's folder (the file is not read-only; the app lacks its
+///   folder), once;
+/// - the document's folder is granted but the file still cannot be written
+///   (an ACL entry that denies, a group the reader is not in after all): the
+///   read-only refusal of the second attempt, once; there it is true.
 /// Pure: the view (`MarkdownView.enterSourceEdit`) carries the steps out, the
 /// tests drive the same steps with a real session and broker
 /// (`SourceEditEntryTests`).
@@ -44,14 +47,20 @@ enum SourceEditEntry {
         return .say(refusal.message)
     }
 
-    /// After the folder question. `refusal`: the attempt that led to it
-    /// (`.needsFolderAccess`, whose message is the read-only sentence).
-    static func next(after answer: FolderAccessBroker.EditAccess,
-                     refusal: SourceEditSession.EnterRefusal) -> Next {
+    /// After the folder question. `documentName`: the document as the
+    /// panel named it (`documentURL.lastPathComponent`: the bundle's name for
+    /// a TextBundle).
+    static func next(after answer: FolderAccessBroker.EditAccess, documentName: String) -> Next {
         switch answer {
         case .granted: return .enterAgain
         case .declined: return .nothing
-        case .grantedElsewhere: return .say(refusal.message)
+        case .grantedElsewhere: return .say(noAccessToTheFolder(of: documentName))
         }
+    }
+
+    /// Said only when the folder question ended with ANOTHER folder chosen:
+    /// "… is read-only." would be untrue there (1.18.1).
+    static func noAccessToTheFolder(of documentName: String) -> String {
+        L10n.tr("QuickMD has no access to the folder of \u{201C}\(documentName)\u{201D}.")
     }
 }

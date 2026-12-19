@@ -1636,7 +1636,7 @@ struct MarkdownView: View {
             showToast(message)
             return
         case .askForFolder:
-            if let refusal { askForFolderThenEnter(refusal, atLine: line, sideBySide: sideBySide) }
+            askForFolderThenEnter(atLine: line, sideBySide: sideBySide)
             return
         case .enterAgain, .nothing:
             return
@@ -1657,15 +1657,16 @@ struct MarkdownView: View {
     /// (1.18.1: reached through a read-only bookmark). The reader pressed to
     /// edit, so the document's folder is asked for (explicit, through the
     /// broker: once per folder, never inside a package), then the editor
-    /// opens as they asked. Declined: nothing. Another folder granted: the
-    /// read-only refusal (`SourceEditEntry`).
-    private func askForFolderThenEnter(_ refusal: SourceEditSession.EnterRefusal, atLine line: Int?,
-                                       sideBySide: Bool) {
+    /// opens as they asked. Declined: nothing. Another folder granted: "no
+    /// access to the folder of …", naming the document as the panel did
+    /// (`SourceEditEntry`).
+    private func askForFolderThenEnter(atLine line: Int?, sideBySide: Bool) {
         guard let location else { return }
+        let documentName = location.documentURL.lastPathComponent
         Task { @MainActor in
             let answer = await SandboxAccessManager.shared.requestEditAccess(
-                forFileAt: location.contentURL, documentName: location.documentURL.lastPathComponent)
-            switch SourceEditEntry.next(after: answer, refusal: refusal) {
+                forFileAt: location.contentURL, documentName: documentName)
+            switch SourceEditEntry.next(after: answer, documentName: documentName) {
             case .enterAgain:
                 // The window may have closed, or editing begun, meanwhile.
                 guard !isClosed, hostWindow != nil, !editSession.isActive else { return }

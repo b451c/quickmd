@@ -3633,6 +3633,23 @@
         }
       }
     },
+    "QuickMD has no access to the folder of “%@”." : {
+      "comment" : "Message shown after the folder chooser of Source Edit when the reader chose a folder that does not hold the document (App Store build): QuickMD still cannot save it. %@ is the document's name, as in the folder chooser's message; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD nie ma dostępu do folderu, w którym jest „%@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD无法访问“%@”所在的文件夹。"
+          }
+        }
+      }
+    },
     "QuickMD Help" : {
       "comment" : "Help menu item: opens QuickMD's page on GitHub.",
       "localizations" : {
