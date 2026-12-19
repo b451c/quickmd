@@ -35,6 +35,12 @@ struct QuickMDApp: App {
         // macOS mark the file (`DocumentWindowRestoration`). Before the first
         // document encodes its state.
         DocumentWindowRestoration.install()
+        // Sandboxed build: AppKit's note on the system's recent list (which
+        // makes macOS mark the file) is held from here on, before a document
+        // opened or restored at launch can be noted; the recent list adopts
+        // the gate at launch end. On the class: the shared controller is not
+        // touched here (constraint 32).
+        RecentDocumentsStore.installLaunchNoteGate(isSandboxed: SandboxAccessManager.isSandboxed)
     }
 
     var body: some Scene {
@@ -288,11 +294,20 @@ extension QuickMDAppDelegate {
     /// The recent list's gates go in here too, before any reader's action can
     /// clear (`RecentDocumentsStore.installGates`), then the sandboxed build's
     /// one-time move of the system's list to its own (a no-op unsandboxed).
+    /// The sandboxed build then drops the recent entries whose file is gone,
+    /// one main-queue turn later (after launch's own turn, which opened the
+    /// launch documents' windows), judged off the main thread on the recent
+    /// list's queue, behind the migration's bookmarks.
     @MainActor
     func applicationDidFinishLaunching(_ notification: Notification) {
         OpenRecentMenu.shared.install()
         RecentDocumentsStore.shared.installGates()
         RecentDocumentsStore.shared.migrateSystemListOnce()
+        if SandboxAccessManager.isSandboxed {
+            DispatchQueue.main.async {
+                RecentDocumentsStore.shared.dropGoneEntries()
+            }
+        }
         #if DEBUG
         OpenRecentMenuDump.runIfAsked()
         #endif
@@ -301,25 +316,37 @@ extension QuickMDAppDelegate {
     /// The Dock's menu: in the sandboxed build the recent documents of the
     /// own list (`OpenRecentMenu.dockMenu`), which the system's list no
     /// longer holds; nil in the unsandboxed build, where AppKit lists the
-    /// system's recent documents in the Dock itself. SwiftUI's application
-    /// delegate passes this on to the adaptor's delegate (measured on
-    /// macOS 27.2.1 through `NSApp.delegate`, the object AppKit asks).
+    /// system's recent documents in the Dock itself — answered before
+    /// `OpenRecentMenu.shared` (and the store) is created. SwiftUI's
+    /// application delegate passes this on to the adaptor's delegate
+    /// (measured on macOS 27.2.1 through `NSApp.delegate`, the object AppKit
+    /// asks).
     @MainActor
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        OpenRecentMenu.shared.dockMenu()
+        OpenRecentMenu.dockMenu(isSandboxed: SandboxAccessManager.isSandboxed, of: .shared)
     }
 }
 
 #if DEBUG
-/// CI's check of File ▸ Open Recent on the macOS versions the development
-/// Mac cannot run (13 to 26; `.github/scripts/open-recent-check.sh`).
-/// Launched with `-QMDMenuDump <seconds>`, the app puts two files it creates
-/// in its temporary directory on the own list (alone: the list is emptied
-/// first; the sandboxed build's list, so meant for a sandboxed Debug build),
-/// waits, does what opening the File menu does (`menuNeedsUpdate` of the
-/// File menu, then of its submenus), writes the File menu
-/// (`OpenRecentMenu.dumpLines`) to standard output and to
-/// `open-recent-dump.txt` in its temporary directory, and quits.
+/// CI's check of File ▸ Open Recent and the Dock menu on the macOS versions
+/// the development Mac cannot run (13 to 26;
+/// `.github/scripts/open-recent-check.sh`). Launched with
+/// `-QMDMenuDump <seconds>`, the app puts two files it creates in its
+/// temporary directory on the own list (alone: the list is emptied first;
+/// the sandboxed build's list, so meant for a sandboxed Debug build), waits,
+/// then writes to standard output and to `open-recent-dump.txt` in its
+/// temporary directory, and quits:
+/// 1. section `file`: the File menu after what opening it does
+///    (`menuNeedsUpdate` of the File menu, then of its submenus;
+///    `OpenRecentMenu.dumpLines`);
+/// 2. section `dock`: the Dock menu asked as AppKit asks it, from
+///    `NSApp.delegate` (SwiftUI's delegate, which must pass
+///    `applicationDockMenu:` on to ours): `@dock<TAB>responds 0|1<TAB>menu 0|1`,
+///    then its items;
+/// 3. `@clear<TAB>title<TAB>action`: Open Recent's Clear Menu chosen as the
+///    reader chooses it (`performActionForItem`), or `@clear<TAB>none`;
+/// 4. sections `fileAfterClear` and `dockAfterClear`: the same two again.
+/// Every section starts with `@section<TAB>name`; `#` lines are comments.
 @MainActor
 enum OpenRecentMenuDump {
     static let argument = "QMDMenuDump"
@@ -339,19 +366,16 @@ enum OpenRecentMenuDump {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             var lines = ["# QMDMenuDump: File menu at launch"]
             lines += (fileMenu().map { OpenRecentMenu.dumpLines(of: $0) } ?? ["# no File menu"]).map { "# " + $0 }
-            if let file = fileMenu() {
-                file.delegate?.menuNeedsUpdate?(file)
-                file.update()
-            }
             lines.append("# QMDMenuDump: File menu after the update opening it makes")
-            if let file = fileMenu() {
-                for case let submenu? in file.items.map(\.submenu) {
-                    submenu.delegate?.menuNeedsUpdate?(submenu)
-                }
-                lines += OpenRecentMenu.dumpLines(of: file)
-            } else {
-                lines.append("# no File menu")
-            }
+            lines += openedFileMenu(section: "file")
+            lines.append("# QMDMenuDump: Dock menu, asked through NSApp.delegate")
+            lines += dockMenu(section: "dock")
+            lines.append("# QMDMenuDump: Clear Menu of Open Recent, chosen")
+            lines.append(chooseClearMenu())
+            lines.append("# QMDMenuDump: File menu after Clear Menu")
+            lines += openedFileMenu(section: "fileAfterClear")
+            lines.append("# QMDMenuDump: Dock menu after Clear Menu")
+            lines += dockMenu(section: "dockAfterClear")
             lines.append("# QMDMenuDump: end")
             let text = lines.joined(separator: "\n") + "\n"
             FileHandle.standardOutput.write(Data(text.utf8))
@@ -359,6 +383,41 @@ enum OpenRecentMenuDump {
                             atomically: true, encoding: .utf8)
             NSApp.terminate(nil)
         }
+    }
+
+    /// What opening the File menu does, then the File menu.
+    private static func openedFileMenu(section: String) -> [String] {
+        guard let file = fileMenu() else { return ["@section\t\(section)", "# no File menu"] }
+        file.delegate?.menuNeedsUpdate?(file)
+        file.update()
+        for case let submenu? in file.items.map(\.submenu) {
+            submenu.delegate?.menuNeedsUpdate?(submenu)
+        }
+        return ["@section\t\(section)"] + OpenRecentMenu.dumpLines(of: file)
+    }
+
+    /// The Dock menu as AppKit gets it: from the application's delegate.
+    private static func dockMenu(section: String) -> [String] {
+        let delegate = NSApp.delegate
+        let responds = (delegate as AnyObject?)?.responds(to: #selector(NSApplicationDelegate.applicationDockMenu(_:))) ?? false
+        let menu = delegate?.applicationDockMenu?(NSApp)
+        return ["@section\t\(section)", "@dock\t\(responds ? 1 : 0)\t\(menu == nil ? 0 : 1)"]
+            + (menu.map { OpenRecentMenu.dumpLines(of: $0) } ?? [])
+    }
+
+    /// Open Recent's Clear Menu (ours or, if it came back, the system's),
+    /// chosen as a click chooses it.
+    private static func chooseClearMenu() -> String {
+        let openDocument = #selector(NSDocumentController.openDocument(_:))
+        let clears = [NSSelectorFromString("clearMenu:"), #selector(NSDocumentController.clearRecentDocuments(_:))]
+        guard let file = fileMenu(), let open = file.items.firstIndex(where: { $0.action == openDocument }),
+              open + 1 < file.numberOfItems, let recent = file.item(at: open + 1)?.submenu,
+              let index = recent.items.firstIndex(where: { $0.action.map(clears.contains) ?? false }) else {
+            return "@clear\tnone"
+        }
+        let item = recent.items[index]
+        recent.performActionForItem(at: index)
+        return "@clear\t\(item.title)\t\(item.action.map(NSStringFromSelector) ?? "-")"
     }
 
     /// The top-level menu holding Open… (`openDocument:`): File, by action,

@@ -34,6 +34,12 @@ import AppKit
 /// - Once, at launch: the system's list moves here (`migrateOnce`), then the
 ///   system's list is emptied without the store's clear policy
 ///   (`isMigrating`, read by the clear gate).
+/// - A row the reader removes takes its entry with it, path and bookmark
+///   (`remove(keys:)`); the store keeps only a hash of the path.
+/// - An entry whose file is GONE (`RecentFilePresence`: deleted, not on a
+///   volume that is merely away) leaves the list, as the system's list let
+///   it go in 1.18.0: once at launch for the startup volume
+///   (`dropGoneEntriesAtLaunch`) and after a failed open (`dropIfGone`).
 @MainActor
 final class OwnRecentList {
     struct Entry: Equatable {
@@ -56,6 +62,14 @@ final class OwnRecentList {
         /// answers on the main actor, later; nil when it cannot be made.
         /// TOUCHES THE FILE.
         var makeBookmark: @MainActor (URL, @escaping @MainActor (Data?) -> Void) -> Void
+        /// Judges `entries` OFF the main thread (`RecentFilePresence`) and
+        /// answers on the main actor, later, with the paths of those whose
+        /// file is GONE. `atLaunch`: only entries on the startup volume are
+        /// judged (no other volume is touched without a reader's click).
+        /// TOUCHES THE FILES. Default: never answers (tests that are not
+        /// about it).
+        var findGone: @MainActor (_ entries: [Entry], _ atLaunch: Bool,
+                                  _ answer: @escaping @MainActor (_ gonePaths: [String]) -> Void) -> Void = { _, _, _ in }
     }
 
     /// The defaults key of the list: an array of dictionaries, `path` (a
@@ -74,6 +88,11 @@ final class OwnRecentList {
     /// True only while the migration empties the system's list: the clear
     /// gate then runs no clear policy (`Environment.forBuild`).
     private(set) var isMigrating = false
+    /// Gone-file checks still to answer (`dropGone`), each with the files
+    /// noted, moved or found again since it was asked: an answer never drops
+    /// those (the file may be back). A clear empties it (THE rule for late
+    /// answers, as for bookmarks).
+    private var goneChecks: [UUID: Set<String>] = [:]
     #if DEBUG
     /// Bookmarks asked so far (tests: a file is touched only when needed).
     private(set) var bookmarksAsked = 0
@@ -105,6 +124,7 @@ final class OwnRecentList {
         entries.insert(Entry(path: url.path, bookmark: existing?.bookmark), at: 0)
         trim()
         write()
+        touchedSinceChecks([key])
         if existing?.bookmark == nil, tickets[key] == nil {
             askBookmark(of: url, key: key)
         }
@@ -114,15 +134,49 @@ final class OwnRecentList {
     func refreshBookmark(for url: URL) {
         let key = RecentDocumentsStore.fileKey(url)
         guard index(of: key) != nil else { return }
+        touchedSinceChecks([key])
         askBookmark(of: url, key: key)
     }
 
-    /// Empties the list; every bookmark still to come is dropped.
+    /// Empties the list; every bookmark and gone-file answer still to come
+    /// is dropped.
     func removeAll() {
         tickets.removeAll()
+        goneChecks.removeAll()
         guard !entries.isEmpty else { return }
         entries.removeAll()
         write()
+    }
+
+    /// The reader removed these files' rows (`RecentDocumentsStore.remove`,
+    /// every spelling known, the late canonical one included): their entries
+    /// go, path AND bookmark, at once, and a bookmark still to come for them
+    /// joins nothing. What stays of a removed file is the store's removed
+    /// key, a hash of its path (PRIVACY.md: "a fingerprint of its path, not
+    /// the path"). Opening the file again lists it again (a note).
+    func remove(keys: [String]) {
+        for key in keys { tickets[key] = nil }
+        let count = entries.count
+        entries.removeAll { keys.contains(Self.key(of: $0)) }
+        guard entries.count != count else { return }
+        write()
+    }
+
+    /// Once at launch (`RecentDocumentsStore.dropGoneEntries`): every entry
+    /// on the startup volume whose file is gone leaves the list
+    /// (`Environment.findGone`, off the main thread; an entry on another
+    /// volume waits for a click, `dropIfGone`). `dropped` gets their URLs,
+    /// for the session list.
+    func dropGoneEntriesAtLaunch(_ dropped: @escaping @MainActor ([URL]) -> Void) {
+        dropGone(entries, atLaunch: true, dropped)
+    }
+
+    /// The open of `url` failed (`DocumentOpener`): if it is listed and its
+    /// file is gone, its entry leaves the list and `dropped` gets its URL.
+    /// Nothing for a file that is not listed.
+    func dropIfGone(_ url: URL, _ dropped: @escaping @MainActor ([URL]) -> Void) {
+        guard let index = index(of: RecentDocumentsStore.fileKey(url)) else { return }
+        dropGone([entries[index]], atLaunch: false, dropped)
     }
 
     /// A listed file was renamed or moved: its entry follows IN PLACE (the
@@ -140,6 +194,7 @@ final class OwnRecentList {
             .map(\.element)
         for key in oldKeys { tickets[key] = nil }
         write()
+        touchedSinceChecks(oldKeys + [newKey])
         askBookmark(of: new, key: newKey)
     }
 
@@ -208,6 +263,33 @@ final class OwnRecentList {
         entries.firstIndex { Self.key(of: $0) == key }
     }
 
+    /// Asks which of `asked` are gone; the answer drops those still listed
+    /// and not noted, moved or found again since (`goneChecks`).
+    private func dropGone(_ asked: [Entry], atLaunch: Bool,
+                          _ dropped: @escaping @MainActor ([URL]) -> Void) {
+        guard !asked.isEmpty else { return }
+        let check = UUID()
+        goneChecks[check] = []
+        environment.findGone(asked, atLaunch) { [weak self] gonePaths in
+            guard let self, let touched = self.goneChecks.removeValue(forKey: check) else { return }
+            var keys: [String] = []
+            var urls: [URL] = []
+            for path in gonePaths {
+                let key = RecentDocumentsStore.fileKey(path: path)
+                guard !touched.contains(key), !keys.contains(key), let index = self.index(of: key) else { continue }
+                keys.append(key)
+                urls.append(URL(fileURLWithPath: self.entries[index].path, isDirectory: false))
+            }
+            guard !keys.isEmpty else { return }
+            self.remove(keys: keys)
+            dropped(urls)
+        }
+    }
+
+    private func touchedSinceChecks(_ keys: [String]) {
+        for check in goneChecks.keys { goneChecks[check]?.formUnion(keys) }
+    }
+
     /// Asks the file's bookmark; it joins the entry of `key` only while this
     /// ask is the file's latest (THE rule for late answers: a clear, a newer
     /// ask or a rename since wins). `then` runs after every answer.
@@ -267,8 +349,9 @@ extension OwnRecentList {
 
 extension OwnRecentList.Environment {
     /// The app's defaults, the document controller's number, bookmarks made
-    /// on the recent list's own queue (`RecentDocumentsStore.resolutionQueue`:
-    /// a volume that went away holds that queue, never the main thread).
+    /// and gone files judged on the recent list's own queue
+    /// (`RecentDocumentsStore.resolutionQueue`: a volume that went away
+    /// holds that queue, never the main thread).
     static var live: Self {
         Self(
             defaults: .standard,
@@ -282,6 +365,142 @@ extension OwnRecentList.Environment {
                     if scoped { url.stopAccessingSecurityScopedResource() }
                     Task { @MainActor in done(data) }
                 }
+            },
+            findGone: { entries, atLaunch, answer in
+                // The same queue: a launch check runs after the migration's
+                // bookmarks, and a volume that hangs holds this queue only.
+                RecentDocumentsStore.resolutionQueue.async {
+                    let probe = RecentFilePresence.Probe.live
+                    let gone = entries.filter { entry in
+                        (!atLaunch || RecentFilePresence.isOnStartupVolume(path: entry.path, bookmark: entry.bookmark,
+                                                                            probe: probe))
+                            && RecentFilePresence.judge(path: entry.path, bookmark: entry.bookmark, probe: probe) == .gone
+                    }.map(\.path)
+                    Task { @MainActor in answer(gone) }
+                }
+            })
+    }
+}
+
+/// Whether a listed file is GONE (deleted), PURE over an injected
+/// `Probe`, so the rule is tested without a file, a volume or a bookmark.
+///
+/// Why: 1.18.0's list was the system's, which dropped an entry whose file
+/// was deleted; the own list (1.18.1) must too, or a deleted file stays in
+/// Open Recent, the Dock menu and the sidebar and fails at every click. But a
+/// file on a volume that is merely NOT MOUNTED (an external disk, a server)
+/// looks the same from its path, and its entry must stay.
+///
+/// The rule, in this order (each step only when the one before did not
+/// decide):
+/// 1. the stored path exists: PRESENT. Only `ENOENT` / `ENOTDIR` count as
+///    missing; any other answer (the sandbox refusing a look) is UNKNOWN;
+/// 2. the file's volume: the mount point and UUID the bookmark recorded
+///    (read from its data; nothing resolved, nothing mounted), else from the
+///    path: `/Volumes/<name>` for a path below it, none for a path below
+///    `/net` or `/Network` (UNKNOWN), the startup volume `/` for any other.
+///    A volume other than `/` must be mounted NOW (its mount point is a
+///    folder on another device than its parent folder) and, when the
+///    bookmark recorded a UUID, be that volume (not another disk under the
+///    same name); otherwise UNKNOWN (the volume is away);
+/// 3. the bookmark still resolves (the file was moved or renamed): PRESENT;
+/// 4. otherwise GONE.
+/// Only GONE drops an entry; UNKNOWN keeps it.
+enum RecentFilePresence {
+    enum Answer: Equatable { case present, gone, unknown }
+
+    /// A look at a path (`stat`).
+    enum PathState: Equatable { case exists, missing, unknown }
+
+    /// A volume's mount point now: mounted (with its UUID when readable),
+    /// absent (no such folder), or anything else (unknown).
+    enum MountState: Equatable { case mounted(uuid: String?), absent, unknown }
+
+    /// The file system, injected (the live one is `Probe.live`).
+    struct Probe {
+        var pathState: (String) -> PathState
+        var mountState: (_ mountPoint: String) -> MountState
+        /// The volume a bookmark recorded (mount point, UUID), read from its
+        /// data alone; nil when it holds none.
+        var recordedVolume: (Data) -> (mountPoint: String, uuid: String?)?
+        /// The bookmark resolves to a file now. TOUCHES THE FILE SYSTEM.
+        var resolves: (Data) -> Bool
+    }
+
+    /// The startup volume's mount point.
+    static let startupVolume = "/"
+
+    static func judge(path: String, bookmark: Data?, probe: Probe) -> Answer {
+        switch probe.pathState(path) {
+        case .exists: return .present
+        case .unknown: return .unknown
+        case .missing: break
+        }
+        guard let volume = volume(path: path, bookmark: bookmark, probe: probe) else { return .unknown }
+        if volume.mountPoint != startupVolume {
+            guard case .mounted(let uuid) = probe.mountState(volume.mountPoint) else { return .unknown }
+            if let recorded = volume.uuid, uuid != recorded { return .unknown }
+        }
+        if let bookmark, probe.resolves(bookmark) { return .present }
+        return .gone
+    }
+
+    /// The entry's file is on the startup volume (by its bookmark's record,
+    /// else by its path): the launch check judges only those, so no other
+    /// volume is woken, mounted or asked for permission without a click.
+    static func isOnStartupVolume(path: String, bookmark: Data?, probe: Probe) -> Bool {
+        volume(path: path, bookmark: bookmark, probe: probe)?.mountPoint == startupVolume
+    }
+
+    /// Step 2's volume, before anything is looked at.
+    private static func volume(path: String, bookmark: Data?,
+                               probe: Probe) -> (mountPoint: String, uuid: String?)? {
+        if let bookmark, let recorded = probe.recordedVolume(bookmark) { return recorded }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard let first = parts.first else { return nil }
+        switch first {
+        case "Volumes": return parts.count > 2 ? ("/Volumes/\(parts[1])", nil) : nil
+        case "net", "Network": return nil
+        default: return (startupVolume, nil)
+        }
+    }
+}
+
+extension RecentFilePresence.Probe {
+    /// `stat`, the mount point against its parent folder's device, the
+    /// bookmark's recorded volume (`URL.resourceValues(forKeys:fromBookmarkData:)`,
+    /// measured: a read-only bookmark records `/` and the startup volume's
+    /// UUID for a file there, `/Volumes/<name>` and that disk's UUID for one
+    /// on an external disk, and keeps them after the file is deleted), and
+    /// the bookmark resolved as `ReadOnlyBookmark.resolve` does but never
+    /// mounting a volume or showing a dialog (a judgement is no click).
+    /// Off the main thread only.
+    static var live: Self {
+        Self(
+            pathState: { path in
+                var info = stat()
+                if stat(path, &info) == 0 { return .exists }
+                return errno == ENOENT || errno == ENOTDIR ? .missing : .unknown
+            },
+            mountState: { mountPoint in
+                var point = stat()
+                guard stat(mountPoint, &point) == 0 else { return errno == ENOENT ? .absent : .unknown }
+                var parent = stat()
+                let parentPath = (mountPoint as NSString).deletingLastPathComponent
+                guard stat(parentPath, &parent) == 0, point.st_dev != parent.st_dev else { return .unknown }
+                let uuid = try? URL(fileURLWithPath: mountPoint, isDirectory: true)
+                    .resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+                return .mounted(uuid: uuid)
+            },
+            recordedVolume: { data in
+                let values = URL.resourceValues(forKeys: [.volumeURLKey, .volumeUUIDStringKey], fromBookmarkData: data)
+                guard let mountPoint = values?.volume?.path else { return nil }
+                return (mountPoint, values?.volumeUUIDString)
+            },
+            resolves: { data in
+                var isStale = false
+                return (try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI, .withoutMounting],
+                                 relativeTo: nil, bookmarkDataIsStale: &isStale)) != nil
             })
     }
 }

@@ -64,6 +64,16 @@ enum RecentFileOpening {
 /// open failed and nothing shows it. A document renamed while open keeps its
 /// access under its new name (`fileMoved`, from the store's `documentMoved`).
 /// Files are compared by `RecentDocumentsStore.fileKey` (pure).
+///
+/// An open IN FLIGHT keeps its access: between `begin` and its document
+/// joining the controller (the open goes through LaunchServices) no open
+/// document shows the file yet, so another window closing then must not
+/// stop it. Such a file is "unshown" until the open's own answer: a failure
+/// releases it at once (`openFailed`); a success keeps it until a document
+/// of that file closes (`documentClosed(_:)` with its URL: it was shown),
+/// from then on the rule above. The one cost: an open that LaunchServices
+/// accepted but whose document never appears (AppKit failed to read it)
+/// keeps one access until the app quits.
 @MainActor
 final class RecentFileAccess {
     struct Environment {
@@ -79,6 +89,9 @@ final class RecentFileAccess {
     /// Started accesses by file key; more than one only when a renamed
     /// document took the name of another held file.
     private var held: [String: [URL]] = [:]
+    /// Held files whose open is still in flight: begun, and no document of
+    /// the file has closed since (see the type's comment).
+    private var unshown: Set<String> = []
 
     init(environment: Environment) {
         self.environment = environment
@@ -89,33 +102,43 @@ final class RecentFileAccess {
 
     /// Starts access to `url` unless one is held for its file already. True
     /// when THIS call started it (the caller then reports a failed open).
+    /// The file stays held through other windows' closes until the open
+    /// answers (`openFailed`) or a document of it closes.
     func begin(_ url: URL) -> Bool {
         let key = RecentDocumentsStore.fileKey(url)
         guard held[key] == nil, environment.start(url) else { return false }
         held[key] = [url]
+        unshown.insert(key)
         return true
     }
 
-    /// The open of `url` failed: the access this open started goes, unless a
-    /// document shows the file.
+    /// The open of `url` failed: the access this open started goes at once,
+    /// unless a document shows the file.
     func openFailed(_ url: URL, begun: Bool) {
         guard begun else { return }
-        releaseUnshown([RecentDocumentsStore.fileKey(url)])
+        let key = RecentDocumentsStore.fileKey(url)
+        unshown.remove(key)
+        releaseUnshown([key])
     }
 
-    /// A document window closed (after its document went): every held
-    /// access whose file no open document shows goes. Nothing held: nothing
+    /// A document window closed (after its document went), the document
+    /// showing `closing`: every held access whose file no open document
+    /// shows goes, except a file whose open is still in flight — unless it
+    /// is the closing document's own (it was shown). Nothing held: nothing
     /// asked (the unsandboxed build).
-    func documentClosed() {
+    func documentClosed(_ closing: URL?) {
         guard !held.isEmpty else { return }
-        releaseUnshown(Array(held.keys))
+        if let closing { unshown.remove(RecentDocumentsStore.fileKey(closing)) }
+        releaseUnshown(held.keys.filter { !unshown.contains($0) })
     }
 
     /// An open document's file was renamed or moved: its access follows.
     func fileMoved(fromKeys oldKeys: [String], to new: URL) {
         guard let key = oldKeys.first(where: { held[$0] != nil }),
               let urls = held.removeValue(forKey: key) else { return }
-        held[RecentDocumentsStore.fileKey(new), default: []].append(contentsOf: urls)
+        let newKey = RecentDocumentsStore.fileKey(new)
+        held[newKey, default: []].append(contentsOf: urls)
+        if unshown.remove(key) != nil { unshown.insert(newKey) }
     }
 
     private func releaseUnshown(_ keys: [String]) {

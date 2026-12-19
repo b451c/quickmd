@@ -232,6 +232,17 @@ final class OpenRecentMenu: NSObject, NSMenuDelegate {
         return addEntries(to: menu) ? menu : nil
     }
 
+    /// The app delegate's answer to the Dock (`applicationDockMenu(_:)`):
+    /// nil in the unsandboxed build BEFORE `menu` is asked for. The app's
+    /// instance creates the recent store, whose seed reads
+    /// `NSDocumentController.shared`, and AppKit may ask for the Dock menu
+    /// before launch ends (constraint 32): that build must touch nothing
+    /// there, as 1.18.0 did not.
+    static func dockMenu(isSandboxed: Bool, of menu: @autoclosure () -> OpenRecentMenu) -> NSMenu? {
+        guard isSandboxed else { return nil }
+        return menu().dockMenu()
+    }
+
     /// The recent list's entries, the one builder for Open Recent and the
     /// Dock: a file's name (with its folder's when another entry shares the
     /// name), its type's icon, opened through `environment.open`. Whether
@@ -306,9 +317,10 @@ extension OpenRecentMenu {
     /// CI's Open Recent check (`-QMDMenuDump`, `.github/scripts/open-recent-check.sh`;
     /// macOS 13 to 26 cannot be run on the development Mac). One line per
     /// item of `menu`, then depth first its submenu's:
-    /// `path<TAB>title<TAB>action<TAB>separator 0|1<TAB>submenu 0|1<TAB>submenu delegate class or -`,
+    /// `path<TAB>title<TAB>action<TAB>separator 0|1<TAB>submenu 0|1<TAB>submenu delegate class or -<TAB>enabled 0|1`,
     /// where `path` is the item's index, below a submenu its parent's path,
-    /// "/" and its index ("3", "3/0"); "-" for no action.
+    /// "/" and its index ("3", "3/0"); "-" for no action, and for a
+    /// separator's enabled state (it means nothing there).
     static func dumpLines(of menu: NSMenu, path: String = "") -> [String] {
         var lines: [String] = []
         for (index, item) in menu.items.enumerated() {
@@ -316,7 +328,8 @@ extension OpenRecentMenu {
             let title = item.title.map { $0 == "\t" || $0.isNewline ? " " : $0 }
             let delegate = item.submenu?.delegate.map { String(describing: type(of: $0)) } ?? "-"
             lines.append([itemPath, String(title), item.action.map(NSStringFromSelector) ?? "-",
-                          item.isSeparatorItem ? "1" : "0", item.submenu == nil ? "0" : "1", delegate]
+                          item.isSeparatorItem ? "1" : "0", item.submenu == nil ? "0" : "1", delegate,
+                          item.isSeparatorItem ? "-" : item.isEnabled ? "1" : "0"]
                 .joined(separator: "\t"))
             if let submenu = item.submenu {
                 lines += dumpLines(of: submenu, path: itemPath)

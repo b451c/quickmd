@@ -638,24 +638,56 @@ final class OpenRecentMenuTests: XCTestCase {
         XCTAssertEqual(world.recentsReads, 0)
     }
 
+    /// The app's Dock answer (`applicationDockMenu`): the unsandboxed build
+    /// answers nil BEFORE the repair exists (`OpenRecentMenu.shared` is not
+    /// created there by a Dock click).
+    func testTheUnsandboxedDockAnswerNeverCreatesTheRepair() throws {
+        world.recents = [url("/Notes/a.md")]
+        var made = 0
+        func repair() -> OpenRecentMenu {
+            made += 1
+            return makeRepair(for: makeFileMenu(slot: systemRecentMenuItem()), takesOver: true)
+        }
+        XCTAssertNil(OpenRecentMenu.dockMenu(isSandboxed: false, of: repair()))
+        XCTAssertEqual(made, 0, "not created, not asked")
+        XCTAssertEqual(world.recentsReads, 0)
+        XCTAssertEqual(try XCTUnwrap(OpenRecentMenu.dockMenu(isSandboxed: true, of: repair())).items.map(\.title),
+                       ["a.md"])
+        XCTAssertEqual(made, 1)
+    }
+
     #if DEBUG
-    func testTheMenuDumpDescribesEveryItemAndSubmenu() {
+    func testTheMenuDumpDescribesEveryItemAndSubmenu() throws {
         world.recents = [url("/Notes/b.md")]
         let tree = makeFileMenu(slot: systemRecentMenuItem())
         let repair = makeRepair(for: tree, takesOver: true)
         repair.install()
 
         XCTAssertEqual(OpenRecentMenu.dumpLines(of: tree.file), [
-            "0\tNew\t-\t0\t0\t-",
-            "1\tOpen\u{2026}\topenDocument:\t0\t0\t-",
+            "0\tNew\t-\t0\t0\t-\t1",
+            "1\tOpen\u{2026}\topenDocument:\t0\t0\t-\t1",
             // AppKit gives an item with a submenu that action.
-            "2\tOpen Recent\tsubmenuAction:\t0\t1\tOpenRecentMenu",
-            "2/0\tb.md\topenEntry:\t0\t0\t-",
-            "2/1\t\t-\t1\t0\t-",
-            "2/2\tClear Menu\tclearMenu:\t0\t0\t-",
-            "3\t\t-\t1\t0\t-",
-            "4\tClose\tperformClose:\t0\t0\t-",
+            "2\tOpen Recent\tsubmenuAction:\t0\t1\tOpenRecentMenu\t1",
+            "2/0\tb.md\topenEntry:\t0\t0\t-\t1",
+            "2/1\t\t-\t1\t0\t-\t-",
+            "2/2\tClear Menu\tclearMenu:\t0\t0\t-\t1",
+            "3\t\t-\t1\t0\t-\t-",
+            "4\tClose\tperformClose:\t0\t0\t-\t1",
         ])
+
+        // The dump's Clear Menu step (in the app through NSApp,
+        // `performActionForItem`; here its target and action), then the
+        // menu opened again.
+        let submenu = try XCTUnwrap(tree.file.item(at: 2)?.submenu)
+        perform(try XCTUnwrap(submenu.items.first { $0.title == OpenRecentMenu.clearTitle }))
+        XCTAssertEqual(world.clears, 1)
+        world.recents = []
+        repair.menuNeedsUpdate(submenu)
+        XCTAssertEqual(Array(OpenRecentMenu.dumpLines(of: tree.file)[2...3]), [
+            "2\tOpen Recent\tsubmenuAction:\t0\t1\tOpenRecentMenu\t1",
+            "2/0\tClear Menu\tclearMenu:\t0\t0\t-\t0",
+        ], "only a disabled Clear Menu")
+        XCTAssertEqual(tree.file.numberOfItems, 5)
     }
     #endif
 }

@@ -234,7 +234,10 @@ struct RecentDocumentsSidebar: View {
 /// bookmark for THROUGH that bookmark (`RecentFileOpening`: resolved off the
 /// main thread, access started and held by `RecentFileAccess`, the resolved
 /// file opened, the bookmark made again when stale); anything else by its
-/// path, as before. The unsandboxed build takes the path every time.
+/// path, as before. After a failed open (its one message) a listed file that
+/// is gone leaves the own list and the sidebar (`dropIfGone`), as the
+/// system's list let a deleted file go in 1.18.0. The unsandboxed build takes
+/// the path every time.
 enum DocumentOpener {
     static func open(_ url: URL, onFailure: @escaping (String) -> Void) {
         guard SandboxAccessManager.isSandboxed else {
@@ -250,7 +253,14 @@ enum DocumentOpener {
     }
 
     @MainActor
-    private static func openThroughOwnList(_ url: URL, onFailure: @escaping (String) -> Void) {
+    private static func openThroughOwnList(_ url: URL, onFailure reportFailure: @escaping (String) -> Void) {
+        // One message, then a listed file that is gone (deleted, not on a
+        // volume that is away) leaves the list and its row, judged off the
+        // main thread (`RecentDocumentsStore.dropIfGone`).
+        let onFailure: (String) -> Void = { message in
+            reportFailure(message)
+            MainActor.assumeIsolated { RecentDocumentsStore.shared.dropIfGone(url) }
+        }
         let route = RecentFileOpening.route(isSandboxed: true, bookmark: OwnRecentList.shared.bookmark(for: url))
         guard case .bookmark(let bookmark) = route else {
             return openFile(url, onFailure: onFailure)
