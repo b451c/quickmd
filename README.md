@@ -218,7 +218,7 @@ Now all your Markdown files will open instantly with QuickMD!
 - Per-block **vector PDF export** — selectable text, embedded fonts, formulas as vector drawings, Mermaid diagrams as images, an outline and working links, multi-page pagination
 - Source Edit writes the file in place (inode, permissions and extended attributes survive) and re-encodes exactly what it decoded; the unsaved-changes guard sits in front of the window's own delegate, so the system's document machinery is untouched
 - The interface is localized with String Catalogs (English keys, one lookup); the tests check every shipped language for missing texts and plural forms
-- The Mac App Store build runs in the App Sandbox (security-scoped bookmarks for the folders you allow or open); the GitHub and Homebrew build is Developer ID signed and notarized, not sandboxed
+- The Mac App Store build runs in the App Sandbox (security-scoped bookmarks for the folders you allow or open and, read-only, for your recent documents); the GitHub and Homebrew build is Developer ID signed and notarized, not sandboxed
 - 3,300+ unit tests; GitHub Actions builds every flavor on each push to main and each pull request
 
 ### Where Things Live

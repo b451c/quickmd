@@ -13,6 +13,8 @@ final class FolderAccessBrokerTests: XCTestCase {
         var saved: [URL] = []
         var answer: (URL) -> URL? = { _ in nil }
         var prompts: [String] = []
+        /// Why each panel asked, in order (its message).
+        var purposes: [FolderAccessBroker.Purpose] = []
         var granted: [URL] = []
         var restored: [URL] = []
         var saves: [URL] = []
@@ -36,8 +38,9 @@ final class FolderAccessBrokerTests: XCTestCase {
                 guard world.holdPanels else { return }
                 await withCheckedContinuation { world.gates.append($0) }
             },
-            prompt: { folder in
+            prompt: { folder, purpose in
                 world.prompts.append(FolderAccessBroker.canonicalPath(folder))
+                world.purposes.append(purpose)
                 return world.answer(folder)
             },
             save: { folder in world.saves.append(folder); return true },
@@ -164,6 +167,87 @@ final class FolderAccessBrokerTests: XCTestCase {
         let granted = await access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
                                                  explicit: true)
         XCTAssertFalse(granted)
+        XCTAssertTrue(world.prompts.isEmpty)
+    }
+
+    /// Source Edit (1.18.1): the press asks for the document's folder with
+    /// its own message, even after the folder was declined for a picture
+    /// (explicit); a picture's panel keeps its message.
+    func testEditAccessAsksForTheDocumentsFolderAndSaysWhy() async {
+        let world = World()
+        let access = broker(world)
+        let picture = await access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
+                                                 explicit: false)
+        XCTAssertFalse(picture)
+        world.answer = { $0 }
+        let edit = await access.requestEditAccess(forFileAt: document, documentName: "README.md")
+        XCTAssertEqual(edit, .granted)
+        let docs = FolderAccessBroker.canonicalPath(file("docs"))
+        XCTAssertEqual(world.prompts, [docs, docs])
+        XCTAssertEqual(world.purposes, [.localFiles, .editing(documentName: "README.md")])
+        XCTAssertTrue(access.declinedFolders.isEmpty, "the grant cleared the picture's decline")
+        let second = await access.requestEditAccess(forFileAt: file("docs/other.md"), documentName: "other.md")
+        XCTAssertEqual(second, .granted)
+        XCTAssertEqual(world.prompts.count, 2, "a second document in the granted folder asks nothing")
+    }
+
+    /// One panel at a time: a press while a picture's panel for the same
+    /// folder is up takes that panel's answer, granted or declined. Driven
+    /// by conditions, not by a number of yields (rule 28): the picture's
+    /// panel is held at its gate before the press starts, and the press
+    /// waits for that panel before the gate opens (else, on a starved
+    /// thread, the declined panel could end first and the press, explicit,
+    /// would rightly ask again).
+    func testEditAccessSharesAPanelThatIsUp() async {
+        for grants in [true, false] {
+            let world = World()
+            world.holdPanels = true
+            world.answer = { grants ? $0 : nil }
+            let access = broker(world)
+            async let picture = access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
+                                                     explicit: false)
+            await until("the picture's panel is up") { world.gates.count == 1 }
+            // The press runs on the main actor from its first line to its
+            // wait for the panel up, with no suspension in between: once it
+            // has started, it waits for that panel.
+            let pressed = Flag()
+            let edit = Task { @MainActor in
+                pressed.isSet = true
+                return await access.requestEditAccess(forFileAt: document, documentName: "README.md")
+            }
+            await until("the press waits for the panel") { pressed.isSet }
+            world.holdPanels = false
+            world.gates.forEach { $0.resume() }
+            world.gates.removeAll()
+            let results = await (picture, edit.value)
+            XCTAssertEqual(results.0, grants)
+            XCTAssertEqual(results.1, grants ? .granted : .declined)
+            XCTAssertEqual(world.prompts.count, 1, "one panel")
+        }
+    }
+
+    private final class Flag { var isSet = false }
+
+    /// Waits until `condition` holds; the deadline is an upper bound only (a
+    /// passing wait ends as soon as it holds). Fails the test when it never does.
+    private func until(_ what: String, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(15)
+        while !condition() {
+            guard Date() < deadline else {
+                XCTFail("never: \(what)")
+                return
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+    }
+
+    /// Unsandboxed: the edit request never asks.
+    func testEditAccessUnsandboxedNeverAsks() async {
+        let world = World()
+        world.answer = { $0 }
+        let edit = await broker(world, sandboxed: false).requestEditAccess(forFileAt: document,
+                                                                           documentName: "README.md")
+        XCTAssertEqual(edit, .declined)
         XCTAssertTrue(world.prompts.isEmpty)
     }
 
@@ -354,20 +438,32 @@ final class FolderAccessBrokerTests: XCTestCase {
     /// Final review N6: an automatic panel is up (or waiting for the app to
     /// become active) when the reader clicks — the click's explicit request
     /// takes that panel's answer: one click, one panel. A later click asks.
+    /// Driven by conditions, not by a number of yields (rule 28), as
+    /// `testEditAccessSharesAPanelThatIsUp`: the automatic panel is held at
+    /// its gate before the click starts, and the click waits for that panel
+    /// before the gate opens (else, on a starved thread, the declined panel
+    /// could end first and the click, explicit, would rightly ask again).
     func testExplicitRequestSharesAnAutomaticPanelsAnswer() async {
         let world = World()
         world.holdPanels = true
         let access = broker(world)
         async let automatic = access.requestAccess(forFileAt: file("docs/badges/a.svg"), documentURL: document,
                                                    explicit: false)
-        for _ in 0..<50 { await Task.yield() }
-        async let click = access.requestAccess(forFileAt: file("docs/other.md"), documentURL: document,
-                                               explicit: true)
-        for _ in 0..<50 { await Task.yield() }
+        await until("the automatic panel is up") { world.gates.count == 1 }
+        // The click runs on the main actor from its first line to its wait
+        // for the panel up, with no suspension in between: once it has
+        // started, it waits for that panel.
+        let clicked = Flag()
+        let click = Task { @MainActor in
+            clicked.isSet = true
+            return await access.requestAccess(forFileAt: file("docs/other.md"), documentURL: document,
+                                              explicit: true)
+        }
+        await until("the click waits for the panel") { clicked.isSet }
         world.holdPanels = false
         world.gates.forEach { $0.resume() }
         world.gates.removeAll()
-        let results = await [automatic, click]
+        let results = await [automatic, click.value]
         XCTAssertEqual(results, [false, false])
         XCTAssertEqual(world.prompts.count, 1, "the click shared the declined panel")
         let again = await access.requestAccess(forFileAt: file("docs/other.md"), documentURL: document,

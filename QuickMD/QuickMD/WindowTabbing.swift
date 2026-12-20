@@ -23,6 +23,9 @@ struct WindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = TabAwareView()
         view.onWindowAttached = { window in
+            // Sandboxed build: the window comes back through our restoration
+            // class, from a read-only bookmark (`DocumentWindowRestoration`).
+            DocumentWindowRestoration.adopt(window)
             configure(window)
             WindowTabbing.registerDocumentWindow(window)
             Self.joinAndSize(window, sized: sized)

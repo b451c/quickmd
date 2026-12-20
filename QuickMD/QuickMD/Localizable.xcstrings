@@ -3633,6 +3633,23 @@
         }
       }
     },
+    "QuickMD has no access to the folder of “%@”." : {
+      "comment" : "Message shown after the folder chooser of Source Edit when the reader chose a folder that does not hold the document (App Store build): QuickMD still cannot save it. %@ is the document's name, as in the folder chooser's message; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD nie ma dostępu do folderu, w którym jest „%@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD无法访问“%@”所在的文件夹。"
+          }
+        }
+      }
+    },
     "QuickMD Help" : {
       "comment" : "Help menu item: opens QuickMD's page on GitHub.",
       "localizations" : {
@@ -3680,6 +3697,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "QuickMD需要访问此文件夹，才能显示本地图像和打开链接的文件。每个文件夹只会询问一次。"
+          }
+        }
+      }
+    },
+    "QuickMD needs access to this folder to edit “%@”. This is a one-time prompt per folder." : {
+      "comment" : "Message of the folder chooser that asks for access to the document's folder so that Source Edit can save the document (App Store build, a document reopened from an earlier session). %@ is the document's name; put your language's quotation marks around it.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD potrzebuje dostępu do tego folderu, aby edytować „%@”. To pytanie pojawia się raz dla każdego folderu."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD需要访问此文件夹，才能编辑“%@”。每个文件夹只会询问一次。"
           }
         }
       }

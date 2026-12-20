@@ -1396,6 +1396,11 @@ struct MarkdownView: View {
         history = NavigationHistory()
         graphicPreview = nil
         isClosed = true
+        // The document has left the controller by now: an access the opener
+        // started through the own recent list goes once no open document
+        // shows its file (the sandboxed build; nothing held otherwise). This
+        // document's file was shown: an open of it is no longer in flight.
+        RecentFileAccess.shared.documentClosed(documentURL)
     }
 
     // MARK: - Menu commands
@@ -1604,6 +1609,15 @@ struct MarkdownView: View {
             editSession.requestLeave()
             return
         }
+        enterSourceEdit(atLine: readingPosition.editorLine().map { $0 - 1 }, sideBySide: sideBySide,
+                        folderAsked: false)
+    }
+
+    /// One attempt to enter as the reader asked; what follows a refusal is
+    /// `SourceEditEntry`'s. `folderAsked`: this press already asked for the
+    /// document's folder (1.18.1), so a refusal now is said, never a second
+    /// panel.
+    private func enterSourceEdit(atLine line: Int?, sideBySide: Bool, folderAsked: Bool) {
         // A document inside the app's bundle is never edited (its menu items
         // are disabled and it has no Edit pill; this covers every other path).
         guard graphicPreview == nil, !isBundledDocument else { return }
@@ -1615,9 +1629,17 @@ struct MarkdownView: View {
         }
         // A rendered selection whose text is literally in its source lines is
         // selected in the editor (S-D14b); otherwise the caret goes to the line.
-        if let refusal = editSession.enter(atLine: readingPosition.editorLine().map { $0 - 1 },
-                                           selection: { readingPosition.selectionHint() }) {
-            showToast(refusal.message)
+        let refusal = editSession.enter(atLine: line, selection: { readingPosition.selectionHint() })
+        switch SourceEditEntry.next(after: refusal, folderAsked: folderAsked) {
+        case .entered:
+            break
+        case .say(let message):
+            showToast(message)
+            return
+        case .askForFolder:
+            askForFolderThenEnter(atLine: line, sideBySide: sideBySide)
+            return
+        case .enterAgain, .nothing:
             return
         }
         isSideBySide = sideBySide
@@ -1630,6 +1652,32 @@ struct MarkdownView: View {
         isSearchVisible = false
         searchText = ""
         editSession.focusEditor()
+    }
+
+    /// The sandbox lets this window read its document but not write it
+    /// (1.18.1: reached through a read-only bookmark). The reader pressed to
+    /// edit, so the document's folder is asked for (explicit, through the
+    /// broker: once per folder, never inside a package), then the editor
+    /// opens as they asked. Declined: nothing. Another folder granted: "no
+    /// access to the folder of …", naming the document as the panel did
+    /// (`SourceEditEntry`).
+    private func askForFolderThenEnter(atLine line: Int?, sideBySide: Bool) {
+        guard let location else { return }
+        let documentName = location.documentURL.lastPathComponent
+        Task { @MainActor in
+            let answer = await SandboxAccessManager.shared.requestEditAccess(
+                forFileAt: location.contentURL, documentName: documentName)
+            switch SourceEditEntry.next(after: answer, documentName: documentName) {
+            case .enterAgain:
+                // The window may have closed, or editing begun, meanwhile.
+                guard !isClosed, hostWindow != nil, !editSession.isActive else { return }
+                enterSourceEdit(atLine: line, sideBySide: sideBySide, folderAsked: true)
+            case .say(let message):
+                showToast(message)
+            case .entered, .askForFolder, .nothing:
+                return
+            }
+        }
     }
 
     /// ⌥⇧⌘E, File ▸ Edit Side by Side / Editor Only, the Side by Side pill,

@@ -1,6 +1,6 @@
 # Privacy Policy for QuickMD
 
-**Last updated: December 7, 2026**
+**Last updated: December 20, 2026**
 
 ## Overview
 
@@ -81,7 +81,7 @@ QuickMD is distributed in two builds, and macOS limits them differently.
 | Permission | Purpose |
 |------------|---------|
 | **User Selected File (Read/Write)** | To read the Markdown files you open and to save your Source Edit changes to them |
-| **App-Scoped Bookmarks** | To remember a folder you allowed or opened, so images next to your documents keep loading and an opened folder's list is there next time |
+| **App-Scoped Bookmarks** | To remember a folder you allowed or opened, so images next to your documents keep loading, a document in it can be edited without asking again, and an opened folder's list is there next time; and to open your recent documents and the windows you had open again (read access to those files only) |
 | **Outgoing Network Connections** | To fetch remote images from URLs in your Markdown files |
 | **Printing** | To print and export to PDF |
 

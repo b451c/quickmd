@@ -38,11 +38,40 @@ import Foundation
 ///   (explicit) still asks.
 /// - Not sandboxed (GitHub/Homebrew build): never asks — an unreadable file
 ///   there is a POSIX permission, which a folder panel cannot fix.
+/// - Source Edit (1.18.1) asks through the same path for WRITING a document
+///   the sandbox lets the app only read (`requestEditAccess`): always on the
+///   reader's press (explicit), for the document's folder, lifted out of a
+///   package (`folderToEdit`), with its own panel message (`Purpose`).
 ///
 /// Every effect is injected (`Environment`), so the decisions are unit-
 /// tested without panels or bookmarks (`FolderAccessBrokerTests`).
 @MainActor
 final class FolderAccessBroker {
+    /// Why the panel asks; its message says so
+    /// (`SandboxAccessManager.promptForFolder`).
+    enum Purpose: Equatable {
+        /// Local pictures and linked files of a document (1.15).
+        case localFiles
+        /// Source Edit of the document named here (its name as the reader
+        /// knows it: the bundle's for a TextBundle), which the sandbox lets
+        /// the app read but not write (1.18.1).
+        case editing(documentName: String)
+    }
+
+    /// What asking for write access to a document came to
+    /// (`requestEditAccess`; `SourceEditEntry` decides what follows).
+    enum EditAccess: Equatable {
+        /// A folder covering the file is granted: now, earlier this session,
+        /// or restored from a saved bookmark. Try entering again.
+        case granted
+        /// The reader closed the panel (or a panel this request waited on was
+        /// declined), or nothing could be asked: nothing more happens.
+        case declined
+        /// The reader granted a folder that does not hold the document. The
+        /// grant stands (it is theirs); the document stays unwritable.
+        case grantedElsewhere
+    }
+
     struct Environment {
         var isSandboxed: Bool
         /// Folders with a saved security-scoped bookmark, as the defaults
@@ -56,9 +85,9 @@ final class FolderAccessBroker {
         var restore: (URL) -> RestoreOutcome
         /// Waits until asking is appropriate (the app is active).
         var waitUntilReady: () async -> Void
-        /// The panel, opened at the folder; the folder the reader granted,
-        /// or nil when they cancelled.
-        var prompt: (URL) -> URL?
+        /// The panel, opened at the folder, saying why (`Purpose`); the
+        /// folder the reader granted, or nil when they cancelled.
+        var prompt: (URL, Purpose) -> URL?
         /// Saves the bookmark of a granted folder and starts access.
         var save: (URL) -> Bool
         /// A folder was granted: pictures waiting for it reload.
@@ -126,8 +155,9 @@ final class FolderAccessBroker {
     /// `SandboxAccessManager.saveGrant` reads it too.
     private(set) lazy var savedFolders: [URL] = environment.savedFolders()
     private(set) var declinedFolders: Set<String> = []
-    /// The panel being shown (or about to be): requests wait for it.
-    private var pending: Task<Void, Never>?
+    /// The panel being shown (or about to be): requests wait for it. Its
+    /// value is the folder the reader granted (nil: declined).
+    private var pending: Task<URL?, Never>?
     /// The folder `pending` asks for (canonical path).
     private var pendingFolder: String?
 
@@ -238,6 +268,22 @@ final class FolderAccessBroker {
         return isReadable(package.path) ? nil : package.deletingLastPathComponent()
     }
 
+    /// The folder Source Edit asks for to WRITE `file` (1.18.1): the file's
+    /// own folder, or, when that lies inside a package (a TextBundle's
+    /// `text.md`), the folder that holds the OUTERMOST package: a panel
+    /// cannot select inside one, and a folder's access covers the packages in
+    /// it (measured in a sandboxed probe: a read-write bookmark of the folder
+    /// holding `B.textbundle`, resolved in a later launch, made
+    /// `B.textbundle/text.md` writable and an in-place write succeeded).
+    /// Unlike `folderToAsk` never nil: the sandbox lets the app READ a
+    /// package it opened, which says nothing about writing.
+    nonisolated static func folderToEdit(fileAt file: URL,
+                                         isPackage: (URL) -> Bool = FolderAccessBroker.isPackage) -> URL {
+        let parent = file.deletingLastPathComponent()
+        guard let package = outermostPackage(containing: parent, isPackage: isPackage) else { return parent }
+        return package.deletingLastPathComponent()
+    }
+
     /// The system's package test (`.isPackageKey`); false for a path that
     /// does not exist or cannot be read.
     nonisolated static func isPackage(_ url: URL) -> Bool {
@@ -292,6 +338,13 @@ final class FolderAccessBroker {
     /// bookmark that covers the file), declined, or to be asked for.
     /// `explicit` (a Grant button) ignores an earlier decline.
     func decision(forFileAt file: URL, documentURL: URL?, explicit: Bool) -> Decision {
+        decision(forFileAt: file, explicit: explicit) { Self.folderToAsk(forFileAt: file, documentURL: documentURL) }
+    }
+
+    /// The one decision; `folderToAsk` is the rule for the folder a panel
+    /// asks for (pictures and links: `folderToAsk(forFileAt:documentURL:)`,
+    /// Source Edit: `folderToEdit`), read only when one is to be asked.
+    private func decision(forFileAt file: URL, explicit: Bool, folderToAsk: () -> URL?) -> Decision {
         guard environment.isSandboxed else { return .declined }
         let path = Self.canonicalPath(file)
         if grantedFolders.contains(where: { Self.covers($0, path) }) { return .granted }
@@ -303,8 +356,13 @@ final class FolderAccessBroker {
         }
         if !explicit, declinedFolders.contains(where: { Self.covers($0, path) }) { return .declined }
         // Nothing a panel could grant: never asked, nothing marked declined.
-        guard let folder = Self.folderToAsk(forFileAt: file, documentURL: documentURL) else { return .declined }
+        guard let folder = folderToAsk() else { return .declined }
         return .ask(folder: folder)
+    }
+
+    /// A grant (active, or a saved bookmark restored now) covers `file`.
+    private func isCovered(_ file: URL) -> Bool {
+        decision(forFileAt: file, explicit: false, folderToAsk: { nil }) == .granted
     }
 
     /// The reader chose `folder` in File ▸ Open Folder's chooser. In the
@@ -363,6 +421,48 @@ final class FolderAccessBroker {
     /// True when `file` is covered afterwards. `mayAsk: false` (an automatic
     /// request during Source Edit) never shows a panel and marks nothing.
     func requestAccess(forFileAt file: URL, documentURL: URL?, explicit: Bool, mayAsk: Bool = true) async -> Bool {
+        await ask(forFileAt: file, explicit: explicit, mayAsk: mayAsk, purpose: .localFiles) {
+            Self.folderToAsk(forFileAt: file, documentURL: documentURL)
+        } == .covered
+    }
+
+    /// Source Edit (1.18.1): write access to `file`, a document the sandbox
+    /// lets the app read but not write (reached through a read-only
+    /// bookmark). Always explicit (only the reader's press to edit gets
+    /// here, never anything automatic): an earlier decline of the folder does
+    /// not count, and it asks while other windows edit. Asks for
+    /// `folderToEdit`, saying why with the document's name; the rules of the
+    /// type hold as for a picture: a grant or saved bookmark that covers the
+    /// file answers without a panel (so a second document in a granted
+    /// folder, also after a relaunch, asks nothing), one panel at a time, a
+    /// decline is remembered for automatic requests. Unsandboxed: `.declined`,
+    /// never a panel (`SourceEditSession.enter` never gets here there).
+    /// The folder asked for holds the file ON DISK (`canonicalPath`: symbolic
+    /// links resolved), the path coverage is judged on: for a document that
+    /// is a link into another folder, the link's folder would be granted and
+    /// still not cover it, and the same panel would come back on every press.
+    func requestEditAccess(forFileAt file: URL, documentName: String) async -> EditAccess {
+        let onDisk = URL(fileURLWithPath: Self.canonicalPath(file))
+        let answer = await ask(forFileAt: file, explicit: true, mayAsk: true,
+                               purpose: .editing(documentName: documentName)) { Self.folderToEdit(fileAt: onDisk) }
+        switch answer {
+        case .covered: return .granted
+        case .notCovered: return .declined
+        case .grantedElsewhere: return .grantedElsewhere
+        }
+    }
+
+    /// What one request came to (`ask`).
+    private enum Answer: Equatable {
+        case covered
+        case notCovered
+        /// This request's own panel granted a folder that does not cover the file.
+        case grantedElsewhere
+    }
+
+    /// The ONE path to a panel: pictures, links and Source Edit.
+    private func ask(forFileAt file: URL, explicit: Bool, mayAsk: Bool, purpose: Purpose,
+                     folderToAsk: () -> URL?) async -> Answer {
         // One panel at a time: wait for the one up, then decide again with
         // its answer.
         // A panel that asked for a folder covering this file WAS this
@@ -372,13 +472,13 @@ final class FolderAccessBroker {
         var explicit = explicit
         while let pending {
             if let pendingFolder, Self.covers(pendingFolder, path) { explicit = false }
-            await pending.value
+            _ = await pending.value
         }
-        guard case .ask(let folder) = decision(forFileAt: file, documentURL: documentURL, explicit: explicit) else {
-            return decision(forFileAt: file, documentURL: documentURL, explicit: false) == .granted
+        guard case .ask(let folder) = decision(forFileAt: file, explicit: explicit, folderToAsk: folderToAsk) else {
+            return isCovered(file) ? .covered : .notCovered
         }
-        guard explicit || mayAsk else { return false }
-        let task = Task { @MainActor in
+        guard explicit || mayAsk else { return .notCovered }
+        let task = Task { @MainActor () -> URL? in
             // Cleared by the task itself, before it completes: a waiter that
             // wakes up must never find a finished task still pending.
             defer {
@@ -386,20 +486,22 @@ final class FolderAccessBroker {
                 pendingFolder = nil
             }
             await environment.waitUntilReady()
-            guard let chosen = environment.prompt(folder), environment.save(chosen) else {
+            guard let chosen = environment.prompt(folder, purpose), environment.save(chosen) else {
                 declinedFolders.insert(Self.canonicalPath(folder))
-                return
+                return nil
             }
             rememberSaved(chosen)
             let granted = Self.canonicalPath(chosen)
             grantedFolders.append(granted)
             declinedFolders = declinedFolders.filter { !Self.covers(granted, $0) }
             environment.didGrant(chosen)
+            return chosen
         }
         pending = task
         pendingFolder = Self.canonicalPath(folder)
-        await task.value
-        return decision(forFileAt: file, documentURL: documentURL, explicit: false) == .granted
+        let chosen = await task.value
+        if isCovered(file) { return .covered }
+        return chosen == nil ? .notCovered : .grantedElsewhere
     }
 }
 

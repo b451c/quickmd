@@ -270,7 +270,22 @@
 		A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D40000003B /* RecentDocumentsStore.swift */; };
 		A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */; };
 		A1B2C3D401000DA3 /* RecentNoteGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA3 /* RecentNoteGate.swift */; };
+		C181A00000000011 /* ReadOnlyBookmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A00000000001 /* ReadOnlyBookmark.swift */; };
 		A1B2C3D401000DA4 /* RecentNoteGate.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA3 /* RecentNoteGate.swift */; };
+		C181A00000000012 /* ReadOnlyBookmark.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A00000000001 /* ReadOnlyBookmark.swift */; };
+		C181A30000000011 /* WriteBarrier.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A30000000001 /* WriteBarrier.swift */; };
+		C181A30000000012 /* WriteBarrier.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A30000000001 /* WriteBarrier.swift */; };
+		C181A30000000021 /* SourceEditEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A30000000002 /* SourceEditEntry.swift */; };
+		C181A30000000022 /* SourceEditEntry.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A30000000002 /* SourceEditEntry.swift */; };
+		C181A30000000031 /* SourceEditEntryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A30000000003 /* SourceEditEntryTests.swift */; };
+		C181A20000000011 /* DocumentWindowRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A20000000001 /* DocumentWindowRestoration.swift */; };
+		C181A20000000012 /* DocumentWindowRestoration.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A20000000001 /* DocumentWindowRestoration.swift */; };
+		C181A20000000021 /* DocumentWindowRestorationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A20000000002 /* DocumentWindowRestorationTests.swift */; };
+		C181A10000000011 /* OwnRecentList.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A10000000001 /* OwnRecentList.swift */; };
+		C181A10000000012 /* OwnRecentList.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A10000000001 /* OwnRecentList.swift */; };
+		C181A10000000021 /* RecentFileAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A10000000002 /* RecentFileAccess.swift */; };
+		C181A10000000022 /* RecentFileAccess.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C181A10000000002 /* RecentFileAccess.swift */; };
+		C181A10000000031 /* OwnRecentListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C181A10000000003 /* OwnRecentListTests.swift */; };
 		A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA5 /* RecentNoteGateTests.swift */; };
 		A1B2C3D401000DA6 /* StableHash.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
 		A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
@@ -431,7 +446,16 @@
 		A1B2C3D400000D54 /* ExportPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPanel.swift; sourceTree = "<group>"; };
 		A1B2C3D400000D56 /* ExportPanelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPanelTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentDocumentsStoreTests.swift; sourceTree = "<group>"; };
+		C181A10000000003 /* OwnRecentListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnRecentListTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA3 /* RecentNoteGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGate.swift; sourceTree = "<group>"; };
+		C181A00000000001 /* ReadOnlyBookmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadOnlyBookmark.swift; sourceTree = "<group>"; };
+		C181A30000000001 /* WriteBarrier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WriteBarrier.swift; sourceTree = "<group>"; };
+		C181A30000000002 /* SourceEditEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceEditEntry.swift; sourceTree = "<group>"; };
+		C181A30000000003 /* SourceEditEntryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceEditEntryTests.swift; sourceTree = "<group>"; };
+		C181A20000000001 /* DocumentWindowRestoration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentWindowRestoration.swift; sourceTree = "<group>"; };
+		C181A20000000002 /* DocumentWindowRestorationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentWindowRestorationTests.swift; sourceTree = "<group>"; };
+		C181A10000000001 /* OwnRecentList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnRecentList.swift; sourceTree = "<group>"; };
+		C181A10000000002 /* RecentFileAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentFileAccess.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA5 /* RecentNoteGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGateTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA6 /* StableHash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHash.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA8 /* StableHashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHashTests.swift; sourceTree = "<group>"; };
@@ -688,6 +712,7 @@
 				A1B2C3D400000462 /* ImageRowTests.swift */,
 				A1B2C3D400000465 /* LocalLinkSafetyTests.swift */,
 				A1B2C3D400000468 /* FolderAccessBrokerTests.swift */,
+				C181A30000000003 /* SourceEditEntryTests.swift */,
 				F62A000000000005 /* FolderListingTests.swift */,
 				F62A000000000006 /* FolderBrowserStoreTests.swift */,
 				A1B2C3D400000472 /* OpenRecentMenuTests.swift */,
@@ -701,7 +726,9 @@
 				A1B2C3D400000D5E /* PrintedLinksTests.swift */,
 				A1B2C3D400000D56 /* ExportPanelTests.swift */,
 				A1B2C3D400000DA2 /* RecentDocumentsStoreTests.swift */,
+				C181A10000000003 /* OwnRecentListTests.swift */,
 				A1B2C3D400000DA5 /* RecentNoteGateTests.swift */,
+				C181A20000000002 /* DocumentWindowRestorationTests.swift */,
 				A1B2C3D400000DA8 /* StableHashTests.swift */,
 				A1B2C3D400000DF2 /* AcknowledgementsTests.swift */,
 				A1B2C3D400000DF8 /* PrintedListTests.swift */,
@@ -856,6 +883,12 @@
 				A1B2C3D40000003A /* CustomThemeStore.swift */,
 				A1B2C3D40000003B /* RecentDocumentsStore.swift */,
 				A1B2C3D400000DA3 /* RecentNoteGate.swift */,
+				C181A00000000001 /* ReadOnlyBookmark.swift */,
+				C181A30000000001 /* WriteBarrier.swift */,
+				C181A30000000002 /* SourceEditEntry.swift */,
+				C181A20000000001 /* DocumentWindowRestoration.swift */,
+				C181A10000000001 /* OwnRecentList.swift */,
+				C181A10000000002 /* RecentFileAccess.swift */,
 				A1B2C3D400000DA6 /* StableHash.swift */,
 				A1B2C3D400000DF0 /* BundledDocuments.swift */,
 				A1B2C3D400000DF6 /* PrintedText.swift */,
@@ -1127,6 +1160,12 @@
 				A1B2C3D401000036 /* CustomThemeStore.swift in Sources */,
 				A1B2C3D401000037 /* RecentDocumentsStore.swift in Sources */,
 				A1B2C3D401000DA3 /* RecentNoteGate.swift in Sources */,
+				C181A00000000011 /* ReadOnlyBookmark.swift in Sources */,
+				C181A30000000011 /* WriteBarrier.swift in Sources */,
+				C181A30000000021 /* SourceEditEntry.swift in Sources */,
+				C181A20000000011 /* DocumentWindowRestoration.swift in Sources */,
+				C181A10000000011 /* OwnRecentList.swift in Sources */,
+				C181A10000000021 /* RecentFileAccess.swift in Sources */,
 				A1B2C3D401000DA6 /* StableHash.swift in Sources */,
 				A1B2C3D401000DF0 /* BundledDocuments.swift in Sources */,
 				A1B2C3D401000DF6 /* PrintedText.swift in Sources */,
@@ -1301,6 +1340,7 @@
 				A1B2C3D401000462 /* ImageRowTests.swift in Sources */,
 				A1B2C3D401000465 /* LocalLinkSafetyTests.swift in Sources */,
 				A1B2C3D401000468 /* FolderAccessBrokerTests.swift in Sources */,
+				C181A30000000031 /* SourceEditEntryTests.swift in Sources */,
 				F62A000001000005 /* FolderListingTests.swift in Sources */,
 				F62A000001000006 /* FolderBrowserStoreTests.swift in Sources */,
 				A1B2C3D401000472 /* OpenRecentMenuTests.swift in Sources */,
@@ -1317,7 +1357,9 @@
 				A1B2C3D401000D5E /* PrintedLinksTests.swift in Sources */,
 				A1B2C3D401000D56 /* ExportPanelTests.swift in Sources */,
 				A1B2C3D401000DA2 /* RecentDocumentsStoreTests.swift in Sources */,
+				C181A10000000031 /* OwnRecentListTests.swift in Sources */,
 				A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */,
+				C181A20000000021 /* DocumentWindowRestorationTests.swift in Sources */,
 				A1B2C3D401000DA8 /* StableHashTests.swift in Sources */,
 				A1B2C3D401000DF2 /* AcknowledgementsTests.swift in Sources */,
 				A1B2C3D401000DF8 /* PrintedListTests.swift in Sources */,
@@ -1384,6 +1426,12 @@
 				A1B2C3D401000D55 /* ExportPanel.swift in Sources (Tests) */,
 				A1B2C3D401000DA1 /* RecentDocumentsStore.swift in Sources (Tests) */,
 				A1B2C3D401000DA4 /* RecentNoteGate.swift in Sources (Tests) */,
+				C181A00000000012 /* ReadOnlyBookmark.swift in Sources (Tests) */,
+				C181A30000000012 /* WriteBarrier.swift in Sources (Tests) */,
+				C181A30000000022 /* SourceEditEntry.swift in Sources (Tests) */,
+				C181A20000000012 /* DocumentWindowRestoration.swift in Sources (Tests) */,
+				C181A10000000012 /* OwnRecentList.swift in Sources (Tests) */,
+				C181A10000000022 /* RecentFileAccess.swift in Sources (Tests) */,
 				A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */,
 				A1B2C3D401000DF1 /* BundledDocuments.swift in Sources (Tests) */,
 				A1B2C3D401000DF7 /* PrintedText.swift in Sources (Tests) */,
@@ -1573,7 +1621,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 36;
+				CURRENT_PROJECT_VERSION = 37;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = VJ92852M32;
 				ENABLE_APP_SANDBOX = YES;
@@ -1598,7 +1646,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.18.0;
+				MARKETING_VERSION = 1.18.1;
 				PRODUCT_BUNDLE_IDENTIFIER = pl.falami.studio.QuickMD;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -1617,7 +1665,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 36;
+				CURRENT_PROJECT_VERSION = 37;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = VJ92852M32;
 				ENABLE_APP_SANDBOX = YES;
@@ -1642,7 +1690,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.18.0;
+				MARKETING_VERSION = 1.18.1;
 				PRODUCT_BUNDLE_IDENTIFIER = pl.falami.studio.QuickMD;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
