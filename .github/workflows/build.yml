@@ -80,6 +80,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: A file the sandboxed build saves carries no quarantine attribute
+        # A small app with the project's entitlements; its control lacks the one that matters.
+        run: .github/scripts/write-mark-check.sh
       - name: Build Debug, sandboxed, ad hoc signed
         run: |
           xcodebuild \
