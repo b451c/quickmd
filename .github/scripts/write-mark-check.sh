@@ -87,7 +87,8 @@ PLIST
         printf '  %-10s %-10s %s\n' "$name" "$f" "${value:-none}"
         value=""
     done
-    [ "$(cat "$docs/write.md")" = "# Saved" ] || { echo "COULD NOT RUN: $name did not write its file"; cat "$WORK/$name.log"; exit 2; }
+    [ -s "$WORK/$name.log" ] && { echo "COULD NOT RUN: $name could not do its part:"; cat "$WORK/$name.log"; exit 2; }
+    [ "$(cat "$docs/write.md")" = "# Saved" ] || { echo "COULD NOT RUN: $name did not write its file"; exit 2; }
 }
 
 echo "macOS $(sw_vers -productVersion), $ENTITLEMENTS"
