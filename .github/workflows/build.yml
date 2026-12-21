@@ -66,8 +66,22 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+  saved-files:
+    # Source Edit's save in the App Store build: a small app with the project's
+    # entitlements writes a file, and its control lacks the one that matters.
+    name: Saved files on ${{ matrix.os }} (quarantine)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: A file the sandboxed build saves carries no quarantine attribute
+        run: .github/scripts/write-mark-check.sh
+
   sandboxed:
-    # The App Store build is sandboxed; the two checks below only mean something
+    # The App Store build is sandboxed; the checks below only mean something
     # there. Debug, because the menu dump is DEBUG-only; ad hoc signed, which
     # keeps the entitlements. Two macOS versions of the runners (macos-14 was
     # retired in 2026-11): the development Mac runs a newer one, where the File
@@ -89,12 +103,24 @@ jobs:
             -derivedDataPath dd \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= \
             build
-      - name: The build is sandboxed
-        run: codesign -d --entitlements - dd/Build/Products/Debug/QuickMD.app | grep -q app-sandbox
+      - name: The build is sandboxed and may save without the quarantine attribute
+        run: |
+          codesign -d --entitlements - dd/Build/Products/Debug/QuickMD.app > entitlements.txt
+          grep -q app-sandbox entitlements.txt
+          grep -q user-selected.executable entitlements.txt
       - name: File > Open Recent lists the app's own recent documents
         run: .github/scripts/open-recent-check.sh dd/Build/Products/Debug/QuickMD.app 6
       - name: Shown documents carry no quarantine attribute
-        run: .github/scripts/quarantine-check.sh dd/Build/Products/Debug/QuickMD.app clean
+        # On a copy WITHOUT user-selected.executable: with it macOS marks nothing, and
+        # the check could not tell whether the app still keeps its own recent list and
+        # window state (the 1.18.0 control below has no such entitlement either).
+        run: |
+          APP=dd/Build/Products/Debug/QuickMD.app
+          codesign -d --xml --entitlements without.plist "$APP"
+          plutil -remove 'com\.apple\.security\.files\.user-selected\.executable' without.plist
+          mkdir copy && cp -R "$APP" copy/
+          codesign --force --deep -s - --entitlements without.plist copy/QuickMD.app
+          .github/scripts/quarantine-check.sh copy/QuickMD.app clean
 
   sandboxed-control:
     # The control of the quarantine check: 1.18.0 marked every document it

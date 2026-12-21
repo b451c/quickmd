@@ -12,6 +12,10 @@ import Foundation
 /// to open the file, and the sandbox may not take the mark off again. A
 /// bookmark made with `.securityScopeAllowOnlyReadAccess` leaves the file
 /// as it was: created, resolved, access started, file read — no mark.
+/// All of this holds WITHOUT the entitlement `user-selected.executable`,
+/// which the App Store build has had since 1.18.2: with it a read-write
+/// bookmark, a note on the system's recent list and a save leave no mark
+/// either (measured 2026-12-21; `.github/scripts/write-mark-check.sh`).
 ///
 /// So: never `.withSecurityScope` alone for a document's file. (Folders are
 /// another matter: a folder bookmark of either kind marks neither the folder
