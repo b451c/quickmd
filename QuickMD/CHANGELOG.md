@@ -5,6 +5,14 @@ All notable changes to QuickMD will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.18.2] - 2026-12-21
+
+A fix for the Mac App Store version: a file you save no longer gets a quarantine mark either.
+
+### Fixed
+- **Mac App Store version: files you save no longer get a quarantine mark.** Since 1.18.1 opening a file leaves it untouched; now saving from Source Edit and exporting a PDF do too, so other programs open these files as before. The GitHub and Homebrew version was never affected.
+  - Files marked by an earlier version keep the mark; `xattr -d com.apple.quarantine file.md` in Terminal removes it.
+
 ## [1.18.1] - 2026-12-20
 
 A fix for the Mac App Store version: opening a file no longer leaves a quarantine mark on it.
