@@ -1,18 +1,20 @@
 import XCTest
 
 /// Reading Mode of one window (`ReadingMode`, #80): documents opened in it,
-/// and its sidebars on demand without a trace in the settings every window
-/// shares. What the window does about it (floor, growth) is in
+/// with the sidebars every window shares, and the mode entered by hand, with
+/// sidebars on demand that leave no trace in the shared settings. What the window does about it (floor, growth) is in
 /// `ColumnFloorTests` / `ColumnFloorControllerTests`. The document view is
 /// not in the test target: what it hands to these rules is read in its source.
 ///
 /// Negative controls (each made by hand, each fails its test):
 /// - `atOpen` answering off → `testTheSettingIsTheStartValueOfAWindow`;
-/// - `setSidebar` writing `shared` while on →
-///   `testASidebarShownWhileReadingLeavesTheSharedOnesAlone`;
-/// - `shown` answering `shared` while on → `testEnteringHidesBothSidebars`;
-/// - a new entry keeping the last one's sidebars →
-///   `testLeavingBringsBackTheSharedSidebarsAndTheNextEntryHidesThemAgain`;
+/// - a window opened reading that hides the sidebars →
+///   `testAWindowThatOpensReadingShowsTheSharedSidebars`;
+/// - one that takes a copy of the shared ones →
+///   `testASidebarToggledInAWindowOpenedReadingIsToggledForAll`;
+/// - the mode entered by hand sharing them too →
+///   `testEnteringByHandHidesBothSidebars`,
+///   `testASidebarShownAfterEnteringByHandLeavesTheSharedOnesAlone`;
 /// - the view writing a shared flag itself, or starting with Reading Mode off
 ///   → `testTheViewDecidesItsSidebarsInOnePlace`,
 ///   `testAWindowReadsTheSettingBeforeItsFirstLayoutAndSaysNothing`.
@@ -38,27 +40,61 @@ final class ReadingModeTests: XCTestCase {
         XCTAssertEqual(ReadingMode.opensDocumentsKey, "openDocumentsInReadingMode")
     }
 
-    /// Sidebars left on in the shared settings do not open with the document.
-    func testAWindowThatOpensReadingShowsNoSidebar() throws {
+    /// The mode of a window opened with the setting on.
+    private func openedReading() throws -> ReadingMode {
         let suite = try TemporaryDefaults("ReadingMode")
         defer { suite.remove() }
         suite.defaults.set(true, forKey: ReadingMode.opensDocumentsKey)
-        XCTAssertEqual(ReadingMode.atOpen(in: suite.defaults).shown(shared: both), .hidden)
+        return ReadingMode.atOpen(in: suite.defaults)
+    }
+    private var everyPair: [SidebarVisibility] {
+        [.hidden, both, SidebarVisibility(documentList: true), SidebarVisibility(contents: true)]
     }
 
-    // MARK: - Sidebars on demand
+    func testAWindowThatOpensReadingShowsTheSharedSidebars() throws {
+        let mode = try openedReading()
+        for shared in everyPair { XCTAssertEqual(mode.shown(shared: shared), shared) }
+    }
 
-    func testEnteringHidesBothSidebars() {
+    /// Documents shown in a window that opened reading: the next file clicked
+    /// in it opens with Documents too, and the windows opened before follow.
+    /// A window that entered the mode by hand beside them does not move.
+    func testASidebarToggledInAWindowOpenedReadingIsToggledForAll() throws {
+        var shared = SidebarVisibility.hidden
+        var first = try openedReading()
+        let second = try openedReading(), byHand = ReadingMode(isOn: true)
+        first.setSidebar(\.documentList, shown: true, shared: &shared)
+        XCTAssertEqual(shared, SidebarVisibility(documentList: true))
+        XCTAssertEqual(first.shown(shared: shared), shared)
+        XCTAssertEqual(second.shown(shared: shared), shared, "a window open beside it")
+        XCTAssertEqual(try openedReading().shown(shared: shared), shared, "the next document")
+        XCTAssertEqual(byHand.shown(shared: shared), .hidden)
+        first.setSidebar(\.documentList, shown: false, shared: &shared)
+        XCTAssertEqual(shared, .hidden)
+    }
+
+    /// ⌘⇧R in a window that opened reading: its sidebars stay as they are;
+    /// entering again, now by hand, hides both.
+    func testLeavingAWindowOpenedReadingKeepsItsSidebars() throws {
+        let opened = try openedReading()
+        for shared in everyPair {
+            XCTAssertEqual(ReadingMode(isOn: false).shown(shared: shared), opened.shown(shared: shared))
+            XCTAssertEqual(ReadingMode(isOn: true).shown(shared: shared), .hidden)
+        }
+    }
+
+    // MARK: - Entered by hand: sidebars on demand
+
+    func testEnteringByHandHidesBothSidebars() {
         XCTAssertEqual(ReadingMode(isOn: false).shown(shared: both), both)
         XCTAssertEqual(ReadingMode(isOn: true).shown(shared: both), .hidden)
     }
 
-    /// ⌘⇧D, then ⌘⇧T, then ⌘⇧D again in a reading window: each shows or
-    /// hides its own sidebar, and the shared settings never change —
-    /// whatever they are.
-    func testASidebarShownWhileReadingLeavesTheSharedOnesAlone() {
-        for before in [SidebarVisibility.hidden, both, SidebarVisibility(documentList: true),
-                       SidebarVisibility(contents: true)] {
+    /// ⌘⇧D, then ⌘⇧T, then ⌘⇧D again in a window switched to Reading Mode:
+    /// each shows or hides its own sidebar, and the shared settings never
+    /// change — whatever they are.
+    func testASidebarShownAfterEnteringByHandLeavesTheSharedOnesAlone() {
+        for before in everyPair {
             var shared = before
             var mode = ReadingMode(isOn: true)
             mode.setSidebar(\.documentList, shown: true, shared: &shared)
@@ -79,7 +115,7 @@ final class ReadingModeTests: XCTestCase {
         mode.setSidebar(\.documentList, shown: true, shared: &shared)
         mode = ReadingMode(isOn: false)
         XCTAssertEqual(mode.shown(shared: shared), SidebarVisibility(contents: true))
-        XCTAssertEqual(mode.sidebars, .hidden)
+        XCTAssertNil(mode.own)
         mode = ReadingMode(isOn: true)
         XCTAssertEqual(mode.shown(shared: shared), .hidden)
     }
@@ -128,7 +164,8 @@ final class ReadingModeTests: XCTestCase {
     }
 
     /// File ▸ Open Folder… chosen in a reading window shows its list there:
-    /// the shared setting it writes reaches every window but that one.
+    /// the shared setting it writes does not reach one that entered the mode
+    /// by hand. In one that opened reading this says again what it shows.
     func testAFolderChosenInAReadingWindowShowsDocumentsThere() throws {
         let app = try code("QuickMDApp.swift"), view = try code("MarkdownView.swift")
         XCTAssertEqual(app.filter { $0.contains("name: folderChosen") },

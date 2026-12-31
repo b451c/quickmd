@@ -169,15 +169,15 @@ struct MarkdownView: View {
     /// and the Support/Tip Jar button step out of the way, and the text column
     /// stops at `Metrics.readingColumnCap(fontScale:)` (720 pt at 100 %, scaled
     /// with the zoom) and centres itself. The sidebars come back on demand, in
-    /// this window only (⌘⇧D / ⌘⇧T, `ReadingMode.sidebars`).
+    /// this window only (⌘⇧D / ⌘⇧T, `ReadingMode.own`).
     ///
     /// @State, not @AppStorage, for the same reason as `fontScale`: it belongs to
     /// this window and this reading session. A viewer that reopens with its
     /// sidebars and buttons missing reads as broken, not as focused — unless the
-    /// reader asked for exactly that in Settings: `init` starts it there. The
-    /// sidebar flags themselves are never touched — reading mode only overrides
-    /// where they are USED (`shownSidebars`), so leaving it restores exactly
-    /// what the reader had.
+    /// reader asked for exactly that in Settings: `init` starts it there, with
+    /// the shared sidebars. Entered by hand, the sidebar flags themselves are
+    /// never touched — it only overrides where they are USED (`shownSidebars`),
+    /// so leaving it restores exactly what the reader had.
     @State private var readingMode: ReadingMode
     private var isReadingMode: Bool { readingMode.isOn }
     /// The sidebars every window shares (`@AppStorage`), as one value. The
@@ -189,7 +189,8 @@ struct MarkdownView: View {
             if newValue.contents != isToCVisible { isToCVisible = newValue.contents }
         }
     }
-    /// The sidebars THIS window shows: the shared ones, in reading mode its own.
+    /// The sidebars THIS window shows: the shared ones, or its own after
+    /// entering reading mode by hand (`ReadingMode` decides).
     private var shownSidebars: SidebarVisibility { readingMode.shown(shared: sharedSidebars) }
     /// The virtualized list's height table + pre-converted strings for
     /// `cachedBlocks`, produced by `BlockHeightMeasurer` (v1.9 D3/D4). Replaced
@@ -382,9 +383,9 @@ struct MarkdownView: View {
     /// so the modifier chain below stays inside the type-checker's budget.
     private var documentStack: some View {
         HStack(spacing: 0) {
-            // Recent documents sidebar (leftmost). Reading mode hides both
-            // sidebars at the USE SITE — their @AppStorage flags keep whatever the
-            // reader chose, so leaving reading mode brings back exactly that. The
+            // Recent documents sidebar (leftmost). Entering reading mode hides
+            // both sidebars at the USE SITE — their @AppStorage flags keep
+            // whatever the reader chose, so leaving brings back exactly that. The
             // ones asked for meanwhile are this window's own (`shownSidebars`).
             if shownSidebars.documentList {
                 RecentDocumentsSidebar(theme: theme, currentURL: documentURL, onCollapse: {
@@ -963,7 +964,8 @@ struct MarkdownView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: OpenFolderFlow.folderChosen)) { note in
             // File ▸ Open Folder… chosen in THIS window while it reads: the
-            // list it asked for, here only (`ReadingMode`).
+            // list it asked for, here only when the window has sidebars of its
+            // own. With the shared ones the flow has shown it already.
             guard isReadingMode, let window = note.object as? NSWindow, window === hostWindow else { return }
             setSidebar(\.documentList, shown: true)
         }
@@ -2411,10 +2413,11 @@ struct MarkdownView: View {
 
     /// Shows or hides one sidebar of this window: ⌘⇧D, ⌘⇧T, the sidebars' own
     /// Hide buttons and the button that reveals Documents. In reading mode
-    /// only this window's state changes, never the flags every window shares
-    /// (`ReadingMode.setSidebar`). Animated in both cases: a sidebar is no
-    /// style change of the list, so this animation never re-hosts its cells
-    /// (`setReadingMode` says why the mode itself is not animated).
+    /// entered by hand only this window's state changes, never the flags every
+    /// window shares (`ReadingMode.setSidebar`). Animated in both cases: a
+    /// sidebar is no style change of the list, so this animation never
+    /// re-hosts its cells (`setReadingMode` says why the mode itself is not
+    /// animated).
     private func setSidebar(_ sidebar: WritableKeyPath<SidebarVisibility, Bool>, shown: Bool) {
         var reading = readingMode
         var shared = sharedSidebars

@@ -84,8 +84,7 @@ enum ColumnFloor {
     /// left on: whether the document has headings is known only
     /// after the parse, and growing then would be a visible jump; one that
     /// has none keeps the wider window (never shrink). A window that starts
-    /// in Reading Mode (`ReadingMode.atOpen`) shows neither, so it needs no
-    /// room for them until the reader leaves it.
+    /// in Reading Mode (`ReadingMode.atOpen`) shows the same ones.
     static func openingRequiredContentWidth(in defaults: UserDefaults) -> CGFloat {
         let width = (defaults.object(forKey: documentListWidthKey) as? Double).map { CGFloat($0) }
             ?? documentListDefaultWidth
@@ -215,15 +214,15 @@ extension ColumnFloor {
         /// unknown before its first parse.
         enum Headings: Equatable { case unknown, none, some }
         var headings: Headings = .unknown
-        /// Reading Mode: this window shows its own choice of sidebars, not
-        /// the shared one.
+        /// Reading Mode: entered by hand, this window shows its own choice of
+        /// sidebars, not the shared one.
         var readingMode = ReadingMode()
         var isSideBySide = false
     }
 
     /// The sidebars a window counts: the shared settings (the Documents
     /// sidebar and its width, Contents on or off) as `state` lets them show —
-    /// in Reading Mode the ones the reader asked for in this window.
+    /// after entering Reading Mode by hand the ones asked for in this window.
     /// Contents counts until the document turns out to have no headings —
     /// before the first parse too (the floor at open, no jump later).
     static func layout(documentListVisible: Bool, documentListWidth: CGFloat, contentsVisible: Bool,

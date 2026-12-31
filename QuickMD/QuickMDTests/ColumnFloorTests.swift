@@ -99,21 +99,21 @@ final class ColumnFloorTests: XCTestCase {
     }
 
     /// Settings ▸ General ▸ Open documents in Reading Mode: a window that
-    /// starts reading shows neither sidebar, so it opens at the size the
-    /// reader left and is not widened for sidebars it does not show.
-    func testAWindowThatOpensInReadingModeNeedsNoRoomForTheSidebars() throws {
+    /// starts reading shows the shared sidebars, so it opens with the room
+    /// for them any other window opens with.
+    func testAWindowThatOpensInReadingModeNeedsTheSameRoomForTheSidebars() throws {
         let suite = try TemporaryDefaults("ColumnFloor")
         defer { suite.remove() }
         let defaults = suite.defaults
         defaults.set(true, forKey: ColumnFloor.documentListVisibleKey)
         defaults.set(true, forKey: ColumnFloor.contentsVisibleKey)
-        defaults.set(true, forKey: ReadingMode.opensDocumentsKey)
-        XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults), ColumnFloor.listWidth)
-        XCTAssertEqual(WindowSizeMemory.openingSize(NSSize(width: 450, height: 400), in: defaults),
-                       NSSize(width: 450, height: 400))
-        defaults.set(false, forKey: ReadingMode.opensDocumentsKey)
-        XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults),
-                       required(documentList: 220, contents: true))
+        for opensReading in [false, true] {
+            defaults.set(opensReading, forKey: ReadingMode.opensDocumentsKey)
+            XCTAssertEqual(ColumnFloor.openingRequiredContentWidth(in: defaults),
+                           required(documentList: 220, contents: true))
+            XCTAssertEqual(WindowSizeMemory.openingSize(NSSize(width: 450, height: 400), in: defaults).width,
+                           required(documentList: 220, contents: true))
+        }
     }
 
     /// Before the first parse a remembered Contents counts; a document
@@ -447,8 +447,9 @@ final class ColumnFloorControllerTests: XCTestCase {
         XCTAssertEqual(window.frame.width, 626)
     }
 
-    /// A reading window as the view drives it: `sidebar` shown or hidden in
-    /// it. Fails when that touched the shared settings.
+    /// A window that entered Reading Mode by hand, as the view drives it:
+    /// `sidebar` shown or hidden in it. Fails when that touched the shared
+    /// settings.
     private func setSidebar(_ sidebar: WritableKeyPath<SidebarVisibility, Bool>, shown: Bool,
                             in state: inout ColumnFloor.WindowState, of controller: ColumnFloorController,
                             file: StaticString = #filePath, line: UInt = #line) {
@@ -481,8 +482,37 @@ final class ColumnFloorControllerTests: XCTestCase {
         XCTAssertNil(settings.object(forKey: ColumnFloor.contentsVisibleKey))
     }
 
+    /// A window that OPENED reading has the shared sidebars: shown anywhere,
+    /// they show and count in it too, and leaving the mode changes nothing.
+    /// The window beside it that entered the mode by hand stays as it is.
+    func testAWindowOpenedReadingGrowsWithTheSharedSidebars() {
+        settings.set(true, forKey: ReadingMode.opensDocumentsKey)
+        var state = withHeadings
+        state.readingMode = ReadingMode.atOpen(in: settings)
+        let window = StandInWindow(width: 450)
+        let controller = attached(window, state: state)
+        var entered = withHeadings
+        entered.readingMode = ReadingMode(isOn: true)
+        let beside = StandInWindow(width: 450)
+        let besideController = attached(beside, state: entered)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(window.frame.width, 400 + 226)
+        XCTAssertEqual(controller.viewerMinimum, 400 + 226)
+        XCTAssertEqual(beside.frameChanges, 0)
+        XCTAssertEqual(besideController.viewerMinimum, ColumnFloor.listWidth)
+        let changes = window.frameChanges
+        state.readingMode = ReadingMode(isOn: false)
+        controller.stateChanged(state)
+        XCTAssertEqual(window.frameChanges, changes)
+        XCTAssertEqual(controller.layout, ColumnFloor.SidebarLayout(documentList: 220, contents: false))
+        state.readingMode = ReadingMode(isOn: true)
+        controller.stateChanged(state)
+        XCTAssertEqual(controller.layout, ColumnFloor.SidebarLayout(documentList: nil, contents: false))
+    }
+
     /// A sidebar toggled in another window (the shared setting) neither shows
-    /// nor grows anything in a window that reads; leaving Reading Mode does.
+    /// nor grows anything in a window that entered Reading Mode by hand;
+    /// leaving the mode does.
     func testTheSharedSidebarsWaitForTheEndOfReadingMode() {
         let window = StandInWindow(width: 450)
         var state = withHeadings
@@ -680,8 +710,8 @@ final class ColumnFloorControllerTests: XCTestCase {
         XCTAssertEqual(others.count, 3)
     }
 
-    /// A reading window that shows Documents has the shared width in it: a
-    /// drag in another window stops at its floor too.
+    /// A window that entered Reading Mode by hand and shows Documents has the
+    /// shared width in it: a drag in another window stops at its floor too.
     func testAReadingWindowThatShowsDocumentsStopsTheDrag() {
         settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
         let dragged = attached(StandInWindow(width: 1200))

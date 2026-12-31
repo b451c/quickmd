@@ -182,8 +182,8 @@ extension FolderBrowserStore {
 enum OpenFolderFlow {
     /// Posted when a folder was chosen; the object is the window the reader
     /// chose it in. The shared setting `run` writes shows the list in every
-    /// window but one in Reading Mode, which shows its own sidebars
-    /// (`ReadingMode`): there the chosen folder was nowhere to be seen.
+    /// window but one that entered Reading Mode by hand, which has sidebars
+    /// of its own (`ReadingMode`): there the folder was nowhere to be seen.
     /// `nonisolated`: the view's helpers that read it are, on CI's older SDK.
     nonisolated static let folderChosen = Notification.Name("QuickMD.OpenFolderFlow.folderChosen")
 
@@ -554,8 +554,8 @@ struct GoCommands: View {
     }
 }
 
-/// In Reading Mode too: there it shows or hides Contents in the focused
-/// window only (`ReadingMode`), as Recent Documents below does.
+/// In Reading Mode too: entered by hand, it shows or hides Contents in the
+/// focused window only (`ReadingMode`), as Recent Documents below does.
 struct ToggleToCCommand: View {
     @FocusedValue(\.toggleToCAction) var toggleToCAction
 
