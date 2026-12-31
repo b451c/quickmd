@@ -784,4 +784,49 @@ struct SupportButton: View {
         .accessibilityLabel("Support")
     }
 }
+
+// MARK: - New Version Mark (GitHub version)
+
+/// "↓ 1.20" beside the Support pill while a newer version is known
+/// (`UpdateCheck`). Under the pointer it says what it is and grows a close
+/// button, at the far end from the pointer (the pill grows to the left), that
+/// puts it away until the version after. A click opens the download page.
+struct UpdateMark: View {
+    @ObservedObject var check: UpdateCheck = .shared
+    let theme: MarkdownTheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hover = ChromeHoverState()
+
+    var body: some View {
+        if let version = check.markedVersion {
+            HStack(spacing: 6) {
+                if hover.isExpanded {
+                    Button { check.hideMark() } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                    }
+                    .help("Hide until the next version")
+                }
+                Button { check.openUpdate() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle")
+                        if hover.isExpanded { Text("New version \(version)") } else { Text(verbatim: version) }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("New version \(version)")
+                .accessibilityAction(named: "Hide until the next version") { check.hideMark() }
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundColor(.secondary)
+            .padding(.horizontal, hover.isExpanded ? 10 : 6)
+            .padding(.vertical, 4)
+            .background(theme.codeBackgroundColor.opacity(hover.isExpanded ? 0.9 : 0.6), in: Capsule())
+            .opacity(hover.isExpanded ? 1 : 0.7)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: hover.isExpanded)
+            .modifier(ChromeHoverTracking(hover: $hover))
+        }
+    }
+}
 #endif

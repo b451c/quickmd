@@ -590,7 +590,10 @@ struct MarkdownView: View {
                         #if APPSTORE
                         TipJarButton(theme: theme)
                         #else
-                        SupportButton(theme: theme)
+                        HStack(spacing: 8) {
+                            UpdateMark(theme: theme)
+                            SupportButton(theme: theme)
+                        }
                         #endif
                     }
                     .padding(16)
@@ -755,6 +758,20 @@ struct MarkdownView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
+    /// `documentStack`, with the question about weekly update checks under it
+    /// while it is asked (GitHub / Homebrew build).
+    @ViewBuilder
+    private var windowStack: some View {
+        #if APPSTORE
+        documentStack
+        #else
+        VStack(spacing: 0) {
+            documentStack
+            UpdateQuestionBar(theme: theme, isWaiting: editSession.isActive || isReadingMode)
+        }
+        #endif
+    }
+
     /// `documentStack` plus the window configuration and every value the app's
     /// menu commands read from the focused document.
     ///
@@ -764,7 +781,7 @@ struct MarkdownView: View {
     private var configuredDocumentStack: some View {
         // This pass's view answers the commands (`DocumentCommandRelay`).
         commands.bind { perform($0) }
-        return documentStack
+        return windowStack
         .disabled(graphicPreview != nil)
         // While any window is in Source Edit no picture raises the folder
         // panel by itself (`SandboxAccessManager.setEditing`, `mayRaisePanel`).
@@ -1346,6 +1363,13 @@ struct MarkdownView: View {
                                       isEditing: editSession.isActive,
                                       isBundledDocument: isBundledDocument,
                                       window: hostWindowRef))
+        #else
+        // Weekly update check: nothing of it before the document has been on
+        // screen for a moment, so the launch stays what it was.
+        .task(id: contentVersion > 0) {
+            guard contentVersion > 0, (try? await Task.sleep(nanoseconds: 2_000_000_000)) != nil else { return }
+            UpdateCheck.shared.documentDrawn(in: editAccessToken)
+        }
         #endif
     }
 
@@ -1401,6 +1425,9 @@ struct MarkdownView: View {
         // shows its file (the sandboxed build; nothing held otherwise). This
         // document's file was shown: an open of it is no longer in flight.
         RecentFileAccess.shared.documentClosed(documentURL)
+        #if !APPSTORE
+        UpdateCheck.shared.documentClosed(in: editAccessToken)
+        #endif
     }
 
     // MARK: - Menu commands

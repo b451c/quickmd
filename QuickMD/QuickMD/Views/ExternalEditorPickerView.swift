@@ -59,7 +59,7 @@ struct ExternalEditorPickerView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .frame(width: 360, height: 420)
+        .frame(width: 360, height: 540)
         .onAppear {
             installedEditors = ExternalEditorManager.installedKnownEditors()
         }
