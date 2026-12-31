@@ -545,31 +545,27 @@ struct GoCommands: View {
     }
 }
 
+/// In Reading Mode too: there it shows or hides Contents in the focused
+/// window only (`ReadingMode`), as Recent Documents below does.
 struct ToggleToCCommand: View {
     @FocusedValue(\.toggleToCAction) var toggleToCAction
-    @FocusedValue(\.isReadingMode) var isReadingMode
 
     var body: some View {
         Button("Table of Contents") {
             toggleToCAction?()
         }
         .keyboardShortcut("t", modifiers: [.command, .shift])
-        // Reading mode hides both sidebars without touching their flags; a
-        // toggle now would only flip hidden state and surprise the reader later.
-        .disabled(isReadingMode == true)
     }
 }
 
 struct ToggleDocumentListCommand: View {
     @FocusedValue(\.toggleDocumentListAction) var toggleDocumentListAction
-    @FocusedValue(\.isReadingMode) var isReadingMode
 
     var body: some View {
         Button("Recent Documents") {
             toggleDocumentListAction?()
         }
         .keyboardShortcut("d", modifiers: [.command, .shift])
-        .disabled(isReadingMode == true)
     }
 }
 

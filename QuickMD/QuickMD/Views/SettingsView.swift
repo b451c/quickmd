@@ -29,13 +29,15 @@ struct SettingsView: View {
 
 /// Settings → General: behaviour that is not about how the document looks —
 /// the opt-in auto-copy of selections (v1.11 S-D10), separate document
-/// windows instead of tabs (#57) and the Contents sidebar's depth (#42, also in
+/// windows instead of tabs (#57), documents opened in Reading Mode (#80) and
+/// the Contents sidebar's depth (#42, also in
 /// the sidebar's context menu); same grouped Form and window size as the other
 /// tabs, so switching tabs does not resize the window.
 struct GeneralSettingsView: View {
     @AppStorage(SelectionAutoCopy.defaultsKey) private var autoCopySelection: Bool = false
     @AppStorage(ToCDepth.defaultsKey) private var tocMaxLevel: Int = ToCDepth.all
     @AppStorage(WindowTabbing.separateWindowsKey) private var separateWindows: Bool = false
+    @AppStorage(ReadingMode.opensDocumentsKey) private var opensInReadingMode: Bool = false
 
     /// Writes the setting and applies it to the documents opened from now on
     /// (`WindowTabbing.applyWindowPreference` lists what a running app can and
@@ -67,14 +69,19 @@ struct GeneralSettingsView: View {
 
                 Section {
                     Toggle("Open documents in separate windows", isOn: separateWindowsBinding)
+                    Toggle("Open documents in Reading Mode", isOn: $opensInReadingMode)
                 } header: {
                     Text("Windows")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.secondary)
                 } footer: {
                     // A switch to tabs reaches full screen only after a
-                    // relaunch (AppKit caches the tabbing preference).
-                    Text("Documents already open stay as they are. Takes full effect after restarting QuickMD.")
+                    // relaunch (AppKit caches the tabbing preference). The
+                    // way out of Reading Mode is said here, where it is
+                    // chosen: a window that opens in it shows no toast.
+                    // One section for both, not a fourth of its own: that
+                    // put the Contents section out of sight below the fold.
+                    Text("Documents already open stay as they are. Separate windows take full effect after restarting QuickMD. Press ⇧⌘R or Esc to leave Reading Mode.")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }

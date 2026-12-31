@@ -83,13 +83,16 @@ enum ColumnFloor {
     /// sidebars as the reader left them. Contents counts whenever it was
     /// left on: whether the document has headings is known only
     /// after the parse, and growing then would be a visible jump; one that
-    /// has none keeps the wider window (never shrink). Reading Mode starts off.
+    /// has none keeps the wider window (never shrink). A window that starts
+    /// in Reading Mode (`ReadingMode.atOpen`) shows neither, so it needs no
+    /// room for them until the reader leaves it.
     static func openingRequiredContentWidth(in defaults: UserDefaults) -> CGFloat {
         let width = (defaults.object(forKey: documentListWidthKey) as? Double).map { CGFloat($0) }
             ?? documentListDefaultWidth
-        return requiredContentWidth(sidebars: sidebarsWidth(
-            documentList: defaults.bool(forKey: documentListVisibleKey) ? width : nil,
-            contents: defaults.bool(forKey: contentsVisibleKey)))
+        return requiredContentWidth(sidebars: layout(
+            documentListVisible: defaults.bool(forKey: documentListVisibleKey), documentListWidth: width,
+            contentsVisible: defaults.bool(forKey: contentsVisibleKey),
+            state: WindowState(readingMode: .atOpen(in: defaults))).width)
     }
 
     /// What the window offers the view, read at the moments the floor is
@@ -212,20 +215,23 @@ extension ColumnFloor {
         /// unknown before its first parse.
         enum Headings: Equatable { case unknown, none, some }
         var headings: Headings = .unknown
-        /// Reading Mode hides both sidebars in this window.
-        var isReadingMode = false
+        /// Reading Mode: this window shows its own choice of sidebars, not
+        /// the shared one.
+        var readingMode = ReadingMode()
         var isSideBySide = false
     }
 
     /// The sidebars a window counts: the shared settings (the Documents
-    /// sidebar and its width, Contents on or off) as `state` lets them show.
+    /// sidebar and its width, Contents on or off) as `state` lets them show —
+    /// in Reading Mode the ones the reader asked for in this window.
     /// Contents counts until the document turns out to have no headings —
     /// before the first parse too (the floor at open, no jump later).
     static func layout(documentListVisible: Bool, documentListWidth: CGFloat, contentsVisible: Bool,
                        state: WindowState) -> SidebarLayout {
-        guard !state.isReadingMode else { return SidebarLayout(documentList: nil, contents: false) }
-        return SidebarLayout(documentList: documentListVisible ? documentListWidth : nil,
-                             contents: contentsVisible && state.headings != .none)
+        let shown = state.readingMode.shown(shared: SidebarVisibility(documentList: documentListVisible,
+                                                                      contents: contentsVisible))
+        return SidebarLayout(documentList: shown.documentList ? documentListWidth : nil,
+                             contents: shown.contents && state.headings != .none)
     }
 
     /// The moment a change of the sidebars is, nil for none: a sidebar that
