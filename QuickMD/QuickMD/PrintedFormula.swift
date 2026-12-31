@@ -97,9 +97,9 @@ enum PrintedFormula {
     /// Registered with the block being laid out (`Overlay.collecting`); laid
     /// out outside it (a table band's height) a placeholder no page draws.
     /// `underline`: the formula is link text — the page draws the link's
-    /// underline under it (`LinkUnderline`).
-    static func inline(_ latex: String, fontSize: CGFloat, underline: LinkUnderline? = nil, color: NSColor,
-                       background: NSColor, maxWidth: CGFloat) -> Inline? {
+    /// underline under it (`LinkUnderline`); `link`: that link's address.
+    static func inline(_ latex: String, fontSize: CGFloat, underline: LinkUnderline? = nil, link: URL? = nil,
+                       color: NSColor, background: NSColor, maxWidth: CGFloat) -> Inline? {
         let color = PrintPalette.inPageSpace(color), background = PrintPalette.inPageSpace(background)
         guard let typeset = MathFormula.typeset(latex, fontSize: fontSize, textColor: color, background: background,
                                                 labelMode: .text, textAlignment: .left) else { return nil }
@@ -120,7 +120,7 @@ enum PrintedFormula {
         overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size,
                                                  key: FormulaKey(latex: latex, size: fontSize, ink: color,
                                                                  ground: background, column: 0),
-                                                 underline: underline))
+                                                 underline: underline, link: link))
         #if DEBUG
         work.placeholders.record()
         #endif
@@ -250,6 +250,8 @@ enum PrintedFormula {
             var key: FormulaKey? = nil
             /// Link text: the link's underline under it (`LinkUnderline`).
             var underline: LinkUnderline? = nil
+            /// Link text: the link's address (`PrintedScratchPage.linkedFormulas`).
+            var link: URL? = nil
         }
 
         /// A formula found on the block: where it is drawn, and the
@@ -359,6 +361,7 @@ enum PrintedFormula {
             }
             guard found.count == order.count else { return }
             scratch = page
+            page.linkedFormulas = found.compactMap { formula, rect in formula.link.map { ($0, rect) } }
             // A link's underline: what else is on the formula's line, text
             // (the page's glyphs) and formulas.
             let glyphs = found.contains { $0.formula.underline != nil } ? page.glyphs : []

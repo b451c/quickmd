@@ -379,12 +379,16 @@ struct FootnoteNumbering {
         for (line, first) in lines {
             switch line {
             case .text(let text), .heading(_, let text, _): add(text)
-            case .table(_, let rows, _):
+            case .table(let table) where table.isHTML:
+                // One written in HTML: its cells, as the page notes them.
+                for cell in table.headers { add(cell) }
+                for row in table.rows { for cell in row { add(cell) } }
+            case .table(let table):
                 // A table (v1.18): its lines as the page reads a table's
                 // (`keep`: each row line alone, whole) — the header line,
                 // then the rows, in reading order; a reference in a cell
                 // past the separator's columns counts there too.
-                for index in first..<min(raw.count, first + 2 + rows.count) { add(raw[index]) }
+                for index in first..<table.end { add(raw[index]) }
             default: break
             }
         }

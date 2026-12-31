@@ -2271,7 +2271,7 @@ struct MarkdownRenderer: Sendable {
                 // stands at the item's text, as its later paragraph does.
                 let column = lists?.column(ofRow: row)
                 return (entry.line, quotedCode(lines, language: language, under: column), column)
-            case .table(let headers, let cells, let alignments):
+            case .table(let table):
                 // As a code box: at an owning item's text, the box's air
                 // between it and the body's lines, none at the body's edge
                 // — which the splice decides from what is drawn above and
@@ -2280,8 +2280,8 @@ struct MarkdownRenderer: Sendable {
                 tables += 1
                 let column = lists?.column(ofRow: row)
                 let air = scaled(BlockLayout.QuotedCode.air)
-                return (entry.line, quotedTable(headers, cells, alignments, under: column,
-                                                airAbove: air, airBelow: air, standIn: standIn), column)
+                return (entry.line, quotedTable(table.headers, table.rows, table.alignments, style: table.style,
+                                                under: column, airAbove: air, airBelow: air, standIn: standIn), column)
             case .rule:
                 // A rule an item of the body owns runs from the item's text,
                 // as outside a quote (`renderItemRule`); else the body's.
@@ -2378,8 +2378,8 @@ struct MarkdownRenderer: Sendable {
         _ rows: inout [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)],
         paragraphBreak: () -> AttributedString) {
         func showsNoCell(_ line: QuotedBodyLine) -> Bool {
-            guard case .table(let headers, let cells, _) = line else { return false }
-            return cells.isEmpty && !headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            guard case .table(let table) = line else { return false }
+            return table.rows.isEmpty && !table.headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         }
         guard rows.contains(where: { showsNoCell($0.line) }) else { return }
         var kept: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] = []
@@ -2684,7 +2684,7 @@ struct MarkdownRenderer: Sendable {
         /// prints (`PrintableTableView`: print's table look, rules and
         /// page cuts); `indent`: where it starts, the window's (the owning
         /// item's text x, 0 at the body's margin).
-        case table(headers: [String], rows: [[String]], alignments: [TextAlignment], indent: CGFloat)
+        case table(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle, indent: CGFloat)
     }
 
     /// What print and PDF draw for a quote's or an alert's body, line by
@@ -2757,9 +2757,9 @@ struct MarkdownRenderer: Sendable {
                 // block's, none of the window's attributes.
                 defer { boxes += 1 }
                 return .code(String(line.text.characters), indent: line.column?.textIndent ?? 0, box: boxes)
-            case .table(let headers, let cells, let alignments):
-                return .table(headers: headers, rows: cells, alignments: alignments,
-                              indent: line.column?.textIndent ?? 0)
+            case .table(let table):
+                return .table(headers: table.headers, rows: table.rows, alignments: table.alignments,
+                              style: table.style, indent: line.column?.textIndent ?? 0)
             case .rule:
                 // The window's rule line, printed as a rule outside a quote
                 // prints (its text; under an item, hung at the item's text).
@@ -2838,11 +2838,9 @@ struct MarkdownRenderer: Sendable {
             // to its nesting: a block starting on its header line, its other
             // lines no line of the nesting (`MarkdownBlockParser.tableEnd`).
             for entry in body.lines {
-                guard case .table(_, let rows, _) = entry.line else { continue }
+                guard case .table(let table) = entry.line else { continue }
                 opensFence[entry.first] = true
-                for line in (entry.first + 1)..<min(body.raw.count, entry.first + 2 + rows.count) {
-                    inFence[line] = true
-                }
+                for line in (entry.first + 1)..<table.end { inFence[line] = true }
             }
             // Who owns each source line, and how deep each item line is drawn
             // and under which item: the document's nesting, read line by line
@@ -3223,14 +3221,14 @@ struct MarkdownRenderer: Sendable {
     /// reference can hold a formula, `formulaAtom`), which renders just
     /// those cells.
     func quotedTable(_ headers: [String], _ rows: [[String]], _ alignments: [TextAlignment],
-                     under column: ListItemColumn? = nil, airAbove: CGFloat = 0,
+                     style: TableStyle = .grid, under column: ListItemColumn? = nil, airAbove: CGFloat = 0,
                      airBelow: CGFloat = 0, standIn: QuotedTableStandIn = .cells) -> AttributedString {
         if standIn == .carrier {
             var carrier = AttributedString(" ")
             carrier[QuotedTableSourceAttribute.self] = QuotedTableSource(
-                headers: headers, rows: rows, alignments: alignments, leading: column?.textIndent ?? 0,
+                headers: headers, rows: rows, alignments: alignments, style: style, leading: column?.textIndent ?? 0,
                 airAbove: airAbove, airBelow: airBelow,
-                needsMath: TableTextBuilder.needsMath(headers: headers, rows: rows, style: .grid, renderer: self))
+                needsMath: TableTextBuilder.needsMath(headers: headers, rows: rows, style: style, renderer: self))
             return carrier
         }
         var result = AttributedString()
@@ -3255,7 +3253,7 @@ struct MarkdownRenderer: Sendable {
         // A table of one empty cell still needs a character to carry it.
         if result.characters.isEmpty { result = AttributedString(" ") }
         result[QuotedTableSourceAttribute.self] = QuotedTableSource(
-            headers: headers, rows: rows, alignments: alignments, leading: column?.textIndent ?? 0,
+            headers: headers, rows: rows, alignments: alignments, style: style, leading: column?.textIndent ?? 0,
             airAbove: airAbove, airBelow: airBelow, needsMath: needsMath)
         return result
     }
@@ -3316,9 +3314,10 @@ struct MarkdownRenderer: Sendable {
         /// A table of the body (v1.18, list item 16; until then its lines
         /// were joined into one line of text, "| a | b | |---|---| …"): its
         /// cells as the page's table branch reads them
-        /// (`MarkdownBlockParser.tableCells`), drawn as the page draws a
-        /// table (`quotedTable`, one string with the body's text).
-        case table(headers: [String], rows: [[String]], alignments: [TextAlignment])
+        /// (`MarkdownBlockParser.tableCells`; written in HTML, 1.19:
+        /// `htmlDataTable`), drawn as the page draws a table (`quotedTable`,
+        /// one string with the body's text).
+        case table(BodyTable)
     }
 
     /// The lines a quote or alert body shows — screen (`renderQuotedBody`)
@@ -3391,8 +3390,8 @@ struct MarkdownRenderer: Sendable {
             return (raw, standingLineBreaks(joinedAroundBlocks(raw, nil, headings: false, definitions: definitions,
                                                                &columns), raw: raw))
         }
-        let fences = bodyCodeBlocks(raw, content)
-        let tables = bodyTables(raw, content, fences: fences, hasDollars: hasDollars)
+        let (fences, htmlTables) = bodyBlocks(raw, content)
+        let tables = bodyTables(raw, content, fences: fences, html: htmlTables, hasDollars: hasDollars)
         guard fences != nil || hasDollars || tables != nil else {
             // No block of its own: the body is its soft-break join.
             return (raw, standingLineBreaks(textLines(raw, headings: true, definitions: definitions,
@@ -3409,12 +3408,19 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// A table of a quote's or an alert's body (`bodyTables`): the line
-    /// after its last row (`end`) and its cells.
-    struct BodyTable {
+    /// after its last one (`end`), its cells, and its style as the page's
+    /// table block has it. `isHTML`: written in HTML
+    /// (`MarkdownBlockParser.htmlDataTable`), its lines tags around cells,
+    /// not one line per row.
+    struct BodyTable: Equatable {
         let end: Int
         let headers: [String]
         let rows: [[String]]
         let alignments: [TextAlignment]
+        var style = TableStyle.grid
+        var isHTML = false
+        /// The `id`s of an HTML table's tags (`HTMLDataTable.ids`).
+        var ids: [String] = []
     }
 
     #if DEBUG
@@ -3438,13 +3444,24 @@ struct MarkdownRenderer: Sendable {
     /// `MarkdownBlockParser.markerTable`: the page's item-then-table reading,
     /// which the body's line kinds have no place for). Nil — and nothing
     /// but one scan for a `|` (`holdsByte`) — for a body without a pipe.
+    ///
+    /// `html` (K45): the body's data tables written in HTML, read with its
+    /// code (`bodyBlocks`), each a table as a Markdown one is.
     private static func bodyTables(_ raw: [String], _ content: String, fences: MarkdownBlockParser.QuoteBodyFences?,
+                                   html: [Int: MarkdownBlockParser.HTMLDataTable],
                                    hasDollars: Bool) -> [Int: BodyTable]? {
-        guard raw.count > 1, holdsByte(UInt8(ascii: "|"), in: content) else { return nil }
+        var tables = html.mapValues {
+            BodyTable(end: $0.end, headers: $0.headers, rows: $0.rows, alignments: $0.alignments, style: $0.style,
+                      isHTML: true, ids: $0.ids)
+        }
+        guard raw.count > 1, holdsByte(UInt8(ascii: "|"), in: content) else { return tables.isEmpty ? nil : tables }
         var standIns: [Bool]?
-        var tables: [Int: BodyTable] = [:]
         var index = 0
         while index + 1 < raw.count {
+            if let table = html[index] {
+                index = table.end
+                continue
+            }
             #if DEBUG
             bodyTableReads.record()
             #endif
@@ -3513,15 +3530,19 @@ struct MarkdownRenderer: Sendable {
 
     /// The blocks of code of a body (`raw`, its lines; `content`, them
     /// joined): fenced, or indented four columns past their container
-    /// (1.17), read (`quoteBodyFences`) only when a line asks — a run of
-    /// three backticks or tildes, a line that far in. Nil: none.
-    private static func bodyCodeBlocks(_ raw: [String], _ content: String) -> MarkdownBlockParser.QuoteBodyFences? {
+    /// (1.17) — nil: none — and its data tables written in HTML (K45), read
+    /// together (`quoteBodyBlocks`) only when a line asks: a run of three
+    /// backticks or tildes, a line that far in, a `<table>` at a line's
+    /// start (looked for only in a body that holds a `<`).
+    private static func bodyBlocks(_ raw: [String], _ content: String)
+        -> (code: MarkdownBlockParser.QuoteBodyFences?, htmlTables: [Int: MarkdownBlockParser.HTMLDataTable]) {
         guard containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
             || containsRun(of: UInt8(ascii: "~"), count: 3, in: content)
             || raw.contains(where: { MarkdownBlockParser.startsFourColumnsIn($0[...]) && !isBlankLine($0) })
-        else { return nil }
-        let read = MarkdownBlockParser.quoteBodyFences(raw)
-        return read.opens.contains(true) ? read : nil
+            || (holdsByte(UInt8(ascii: "<"), in: content) && raw.contains(where: MarkdownBlockParser.leadsWithTableTag))
+        else { return (nil, [:]) }
+        let read = MarkdownBlockParser.quoteBodyBlocks(raw)
+        return (read.fences.opens.contains(true) ? read.fences : nil, read.htmlTables)
     }
 
     /// The shown lines of a body with a block of its own — a fenced block
@@ -3589,8 +3610,8 @@ struct MarkdownRenderer: Sendable {
         for entry in joined {
             placeFormulas(before: entry.first)
             if let table = tables?[entry.first] {
-                result.append((.table(headers: table.headers, rows: table.rows, alignments: table.alignments),
-                               entry.first))
+                if !table.ids.isEmpty { anchors?(entry.first, table.ids) }
+                result.append((.table(table), entry.first))
                 previous = nil
                 continue
             }
@@ -4145,12 +4166,12 @@ struct MarkdownRenderer: Sendable {
     /// `quotedBodyLines` shows as display formulas: every line of a display
     /// formula as the page reads it, read by the one reader
     /// `quotedBodyLinesIndexed` uses (`formulaParagraphs`, with the body's
-    /// blocks of code read as it reads them: `bodyCodeBlocks`). Empty
+    /// blocks of code read as it reads them: `bodyBlocks`). Empty
     /// without `$$`.
     static func displayFormulaLines(_ raw: [String]) -> Set<Int> {
         guard raw.contains(where: { containsRun(of: UInt8(ascii: "$"), count: 2, in: $0) }) else { return [] }
         let none = [Bool](repeating: false, count: raw.count)
-        let fences = bodyCodeBlocks(raw, raw.joined(separator: "\n"))
+        let fences = bodyBlocks(raw, raw.joined(separator: "\n")).code
             ?? (none, none, [Int](repeating: 0, count: raw.count))
         let standIns = formulaParagraphs(raw, fences).standIns
         return Set(standIns.indices.filter { standIns[$0] })

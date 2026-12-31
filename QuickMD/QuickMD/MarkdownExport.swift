@@ -920,10 +920,10 @@ struct PrintableBlockquoteView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
-                case .table(let headers, let rows, let alignments, let indent):
+                case .table(let headers, let rows, let alignments, let style, let indent):
                     // A table (v1.18): printed as a table block, in the body's column.
-                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
-                                       column: maxWidth, options: options)
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, style: style,
+                                       indent: indent, column: maxWidth, options: options)
                 }
             }
         }
@@ -1027,9 +1027,10 @@ struct PrintableAlertView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
-                case .table(let headers, let rows, let alignments, let indent):
+                case .table(let headers, let rows, let alignments, let style, let indent):
                     // A table (v1.18): printed as a table block, in the body's column.
-                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, style: style,
+                                       indent: indent,
                                        column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
                                        options: options)
                 }
@@ -2085,10 +2086,12 @@ enum PrintableMath {
                 // as on screen; a link's colour still comes first.
                 var textInk: Color?
                 var underline: PrintedFormula.LinkUnderline?
+                var link: URL?
                 if let end = attributed.characters.index(index, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     if let run = attributed[index..<end].runs.first {
-                        if run.link != nil {
+                        link = run.link
+                        if link != nil {
                             linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
                             let around = surroundings ?? PrintedFormula.LinkUnderline.Surroundings(attributed)
                             surroundings = around
@@ -2101,7 +2104,7 @@ enum PrintableMath {
                     index = end
                 }
                 let fontSize = fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)
-                if let printed = PrintedFormula.inline(latex, fontSize: fontSize, underline: underline,
+                if let printed = PrintedFormula.inline(latex, fontSize: fontSize, underline: underline, link: link,
                                                        color: (linkColor ?? textInk).map { palette.nsColor($0) }
                                                            ?? palette.mathText,
                                                        background: ground, maxWidth: maxWidth) {

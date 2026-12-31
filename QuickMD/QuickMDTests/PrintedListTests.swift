@@ -1623,8 +1623,8 @@ final class PrintedListTests: XCTestCase {
                     }
                     .padding(.top, BlockLayout.QuotedHeading.printedPadding(of: text).top)
                     .padding(.bottom, BlockLayout.QuotedHeading.printedPadding(of: text).bottom)
-                case .table(let headers, let rows, let alignments, let indent):
-                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
+                case .table(let headers, let rows, let alignments, let style, let indent):
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, style: style, indent: indent,
                                        column: quoteWidth, options: .standard())
                 }
             }

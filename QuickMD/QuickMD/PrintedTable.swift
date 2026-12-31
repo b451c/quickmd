@@ -488,6 +488,12 @@ final class PrintedScratchPage {
         return (classified ?? []).filter(\.isClear).map(\.rect)
     }
 
+    /// The formulas in link text found on the page (`PrintedFormula.Overlay`):
+    /// each link's address and where its formula is drawn, known by the
+    /// drawing — also where no character stands beside the formula to find
+    /// its link by (`PrintedLinks.formulaLinks`).
+    var linkedFormulas: [(link: URL, rect: CGRect)] = []
+
     /// The page's pictures told apart, read once a formula asks (a page
     /// without formulas is read as before: `pictures`).
     private var classified: [PrintedPictures.Picture]?
