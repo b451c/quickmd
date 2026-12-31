@@ -2414,7 +2414,8 @@ enum MathFormula {
     /// `MathImage` makes its image of), grown on any side where something
     /// draws outside it. The engine leaves out two things: the degree of a
     /// root over a short radicand (`\sqrt[3]{x}`: the 3 rose 4 pt above the
-    /// box and was cut off), and a stretchy arrow wider than what it is over
+    /// box and was cut off; at its small size of v1.19 only a tall one does,
+    /// `\sqrt[\frac{1}{2}]{x}`), and a stretchy arrow wider than what it is over
     /// (`\overrightarrow{x}`: both ends cut). Both also in 1.16. A formula
     /// drawn inside its box keeps exactly MathImage's box (growth under
     /// 0.01 pt is ignored: it would only round the image up by a point).

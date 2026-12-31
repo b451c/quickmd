@@ -180,13 +180,22 @@ extension FolderBrowserStore {
 /// What File ▸ Open Folder does, start to end (F2, F7 of the 1.16 spec).
 @MainActor
 enum OpenFolderFlow {
+    /// Posted when a folder was chosen; the object is the window the reader
+    /// chose it in. The shared setting `run` writes shows the list in every
+    /// window but one that entered Reading Mode by hand, which has sidebars
+    /// of its own (`ReadingMode`): there the folder was nowhere to be seen.
+    /// `nonisolated`: the view's helpers that read it are, on CI's older SDK.
+    nonisolated static let folderChosen = Notification.Name("QuickMD.OpenFolderFlow.folderChosen")
+
     static func run() {
         let store = FolderBrowserStore.shared
+        let readersWindow = NSApp.mainWindow
         guard let folder = chooseFolder(startingAt: store.folder) else { return }
         // In the sandbox the chooser's answer is also a folder grant: the
         // documents' pictures and links in it never ask.
         SandboxAccessManager.shared.registerUserChosenFolder(folder)
         UserDefaults.standard.set(true, forKey: RecentDocumentsSidebar.visibilityDefaultsKey)
+        NotificationCenter.default.post(name: folderChosen, object: readersWindow)
         Task { @MainActor in
             let name = folder.lastPathComponent
             switch await store.open(folder) {
@@ -545,31 +554,27 @@ struct GoCommands: View {
     }
 }
 
+/// In Reading Mode too: entered by hand, it shows or hides Contents in the
+/// focused window only (`ReadingMode`), as Recent Documents below does.
 struct ToggleToCCommand: View {
     @FocusedValue(\.toggleToCAction) var toggleToCAction
-    @FocusedValue(\.isReadingMode) var isReadingMode
 
     var body: some View {
         Button("Table of Contents") {
             toggleToCAction?()
         }
         .keyboardShortcut("t", modifiers: [.command, .shift])
-        // Reading mode hides both sidebars without touching their flags; a
-        // toggle now would only flip hidden state and surprise the reader later.
-        .disabled(isReadingMode == true)
     }
 }
 
 struct ToggleDocumentListCommand: View {
     @FocusedValue(\.toggleDocumentListAction) var toggleDocumentListAction
-    @FocusedValue(\.isReadingMode) var isReadingMode
 
     var body: some View {
         Button("Recent Documents") {
             toggleDocumentListAction?()
         }
         .keyboardShortcut("d", modifiers: [.command, .shift])
-        .disabled(isReadingMode == true)
     }
 }
 

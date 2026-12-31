@@ -168,14 +168,30 @@ struct MarkdownView: View {
     /// ⌘⇧R — distraction-free reading: both sidebars, the top-right chrome pills
     /// and the Support/Tip Jar button step out of the way, and the text column
     /// stops at `Metrics.readingColumnCap(fontScale:)` (720 pt at 100 %, scaled
-    /// with the zoom) and centres itself.
+    /// with the zoom) and centres itself. The sidebars come back on demand, in
+    /// this window only (⌘⇧D / ⌘⇧T, `ReadingMode.own`).
     ///
     /// @State, not @AppStorage, for the same reason as `fontScale`: it belongs to
     /// this window and this reading session. A viewer that reopens with its
-    /// sidebars and buttons missing reads as broken, not as focused. The sidebar
-    /// flags themselves are never touched — reading mode only overrides where
-    /// they are USED, so leaving it restores exactly what the reader had.
-    @State private var isReadingMode = false
+    /// sidebars and buttons missing reads as broken, not as focused — unless the
+    /// reader asked for exactly that in Settings: `init` starts it there, with
+    /// the shared sidebars. Entered by hand, the sidebar flags themselves are
+    /// never touched — it only overrides where they are USED (`shownSidebars`),
+    /// so leaving it restores exactly what the reader had.
+    @State private var readingMode: ReadingMode
+    private var isReadingMode: Bool { readingMode.isOn }
+    /// The sidebars every window shares (`@AppStorage`), as one value. The
+    /// setter writes only a flag that changed: each write reaches every window.
+    private var sharedSidebars: SidebarVisibility {
+        get { SidebarVisibility(documentList: isDocumentListVisible, contents: isToCVisible) }
+        nonmutating set {
+            if newValue.documentList != isDocumentListVisible { isDocumentListVisible = newValue.documentList }
+            if newValue.contents != isToCVisible { isToCVisible = newValue.contents }
+        }
+    }
+    /// The sidebars THIS window shows: the shared ones, or its own after
+    /// entering reading mode by hand (`ReadingMode` decides).
+    private var shownSidebars: SidebarVisibility { readingMode.shown(shared: sharedSidebars) }
     /// The virtualized list's height table + pre-converted strings for
     /// `cachedBlocks`, produced by `BlockHeightMeasurer` (v1.9 D3/D4). Replaced
     /// wholesale, never merged — except for the single-row patches height
@@ -283,6 +299,10 @@ struct MarkdownView: View {
         _fontScale = State(initialValue: startZoom)
         _renderedFontScale = State(initialValue: startZoom)
         _appliedDefaultZoom = State(initialValue: startZoom)
+        // The same for Reading Mode (Settings ▸ General): on before the first
+        // layout, or the window would lay out the normal one first, with
+        // whatever sidebars the shared settings show.
+        _readingMode = State(initialValue: ReadingMode.atOpen(in: .standard))
     }
 
     /// Content insets, inter-block spacing and the per-kind `.padding(.vertical:)`
@@ -363,12 +383,13 @@ struct MarkdownView: View {
     /// so the modifier chain below stays inside the type-checker's budget.
     private var documentStack: some View {
         HStack(spacing: 0) {
-            // Recent documents sidebar (leftmost). Reading mode hides both
-            // sidebars at the USE SITE — their @AppStorage flags keep whatever the
-            // reader chose, so leaving reading mode brings back exactly that.
-            if isDocumentListVisible && !isReadingMode {
+            // Recent documents sidebar (leftmost). Entering reading mode hides
+            // both sidebars at the USE SITE — their @AppStorage flags keep
+            // whatever the reader chose, so leaving brings back exactly that. The
+            // ones asked for meanwhile are this window's own (`shownSidebars`).
+            if shownSidebars.documentList {
                 RecentDocumentsSidebar(theme: theme, currentURL: documentURL, onCollapse: {
-                    withAnimation(.easeInOut(duration: 0.2)) { isDocumentListVisible = false }
+                    setSidebar(\.documentList, shown: false)
                 }, onOpenFailed: { showToast($0) })
                 .frame(width: documentListWidth)
                 .transition(.move(edge: .leading).combined(with: .opacity))
@@ -379,13 +400,13 @@ struct MarkdownView: View {
             }
 
             // Table of Contents sidebar
-            if isToCVisible && !headings.isEmpty && !isReadingMode {
+            if shownSidebars.contents && !headings.isEmpty {
                 TableOfContentsView(headings: headings, onSelect: { targetId in
                     selectHeading(targetId, isJump: true)
                 }, onCopy: { entry in
                     copySection(entry)
                 }, onCollapse: {
-                    withAnimation(.easeInOut(duration: 0.2)) { isToCVisible = false }
+                    setSidebar(\.contents, shown: false)
                 })
                 .frame(width: ColumnFloor.contentsWidth)
                 Divider()
@@ -513,11 +534,9 @@ struct MarkdownView: View {
                 // Reveal sidebar when hidden (sits at top-leading; out of the way
                 // of content). Reading mode is the one state where "hidden" was
                 // not the reader asking for a way back.
-                if !isDocumentListVisible && !isReadingMode {
+                if !shownSidebars.documentList && !isReadingMode {
                     Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            isDocumentListVisible = true
-                        }
+                        setSidebar(\.documentList, shown: true)
                     } label: {
                         Image(systemName: "sidebar.leading")
                             .font(.system(size: 11))
@@ -581,24 +600,7 @@ struct MarkdownView: View {
                 .padding(.top, topChromeInset)
             }
             .overlay(alignment: .bottomTrailing) {
-                // The Support / Tip Jar button is hidden while editing as well
-                // as in Reading Mode: it would float over the text being
-                // edited (bottom-right is where a long line ends), and a
-                // misclick there opens a menu or a window mid-edit.
-                if !isReadingMode && !editSession.isActive {
-                    Group {
-                        #if APPSTORE
-                        TipJarButton(theme: theme)
-                        #else
-                        HStack(spacing: 8) {
-                            UpdateMark(theme: theme)
-                            SupportButton(theme: theme)
-                        }
-                        #endif
-                    }
-                    .padding(16)
-                    .transition(.opacity)
-                }
+                cornerButtons
             }
             .overlay(alignment: .center) {
                 // Editing: the editor is what is on screen and it is not
@@ -758,6 +760,35 @@ struct MarkdownView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
+    /// The bottom right corner: the mark of a new version (GitHub / Homebrew
+    /// build) and the Support / Tip Jar button. Both hidden while editing:
+    /// they would float over the text being edited (that corner is where a
+    /// long line ends), and a misclick there opens a menu or a window mid-edit.
+    /// Reading Mode hides the button; the mark only when it was entered by
+    /// hand (`ReadingMode.isQuiet`).
+    @ViewBuilder
+    private var cornerButtons: some View {
+        if !editSession.isActive && !readingMode.isQuiet {
+            HStack(spacing: 8) {
+                #if !APPSTORE
+                UpdateMark(theme: theme)
+                #endif
+                if !isReadingMode {
+                    Group {
+                        #if APPSTORE
+                        TipJarButton(theme: theme)
+                        #else
+                        SupportButton(theme: theme)
+                        #endif
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .padding(16)
+            .transition(.opacity)
+        }
+    }
+
     /// `documentStack`, with the question about weekly update checks under it
     /// while it is asked (GitHub / Homebrew build).
     @ViewBuilder
@@ -767,7 +798,7 @@ struct MarkdownView: View {
         #else
         VStack(spacing: 0) {
             documentStack
-            UpdateQuestionBar(theme: theme, isWaiting: editSession.isActive || isReadingMode)
+            UpdateQuestionBar(theme: theme, isWaiting: editSession.isActive || readingMode.isQuiet)
         }
         #endif
     }
@@ -959,6 +990,13 @@ struct MarkdownView: View {
             // Shown without becoming key (opened behind the front window).
             guard !reopen.hasShownContent, let window = note.object as? NSWindow, window === hostWindow else { return }
             applyPendingReopen()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: OpenFolderFlow.folderChosen)) { note in
+            // File ▸ Open Folder… chosen in THIS window while it reads: the
+            // list it asked for, here only when the window has sidebars of its
+            // own. With the shared ones the flow has shown it already.
+            guard isReadingMode, let window = note.object as? NSWindow, window === hostWindow else { return }
+            setSidebar(\.documentList, shown: true)
         }
         // The window is known only after the first layout: a place whose
         // table landed before that is put back now.
@@ -1438,10 +1476,7 @@ struct MarkdownView: View {
         case .find:
             findCommand()
         case .toggleContents:
-            // No-op in reading mode: the sidebars are hidden and must come back
-            // exactly as they were, so their flags are not touched meanwhile.
-            guard !isReadingMode else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { isToCVisible.toggle() }
+            setSidebar(\.contents, shown: !shownSidebars.contents)
         case .copyMarkdown:
             copyToClipboard(currentText)
         case .openInExternalEditor:
@@ -1449,8 +1484,7 @@ struct MarkdownView: View {
         case .reload:
             reloadManually()
         case .toggleDocumentList:
-            guard !isReadingMode else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { isDocumentListVisible.toggle() }
+            setSidebar(\.documentList, shown: !shownSidebars.documentList)
         case .zoom(let zoom):
             applyZoom(zoom)
         case .toggleReadingMode:
@@ -1743,7 +1777,7 @@ struct MarkdownView: View {
     /// until the first parse lands), Reading Mode, side by side.
     private var floorState: ColumnFloor.WindowState {
         ColumnFloor.WindowState(headings: contentVersion == 0 ? .unknown : headings.isEmpty ? .none : .some,
-                                isReadingMode: isReadingMode, isSideBySide: isSideBySideShowing)
+                                readingMode: readingMode, isSideBySide: isSideBySideShowing)
     }
 
     /// Side by side ended in this tab (toggled off, the session left): the
@@ -2403,17 +2437,40 @@ struct MarkdownView: View {
     /// nothing needs saying — the sidebars and pills coming back are the message.
     private func setReadingMode(_ on: Bool) {
         guard on != isReadingMode else { return }
-        // Animate what is cheap to animate: the sidebars' move/opacity transitions
-        // and the pills' fade. The document column re-lays out through the
-        // measurer (AppKit, virtual path), which is deliberately outside this.
         // Plain assignment on purpose: an animated transaction here would also
         // reach `updateNSView` → the hosted cells' `rootView` re-assignment and
-        // could animate the AppKit column's re-wrap. The sidebars and pills
-        // animate through their own `.animation(value: isReadingMode)`.
-        isReadingMode = on
+        // could animate the AppKit column's re-wrap. So the sidebars and pills
+        // change at once, too.
+        // A new value: both sidebars hidden on entry, forgotten on the way out.
+        readingMode = ReadingMode(isOn: on)
         // While editing the first Esc leaves the editor, not Reading Mode —
         // the hint would be wrong there.
         if on { showToast(ReadingModeText.toast(isEditing: editSession.isActive)) }
+    }
+
+    /// Shows or hides one sidebar of this window: ⌘⇧D, ⌘⇧T, the sidebars' own
+    /// Hide buttons and the button that reveals Documents. In reading mode
+    /// entered by hand only this window's state changes, never the flags every
+    /// window shares (`ReadingMode.setSidebar`). Animated in both cases: a
+    /// sidebar is no style change of the list, so this animation never
+    /// re-hosts its cells (`setReadingMode` says why the mode itself is not
+    /// animated).
+    private func setSidebar(_ sidebar: WritableKeyPath<SidebarVisibility, Bool>, shown: Bool) {
+        var reading = readingMode
+        var shared = sharedSidebars
+        reading.setSidebar(sidebar, shown: shown, shared: &shared)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            sharedSidebars = shared
+            guard reading != readingMode else { return }
+            readingMode = reading
+            // Told now, not by the next pass's `onChange`: a window too narrow
+            // for the sidebar grows before its list is laid out beside it, as
+            // the shared settings make it (they reach the floor at once). One
+            // pass later the document was measured twice.
+            var state = floorState
+            state.readingMode = reading
+            columnFloor.stateChanged(state)
+        }
     }
 
     private func showToast(_ message: String, for seconds: TimeInterval = 1.5) {
