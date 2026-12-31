@@ -2025,7 +2025,8 @@ struct MarkdownRenderer: Sendable {
         githubText.commentSpacesKept = true
         // A heading's id never depends on the interface language.
         githubText.imagePlaceholderWords = ImagePlaceholderWords.anchorText
-        let attributed = githubText.renderInlineFormatting(title)
+        // Without a key's air: it cuts a note's number before the key in two.
+        let attributed = KeyCap.printed(githubText.renderInlineFormatting(title))
         var text = ""
         for run in attributed.runs {
             if let number = run[FootnoteNumberAttribute.self] {

@@ -142,6 +142,7 @@ enum KeyCap {
         for run in text.runs where run[KeyCapAttribute.self] != nil {
             let own = run.swiftUI.kern ?? 0
             result[run.range].appKit.kern = own == 0 ? nil : own
+            if own == 0 { result[run.range].swiftUI.kern = nil }
             result[run.range][KeyCapAttribute.self] = nil
         }
         return result
