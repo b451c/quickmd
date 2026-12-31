@@ -170,6 +170,61 @@ enum TextDirection {
         }
     }
 
+    // MARK: The side a line starts from (#83)
+
+    /// Whether `source` (Markdown: a line, a heading's title, a whole
+    /// document) can draw a strong right-to-left character at all
+    /// (`PrintedText.isStrongRightToLeft`): the lead bytes of those blocks,
+    /// the right-to-left mark, or a character reference that may stand for
+    /// one (`&#…;`, `&rlm;`). ONE pass over the UTF-8, no letter decoded: it
+    /// is what every document without such a script pays for the sides, and
+    /// all it pays (`linesReadForTesting` counts the lines read further).
+    /// May say yes for nothing (Armenian, a math symbol's reference): the
+    /// drawn text decides then (`readsRightToLeft`).
+    static func mayHoldRightToLeft(_ source: String) -> Bool {
+        func scan(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+            var at = 0
+            let count = bytes.count
+            while at < count {
+                let byte = bytes[at]
+                at += 1
+                if byte < 0xD6 && byte != 0x26 { continue }
+                let next = at < count ? bytes[at] : 0
+                switch byte {
+                case 0xD6...0xDF: return true                                      // U+0580 … U+07FF
+                case 0x26 where next == 0x23 || next == 0x72: return true          // &#  &r
+                case 0xE0 where (0xA0...0xA3).contains(next): return true          // U+0800 … U+08FF
+                case 0xE2 where next == 0x80 && at + 1 < count && bytes[at + 1] == 0x8F: return true   // RLM
+                case 0xEF where (0xAC...0xB7).contains(next) || (0xB9...0xBB).contains(next): return true
+                case 0xF0 where (next == 0x90 || next == 0x9E) && at + 1 < count && bytes[at + 1] >= 0xA0: return true
+                default: continue
+                }
+            }
+            return false
+        }
+        if let found = source.utf8.withContiguousStorageIfAvailable(scan) { return found }
+        return Array(source.utf8).withUnsafeBufferPointer(scan)
+    }
+
+    /// Whether `line` (a plain paragraph or a heading as drawn) reads right
+    /// to left: its first strong letter, by the rule TextKit's natural
+    /// direction follows for such a line — a formula is a picture, a code
+    /// span's letters count — so the side it is lined up at always agrees
+    /// with the way its words run. A line with no strong letter does not.
+    /// `dir="auto"` in HTML, which GitHub gives every paragraph and heading.
+    static func readsRightToLeft(_ line: AttributedString) -> Bool {
+        #if DEBUG
+        linesReadForTesting.add()
+        #endif
+        return firstStrong(line, inEachOf: [line.startIndex..<line.endIndex], neutral: PrintedText.isFormula)[0] ?? false
+    }
+
+    #if DEBUG
+    /// Drawn lines read for their side, per thread: none in a document
+    /// without a right-to-left character.
+    static let linesReadForTesting = MarkdownBlockParser.ThreadCounter()
+    #endif
+
     /// The parts of `range` of `text` between its hard breaks
     /// (`MarkdownRenderer.lineBreak`, the breaks themselves left out), found
     /// in ONE pass over `plain` — the range's characters as a `String`, which

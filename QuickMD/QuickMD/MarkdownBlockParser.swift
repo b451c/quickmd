@@ -53,6 +53,9 @@ struct MarkdownBlockParser: Sendable {
         var blocks: [MarkdownBlock] = []
         var blockIndex = 0  // Stable index for block identity
         let allLines = markdown.components(separatedBy: "\n")
+        // Whether anything here can read right to left (#83): without such
+        // a character no line's side is ever looked for.
+        let findsSides = TextDirection.mayHoldRightToLeft(markdown)
 
         // YAML frontmatter (Jekyll/Hugo/Obsidian convention): a "---" fence on
         // the VERY FIRST line, closed by "---" or "...". Rendered as a
@@ -2767,6 +2770,7 @@ struct MarkdownBlockParser: Sendable {
         }
         let drawingNothing = renderPendingRows(
             pendingRows, in: &blocks, allLines: allLines, using: activeRenderer, alignments: alignmentRuns,
+            findsSides: findsSides,
             owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
                                itemLevels: itemLevels,
                                everyBlock: everyBlockOwner, definitionLists: definitionLists,
@@ -2780,6 +2784,7 @@ struct MarkdownBlockParser: Sendable {
             blocks[position] = blocks[position].opening(opened.closed(at: line))
         }
         if !alignmentRuns.isEmpty { Self.stamping(alignmentRuns, into: &blocks) }
+        if findsSides { Self.stampingRightToLeftHeadings(into: &blocks, using: activeRenderer) }
         // Captions under their pictures (O28): after the stamping, so each
         // keeps its cell's alignment; their paragraphs go with the rows that
         // draw nothing.
@@ -9191,6 +9196,7 @@ struct MarkdownBlockParser: Sendable {
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
                                    alignments: [(from: Int, alignment: MarkdownBlock.Alignment)] = [],
+                                   findsSides: Bool = false,
                                    owners: ListOwners) -> (positions: [Int], anchors: [Int: [String]]) {
         guard !pending.isEmpty || !owners.headingItems.isEmpty else { return ([], [:]) }
         var lines: [String] = []
@@ -9275,7 +9281,8 @@ struct MarkdownBlockParser: Sendable {
                                            parents: layout.hasParents ? rows.map(layout.parentColumn(atRow:)) : [],
                                            layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
                                            levels: Array(lineLevels[rows]),
-                                           alignment: run >= 0 ? alignments[run].alignment : .natural)
+                                           alignment: run >= 0 ? alignments[run].alignment : .natural,
+                                           findsSides: findsSides)
             // A row that draws nothing (#68 F1) is left out once every
             // position is used (`removingRowsThatDrawNothing`); its lines
             // have stood in the walk above as text with their owner, as a
@@ -9321,6 +9328,21 @@ struct MarkdownBlockParser: Sendable {
             let end = number + 1 < runs.count ? min(runs[number + 1].from, blocks.count) : blocks.count
             guard run.from < end else { continue }
             for position in run.from..<end { blocks[position] = blocks[position].aligned(run.alignment) }
+        }
+    }
+
+    /// The headings of `blocks` no container lines up and no item owns
+    /// whose title reads right to left (`TextDirection.readsRightToLeft`,
+    /// on the title as drawn), stamped `.right` (#83): the window and print
+    /// draw one as they draw `<h1 align="right">` (`drawnAlignment`). Asked
+    /// only in a document that holds such a character.
+    static func stampingRightToLeftHeadings(into blocks: inout [MarkdownBlock], using renderer: MarkdownRenderer) {
+        for position in blocks.indices {
+            guard case .heading(let level, let title, _) = blocks[position].content,
+                  blocks[position].alignment == .natural, blocks[position].listIndent == 0,
+                  blocks[position].itemHeading == nil, TextDirection.mayHoldRightToLeft(title),
+                  TextDirection.readsRightToLeft(renderer.renderHeading(title, level: level, row: nil)) else { continue }
+            blocks[position] = blocks[position].aligned(.right)
         }
     }
 

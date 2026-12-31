@@ -259,9 +259,15 @@ struct MarkdownRenderer: Sendable {
     /// #68 T3). Only a plain paragraph's line is drawn so (`aligned`): an
     /// item's line, an item's paragraph or rule, and a rule keep their
     /// side (lists are never drawn centred).
+    ///
+    /// `findsSides`: the document holds a right-to-left character
+    /// (`TextDirection.mayHoldRightToLeft`): a plain paragraph no container
+    /// lines up, whose first strong letter is right to left, ends at the
+    /// column's right edge (#83).
     func render(joined lines: [String], markers: [OrderedMarker?], itemColumns: [ListItemColumn?] = [],
                 parents: [ListItemColumn?] = [], layouts: [ItemLineLayout?] = [],
-                levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural) -> AttributedString {
+                levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural,
+                findsSides: Bool = false) -> AttributedString {
         var result = AttributedString()
         for (index, line) in lines.enumerated() {
             if index < itemColumns.count, let column = itemColumns[index] {
@@ -275,6 +281,9 @@ struct MarkdownRenderer: Sendable {
                                           level: index < levels.count ? levels[index] : nil)
                 if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
                     result.append(Self.aligned(rendered, alignment))
+                } else if findsSides, alignment == .natural, marker == nil, TextDirection.mayHoldRightToLeft(line),
+                          Self.listMarker(line) == nil, TextDirection.readsRightToLeft(rendered) {
+                    result.append(Self.aligned(rendered, .right))
                 } else {
                     result.append(rendered)
                 }
