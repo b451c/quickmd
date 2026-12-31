@@ -401,7 +401,7 @@ enum PrintedFormula {
         /// `typeset` as outlines filling `rect` (y up), where its image drew
         /// it (`MathFormula.rendered`), cut at its edge as the image was: the
         /// engine's ink may pass its box by a fraction of a point
-        /// (`\sqrt[3]{x+1}` at 20 pt: half a point to the right), and nothing
+        /// (`\sqrt[n]{a+b}` at 28 pt: half a point to the right), and nothing
         /// may reach the next word or line. The engine sets its colours
         /// on the current AppKit context, so that is this one while it draws.
         /// A formula printed again (`key` seen before in the job's PDF) is

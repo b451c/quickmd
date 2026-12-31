@@ -951,9 +951,10 @@ class MTAtomTokenizer {
 
         // Add degree if present
         if radical.degree != nil {
-            // Use .script style (71% size) instead of .scriptOfScript (50% size)
-            // This matches TeX standard for radical degrees
-            let degree = MTTypesetter.createLineForMathList(radical.degree, font: font, style: .script)
+            // In \scriptscriptstyle, as in TeX (QuickMD, v1.19). Upstream names .script here but hands over the
+            // list's own font, so the 3 of \sqrt[3]{x} was drawn as large as the x.
+            let degree = MTTypesetter.createLineForMathList(
+                radical.degree, font: MTTypesetter.font(font, from: style, to: .scriptOfScript), style: .scriptOfScript)
             display.setDegree(degree, fontMetrics: font.mathTable)
         }
 

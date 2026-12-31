@@ -184,6 +184,22 @@ final class MathScriptSizeTests: XCTestCase {
         }
     }
 
+    /// TeX sets a root's degree in `\scriptscriptstyle`, in an exponent too; the
+    /// engine named a small style and handed over the large font, so the 3 of a
+    /// cube root was as large as the letter under it.
+    func testARootsDegreeHasTheThirdSize() {
+        for size in Self.formulaSizes {
+            let expected = Sizes(font(size)).scriptScript
+            for latex in [#"\sqrt[Z]{x}"#, #"\sqrt[W^{Z}]{x}"#, #"\sqrt[Z+1]{\frac{a}{b}}"#, #"y^{\sqrt[Z]{x}}"#, #"y^{z^{\sqrt[Z]{x}}}"#,
+                          #"\frac{\sqrt[Z]{x}}{2}"#, #"\sqrt[a]{\sqrt[Z]{x}}"#, #"\scriptstyle \sqrt[Z]{x}"#] {
+                for style in [MTLineStyle.display, .text] {
+                    XCTAssertEqual(self.size(of: "Z", in: latex, at: size, style: style), expected, accuracy: 1e-9,
+                                   "the degree of \(latex) at \(size) pt")
+                }
+            }
+        }
+    }
+
     // MARK: - What stands around a script's letters
 
     /// What a display draws, whatever its place: per part its kind, box, rule
@@ -255,7 +271,7 @@ final class MathScriptSizeTests: XCTestCase {
     func testEveryGlyphHasOneOfTheFormulasThreeSizes() {
         let inScripts = [#"\sum_{i}^{n} i"#, #"\int_a^b f"#, #"\prod a"#, #"\left(\frac{a^2}{b_1}\right)"#, #"\hat{a}^2"#,
                          #"\sin^2 x"#, #"\lim_{n} a_n"#, #"\xrightarrow{a^b}"#, #"\widehat{abc}^{n}"#,
-                         #"\sqrt{x^2 + 1}"#, #"\begin{pmatrix} a & b^2 \\ c_n & d \end{pmatrix}"#, #"\boxed{a^2}"#]
+                         #"\sqrt[3]{x^2 + 1}"#, #"\begin{pmatrix} a & b^2 \\ c_n & d \end{pmatrix}"#, #"\boxed{a^2}"#]
         for size in Self.formulaSizes {
             let sizes = Sizes(font(size))
             for latex in inScripts.flatMap({ ["x^{\($0)}", "x_{\($0)}", "x^{y^{\($0)}}", "\\sum_{\($0)} j", $0] }) {
