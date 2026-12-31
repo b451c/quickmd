@@ -480,6 +480,57 @@ final class InterfaceStringsTests: XCTestCase {
         return String(localized: value, bundle: tables, locale: polishLocale)
     }
 
+    // MARK: - Spanish
+
+    /// The Spanish plural by role (the copy toasts): 1 takes the singular,
+    /// 2 and 5 the plural, a round million "de" before the noun (the
+    /// category "many", which English does not have); the number is
+    /// written the Spanish way. The toast with two counts bends each noun by
+    /// its own number.
+    func testTheSpanishPluralCountsAsSpanishDoes() throws {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.locale = Self.spanishLocale
+        func written(_ count: Int) -> String { formatter.string(from: NSNumber(value: count)) ?? "" }
+        for (count, noun) in [(1, "car\u{E1}cter"), (2, "caracteres"), (5, "caracteres"), (1234, "caracteres"),
+                              (1_000_000, "de caracteres")] {
+            XCTAssertEqual(try Self.spanish("Copied \(count) characters"), "Copiado: \(written(count)) \(noun)", "\(count)")
+        }
+        for (characters, words, expected) in [(1, 1, "1 car\u{E1}cter \u{B7} 1 palabra"), (5, 1, "5 caracteres \u{B7} 1 palabra"),
+                                              (25, 2, "25 caracteres \u{B7} 2 palabras")] {
+            XCTAssertEqual(try Self.spanish("Copied \(characters) characters \u{00B7} \(words) words"), "Copiado: " + expected)
+        }
+        XCTAssertEqual(try Self.spanish("Copied \(1) commands"), "Comando copiado")
+        XCTAssertEqual(try Self.spanish("Copied \(5) commands"), "Copiado: 5 comandos")
+    }
+
+    /// A Spanish sentence that names the arguments in another order than the
+    /// English (the encoding first): the positions (`%2$@ … %1$@`) hold.
+    func testASpanishSentenceReordersItsArguments() throws {
+        let (name, encoding) = ("notas.md", "UTF-16")
+        let shown = osShownAll([name, encoding])
+        XCTAssertEqual(try Self.spanish("\u{201C}\(name)\u{201D} uses \(encoding), which cannot store some of the characters you typed."),
+                       "La codificaci\u{F3}n \(shown[1]) de \u{201C}\(shown[0])\u{201D} no admite algunos de los caracteres que escribiste.")
+    }
+
+    /// A file-name question: the name in “…” (never «…»: macOS's own Spanish
+    /// writes “…”), the question opened with ¿, the system's own wording
+    /// (AppKit's Document table).
+    func testASpanishFileNameQuestionReadsAsTheSystems() throws {
+        let name = "notas.md"
+        XCTAssertEqual(try Self.spanish("Do you want to save the changes you made to \u{201C}\(name)\u{201D}?"),
+                       "\u{BF}Quieres guardar los cambios realizados en el documento \u{201C}\(osShown(name))\u{201D}?")
+    }
+
+    private static let spanishLocale = Locale(identifier: "es")
+
+    /// The test bundle's own Spanish tables, read on purpose (as `polish`).
+    private static func spanish(_ value: String.LocalizationValue) throws -> String {
+        let url = L10n.tablesBundle.bundleURL.deletingLastPathComponent().appendingPathComponent("es.lproj")
+        let tables = try XCTUnwrap(Bundle(url: url), "the test bundle holds es.lproj")
+        return String(localized: value, bundle: tables, locale: spanishLocale)
+    }
+
     // MARK: - Simplified Chinese (#69 T5)
 
     /// The Chinese plural by role (the copy toast): Chinese has the one
