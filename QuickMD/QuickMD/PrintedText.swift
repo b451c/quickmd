@@ -539,11 +539,45 @@ enum PrintedText {
             }
             var index = first
             while index < runs.endIndex, runs[index].range.lowerBound < part.upperBound {
-                if runs[index][TextDirectionAttribute.self] != nil { return true }
+                // A code span's own embedding in a right-to-left line
+                // (`TextDirection.embedCode`) is not its part's.
+                if let value = runs[index][TextDirectionAttribute.self],
+                   value == TextDirectionAttribute.rightToLeftEmbedding || !TextDirection.isCode(runs[index]) {
+                    return true
+                }
                 runs.formIndex(after: &index)
             }
             return false
         }
+    }
+
+    /// `text` with every code span the window embeds left to right in a
+    /// right-to-left line (`TextDirection.embedCode`) between U+202A and
+    /// U+202C, that embedding in characters: a `Text` does not read the
+    /// attribute. An embedding, not an isolate, so what stands beside the
+    /// code is ordered as the window orders it. Any other text as it is.
+    static func codeEmbedded(_ text: AttributedString) -> AttributedString {
+        var spans: [Range<AttributedString.Index>] = []
+        for run in text.runs where run[TextDirectionAttribute.self] == [TextDirectionAttribute.leftToRightEmbedding]
+            && TextDirection.isCode(run) {
+            if let last = spans.last, last.upperBound == run.range.lowerBound {
+                spans[spans.count - 1] = last.lowerBound..<run.range.upperBound
+            } else {
+                spans.append(run.range)
+            }
+        }
+        guard !spans.isEmpty, text.unicodeScalars.contains(where: isStrongRightToLeft) else { return text }
+        var result = AttributedString()
+        var copied = text.startIndex
+        for span in spans {
+            result += text[copied..<span.lowerBound]
+            result += control("\u{202A}", beside: text, at: span.lowerBound)
+            result += text[span]
+            result += control("\u{202C}", beside: text, at: span.lowerBound)
+            copied = span.upperBound
+        }
+        result += text[copied...]
+        return result
     }
 
     /// `character` (a bidi mark or isolate print adds) in the look of the

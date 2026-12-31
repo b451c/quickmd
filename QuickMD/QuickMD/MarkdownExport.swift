@@ -2024,7 +2024,7 @@ enum PrintableMath {
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
         // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
-        let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
+        let attributed = PrintedText.codeEmbedded(FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source)))
         let measured = inWindowsBox ? PrintedLineBox.measured(attributed) : nil
         let dominant = measured?.dominant
         var face = measured?.lines

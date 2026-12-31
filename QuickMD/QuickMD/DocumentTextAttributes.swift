@@ -119,7 +119,7 @@ enum TextDirection {
     /// formula (its LaTeX source, which the view draws as a picture) and an
     /// inline image's placeholder (`ImagePlaceholderAttribute`).
     static func isNeutral(_ run: AttributedString.Runs.Run) -> Bool {
-        run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
+        isCode(run)
             || run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil
             || run[ImagePlaceholderAttribute.self] != nil
     }
@@ -261,6 +261,25 @@ enum TextDirection {
         for part in leftToRight {
             line[part][TextDirectionAttribute.self] = [TextDirectionAttribute.leftToRightEmbedding]
         }
+    }
+
+    /// Every code span of `line` (a paragraph, a heading or a list's line
+    /// turned to the right edge, #83) reads left to right, as code does: a
+    /// left-to-right embedding of its own, so its signs keep their places
+    /// ("--port 8080" was drawn "port 8080--": the dashes are neutral and
+    /// took the line's side). A part that reads left to right already has
+    /// its embedding (`embedLeftToRight`). Only the attribute: the string,
+    /// copy, Find and the text's width do not change. TextKit has no isolate:
+    /// a digit right after the code joins it, as it joins any English word.
+    /// Print: `PrintedText.codeEmbedded`.
+    static func embedCode(_ line: inout AttributedString) {
+        let spans = line.runs.filter { isCode($0) && $0[TextDirectionAttribute.self] == nil }.map(\.range)
+        for span in spans { line[span][TextDirectionAttribute.self] = [TextDirectionAttribute.leftToRightEmbedding] }
+    }
+
+    /// A code span's run: its chip, the background only code spans carry.
+    static func isCode(_ run: AttributedString.Runs.Run) -> Bool {
+        run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
     }
 
     #if DEBUG

@@ -288,7 +288,9 @@ struct MarkdownRenderer: Sendable {
                     result.append(Self.aligned(rendered, alignment))
                 } else if findsSides, alignment == .natural, marker == nil, TextDirection.mayHoldRightToLeft(line),
                           Self.listMarker(line) == nil, TextDirection.readsRightToLeft(rendered) {
-                    result.append(Self.aligned(rendered, .right))
+                    var turned = Self.aligned(rendered, .right)
+                    TextDirection.embedCode(&turned)
+                    result.append(turned)
                 } else {
                     result.append(rendered)
                 }
@@ -4575,7 +4577,13 @@ struct MarkdownRenderer: Sendable {
     /// Every view of a heading asks this: its row, the measurer, print,
     /// search and copy.
     func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
-        guard let row else { return renderHeader(title, level: level) }
+        guard let row else {
+            var heading = renderHeader(title, level: level)
+            // Code in a title that reads right to left (#83).
+            if TextDirection.mayHoldRightToLeft(title), heading.runs.contains(where: TextDirection.isCode),
+               TextDirection.readsRightToLeft(heading) { TextDirection.embedCode(&heading) }
+            return heading
+        }
         let spaces = String(row.glyphs.prefix(while: { $0 == " " }))
         let glyphs = String(row.glyphs.dropFirst(spaces.count))
         var attr = AttributedString(spaces)
@@ -6351,6 +6359,7 @@ struct MarkdownRenderer: Sendable {
             $0.firstLineHeadIndent = max(0, $0.firstLineHeadIndent - widening)
         }
         TextDirection.embedLeftToRight(&result)
+        TextDirection.embedCode(&result)
         return result
     }
 
