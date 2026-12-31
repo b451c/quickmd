@@ -1070,7 +1070,7 @@ struct MarkdownBlockParser: Sendable {
         // `blocks` the alignment changed — every block from `from` up to
         // the next change has `alignment` (`stamping`, at the end).
         var layout = LayoutStack()
-        var alignmentRuns: [(from: Int, alignment: MarkdownBlock.Alignment)] = []
+        var alignmentRuns: [(from: Int, alignment: MarkdownBlock.Alignment, isStated: Bool)] = []
         // Table rows of pictures with a row of captions under them
         // (`captionRow`), folded at the end (`foldingCaptions`).
         var captionFolds: [CaptionFold] = []
@@ -1168,9 +1168,15 @@ struct MarkdownBlockParser: Sendable {
         }
         func changeLayout(_ change: (inout LayoutStack) -> Void) {
             flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
-            let before = layout.alignment
+            let before = layout
             change(&layout)
-            if layout.alignment != before { alignmentRuns.append((from: blocks.count, alignment: layout.alignment)) }
+            // `isStated` alone starts a run only where text is lined up by
+            // its first letter: the runs of every other document are as before.
+            if layout.alignment != before.alignment
+                || (findsSides && layout.isAlignmentStated != before.isAlignmentStated) {
+                alignmentRuns.append((from: blocks.count, alignment: layout.alignment,
+                                      isStated: layout.isAlignmentStated))
+            }
         }
         // A container line (`<details>`, `<summary>…</summary>`,
         // `</details>`, or several on one line): opens and closes
@@ -2784,7 +2790,7 @@ struct MarkdownBlockParser: Sendable {
             blocks[position] = blocks[position].opening(opened.closed(at: line))
         }
         if !alignmentRuns.isEmpty { Self.stamping(alignmentRuns, into: &blocks) }
-        if findsSides { Self.stampingRightToLeftHeadings(into: &blocks, using: activeRenderer) }
+        if findsSides { Self.stampingRightToLeftHeadings(into: &blocks, runs: alignmentRuns, using: activeRenderer) }
         // Captions under their pictures (O28): after the stamping, so each
         // keeps its cell's alignment; their paragraphs go with the rows that
         // draw nothing.
@@ -9195,7 +9201,7 @@ struct MarkdownBlockParser: Sendable {
     /// paragraphs so (`MarkdownRenderer.render(joined:…alignment:)`).
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
-                                   alignments: [(from: Int, alignment: MarkdownBlock.Alignment)] = [],
+                                   alignments: [(from: Int, alignment: MarkdownBlock.Alignment, isStated: Bool)] = [],
                                    findsSides: Bool = false,
                                    owners: ListOwners) -> (positions: [Int], anchors: [Int: [String]]) {
         guard !pending.isEmpty || !owners.headingItems.isEmpty else { return ([], [:]) }
@@ -9292,7 +9298,7 @@ struct MarkdownBlockParser: Sendable {
                                            layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
                                            levels: Array(lineLevels[rows]),
                                            alignment: run >= 0 ? alignments[run].alignment : .natural,
-                                           findsSides: findsSides,
+                                           findsSides: findsSides && !(run >= 0 && alignments[run].isStated),
                                            rightToLeft: turned.isEmpty ? [] : Array(turned[rows]))
             // A row that draws nothing (#68 F1) is left out once every
             // position is used (`removingRowsThatDrawNothing`); its lines
@@ -9335,7 +9341,7 @@ struct MarkdownBlockParser: Sendable {
     /// print can read it (#68 T3). Called once the text rows are rendered
     /// (they replace their placeholders) and before any block is left out
     /// (positions still the loop's).
-    static func stamping(_ runs: [(from: Int, alignment: MarkdownBlock.Alignment)],
+    static func stamping(_ runs: [(from: Int, alignment: MarkdownBlock.Alignment, isStated: Bool)],
                          into blocks: inout [MarkdownBlock]) {
         for (number, run) in runs.enumerated() where run.alignment != .natural {
             let end = number + 1 < runs.count ? min(runs[number + 1].from, blocks.count) : blocks.count
@@ -9386,8 +9392,13 @@ struct MarkdownBlockParser: Sendable {
     /// on the title as drawn), stamped `.right` (#83): the window and print
     /// draw one as they draw `<h1 align="right">` (`drawnAlignment`). Asked
     /// only in a document that holds such a character.
-    static func stampingRightToLeftHeadings(into blocks: inout [MarkdownBlock], using renderer: MarkdownRenderer) {
+    static func stampingRightToLeftHeadings(into blocks: inout [MarkdownBlock],
+                                            runs: [(from: Int, alignment: MarkdownBlock.Alignment, isStated: Bool)],
+                                            using renderer: MarkdownRenderer) {
+        var run = -1
         for position in blocks.indices {
+            while run + 1 < runs.count, runs[run + 1].from <= position { run += 1 }
+            if run >= 0, runs[run].isStated { continue }
             guard case .heading(let level, let title, _) = blocks[position].content,
                   blocks[position].alignment == .natural, blocks[position].listIndent == 0,
                   blocks[position].itemHeading == nil, TextDirection.mayHoldRightToLeft(title),
