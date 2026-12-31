@@ -1467,14 +1467,13 @@ final class ListMarkerTests: XCTestCase {
 
 // MARK: - Right-to-left items (1.17)
 
-/// A list item in Hebrew or Arabic is a LEFT-TO-RIGHT paragraph, as GitHub
-/// draws a list item: its marker at the left, its text after the marker at
-/// the item's text column, nested, numbered and checked as an English item —
-/// in a quote and an alert too (`MarkdownRenderer.applyHangingIndent`). Until
-/// 1.17 its first letter made it right to left: the marker went to the right
-/// end of the text, the indents to the right edge, and the text stayed at the
-/// left margin. Paragraphs, headings, a quote's own text and table cells keep
-/// their natural direction.
+/// A list in Hebrew or Arabic is the MIRROR of an English one (#83,
+/// `MarkdownRenderer.turnedRightToLeft`): its markers at the right edge, its
+/// text left of them at the item's text column, nested, numbered and checked
+/// by the same steps. In a quote and an alert an item is still a
+/// left-to-right paragraph with its marker at the left
+/// (`MarkdownRenderer.applyHangingIndent`, 1.17), as is a list that starts in
+/// a left-to-right script.
 final class RightToLeftListItemTests: XCTestCase {
 
     private func theme(_ spacing: BodySpacing) -> MarkdownTheme {
@@ -1538,7 +1537,12 @@ final class RightToLeftListItemTests: XCTestCase {
         let markerMaxX: CGFloat
         let textX: CGFloat
         let wrapXs: [CGFloat]
-        var description: String { "marker \(markerX)…\(markerMaxX) text \(textX) wraps \(wrapXs)" }
+        /// The same from the right: the right ends of the marker, of the
+        /// text's first line and of each wrapped line.
+        let markerEndX: CGFloat
+        let textEndX: CGFloat
+        let wrapEndXs: [CGFloat]
+        var description: String { "marker \(markerX)…\(markerEndX) text \(textX)…\(textEndX) wraps \(wrapXs)" }
     }
 
     private func items(of string: NSAttributedString, width: CGFloat) -> [Item] {
@@ -1550,6 +1554,7 @@ final class RightToLeftListItemTests: XCTestCase {
                 + layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: character),
                                                  effectiveRange: nil).minX
         }
+        func endX(_ character: Int) -> CGFloat { x(character) + Self.advance(of: character, in: view) }
         var result: [Item] = []
         var location = 0
         while location < text.length {
@@ -1582,9 +1587,19 @@ final class RightToLeftListItemTests: XCTestCase {
             guard let firstLine = lines.first else { continue }
             result.append(Item(markerX: x(marker), markerMaxX: prefix.map(x).max() ?? 0,
                                textX: firstLine.map(x).min() ?? 0,
-                               wrapXs: lines.dropFirst().map { $0.map(x).min() ?? 0 }))
+                               wrapXs: lines.dropFirst().map { $0.map(x).min() ?? 0 },
+                               markerEndX: prefix.map(endX).max() ?? 0, textEndX: firstLine.map(endX).max() ?? 0,
+                               wrapEndXs: lines.dropFirst().map { $0.map(endX).max() ?? 0 }))
         }
         return result
+    }
+
+    /// How wide the glyph of `character` is, in the font that draws it (a
+    /// fallback font's bounding box is not its glyph's).
+    private static func advance(of character: Int, in view: NSTextView) -> CGFloat {
+        guard let layoutManager = view.layoutManager,
+              let font = view.textStorage?.attribute(.font, at: character, effectiveRange: nil) as? NSFont else { return 0 }
+        return font.advancement(forCGGlyph: layoutManager.cgGlyph(at: layoutManager.glyphIndexForCharacter(at: character))).width
     }
 
     /// The items of every text, quote and alert row of `markdown`.
@@ -1597,13 +1612,16 @@ final class RightToLeftListItemTests: XCTestCase {
         }
     }
 
-    /// A Hebrew and an Arabic item are drawn as an English one: the marker at
-    /// the same place, LEFT of the text; the text from the item's text column
-    /// (the same x as the English text: nesting by the same step, numbers
-    /// hung at the widest drawn number, a task's box where an English task
-    /// has it, in a quote and an alert alike); a wrapped line from the text
-    /// column too. Both spacings, 100 % and 125 %.
-    func testAHebrewOrArabicItemIsDrawnAsAnEnglishOne() {
+    /// A Hebrew and an Arabic list are an English one's mirror: the marker as
+    /// far from the RIGHT edge as the English one is from the left (a number
+    /// up to 2 pt nearer: its full stop is not kerned there,
+    /// `numberWidening`), right of the text; the text from the item's text
+    /// column (nesting by the same step, numbers hung at the widest drawn
+    /// number, a task's box where an English task has it); a wrapped line
+    /// from the text column too. In a quote and an alert (the last four
+    /// items) they are drawn as the English ones, from the left. Both
+    /// spacings, 100 % and 125 %.
+    func testAHebrewOrArabicListIsAnEnglishOnesMirror() {
         for spacing in BodySpacing.allCases {
             for zoom in [1.0, 1.25] as [CGFloat] {
                 let english = drawnItems(Self.document(Self.scripts[0].words), spacing, zoom: zoom)
@@ -1613,7 +1631,19 @@ final class RightToLeftListItemTests: XCTestCase {
                     let label = "\(name) \(spacing) @\(zoom)"
                     let drawn = drawnItems(Self.document(words), spacing, zoom: zoom)
                     XCTAssertEqual(drawn.count, english.count, label)
-                    for (index, (item, twin)) in zip(drawn, english).enumerated() {
+                    let width = 320 * zoom
+                    for (index, (item, twin)) in zip(drawn, english).enumerated() where index < 17 {
+                        XCTAssertEqual(width - item.markerEndX, twin.markerX, accuracy: (3..<15).contains(index) ? 2 : 0.5,
+                                       "marker of item \(index): \(label)")
+                        XCTAssertEqual(width - item.textEndX, twin.textX, accuracy: 0.5, "text of item \(index): \(label)")
+                        XCTAssertGreaterThan(item.markerX, item.textEndX, "marker right of the text \(index): \(label)")
+                        XCTAssertEqual(item.wrapXs.isEmpty, twin.wrapXs.isEmpty, "item \(index) wraps: \(label)")
+                        for x in item.wrapEndXs {
+                            XCTAssertEqual(width - x, twin.textX, accuracy: 0.5,
+                                           "wrapped line at the text column \(index): \(label)")
+                        }
+                    }
+                    for (index, (item, twin)) in zip(drawn, english).enumerated() where index >= 17 {
                         XCTAssertEqual(item.markerX, twin.markerX, accuracy: 0.5, "marker of item \(index): \(label)")
                         XCTAssertEqual(item.textX, twin.textX, accuracy: 0.5, "text of item \(index): \(label)")
                         XCTAssertLessThan(item.markerMaxX, item.textX, "marker left of the text \(index): \(label)")
@@ -1623,7 +1653,7 @@ final class RightToLeftListItemTests: XCTestCase {
                         }
                     }
                     // The numbered items hang at the widest number: one text x for all ten.
-                    let numbered = drawn[3..<13].map(\.textX)
+                    let numbered = drawn[3..<13].map(\.textEndX)
                     XCTAssertLessThanOrEqual((numbered.max() ?? 0) - (numbered.min() ?? 0), 0.5, label)
                 }
             }
@@ -1797,20 +1827,24 @@ final class RightToLeftListItemTests: XCTestCase {
     private struct Glyphs {
         let text: NSString
         let x: [CGFloat]
+        /// Each glyph's right end.
+        let endX: [CGFloat]
         let line: [CGFloat]
 
         init(_ string: NSAttributedString, width: CGFloat) {
             let view = DrawnLines.laidOut(string, width: width)
             text = string.string as NSString
-            guard let layoutManager = view.layoutManager else { x = []; line = []; return }
-            var xs: [CGFloat] = [], lines: [CGFloat] = []
+            guard let layoutManager = view.layoutManager else { x = []; endX = []; line = []; return }
+            var xs: [CGFloat] = [], ends: [CGFloat] = [], lines: [CGFloat] = []
             for index in 0..<text.length {
                 let glyph = layoutManager.glyphIndexForCharacter(at: index)
                 let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
                 xs.append(layoutManager.location(forGlyphAt: glyph).x + fragment.minX)
+                ends.append(xs[index] + RightToLeftListItemTests.advance(of: index, in: view))
                 lines.append(fragment.minY)
             }
             x = xs
+            endX = ends
             line = lines
         }
 
@@ -1833,11 +1867,10 @@ final class RightToLeftListItemTests: XCTestCase {
     /// LEFT end of its words, where its sentence ends; an English word in it
     /// in the right-to-left word order (its first word rightmost); a wrapped
     /// item's first words on its first line, each line read from its right
-    /// end, every line starting at the text column with its LAST word (its
-    /// leftmost glyph there, the last line's full stop at the column); a
-    /// note's ↩ after its full stop, left of it, right of the number. The
-    /// marker left of everything, as option A put it. Both spacings, 100 %
-    /// and 125 %.
+    /// end, every line starting at the text column with its FIRST word; a
+    /// note's ↩ after its full stop, left of it, right of the number (a note
+    /// is still laid out from the left). The marker right of everything
+    /// (#83). Both spacings, 100 % and 125 %.
     func testARightToLeftTextReadsInItsOwnOrderAfterTheMarker() throws {
         for script in Self.readingTexts {
             let markdown = """
@@ -1866,7 +1899,8 @@ final class RightToLeftListItemTests: XCTestCase {
                             XCTFail("item \(index) ends in a full stop: \(label)"); continue
                         }
                         let words = ink.dropFirst().dropLast()
-                        XCTAssertLessThan(glyphs.x[marker], glyphs.x[stop], "marker left of the text \(index): \(label)")
+                        XCTAssertTrue(words.allSatisfy { glyphs.x[marker] > glyphs.x[$0] },
+                                      "marker right of the text \(index): \(label)")
                         let lastLine = words.filter { glyphs.line[$0] == glyphs.line[stop] }
                         XCTAssertTrue(lastLine.allSatisfy { glyphs.x[stop] < glyphs.x[$0] },
                                       "the full stop at the left end \(index): \(label)")
@@ -1881,12 +1915,13 @@ final class RightToLeftListItemTests: XCTestCase {
                     let long = glyphs.ink(paragraphs[2]).dropFirst()
                     let lines = Dictionary(grouping: long, by: { glyphs.line[$0] }).sorted { $0.key < $1.key }.map(\.value)
                     XCTAssertGreaterThanOrEqual(lines.count, 2, "the item wraps: \(label)")
-                    let column = lines.first.map { $0.map { glyphs.x[$0] }.min() ?? 0 } ?? 0
+                    let column = lines.first.map { $0.map { glyphs.endX[$0] }.max() ?? 0 } ?? 0
                     for (number, line) in lines.enumerated() {
                         let xs = line.map { glyphs.x[$0] }
                         XCTAssertEqual(glyphs.x[line.first!], xs.max(), "line \(number) starts at its right end: \(label)")
                         XCTAssertEqual(glyphs.x[line.last!], xs.min(), "line \(number) ends at its left end: \(label)")
-                        XCTAssertEqual(xs.min() ?? 0, column, accuracy: 0.5, "line \(number) at the text column: \(label)")
+                        XCTAssertEqual(line.map { glyphs.endX[$0] }.max() ?? 0, column, accuracy: 0.5,
+                                       "line \(number) at the text column: \(label)")
                     }
                     // The note: number, ↩, full stop, words, left to right.
                     let notes = try XCTUnwrap(blocks.last.flatMap { measured.converted[$0.id] }, label)
@@ -1902,7 +1937,7 @@ final class RightToLeftListItemTests: XCTestCase {
 
     /// An inline formula in a right-to-left text stands where its reading
     /// puts it, as a word does: one that starts the text at the text's RIGHT
-    /// end, one that ends it at its LEFT end (inside the marker), in an item
+    /// end, one that ends it at its LEFT end, in an item
     /// and in a note, typeset (an attachment) and as its LaTeX fallback. The
     /// attachment that replaces the formula's run carries the run's
     /// direction (`BlockHeightMeasurer.makeNSAttributedString`); without it
@@ -1943,7 +1978,7 @@ final class RightToLeftListItemTests: XCTestCase {
                         XCTAssertGreaterThan(x, xs.max() ?? .infinity, "first in reading order, rightmost: \(label)")
                     } else {
                         XCTAssertLessThan(x, xs.min() ?? -1, "last in reading order, leftmost: \(label)")
-                        XCTAssertGreaterThan(x, glyphs.x[marker], "inside the marker: \(label)")
+                        XCTAssertLessThan(x, glyphs.x[marker], "inside the marker, which is at the right: \(label)")
                     }
                 }
             }

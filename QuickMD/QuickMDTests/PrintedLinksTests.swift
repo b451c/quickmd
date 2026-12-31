@@ -1969,6 +1969,51 @@ final class PrintedLinksTests: XCTestCase {
                                                                                colorScheme: .dark)).links)
     }
 
+    // MARK: - Items of a list drawn from the right edge (#83)
+
+    /// An English item after a block of code in a Hebrew list keeps its
+    /// link, as in 1.18: PDFKit reads its marker anywhere (on a line of its
+    /// own, before the text, all numbers at the page's end), so the item is
+    /// looked for without it. Each link stands on its own words.
+    func testAnEnglishItemOfATurnedListKeepsItsLink() async throws {
+        let code = "\n\n  ```\n  code\n  ```\n\n"
+        let long = (1...24).map { "word\($0)" }.joined(separator: " ")
+        let lists: [(markdown: String, words: [String])] = [
+            ("- שלום\(code)- [docs](https://e.com/docs)\n- see [guide](https://e.com/guide) now\n"
+                + "- \(long) [wrapped](https://e.com/wrapped) end\n  - [nested](https://e.com/nested)\n",
+             ["docs", "guide", "wrapped", "nested"]),
+            ("1. שלום\(code.replacingOccurrences(of: "\n  ", with: "\n   "))2. [docs](https://e.com/docs)\n"
+                + "3. see [guide](https://e.com/guide) now.\n", ["docs", "guide"]),
+            ("- [ ] שלום\(code)- [x] [docs](https://e.com/docs)\n- [ ] see [guide](https://e.com/guide)\n", ["docs", "guide"]),
+        ]
+        for (markdown, words) in lists {
+            let found = links(in: try await export(markdown))
+            XCTAssertEqual(found.compactMap { $0.url?.lastPathComponent }.sorted(), words.sorted(), String(markdown.prefix(9)))
+            for link in found { XCTAssertEqual(link.words, link.url?.lastPathComponent, String(markdown.prefix(9))) }
+        }
+    }
+
+    /// Never in a wrong place: a page whose reading lost an item's own words
+    /// but holds them inside another item gets no link; read whole, the item
+    /// has its place. Control: `standsByItsMarker` always true links the
+    /// other item's word.
+    func testAnItemWhoseWordsWereNotReadIsNotPlacedOnAnother() async throws {
+        let pdf = try await export("- hello docs now\n- docs\n")
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        var item = unit("docs", [(0..<4, "https://e.com/docs")])
+        item.marker = ["•"]
+        let string = try XCTUnwrap(page.string)
+        let whole = PrintedLinks.locate([item, unit("hellodocsnow", order: 1)], on: page)
+        XCTAssertEqual(whole.links.count, 1, "its own words")
+        var cut = PrintedLinks.Reading(string: string)
+        let own = try XCTUnwrap(cut.text.indices.last { cut.text[$0] == "d" })
+        cut.text.removeSubrange(own...); cut.ranges.removeSubrange(own...)
+        cut.order.removeSubrange(own...); cut.breaks.removeSubrange(own...)
+        let first = PrintedLinks.place([item], in: cut.text, breaks: cut.breaks)
+        XCTAssertEqual(first.count, 1, "only the other item's word is left to find")
+        XCTAssertFalse(PrintedLinks.standsByItsMarker(item, at: try XCTUnwrap(first.first?.1), in: cut, on: page))
+    }
+
     // MARK: - Placing units
 
     private func unit(_ text: String, _ links: [(Range<Int>, String)] = [], order: Int = 0) -> PrintedLinks.Unit {

@@ -778,8 +778,8 @@ struct MarkdownPrintableBlockView: View {
         }
         // A block an item owns starts at the item's text, where the window
         // draws it and where print draws it too (`printedListIndent`).
-        .padding(.leading, listIndent)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(block.isInRightToLeftList ? .trailing : .leading, listIndent)
+        .frame(maxWidth: .infinity, alignment: block.isInRightToLeftList ? .trailing : .leading)
         .background(palette.blockBackground)
     }
 }
@@ -2024,7 +2024,7 @@ enum PrintableMath {
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
         // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
-        let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
+        let attributed = PrintedText.codeEmbedded(FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source)))
         let measured = inWindowsBox ? PrintedLineBox.measured(attributed) : nil
         let dominant = measured?.dominant
         var face = measured?.lines
@@ -2200,7 +2200,7 @@ enum PrintableMath {
 /// isolates (`PrintedText.FirstStrongScan`), and a printed source is an
 /// embedding whose letters count (`PrintableMath.printedSource`). So the
 /// formulas that come before every strong character of their paragraph —
-/// outside isolates (`PrintedText.leftToRight` and `naturalLines` give an
+/// outside isolates (`PrintedText.directed` and `naturalLines` give an
 /// isolate its direction; a mark they put first is strong) and outside
 /// formulas — LEAD it, and the first of them printed as its source opens
 /// it with a right-to-left mark when the paragraph's first strong letter

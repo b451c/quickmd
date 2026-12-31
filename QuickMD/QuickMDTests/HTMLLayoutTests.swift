@@ -421,9 +421,11 @@ extension HTMLLayoutTests {
         XCTAssertEqual(blocks.map(Self.drawnAlignment), ["R", "-"])
         XCTAssertEqual(drawn("<p align=\"right\">\n**bold** and [a link](https://example.com/)\n</p>\n\nplain"),
                        drawn("**bold** and [a link](https://example.com/)\n\nplain"))
-        // A right-to-left paragraph keeps its natural side unless stamped.
+        // A right-to-left paragraph stands at the right edge by its first
+        // letter unless a container says otherwise (#83).
         let hebrew = parse("<div align=\"center\">\n\nשלום עולם\n\n</div>\n\nשלום עולם")
-        XCTAssertEqual(hebrew.map(Self.drawnAlignment), ["C", "-"])
+        XCTAssertEqual(hebrew.map(Self.drawnAlignment), ["C", "R"])
+        XCTAssertEqual(hebrew.map(\.alignment), [.center, .natural], "the stamp stays the containers' alone")
     }
 
     // MARK: The stack

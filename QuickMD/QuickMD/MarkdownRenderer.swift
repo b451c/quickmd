@@ -265,22 +265,38 @@ struct MarkdownRenderer: Sendable {
     /// #68 T3). Only a plain paragraph's line is drawn so (`aligned`): an
     /// item's line, an item's paragraph or rule, and a rule keep their
     /// side (lists are never drawn centred).
+    ///
+    /// `findsSides`: the document holds a right-to-left character
+    /// (`TextDirection.mayHoldRightToLeft`): a plain paragraph no container
+    /// lines up, whose first strong letter is right to left, ends at the
+    /// column's right edge (#83). `rightToLeft[i]`: line `i` is a line of a
+    /// list drawn from the right edge (`turnedRightToLeft`).
     func render(joined lines: [String], markers: [OrderedMarker?], itemColumns: [ListItemColumn?] = [],
                 parents: [ListItemColumn?] = [], layouts: [ItemLineLayout?] = [],
-                levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural) -> AttributedString {
+                levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural,
+                findsSides: Bool = false, rightToLeft: [Bool] = []) -> AttributedString {
         var result = AttributedString()
         for (index, line) in lines.enumerated() {
+            let turned = index < rightToLeft.count && rightToLeft[index]
             if index < itemColumns.count, let column = itemColumns[index] {
-                result.append(Self.isThematicBreak(line) ? renderItemRule(column: column)
-                                                         : renderItemParagraph(line, column: column))
+                let rendered = Self.isThematicBreak(line) ? renderItemRule(column: column)
+                                                          : renderItemParagraph(line, column: column)
+                result.append(turned ? Self.turnedRightToLeft(rendered) : rendered)
             } else {
                 let marker = index < markers.count ? markers[index] : nil
                 let rendered = renderLine(line, marker: marker,
                                           parent: index < parents.count ? parents[index] : nil,
                                           layout: index < layouts.count ? layouts[index] : nil,
                                           level: index < levels.count ? levels[index] : nil)
-                if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
+                if turned {
+                    result.append(Self.turnedRightToLeft(rendered))
+                } else if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
                     result.append(Self.aligned(rendered, alignment))
+                } else if findsSides, alignment == .natural, marker == nil, TextDirection.mayHoldRightToLeft(line),
+                          Self.listMarker(line) == nil, TextDirection.readsRightToLeft(rendered) {
+                    var turned = Self.aligned(rendered, .right)
+                    TextDirection.embedCode(&turned)
+                    result.append(turned)
                 } else {
                     result.append(rendered)
                 }
@@ -4526,6 +4542,8 @@ struct MarkdownRenderer: Sendable {
         /// checked; nil for any other item. The box is drawn as a task item
         /// line's box and a checked task's title as its text.
         var task: Bool? = nil
+        /// Its list is drawn from the right edge (`turnedRightToLeft`).
+        var isRightToLeft = false
     }
 
     /// The row an item whose first content is a heading of `level` draws
@@ -4568,7 +4586,13 @@ struct MarkdownRenderer: Sendable {
     /// Every view of a heading asks this: its row, the measurer, print,
     /// search and copy.
     func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
-        guard let row else { return renderHeader(title, level: level) }
+        guard let row else {
+            var heading = renderHeader(title, level: level)
+            // Code in a title that reads right to left (#83).
+            if TextDirection.mayHoldRightToLeft(title), heading.runs.contains(where: TextDirection.isCode),
+               TextDirection.readsRightToLeft(heading) { TextDirection.embedCode(&heading) }
+            return heading
+        }
         let spaces = String(row.glyphs.prefix(while: { $0 == " " }))
         let glyphs = String(row.glyphs.dropFirst(spaces.count))
         var attr = AttributedString(spaces)
@@ -4601,7 +4625,7 @@ struct MarkdownRenderer: Sendable {
         // (`PrintedText`: the marker in its column, the title at `textX`).
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX,
                            prefixLength: row.glyphs.count, line: .heading)
-        return attr
+        return row.isRightToLeft ? Self.turnedRightToLeft(attr) : attr
     }
 
     /// Tags the task box in `markers` (an item line's markers, its box last)
@@ -4786,8 +4810,8 @@ struct MarkdownRenderer: Sendable {
     /// One rule for every item, nested, ordered, task, in a quote or an
     /// alert, an item's heading row, its later paragraphs and rules, and a
     /// definition's body; text in a left-to-right script lays out exactly
-    /// as before. A right-to-left document layout (marker at the right
-    /// edge) is a feature of its own, not this.
+    /// as before. A LIST that starts right to left is laid out here all the
+    /// same and turned once whole (`turnedRightToLeft`, #83).
     ///
     /// The TEXT after the prefix reads in its own direction: when its first
     /// strong letter is right to left it is a right-to-left embedding inside
@@ -6352,19 +6376,62 @@ struct MarkdownRenderer: Sendable {
     /// (links, footnote marks, formulas) stay as they are. TextKit wraps a
     /// line the same at any alignment: the measured height does not change.
     static func aligned(_ line: AttributedString, _ alignment: MarkdownBlock.Alignment) -> AttributedString {
-        let textAlignment: NSTextAlignment
         switch alignment {
         case .natural: return line
-        case .center: textAlignment = .center
-        case .right: textAlignment = .right
+        case .center: return restyled(line) { $0.alignment = .center }
+        case .right: return restyled(line) { $0.alignment = .right }
         }
+    }
+
+    /// `line` (one hanging paragraph: an item, its later paragraph, its
+    /// rule, its heading row) drawn from the column's RIGHT edge, a line of
+    /// a list that reads right to left (#83): its paragraph right to left,
+    /// so TextKit takes the very indents the list was laid out with off the
+    /// right side — marker, hang and nesting mirrored, no second geometry —
+    /// and its lines end at the text's right x. The text reads in that
+    /// direction (`TextDirection.embedLeftToRight`). The text is as wide and
+    /// breaks where it broke: the measured height does not change.
+    static func turnedRightToLeft(_ line: AttributedString) -> AttributedString {
+        let widening = numberWidening(line)
+        var result = restyled(line) {
+            $0.baseWritingDirection = .rightToLeft
+            $0.alignment = .right
+            $0.firstLineHeadIndent = max(0, $0.firstLineHeadIndent - widening)
+        }
+        TextDirection.embedLeftToRight(&result)
+        TextDirection.embedCode(&result)
+        return result
+    }
+
+    /// How much wider `line`'s number is in a right-to-left paragraph than
+    /// `width(of:)` measured it: its full stop is on the paragraph's side
+    /// there, not the digits', so the pair is not kerned ("7." 1.5 pt,
+    /// "1." 0.3 pt at 14 pt), and the item's first line would start that far
+    /// from its other lines and from the items around it. A bullet and a
+    /// box are as wide both ways: only a prefix with a digit is measured.
+    private static func numberWidening(_ line: AttributedString) -> CGFloat {
+        let prefix = line[line.startIndex..<TextDirection.textStart(of: line)]
+        guard prefix.characters.contains(where: \.isNumber),
+              let text = try? NSMutableAttributedString(AttributedString(prefix), including: \.appKit) else { return 0 }
+        func width(_ direction: NSWritingDirection) -> CGFloat {
+            let style = NSMutableParagraphStyle()
+            style.baseWritingDirection = direction
+            text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+            return CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil))
+        }
+        return width(.rightToLeft) - width(.leftToRight)
+    }
+
+    /// `line` with `change` made to each of its paragraph styles.
+    private static func restyled(_ line: AttributedString,
+                                 _ change: (NSMutableParagraphStyle) -> Void) -> AttributedString {
         guard let appKit = try? NSAttributedString(line, including: \.appKit), appKit.length > 0 else { return line }
         var result = line
         appKit.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: appKit.length)) { value, range, _ in
             guard let target = Range(range, in: result) else { return }
             let style = ((value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle)
                 ?? NSMutableParagraphStyle()
-            style.alignment = textAlignment
+            change(style)
             if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
                 result[target].mergeAttributes(container, mergePolicy: .keepNew)
             }

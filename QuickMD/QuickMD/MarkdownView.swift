@@ -2207,6 +2207,7 @@ struct MarkdownView: View {
             case .svgImage(let source):
                 SVGBlockView(source: source, theme: theme, fontScale: scale,
                              contentWidth: column, onEnlarge: presentGraphicPreview)
+                    .alignedInColumn(block.isInRightToLeftList ? .right : .natural)
                     .padding(.vertical, Metrics.imageOuterVerticalPadding)
 
             case .mermaidDiagram(let source):
@@ -2220,7 +2221,7 @@ struct MarkdownView: View {
         }
 
         view
-            .padding(.leading, listInset)
+            .padding(block.isInRightToLeftList ? .trailing : .leading, listInset)
             .id(block.id)
     }
 
