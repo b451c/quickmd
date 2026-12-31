@@ -60,8 +60,13 @@ struct ThemePickerView: View {
                 Button("Import Theme…") { importTheme() }
                 Button("Open Themes Folder") { openThemesFolder() }
                 Spacer()
-                Button("Reload") { customStore.reload() }
+                // A sign and small buttons: three full ones need 369 pt in
+                // English and 404 in Polish, and the window gives 336.
+                Button { customStore.reload() } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Reload")
+                    .accessibilityLabel("Reload")
             }
+            .controlSize(.small)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
