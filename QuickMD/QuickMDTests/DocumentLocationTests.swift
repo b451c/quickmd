@@ -485,6 +485,27 @@ final class DocumentLocationTests: XCTestCase {
         XCTAssertEqual(recorder.watch.watched.first?.path, bundle.appendingPathComponent("text.markdown").path)
     }
 
+    /// The text file goes away and comes back under another name after the
+    /// banner (a package written anew in place, its text file last): picked
+    /// up by the poll, not left to ⌘R.
+    func testATextFileThatComesBackUnderAnotherNameIsPickedWhileMissing() throws {
+        let bundle = try makeBundle("M.textbundle", text: "# M\n")
+        let recorder = watch(bundle)
+        let missing = expectation(description: "missing")
+        recorder.onMissing = { missing.fulfill() }
+        try FileManager.default.removeItem(at: bundle.appendingPathComponent("text.md"))
+        wait(for: [missing], timeout: Self.timeout)
+
+        let read = expectation(description: "read at the new name")
+        read.assertForOverFulfill = false
+        recorder.onChange = { if $0.textFileName == "text.markdown" { read.fulfill() } }
+        let renamed = bundle.appendingPathComponent("text.markdown")
+        try Data("# M again\n".utf8).write(to: renamed)
+        wait(for: [read], timeout: Self.timeout)
+        XCTAssertEqual(recorder.watch.watched.first?.path, renamed.path)
+        XCTAssertEqual(recorder.missing, 1, "no second banner")
+    }
+
     /// While Source Edit owns the file nothing is picked again: the banner.
     func testNothingIsPickedAgainWhileTheFileIsOwned() throws {
         let bundle = try makeBundle("F.textbundle", text: "# F\n")
