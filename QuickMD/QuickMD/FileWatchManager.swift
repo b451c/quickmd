@@ -62,6 +62,8 @@ final class FileWatcher {
     private var debounce: DispatchWorkItem?
     /// Non-nil only while the file is missing (see the type comment).
     private var missingPoll: DispatchSourceTimer?
+    /// Wait a a few ms before considering the file missing
+    private var absenceTimer: DispatchSourceTimer?
 
     /// The file went missing and the watcher waits for it (the poll runs):
     /// what a TextBundle's watch asks when Source Edit lets go of the file
@@ -77,6 +79,8 @@ final class FileWatcher {
 
     private static let debounceInterval: TimeInterval = 0.25
     private static let missingPollInterval: TimeInterval = 1
+    private static let absenceTimerInterval: TimeInterval = 0.025
+    private static let absenceTimerDeadline: TimeInterval = 0.3
 
     deinit { stop() }
 
@@ -96,6 +100,7 @@ final class FileWatcher {
         debounce = nil
         source?.cancel()  // cancel handler closes the descriptor
         source = nil
+        stopAbsenceTimer()
         stopMissingPoll()
     }
 
@@ -129,6 +134,48 @@ final class FileWatcher {
     /// The path is not there (as opposed to there but off-limits).
     private static func isAbsence(_ error: Int32) -> Bool {
         error == ENOENT || error == ENOTDIR
+    }
+
+    /// Checks whether a briefly absent file has re-appeared, and stops the
+    /// timer when it does. Reports the file missing once the deadline has
+    /// passed: some programs, like vim, rename the original away before
+    /// writing the new file in its place, so the path is absent for a moment
+    /// on every save. This keeps that gap from flashing the missing-file
+    /// banner and falls back to the one-second missing-file poll.
+    private func startAbsenceTimer() {
+        stopAbsenceTimer()
+        let deadline = DispatchTime.now() + Self.absenceTimerDeadline
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + Self.absenceTimerInterval,
+                       repeating: Self.absenceTimerInterval,
+                       leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in
+            self?.checkAbsence(until: deadline)
+        }
+        absenceTimer = timer
+        timer.resume()
+    }
+
+    private func stopAbsenceTimer() {
+        absenceTimer?.cancel()
+        absenceTimer = nil
+    }
+
+    private func checkAbsence(until deadline: DispatchTime) {
+        guard url != nil else {
+            stopAbsenceTimer()
+            return
+        }
+        let error = arm()
+        if error == 0 {
+            stopAbsenceTimer()
+            scheduleChange()
+            return
+        }
+        if !Self.isAbsence(error) || DispatchTime.now() >= deadline {
+            stopAbsenceTimer()
+            fileWentMissing(error)
+        }
     }
 
     /// Reports the disappearance ONCE; the poll that follows is silent. A file
@@ -196,7 +243,11 @@ final class FileWatcher {
             source = nil
             let error = arm()
             guard error == 0 else {
-                fileWentMissing(error)
+                if Self.isAbsence(error) {
+                    startAbsenceTimer()
+                } else {
+                    onFileUnreadable?()
+                }
                 return
             }
             scheduleChange()

@@ -63,6 +63,21 @@ final class FileWatcherTests: XCTestCase {
         wait(for: [secondChange], timeout: Self.timeout)
     }
 
+    func testBriefAbsenceDuringSaveIsNotReportedAsMissing() throws {
+        let changed = expectation(description: "onChange after the file returns")
+        watcher.onChange = { changed.fulfill() }
+        watcher.onFileMissing = { XCTFail("a save's brief absence must not be reported as missing") }
+        watcher.start(watching: fileURL)
+
+        let backup = tempDir.appendingPathComponent("watched.md~")
+        let target = fileURL!
+        try FileManager.default.moveItem(at: fileURL, to: backup)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            try? "replaced".write(to: target, atomically: false, encoding: .utf8)
+        }
+        wait(for: [changed], timeout: Self.timeout)
+    }
+
     func testRapidWritesCoalesceIntoOneCallback() throws {
         var changeCount = 0
         let changed = expectation(description: "debounced onChange")
@@ -240,6 +255,7 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(rename(replacement.path, fileURL.path), 0)
         wait(for: [replaced!], timeout: Self.timeout)
         XCTAssertEqual(unreadableCount, 2)
+        XCTAssertFalse(watcher.isMissing)
 
         XCTAssertEqual(FileWatcher.Problem.missing.bannerText(path: "/a/b.md"), "File no longer exists at /a/b.md")
         XCTAssertEqual(FileWatcher.Problem.unreadable.bannerText(path: "/a/b.md"), "File can\u{2019}t be read at /a/b.md")
