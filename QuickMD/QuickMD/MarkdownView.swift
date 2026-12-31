@@ -2436,13 +2436,10 @@ struct MarkdownView: View {
     /// nothing needs saying — the sidebars and pills coming back are the message.
     private func setReadingMode(_ on: Bool) {
         guard on != isReadingMode else { return }
-        // Animate what is cheap to animate: the sidebars' move/opacity transitions
-        // and the pills' fade. The document column re-lays out through the
-        // measurer (AppKit, virtual path), which is deliberately outside this.
         // Plain assignment on purpose: an animated transaction here would also
         // reach `updateNSView` → the hosted cells' `rootView` re-assignment and
-        // could animate the AppKit column's re-wrap. The sidebars and pills
-        // animate through their own `.animation(value: isReadingMode)`.
+        // could animate the AppKit column's re-wrap. So the sidebars and pills
+        // change at once, too.
         // A new value: both sidebars hidden on entry, forgotten on the way out.
         readingMode = ReadingMode(isOn: on)
         // While editing the first Esc leaves the editor, not Reading Mode —

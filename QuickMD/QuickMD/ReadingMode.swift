@@ -29,6 +29,8 @@ struct SidebarVisibility: Equatable {
 ///   settings: a sidebar shown over one page must not appear in every other
 ///   window, and leaving has to bring back exactly what was there before. So
 ///   it is forgotten on the way out, and the next entry hides both again.
+///   One exception: File ▸ Open Folder… shows Documents in the shared settings
+///   from any window, because an open folder belongs to the whole app.
 ///
 /// A value, so that the view (`MarkdownView`), the window's floor
 /// (`ColumnFloor.layout`) and the tests decide by the same rule.

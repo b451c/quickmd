@@ -542,6 +542,65 @@ final class ColumnFloorControllerTests: XCTestCase {
         XCTAssertEqual(controller.viewerMinimum, ColumnFloor.listWidth)
     }
 
+    func testASidebarShownByHandInFullScreenGrowsTheWindowAfterIt() {
+        let window = StandInWindow(width: 500)
+        window.floorIsFullScreen = true
+        var state = withHeadings
+        state.readingMode = ReadingMode(isOn: true)
+        let controller = attached(window, state: state)
+        setSidebar(\.documentList, shown: true, in: &state, of: controller)
+        XCTAssertEqual(window.frameChanges, 0)
+        XCTAssertLessThanOrEqual(controller.viewerMinimum, 500)
+        center.post(name: NSWindow.willExitFullScreenNotification, object: window)
+        window.floorIsFullScreen = false
+        center.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        XCTAssertEqual(window.frame.width, 626)
+    }
+
+    func testASidebarShownByHandInAHiddenTabGrowsNothing() {
+        let window = StandInWindow(width: 450)
+        window.floorIsSelectedTab = false
+        var state = withHeadings
+        state.readingMode = ReadingMode(isOn: true)
+        let controller = attached(window, state: state)
+        setSidebar(\.documentList, shown: true, in: &state, of: controller)
+        XCTAssertEqual(window.frameChanges, 0)
+        XCTAssertEqual(controller.viewerMinimum, 400)
+    }
+
+    func testSideBySideInReadingWindowsCountsTheirSidebars() {
+        settings.set(true, forKey: ReadingMode.opensDocumentsKey)
+        var state = withHeadings
+        state.readingMode = .atOpen(in: settings)
+        state.isSideBySide = true
+        let window = StandInWindow(width: 800)
+        let controller = attached(window, state: state)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        XCTAssertEqual(window.frame.width, 926)
+        XCTAssertEqual(controller.sideBySideMinimum, 926)
+        var hand = withHeadings
+        hand.readingMode = ReadingMode(isOn: true)
+        hand.isSideBySide = true
+        let second = StandInWindow(width: 800)
+        let secondController = attached(second, state: hand)
+        XCTAssertEqual(second.frameChanges, 0)
+        setSidebar(\.contents, shown: true, in: &hand, of: secondController)
+        XCTAssertEqual(second.frame.width, 921)
+        XCTAssertEqual(secondController.sideBySideMinimum, 921)
+    }
+
+    func testAWindowOpenedReadingStopsTheDrag() {
+        settings.set(true, forKey: ReadingMode.opensDocumentsKey)
+        settings.set(true, forKey: ColumnFloor.documentListVisibleKey)
+        settings.set(true, forKey: ColumnFloor.contentsVisibleKey)
+        var state = withHeadings
+        state.readingMode = .atOpen(in: settings)
+        let reading = attached(StandInWindow(width: 900), state: state)
+        let normal = attached(StandInWindow(width: 1400))
+        XCTAssertEqual(normal.documentListDragLimit(from: 220), 900 - 400 - 6 - 221)
+        XCTAssertEqual(reading.documentListDragLimit(from: 220), 900 - 400 - 6 - 221)
+    }
+
     func testHidingASidebarGivesNothingBack() {
         let window = StandInWindow(width: 450)
         let controller = attached(window)
