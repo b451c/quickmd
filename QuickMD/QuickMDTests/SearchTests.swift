@@ -814,6 +814,104 @@ final class SearchTests: XCTestCase {
         XCTAssertLessThan(cost.ratio, 24, cost.description)
     }
 
+    // MARK: - Written sub- and superscripts (H₂O, 1.19)
+
+    /// A script character of the text reads as the character it stands for,
+    /// one the reader typed only as itself; the range is the text's own.
+    func testTheMatcherReadsAWrittenScriptAsItsCharacter() {
+        func found(_ term: String, in text: String) -> [String] {
+            searchMatchRanges(in: text, term: term).map { (text as NSString).substring(with: $0) }
+        }
+        XCTAssertEqual(searchMatchRanges(in: "Water, H₂O, is wet", term: "H2O"), [NSRange(location: 7, length: 3)])
+        XCTAssertEqual(found("h2o", in: "H₂O, H2O and h₂o"), ["H₂O", "H2O", "h₂o"])
+        XCTAssertEqual(found("H₂O", in: "H₂O, H2O and h₂o"), ["H₂O", "h₂o"])
+        XCTAssertEqual(found("x2", in: "x² x2 x₂ x³"), ["x²", "x2", "x₂"])
+        XCTAssertEqual(found("x²", in: "x² x2 x₂ x³"), ["x²"])
+        XCTAssertEqual(found("²", in: "2 x² 22 x₂ x2"), ["²"], "never the digits")
+        XCTAssertEqual(found("²", in: "2 and 22"), [])
+        XCTAssertEqual(found("2", in: "2 x² ₂ 3 ³"), ["2", "²", "₂"])
+        XCTAssertEqual(found("10-3", in: "10⁻³ m, 10₋₃"), ["10⁻³", "10₋₃"])
+        XCTAssertEqual(found("so42-", in: "SO₄²⁻"), ["SO₄²⁻"])
+        XCTAssertEqual(found("xn + yi", in: "xⁿ + yᵢ"), ["xⁿ + yᵢ"])
+        // A term with a script tells it from its character everywhere.
+        XCTAssertEqual(found("x² + y2", in: "x² + y², x² + y2, x² + y₂"), ["x² + y2", "x² + y₂"])
+        // What is no script form stays as it was: a fraction, an ordinal.
+        XCTAssertEqual(found("1", in: "½ 1ª"), ["1"])
+        XCTAssertEqual(found("a", in: "1ª a"), ["a"])
+        // The text's other ways through the matcher: a break read as a
+        // space, a lowercase of another length ("İ": the original is
+        // searched), a bridged string.
+        XCTAssertEqual(searchMatchRanges(in: "CO₂\(MarkdownRenderer.lineBreak)rises", term: "co2 rises"),
+                       [NSRange(location: 0, length: 9)])
+        for text in ["İ İ: H₂O", NSString(string: "İ İ: H₂O") as String] {
+            XCTAssertEqual(searchMatchRanges(in: text, term: "h2o"), [NSRange(location: 5, length: 3)])
+        }
+        XCTAssertEqual(found("h2o", in: NSString(string: "é — H₂O") as String), ["H₂O"])
+    }
+
+    /// Every form a copy writes is read, and each is one unit of the text:
+    /// a new form in `ScriptPlainText` needs nothing here.
+    func testEveryScriptFormIsReadAsItsCharacter() {
+        XCTAssertGreaterThan(ScriptPlainText.bases.count, 40)
+        for (form, base) in ScriptPlainText.bases {
+            let text = "ab" + String(utf16CodeUnits: [form], count: 1) + "cd"
+            let term = "b" + String(utf16CodeUnits: [base], count: 1) + "c"
+            XCTAssertEqual(searchMatchRanges(in: text, term: term), [NSRange(location: 1, length: 3)], text)
+        }
+    }
+
+    /// In every kind of block the count is the number of highlights, each
+    /// over the characters as drawn, for a written script as for a tagged one.
+    func testAWrittenScriptIsFoundInEveryKindOfBlock() throws {
+        let theme = MarkdownTheme.cached(for: .light)
+        for markdown in ["Water is H₂O and H<sub>2</sub>O.", "- H₂O\n- H2O", "> H₂O, h₂o",
+                         "> [!NOTE]\n> H₂O or H2O", "## H₂O and `H₂O`"] {
+            let block = try XCTUnwrap(parse(markdown).first)
+            let shown = try XCTUnwrap(viewString(of: block, theme: theme), markdown)
+            let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 10))
+            textView.textStorage?.setAttributedString(shown)
+            applyNSSearchHighlight(in: textView, term: "h2o", focusedOccurrence: 1)
+            let drawn = highlights(in: textView)
+            XCTAssertEqual(drawn.map { (shown.string as NSString).substring(with: $0.range).count }, [3, 3], markdown)
+            XCTAssertEqual(drawn.map(\.focused), [false, true], markdown)
+            XCTAssertEqual(DocumentSearch.computeMatches(in: [block], term: "h2o").matchBlockIds.count, 2, markdown)
+        }
+        XCTAssertEqual(count("h2o", in: "| H₂O | a |\n|---|---|\n| H2O | CO₂ |"), 2)
+        XCTAssertEqual(count("h2o", in: "```\nH₂O\n```"), 1)
+        XCTAssertEqual(count("²", in: "x² and 2 and x<sup>2</sup>"), 1)
+    }
+
+    #if DEBUG
+    /// The cost: a text without a written script is never copied, however
+    /// long the document (accents, dashes and Chinese share first bytes with
+    /// the forms), and a script costs its own block once.
+    func testOnlyABlockWithAWrittenScriptIsReadAgain() {
+        let counter = DocumentSearch.scriptUnitsReadForTesting
+        func unitsRead(_ markdown: String, term: String) -> Int {
+            let blocks = parse(markdown)
+            let before = counter.count
+            _ = DocumentSearch.computeMatches(in: blocks, term: term)
+            return counter.count - before
+        }
+        let plain = "Zażółć 2 gęślą — „jaźń”… 中文 ½ €\n\nWord 2\n\n"
+        for paragraphs in [50, 200] {
+            let text = String(repeating: plain, count: paragraphs)
+            XCTAssertEqual(unitsRead(text, term: "word 2"), 0)
+            XCTAssertEqual(unitsRead(text, term: "²"), 0)
+            XCTAssertEqual(unitsRead(text + "It is H₂O.\n\n" + text, term: "word 2"), "It is H₂O.".utf16.count)
+        }
+    }
+    #endif
+
+    func testReadingWrittenScriptsStaysLinear() {
+        let cost = CostScaling.compare(small: 2_000, limit: 24) { count in
+            let text = String(repeating: "H₂O — x² 中 ", count: count)
+            XCTAssertEqual(searchMatchRanges(in: text, term: "h2o").count, count)
+            return { _ = searchMatchRanges(in: text, term: "h2o") }
+        }
+        XCTAssertLessThan(cost.ratio, 24, cost.description)
+    }
+
     // MARK: - Re-run after a re-parse (1.14.1)
 
     func testFocusAfterRerunKeepsOrClampsAndNeverScrollsOnReparse() {

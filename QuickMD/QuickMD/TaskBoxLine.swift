@@ -104,6 +104,7 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
         .taskBox,   // a task item's box (`TaskBoxAttribute`)
         .quotedCode,   // a quote's code box: its vertical padding (`QuotedCodeBox`, 1.17)
         .script,   // a sub- or superscript: the line keeps its pitch (`ScriptRun`, 1.18)
+        .keyCap,   // a key: room for its outline at a line's start (`KeyCap.roomAtLineStart`, 1.19)
     ]
 
     /// THE test of whether a stack laying out `string` needs the line rule:
@@ -205,6 +206,21 @@ final class TaskBoxLine: NSObject, NSLayoutManagerDelegate, NSTextStorageDelegat
             lineFragmentRect.pointee.origin.y += room
             lineFragmentUsedRect.pointee.origin.y += room
             changed = true
+        }
+        // A line that starts with a key moves right by the key's air: its
+        // outline starts where the text does. The breaks are made by then,
+        // so no line and no height changes.
+        if roomForScriptInk {
+            let room = KeyCap.roomAtLineStart(in: storage, line: line, fragment: lineFragmentRect.pointee,
+                                              used: lineFragmentUsedRect.pointee)
+            if room > 0 {
+                lineFragmentRect.pointee.origin.x += room
+                lineFragmentRect.pointee.size.width -= room
+                lineFragmentUsedRect.pointee.origin.x += room
+                lineFragmentUsedRect.pointee.size.width = min(lineFragmentUsedRect.pointee.width,
+                                                              lineFragmentRect.pointee.maxX - lineFragmentUsedRect.pointee.minX)
+                changed = true
+            }
         }
         // The same rule lays out a quoted code box's vertical padding
         // (`QuotedCodeBox`, 1.17) on the box's first and last line

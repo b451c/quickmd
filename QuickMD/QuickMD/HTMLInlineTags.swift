@@ -37,8 +37,8 @@ struct HTMLInlineTag {
         case italic
         /// `<code>`: the code-span look (monospaced on the code chip).
         case code
-        /// `<kbd>`: for now the code look too — a drawn key cap is a look
-        /// the owner decides on a board.
+        /// `<kbd>`: a key, its letters in the code face inside an outline
+        /// (`KeyCap`, 1.19).
         case kbd
         /// `<a>`: a link when it has an `href`, else nothing (an anchor).
         case link

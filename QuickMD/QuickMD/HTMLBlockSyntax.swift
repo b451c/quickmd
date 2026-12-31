@@ -1612,11 +1612,15 @@ struct LayoutStack {
     static let depthLimit = 16
     /// `cells`: for a `<tr>`, the cells opened in it so far (O28 review:
     /// a row of pictures with captions starts at its row's FIRST cell).
-    private var open: [(name: String, alignment: MarkdownBlock.Alignment, cells: Int)] = []
+    private var open: [(name: String, alignment: MarkdownBlock.Alignment, cells: Int, isStated: Bool)] = []
     private var ignored: [String: Int] = [:]
 
     /// The alignment of what is appended now.
     var alignment: MarkdownBlock.Alignment { open.last?.alignment ?? .natural }
+
+    /// Something open here has an `align` of its own: its text stands where
+    /// it says (`left`: at the left), never by its first letter (#83).
+    var isAlignmentStated: Bool { open.last?.isStated ?? false }
 
     /// A table row (`<tr>`) is the innermost thing open and no cell of it
     /// has been opened yet: a row of pictures over their captions may start
@@ -1655,7 +1659,7 @@ struct LayoutStack {
                 if HTMLBlockSyntax.isCellTag(tag.name), let row = open.indices.last, open[row].name == "tr" {
                     open[row].cells += 1
                 }
-                open.append((tag.name, tag.alignment ?? alignment, 0))
+                open.append((tag.name, tag.alignment ?? alignment, 0, tag.alignment != nil || isAlignmentStated))
             } else {
                 ignored[tag.name, default: 0] += 1
             }

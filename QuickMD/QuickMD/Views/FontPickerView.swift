@@ -76,7 +76,7 @@ struct FontPickerView: View {
             }
             .formStyle(.grouped)
         }
-        .frame(width: 360, height: 420)
+        .frame(width: 360, height: 556)
         .onAppear {
             families = DocumentFonts.installedFamilies()
         }

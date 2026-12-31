@@ -29,13 +29,15 @@ struct SettingsView: View {
 
 /// Settings → General: behaviour that is not about how the document looks —
 /// the opt-in auto-copy of selections (v1.11 S-D10), separate document
-/// windows instead of tabs (#57) and the Contents sidebar's depth (#42, also in
+/// windows instead of tabs (#57), documents opened in Reading Mode (#80) and
+/// the Contents sidebar's depth (#42, also in
 /// the sidebar's context menu); same grouped Form and window size as the other
 /// tabs, so switching tabs does not resize the window.
 struct GeneralSettingsView: View {
     @AppStorage(SelectionAutoCopy.defaultsKey) private var autoCopySelection: Bool = false
     @AppStorage(ToCDepth.defaultsKey) private var tocMaxLevel: Int = ToCDepth.all
     @AppStorage(WindowTabbing.separateWindowsKey) private var separateWindows: Bool = false
+    @AppStorage(ReadingMode.opensDocumentsKey) private var opensInReadingMode: Bool = false
 
     /// Writes the setting and applies it to the documents opened from now on
     /// (`WindowTabbing.applyWindowPreference` lists what a running app can and
@@ -67,14 +69,20 @@ struct GeneralSettingsView: View {
 
                 Section {
                     Toggle("Open documents in separate windows", isOn: separateWindowsBinding)
+                    Toggle("Open documents in Reading Mode", isOn: $opensInReadingMode)
                 } header: {
                     Text("Windows")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.secondary)
                 } footer: {
                     // A switch to tabs reaches full screen only after a
-                    // relaunch (AppKit caches the tabbing preference).
-                    Text("Documents already open stay as they are. Takes full effect after restarting QuickMD.")
+                    // relaunch (AppKit caches the tabbing preference). The
+                    // way out of Reading Mode is said here, where it is
+                    // chosen: a window that opens in it shows no toast.
+                    // One section for both: with one more of its own the
+                    // form no longer fits its window, and the last section
+                    // is out of sight.
+                    Text("Documents already open stay as they are. Separate windows take full effect after restarting QuickMD. Press ⇧⌘R or Esc to leave Reading Mode.")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
@@ -95,9 +103,32 @@ struct GeneralSettingsView: View {
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
+
+                #if !APPSTORE
+                UpdateSettingsSection()
+                #endif
             }
             .formStyle(.grouped)
         }
-        .frame(width: 360, height: 420)
+        .frame(width: 360, height: 556)
     }
 }
+
+#if !APPSTORE
+/// Settings ▸ General ▸ Updates: the weekly check for a new version, off
+/// until the reader says yes here or in the window's one question.
+private struct UpdateSettingsSection: View {
+    @ObservedObject var check: UpdateCheck = .shared
+
+    var body: some View {
+        Section {
+            Toggle("Check for new versions once a week",
+                   isOn: Binding(get: { check.isWeekly }, set: { check.setWeekly($0) }))
+        } header: {
+            Text("Updates")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.secondary)
+        }
+    }
+}
+#endif

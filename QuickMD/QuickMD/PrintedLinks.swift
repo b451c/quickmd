@@ -30,6 +30,11 @@ import SwiftUI
 // drawn text is not the one listed here (a formula SwiftMath cannot typeset
 // prints its source), a link one of whose formulas is not found exactly.
 //
+// A link whose text is only a formula needs no words (1.19): the formula is
+// registered with its link's address when it is laid out and found by its
+// drawing (`PrintedScratchPage.linkedFormulas`), so a `Text` that holds
+// nothing else — a table cell — has its link too (`formulaLinks`).
+//
 // A linked picture (`[![alt](img)](url)`) is annotated over the picture:
 // its frame is read from the same scratch page (`pictureFrames`: where the
 // page's content stream places each image). One that cannot be loaded (a
@@ -198,6 +203,9 @@ enum PrintedLinks {
             /// The unit's pictures (`Unit.pictures`) its text holds: its
             /// formulas (a link may be one formula and nothing else).
             var pictures: Range<Int> = 0..<0
+            /// The address of a link with no words that holds a formula: its
+            /// formulas on the page carry the same (`formulaLinks`).
+            var formula: URL? = nil
         }
         /// Where note `note` starts in `text` (the footnote list's "N."):
         /// its destination's place. `heading`: a quote's heading starts
@@ -228,6 +236,11 @@ enum PrintedLinks {
         /// A table cell's band (nil for any other text): a page of a long
         /// table draws some of its rows only (`BlockLinks.restricted`).
         var band: Band?
+        /// The marker drawn right of it (an item of a list drawn from the
+        /// right edge, #83), which PDFKit reads anywhere: before the text,
+        /// after it, at the page's end. Not in `text`; the lines a place is
+        /// on must hold it (`standsByItsMarker`).
+        var marker: [Unicode.Scalar] = []
         /// Its place in reading order among the block's units: top to bottom,
         /// a row of a table left to right (`place` pairs units that share a
         /// text by it).
@@ -455,6 +468,7 @@ enum PrintedLinks {
         unitsRead.record()
         #endif
         let strings: [(AttributedString, Unit.Band?)]
+        var markers: [AttributedString] = []
         switch block.content {
         case .text(let attributed):
             if block.opensContainer != nil {
@@ -467,6 +481,9 @@ enum PrintedLinks {
                     if case .text(let lines) = piece { return (lines, nil) }
                     return nil
                 }
+            } else if let paragraphs = PrintedText.turnedParagraphs(of: attributed) {
+                strings = paragraphs.map { ($0.text, nil) }
+                markers = paragraphs.map(\.marker)
             } else {
                 strings = [(attributed, nil)]
             }
@@ -495,7 +512,7 @@ enum PrintedLinks {
                 switch line {
                 case .text(let text), .heading(let text, _): return [(text, nil)]
                 case .code(let code, _, _): return [(AttributedString(code), nil)]
-                case .table(let headers, let rows, _, _):
+                case .table(let headers, let rows, _, _, _):
                     let showsHeader = headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
                     return ((showsHeader ? headers : []) + rows.flatMap { $0 })
                         .map { (renderer.renderInline($0), nil) }
@@ -524,6 +541,9 @@ enum PrintedLinks {
                             headingsOf: mayHoldQuotedHeading(block) ? block.id : nil)
             unit.band = string.1
             unit.order = index
+            if index < markers.count {
+                unit.marker = markers[index].characters.flatMap(comparable).filter { $0.properties.generalCategory != .format }
+            }
             // A unit holding right-to-left script keeps no link (a recorded
             // limit): PDFKit reads such a line in
             // its own order, and a mirrored word (`שלום` / `םולש`) was found
@@ -547,18 +567,19 @@ enum PrintedLinks {
     static func unit(of attributed: AttributedString, anchors: Anchors, marksNotes: Bool = false,
                      headingsOf quote: String? = nil) -> Unit {
         var unit = Unit()
-        var open: (url: URL, start: Int, firstPicture: Int)?
+        var open: (url: URL, start: Int, firstPicture: Int, holdsFormula: Bool)?
         func close() {
             if let link = open, link.start < unit.text.count || link.firstPicture < unit.pictures.count,
                let target = target(of: link.url, anchors: anchors) {
                 unit.links.append(Unit.Link(range: link.start..<unit.text.count, target: target,
-                                            pictures: link.firstPicture..<unit.pictures.count))
+                                            pictures: link.firstPicture..<unit.pictures.count,
+                                            formula: link.holdsFormula && link.start == unit.text.count ? link.url : nil))
             }
             open = nil
         }
         func enter(_ url: URL?) {
             if url != open?.url { close() }
-            if let url, open == nil { open = (url, unit.text.count, unit.pictures.count) }
+            if let url, open == nil { open = (url, unit.text.count, unit.pictures.count, false) }
         }
         var index = attributed.startIndex
         for piece in InlineMathSegmenter.pieces(of: attributed) {
@@ -567,6 +588,7 @@ enum PrintedLinks {
             if case .math = piece.segment {
                 // One picture, in the link of its first run (`PrintableMath.text`).
                 enter(attributed[index..<end].runs.first?.link)
+                open?.holdsFormula = true
                 unit.pictures.append(unit.text.count)
                 index = end
                 continue
@@ -763,6 +785,7 @@ enum PrintedLinks {
         if links.units.contains(where: { !$0.links.isEmpty || !$0.marks.isEmpty }), let page {
             located = locate(links.units, on: page, frames: frames)
         }
+        located.links += formulaLinks(links, on: scratch, besides: located.links)
         if links.pictures.contains(where: { $0 != nil }) {
             located.links += locatePictures(links, frames: frames, page: page)
         }
@@ -775,6 +798,27 @@ enum PrintedLinks {
             }
         }
         return located
+    }
+
+    /// The links without words that the text did not place (`placed`: a
+    /// `Text` that holds nothing but the formula has no character to find it
+    /// by): each formula drawn as part of such a link, at its own place. The
+    /// address is the one the formula was laid out with, so neither its
+    /// neighbours nor the reading order decide whose it is.
+    static func formulaLinks(_ links: BlockLinks, on scratch: PrintedScratchPage, besides placed: [Placed]) -> [Placed] {
+        guard !scratch.linkedFormulas.isEmpty else { return [] }
+        var targets: [URL: PrintedLinkTarget] = [:]
+        for unit in links.units {
+            for link in unit.links { if let address = link.formula { targets[address] = link.target } }
+        }
+        guard !targets.isEmpty else { return [] }
+        let taken = Dictionary(grouping: placed, by: \.target).mapValues { $0.flatMap(\.rects) }
+        return scratch.linkedFormulas.compactMap { address, rect in
+            guard let target = targets[address],
+                  !(taken[target] ?? []).contains(where: { $0.contains(CGPoint(x: rect.midX, y: rect.midY)) })
+            else { return nil }
+            return Placed(target: target, rects: [rect])
+        }
     }
 
     /// The pictures' links: `frames` (drawing order) when every picture
@@ -952,9 +996,11 @@ enum PrintedLinks {
         }
         let placed = place(units, in: read.text, bounds: { read.bounds(of: $0, on: page) }, breaks: read.breaks,
                            plausible: { oneText(read.pieces(of: $0, on: page), on: page) })
+            .filter { standsByItsMarker($0.0, at: $0.1, in: read, on: page) }
         for (unit, start) in placed { write(unit, at: start, in: read) }
         let missing = units.filter { unit in
-            (unit.band == nil || !unit.pictures.isEmpty) && (!unit.links.isEmpty || !unit.marks.isEmpty)
+            !unit.text.isEmpty && (unit.band == nil || !unit.pictures.isEmpty)
+                && (!unit.links.isEmpty || !unit.marks.isEmpty)
                 && !placed.contains { $0.0 == unit }
         }
         guard !missing.isEmpty else { return located }
@@ -963,10 +1009,22 @@ enum PrintedLinks {
         // missing ones are written.
         for (unit, start) in place(units, in: lines.text, bounds: { lines.bounds(of: $0, on: page) },
                                    breaks: lines.breaks, plausible: { oneText(lines.pieces(of: $0, on: page), on: page) })
-        where missing.contains(unit) {
+        where missing.contains(unit) && standsByItsMarker(unit, at: start, in: lines, on: page) {
             write(unit, at: start, in: lines)
         }
         return located
+    }
+
+    /// Whether the lines of `unit`'s place at `start` hold its text, its
+    /// marker (`Unit.marker`) and nothing else: its words inside another
+    /// item are not it, even where its own were not read. True without one.
+    static func standsByItsMarker(_ unit: Unit, at start: Int, in read: Reading, on page: PDFPage) -> Bool {
+        guard !unit.marker.isEmpty else { return true }
+        guard let box = read.bounds(of: start..<(start + unit.text.count), on: page) else { return false }
+        let sheet = page.bounds(for: .mediaBox)
+        let lines = CGRect(x: sheet.minX, y: box.minY, width: sheet.width, height: box.height).insetBy(dx: 0, dy: 3)
+        let drawn = (page.selection(for: lines)?.string ?? "").flatMap(comparable)
+        return drawn.map(\.value).sorted() == (unit.text + unit.marker).map(\.value).sorted()
     }
 
     /// Where each of `unit`'s pictures (`Unit.pictures`; the unit placed at
@@ -1223,9 +1281,12 @@ enum PrintedLinks {
         }
         var work = 0
         var occurrences = [[Int]](repeating: [], count: longestFirst.count)
+        // A marker may touch its item's text ("•docs"): the ends of theirs.
+        let touching = longestFirst.map { $0.value.flatMap { [$0.marker.first, $0.marker.last] } }
         Matcher(longestFirst.map(\.key), work: &work).scan(text, work: &work) { needle, start in
             let end = start + longestFirst[needle].key.count
-            if let breaks, !(breaks[start] && (end == text.count || breaks[end])) { return }
+            if let breaks, !((breaks[start] || (start > 0 && touching[needle].contains(text[start - 1])))
+                             && (end == text.count || breaks[end] || touching[needle].contains(text[end]))) { return }
             occurrences[needle].append(start)
         }
         defer {

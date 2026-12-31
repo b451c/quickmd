@@ -12,12 +12,23 @@ import Foundation
 // Every function here runs when its alert, toast, menu or pill is built,
 // never per document row.
 
-/// Help ▸ Check for Updates…: the menu's status line after a check.
+/// Help ▸ Check for Updates… (GitHub / Homebrew build): the status line after
+/// a check, and what a Homebrew install is told about a new version.
 enum UpdateStatusText {
     /// The disabled menu item after a check that found this version current.
     /// `version` is the app's own ("1.18"), never a translated text.
     static func upToDate(version: String) -> String {
         L10n.tr("You're up to date (v\(version))")
+    }
+
+    /// The alert's title in a Homebrew install.
+    static func available(version: String) -> String {
+        L10n.tr("QuickMD \(version) is available")
+    }
+
+    /// How a Homebrew install is updated; the command is never translated.
+    static func homebrew(command: String) -> String {
+        L10n.tr("This copy was installed with Homebrew. To update it, run this in Terminal:\n\(command)")
     }
 }
 

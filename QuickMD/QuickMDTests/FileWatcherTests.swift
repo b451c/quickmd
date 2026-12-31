@@ -63,6 +63,74 @@ final class FileWatcherTests: XCTestCase {
         wait(for: [secondChange], timeout: Self.timeout)
     }
 
+    /// Runs the main run loop until `condition` holds (or the timeout).
+    private func waitUntil(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(Self.timeout)
+        while !condition() {
+            guard Date() < deadline else { return XCTFail("condition not met", file: file, line: line) }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    /// vim renames the original away and then creates the new file: no
+    /// missing file, one change. The file comes back once the watcher HAS
+    /// seen the path empty (a file back before that proves nothing), inside
+    /// a grace no stall can outlast (constraint 28).
+    func testBriefAbsenceDuringSaveIsNotReportedAsMissing() throws {
+        watcher.absenceGrace = 600
+        let changed = expectation(description: "onChange after the file returns")
+        watcher.onChange = { changed.fulfill() }
+        watcher.onFileMissing = { XCTFail("a save's brief absence must not be reported as missing") }
+        watcher.start(watching: fileURL)
+
+        try FileManager.default.moveItem(at: fileURL, to: tempDir.appendingPathComponent("watched.md~"))
+        waitUntil { watcher.isInAbsenceGrace && watcher.absenceChecks > 0 }
+        XCTAssertFalse(watcher.isMissing)
+        try "replaced".write(to: fileURL, atomically: false, encoding: .utf8)
+        wait(for: [changed], timeout: Self.timeout)
+        XCTAssertFalse(watcher.isInAbsenceGrace)
+    }
+
+    /// The new file is created closed and opened up once it is written
+    /// (`sudo vim` on a 0600 file): a save in progress, not an unreadable
+    /// file — that report is final, nothing polls after it.
+    func testAFileClosedForAMomentDuringASaveIsNotReportedUnreadable() throws {
+        try XCTSkipIf(getuid() == 0, "root reads a mode-000 file")
+        watcher.absenceGrace = 600
+        let changed = expectation(description: "onChange once the file can be read")
+        watcher.onChange = { changed.fulfill() }
+        watcher.onFileMissing = { XCTFail("not missing") }
+        watcher.onFileUnreadable = { XCTFail("not a result yet") }
+        watcher.start(watching: fileURL)
+
+        let closed = tempDir.appendingPathComponent("closed.md")
+        try "replaced".write(to: closed, atomically: false, encoding: .utf8)
+        XCTAssertEqual(chmod(closed.path, 0), 0)
+        try FileManager.default.moveItem(at: fileURL, to: tempDir.appendingPathComponent("watched.md~"))
+        waitUntil { watcher.isInAbsenceGrace }
+        XCTAssertEqual(rename(closed.path, fileURL.path), 0)
+        let seen = watcher.absenceChecks
+        waitUntil { watcher.absenceChecks > seen }
+        XCTAssertTrue(watcher.isInAbsenceGrace, "found closed: still waiting")
+        XCTAssertEqual(chmod(fileURL.path, 0o644), 0)
+        wait(for: [changed], timeout: Self.timeout)
+    }
+
+    /// A stop or a start on another file ends the wait for the old path.
+    func testStopAndStartEndTheAbsenceGrace() throws {
+        watcher.absenceGrace = 600
+        let other = tempDir.appendingPathComponent("other.md")
+        try "other".write(to: other, atomically: false, encoding: .utf8)
+        for restart in [false, true] {
+            try "initial".write(to: fileURL, atomically: false, encoding: .utf8)
+            watcher.start(watching: fileURL)
+            try FileManager.default.removeItem(at: fileURL)
+            waitUntil { watcher.isInAbsenceGrace }
+            if restart { watcher.start(watching: other) } else { watcher.stop() }
+            XCTAssertFalse(watcher.isInAbsenceGrace)
+        }
+    }
+
     func testRapidWritesCoalesceIntoOneCallback() throws {
         var changeCount = 0
         let changed = expectation(description: "debounced onChange")
@@ -167,9 +235,9 @@ final class FileWatcherTests: XCTestCase {
         watcher.start(watching: fileURL)
 
         try FileManager.default.removeItem(at: fileURL)
-        // Long enough for two polls.
+        // Long enough for the absence grace (0.3 s) and two polls.
         let settle = expectation(description: "settle")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { settle.fulfill() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { settle.fulfill() }
         wait(for: [settle], timeout: Self.timeout)
         XCTAssertEqual(missingCount, 1, "the poll must not re-report the missing file")
     }
@@ -240,6 +308,7 @@ final class FileWatcherTests: XCTestCase {
         XCTAssertEqual(rename(replacement.path, fileURL.path), 0)
         wait(for: [replaced!], timeout: Self.timeout)
         XCTAssertEqual(unreadableCount, 2)
+        XCTAssertFalse(watcher.isMissing)
 
         XCTAssertEqual(FileWatcher.Problem.missing.bannerText(path: "/a/b.md"), "File no longer exists at /a/b.md")
         XCTAssertEqual(FileWatcher.Problem.unreadable.bannerText(path: "/a/b.md"), "File can\u{2019}t be read at /a/b.md")

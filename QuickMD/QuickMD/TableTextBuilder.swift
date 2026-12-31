@@ -628,7 +628,8 @@ enum TableTextBuilder {
     static func printableFirstColumnWidth(cells: [String], renderer: MarkdownRenderer,
                                           horizontalPadding: CGFloat) -> CGFloat {
         let shown = cells.map { cell -> NSAttributedString in
-            (try? NSAttributedString(printableCell(cell, isHeader: false, renderer: renderer), including: \.appKit))
+            (try? NSAttributedString(KeyCap.printed(printableCell(cell, isHeader: false, renderer: renderer)),
+                                     including: \.appKit))
                 ?? NSAttributedString(string: cell)
         }
         return naturalWidth(of: shown) + 2 * horizontalPadding + 1
@@ -967,16 +968,18 @@ final class QuotedTableSource: NSObject, @unchecked Sendable {
     let headers: [String]
     let rows: [[String]]
     let alignments: [TextAlignment]
+    let style: TableStyle
     let leading: CGFloat
     let airAbove: CGFloat
     let airBelow: CGFloat
     let needsMath: Bool
 
-    init(headers: [String], rows: [[String]], alignments: [TextAlignment], leading: CGFloat,
+    init(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle, leading: CGFloat,
          airAbove: CGFloat, airBelow: CGFloat, needsMath: Bool) {
         self.headers = headers
         self.rows = rows
         self.alignments = alignments
+        self.style = style
         self.leading = leading
         self.airAbove = airAbove
         self.airBelow = airBelow

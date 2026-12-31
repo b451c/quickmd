@@ -778,8 +778,8 @@ struct MarkdownPrintableBlockView: View {
         }
         // A block an item owns starts at the item's text, where the window
         // draws it and where print draws it too (`printedListIndent`).
-        .padding(.leading, listIndent)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(block.isInRightToLeftList ? .trailing : .leading, listIndent)
+        .frame(maxWidth: .infinity, alignment: block.isInRightToLeftList ? .trailing : .leading)
         .background(palette.blockBackground)
     }
 }
@@ -920,10 +920,10 @@ struct PrintableBlockquoteView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
-                case .table(let headers, let rows, let alignments, let indent):
+                case .table(let headers, let rows, let alignments, let style, let indent):
                     // A table (v1.18): printed as a table block, in the body's column.
-                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
-                                       column: maxWidth, options: options)
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, style: style,
+                                       indent: indent, column: maxWidth, options: options)
                 }
             }
         }
@@ -1027,9 +1027,10 @@ struct PrintableAlertView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
-                case .table(let headers, let rows, let alignments, let indent):
+                case .table(let headers, let rows, let alignments, let style, let indent):
                     // A table (v1.18): printed as a table block, in the body's column.
-                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, style: style,
+                                       indent: indent,
                                        column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
                                        options: options)
                 }
@@ -2023,7 +2024,7 @@ enum PrintableMath {
         // A `<br>` line in an item or a definition starts where a hard
         // break's does (`MarkdownRenderer.printedLines`): `Text` has no hang.
         // A footnote reference is plain text on paper (`FootnoteLinks.onPaper`).
-        let attributed = FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source))
+        let attributed = PrintedText.codeEmbedded(FootnoteLinks.onPaper(MarkdownRenderer.printedLines(source)))
         let measured = inWindowsBox ? PrintedLineBox.measured(attributed) : nil
         let dominant = measured?.dominant
         var face = measured?.lines
@@ -2085,10 +2086,12 @@ enum PrintableMath {
                 // as on screen; a link's colour still comes first.
                 var textInk: Color?
                 var underline: PrintedFormula.LinkUnderline?
+                var link: URL?
                 if let end = attributed.characters.index(index, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     if let run = attributed[index..<end].runs.first {
-                        if run.link != nil {
+                        link = run.link
+                        if link != nil {
                             linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
                             let around = surroundings ?? PrintedFormula.LinkUnderline.Surroundings(attributed)
                             surroundings = around
@@ -2101,7 +2104,7 @@ enum PrintableMath {
                     index = end
                 }
                 let fontSize = fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)
-                if let printed = PrintedFormula.inline(latex, fontSize: fontSize, underline: underline,
+                if let printed = PrintedFormula.inline(latex, fontSize: fontSize, underline: underline, link: link,
                                                        color: (linkColor ?? textInk).map { palette.nsColor($0) }
                                                            ?? palette.mathText,
                                                        background: ground, maxWidth: maxWidth) {
@@ -2197,7 +2200,7 @@ enum PrintableMath {
 /// isolates (`PrintedText.FirstStrongScan`), and a printed source is an
 /// embedding whose letters count (`PrintableMath.printedSource`). So the
 /// formulas that come before every strong character of their paragraph —
-/// outside isolates (`PrintedText.leftToRight` and `naturalLines` give an
+/// outside isolates (`PrintedText.directed` and `naturalLines` give an
 /// isolate its direction; a mark they put first is strong) and outside
 /// formulas — LEAD it, and the first of them printed as its source opens
 /// it with a right-to-left mark when the paragraph's first strong letter

@@ -46,6 +46,12 @@ struct ParsedDocument: Sendable {
 /// a match that also holds visible text). A hard break is this same break.
 /// A new paragraph ("\n": list items, table cells) is not a break of
 /// this kind and stays no space.
+///
+/// A sub- or superscript WRITTEN in Unicode's characters (H₂O, x², 10⁻³)
+/// reads as the characters it stands for, as one made with `<sub>` or
+/// `<sup>` does: "h2o" finds both (`scriptsAsCharacters`). A script
+/// character the reader typed is only itself: "²" finds no "2", and
+/// "x²" no "x2".
 func searchMatchRanges(in string: String, term: String) -> [NSRange] {
     guard !term.isEmpty else { return [] }
     let original = string as NSString
@@ -60,6 +66,12 @@ func searchMatchRanges(in string: String, term: String) -> [NSRange] {
        let spaced = lineBreaksAsSpaces(lengthPreserved ? lowered : string) {
         haystack = spaced as NSString
         needle = needle.replacingOccurrences(of: lineBreak, with: " ") as NSString
+    }
+    // No text of ASCII alone (as many bytes as units) holds a script: most
+    // blocks are told by two lengths already known.
+    if lowered.utf8.count != lowerHaystack.length,
+       let read = scriptsAsCharacters(haystack as String, besides: term) {
+        haystack = read as NSString
     }
     guard needle.length > 0, haystack.length >= needle.length else { return [] }
 
@@ -110,6 +122,47 @@ private func lineBreaksAsSpaces(_ text: String) -> String? {
     let bridged = text as NSString
     guard bridged.range(of: MarkdownRenderer.lineBreak).location != NSNotFound else { return nil }
     return bridged.replacingOccurrences(of: MarkdownRenderer.lineBreak, with: " ")
+}
+
+/// `text` with every sub- and superscript character Unicode has (`₂`, `²`,
+/// `⁻`, `ₓ`: `ScriptPlainText.bases`, the forms a copy writes) as the
+/// character it stands for, or nil when it has none to read so. Each is one
+/// UTF-16 unit for one, so a range found in the result is the text's.
+///
+/// The ones `term` itself holds stay as they are: a reader who typed "²"
+/// tells it from "2", everywhere in that search. Reading the TERM's scripts
+/// as characters instead made "²" find every "2" of the document.
+///
+/// Told by the bytes: `memchr` for the first byte of a script's UTF-8 (one
+/// of three) and a look at the character there. Only a text that holds a
+/// script is copied (`DocumentSearch.scriptUnitsReadForTesting`).
+private func scriptsAsCharacters(_ text: String, besides term: String) -> String? {
+    var text = text
+    text.makeContiguousUTF8()   // a copy only of a bridged `NSString`
+    let holdsAScript = text.utf8.withContiguousStorageIfAvailable { bytes -> Bool in
+        guard let base = bytes.baseAddress else { return false }
+        return ScriptPlainText.formLeads.contains { lead in
+            var from = 0
+            while let hit = memchr(base + from, Int32(lead), bytes.count - from) {
+                let at = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit))
+                if ScriptPlainText.isForm(in: bytes, at: at) { return true }
+                from = at + 1
+            }
+            return false
+        }
+    }
+    guard holdsAScript == true else { return nil }
+    let typed = Set(term.utf16)
+    #if DEBUG
+    DocumentSearch.scriptUnitsReadForTesting.add(text.utf16.count)
+    #endif
+    let units = text.utf16.map { unit -> unichar in
+        guard unit >= ScriptPlainText.lowestForm, let base = ScriptPlainText.bases[unit], !typed.contains(unit) else {
+            return unit
+        }
+        return base
+    }
+    return String(decoding: units, as: UTF16.self)
 }
 
 /// What the find bar fills a match with — the same in every theme, custom
@@ -250,6 +303,13 @@ extension NSTextView {
 /// (typing in the find bar used to recompute every text block's highlight
 /// synchronously on the main thread).
 enum DocumentSearch {
+
+    #if DEBUG
+    /// UTF-16 units of the texts copied to read their written sub- and
+    /// superscripts as characters (`scriptsAsCharacters`), on this thread:
+    /// a document without one adds nothing, however long.
+    static let scriptUnitsReadForTesting = MarkdownBlockParser.ThreadCounter()
+    #endif
 
     struct Results: Sendable {
         let matchBlockIds: [String]

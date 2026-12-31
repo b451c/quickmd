@@ -1788,6 +1788,7 @@ struct VirtualBlockList: NSViewRepresentable {
             cell.selectionTintLeadingInset = row >= 0 && row < blocks.count
                 ? BlockLayout.ListInset.leading(listIndent: blocks[row].listIndent, contentWidth: table.contentWidth)
                 : 0
+            cell.isSelectionTintInsetTrailing = row >= 0 && row < blocks.count && blocks[row].isInRightToLeftList
             cell.isSelectionTinted = selection.wantsTint(row: row)
         }
 
@@ -2232,6 +2233,13 @@ final class BlockHostingCell: NSTableCellView {
         didSet { if selectionTintLeadingInset != oldValue { needsLayout = true } }
     }
 
+    /// The block is moved in from the column's RIGHT edge (its list reads
+    /// right to left, `MarkdownBlock.isInRightToLeftList`): the inset comes
+    /// off the tint's right side.
+    var isSelectionTintInsetTrailing = false {
+        didSet { if isSelectionTintInsetTrailing != oldValue { needsLayout = true } }
+    }
+
     init(rootView: AnyView) {
         hostingView = NSHostingView(rootView: rootView)
         super.init(frame: .zero)
@@ -2259,7 +2267,7 @@ final class BlockHostingCell: NSTableCellView {
                                                 spacingAbove: spacingAbove)
             if !isFlipped { block.origin.y = 0 }
             let inset = min(selectionTintLeadingInset, width)
-            tintView.frame = NSRect(x: (bounds.width - width) / 2 + inset, y: block.minY,
+            tintView.frame = NSRect(x: (bounds.width - width) / 2 + (isSelectionTintInsetTrailing ? 0 : inset), y: block.minY,
                                     width: width - inset, height: block.height)
         }
     }

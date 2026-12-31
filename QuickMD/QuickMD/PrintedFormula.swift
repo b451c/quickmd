@@ -97,9 +97,9 @@ enum PrintedFormula {
     /// Registered with the block being laid out (`Overlay.collecting`); laid
     /// out outside it (a table band's height) a placeholder no page draws.
     /// `underline`: the formula is link text — the page draws the link's
-    /// underline under it (`LinkUnderline`).
-    static func inline(_ latex: String, fontSize: CGFloat, underline: LinkUnderline? = nil, color: NSColor,
-                       background: NSColor, maxWidth: CGFloat) -> Inline? {
+    /// underline under it (`LinkUnderline`); `link`: that link's address.
+    static func inline(_ latex: String, fontSize: CGFloat, underline: LinkUnderline? = nil, link: URL? = nil,
+                       color: NSColor, background: NSColor, maxWidth: CGFloat) -> Inline? {
         let color = PrintPalette.inPageSpace(color), background = PrintPalette.inPageSpace(background)
         guard let typeset = MathFormula.typeset(latex, fontSize: fontSize, textColor: color, background: background,
                                                 labelMode: .text, textAlignment: .left) else { return nil }
@@ -120,7 +120,7 @@ enum PrintedFormula {
         overlay?.formulas.append(Overlay.Formula(typeset: typeset, size: size,
                                                  key: FormulaKey(latex: latex, size: fontSize, ink: color,
                                                                  ground: background, column: 0),
-                                                 underline: underline))
+                                                 underline: underline, link: link))
         #if DEBUG
         work.placeholders.record()
         #endif
@@ -250,6 +250,8 @@ enum PrintedFormula {
             var key: FormulaKey? = nil
             /// Link text: the link's underline under it (`LinkUnderline`).
             var underline: LinkUnderline? = nil
+            /// Link text: the link's address (`PrintedScratchPage.linkedFormulas`).
+            var link: URL? = nil
         }
 
         /// A formula found on the block: where it is drawn, and the
@@ -359,6 +361,7 @@ enum PrintedFormula {
             }
             guard found.count == order.count else { return }
             scratch = page
+            page.linkedFormulas = found.compactMap { formula, rect in formula.link.map { ($0, rect) } }
             // A link's underline: what else is on the formula's line, text
             // (the page's glyphs) and formulas.
             let glyphs = found.contains { $0.formula.underline != nil } ? page.glyphs : []
@@ -398,7 +401,7 @@ enum PrintedFormula {
         /// `typeset` as outlines filling `rect` (y up), where its image drew
         /// it (`MathFormula.rendered`), cut at its edge as the image was: the
         /// engine's ink may pass its box by a fraction of a point
-        /// (`\sqrt[3]{x+1}` at 20 pt: half a point to the right), and nothing
+        /// (`\sqrt[n]{a+b}` at 28 pt: half a point to the right), and nothing
         /// may reach the next word or line. The engine sets its colours
         /// on the current AppKit context, so that is this one while it draws.
         /// A formula printed again (`key` seen before in the job's PDF) is
@@ -565,7 +568,8 @@ enum PrintedFormula {
             let following = surroundings.following(end)
             breakFollows = following.breaks
             charactersFollowing = following.count
-            let reading = surroundings.reading(from: start, to: end, embedded: run[TextDirectionAttribute.self] != nil)
+            let reading = surroundings.reading(from: start, to: end, embedded: run[TextDirectionAttribute.self]
+                .map { $0 == TextDirectionAttribute.rightToLeftEmbedding })
             rightToLeft = reading.formula
             wordsBeforeRightToLeft = reading.before
             wordsAfterRightToLeft = reading.after
@@ -750,8 +754,9 @@ enum PrintedFormula {
             /// when the two agree, theirs, else its text's. Its text's direction:
             /// the window's right-to-left embedding (`TextDirectionAttribute`,
             /// `embedded`: print gives that part of the `Text` the window's
-            /// direction, `PrintedText.leftToRight`), else the `Text`'s own (its
-            /// first strong character). And how the words on each side of it
+            /// direction, `PrintedText.directed`; false: the left-to-right one
+            /// of an English line in a list that reads right to left, #83),
+            /// else (nil) the `Text`'s own (its first strong character). And how the words on each side of it
             /// read (`before`, `after`): as their nearest strong character on
             /// the line, else as its text. And the run of text right beside it
             /// (`runBefore`, `runAfter`), by the character that touches the
@@ -769,8 +774,8 @@ enum PrintedFormula {
             /// שלום](u) עוד." right to left with both). Asked for a formula in
             /// link text only.
             func reading(from start: AttributedString.Index, to end: AttributedString.Index,
-                         embedded: Bool) -> Reading {
-                let base = embedded || textIsRightToLeft
+                         embedded: Bool?) -> Reading {
+                let base = embedded ?? textIsRightToLeft
                 let known = scalars
                 // The scalars before the formula: those standing before
                 // `start`; after it, those from `end` on.

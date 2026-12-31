@@ -56,6 +56,9 @@ extension AttributeScopes {
         /// (`TitleScriptRoomAttribute`, 1.18): its first line takes the
         /// room of all its scripts.
         let titleScriptRoom: TitleScriptRoomAttribute
+        /// A key of the keyboard (`KeyCapAttribute`, 1.19): what its outline
+        /// is drawn around.
+        let keyCap: KeyCapAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
@@ -82,7 +85,7 @@ extension AttributeScopes {
 /// character is added, so copy, search, the anchors and the plain text do
 /// not change. A text that starts with a left-to-right letter gets nothing.
 /// AppKit only: print draws the text with a `Text` of its own
-/// (`PrintedText.leftToRight`).
+/// (`PrintedText.directed`).
 enum TextDirectionAttribute: AttributedStringKey {
     typealias Value = [Int]
     static let name = NSAttributedString.Key.writingDirection.rawValue
@@ -119,7 +122,7 @@ enum TextDirection {
     /// formula (its LaTeX source, which the view draws as a picture) and an
     /// inline image's placeholder (`ImagePlaceholderAttribute`).
     static func isNeutral(_ run: AttributedString.Runs.Run) -> Bool {
-        run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
+        isCode(run)
             || run[InlineFormulaAttribute.self] != nil || run[DisplayMathAttribute.self] != nil
             || run[ImagePlaceholderAttribute.self] != nil
     }
@@ -170,6 +173,126 @@ enum TextDirection {
         }
     }
 
+    // MARK: The side a line starts from (#83)
+
+    /// Whether `source` (Markdown: a line, a heading's title, a whole
+    /// document) can draw a strong right-to-left character at all
+    /// (`PrintedText.isStrongRightToLeft`): the lead bytes of those blocks,
+    /// the right-to-left mark, or a character reference that may stand for
+    /// one (`&#…;`, `&rlm;`). ONE pass over the UTF-8, no letter decoded: it
+    /// is what every document without such a script pays for the sides, and
+    /// all it pays (`linesReadForTesting` counts the lines read further).
+    /// May say yes for nothing (Armenian, a math symbol's reference): the
+    /// drawn text decides then (`readsRightToLeft`).
+    static func mayHoldRightToLeft(_ source: String) -> Bool {
+        func scan(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+            var at = 0
+            let count = bytes.count
+            while at < count {
+                let byte = bytes[at]
+                at += 1
+                if byte < 0xD6 && byte != 0x26 { continue }
+                let next = at < count ? bytes[at] : 0
+                switch byte {
+                case 0xD6...0xDF: return true                                      // U+0580 … U+07FF
+                case 0x26 where next == 0x23 || next == 0x72: return true          // &#  &r
+                case 0xE0 where (0xA0...0xA3).contains(next): return true          // U+0800 … U+08FF
+                case 0xE2 where next == 0x80 && at + 1 < count && bytes[at + 1] == 0x8F: return true   // RLM
+                case 0xEF where (0xAC...0xB7).contains(next) || (0xB9...0xBB).contains(next): return true
+                case 0xF0 where (next == 0x90 || next == 0x9E) && at + 1 < count && bytes[at + 1] >= 0xA0: return true
+                default: continue
+                }
+            }
+            return false
+        }
+        if let found = source.utf8.withContiguousStorageIfAvailable(scan) { return found }
+        return Array(source.utf8).withUnsafeBufferPointer(scan)
+    }
+
+    /// Whether `line` (a plain paragraph or a heading as drawn) reads right
+    /// to left: its first strong letter, by the rule TextKit's natural
+    /// direction follows for such a line — a formula is a picture, a code
+    /// span's letters count — so the side it is lined up at always agrees
+    /// with the way its words run. A line with no strong letter does not.
+    /// `dir="auto"` in HTML, which GitHub gives every paragraph and heading.
+    static func readsRightToLeft(_ line: AttributedString) -> Bool {
+        #if DEBUG
+        linesReadForTesting.add()
+        #endif
+        return firstStrong(line, inEachOf: [line.startIndex..<line.endIndex], neutral: PrintedText.isFormula)[0] ?? false
+    }
+
+    /// The direction of a list's line for its list's side: its first strong
+    /// letter after its marker (`HangingPrefixLengthAttribute`), a code
+    /// span, a formula and a picture's placeholder neutral, as an item's
+    /// text always read (`isNeutral`); nil without one (the list's next
+    /// line decides).
+    static func listLineReadsRightToLeft(_ line: AttributedString) -> Bool? {
+        #if DEBUG
+        linesReadForTesting.add()
+        #endif
+        return firstStrong(line, inEachOf: [textStart(of: line)..<line.endIndex])[0]
+    }
+
+    /// Where a hanging line's text starts: after the characters only its
+    /// first line carries (`HangingPrefixLengthAttribute`).
+    static func textStart(of line: AttributedString) -> AttributedString.Index {
+        let prefix = line.runs.first?[HangingPrefixLengthAttribute.self] ?? 0
+        return line.characters.index(line.startIndex, offsetBy: prefix, limitedBy: line.endIndex) ?? line.endIndex
+    }
+
+    /// `embedRightToLeft`'s mirror, for a line of a list drawn from the
+    /// right edge (its paragraph right to left,
+    /// `MarkdownRenderer.turnedRightToLeft`): the text reads in the list's
+    /// direction ("GitHub Actions" and a Hebrew sentence: the full stop at
+    /// its left end, as GitHub's `li` under a right-to-left list), but a
+    /// part between hard breaks with a left-to-right letter and NO
+    /// right-to-left one is a left-to-right embedding: a whole English item
+    /// keeps its full stop at the right end.
+    static func embedLeftToRight(_ line: inout AttributedString) {
+        let range = textStart(of: line)..<line.endIndex
+        guard !range.isEmpty else { return }
+        line[range][TextDirectionAttribute.self] = nil
+        let plain = String(line.characters[range])
+        let parts = plain.contains(MarkdownRenderer.lineBreak)
+            ? hardBreakParts(of: line, in: range, plain: plain) : [range]
+        let leftToRight = zip(parts, firstStrong(line, inEachOf: parts)).filter { part, rightToLeft in
+            rightToLeft == false && !line.characters[part].contains { character in
+                character.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft)
+            }
+        }.map(\.0)
+        for part in leftToRight {
+            line[part][TextDirectionAttribute.self] = [TextDirectionAttribute.leftToRightEmbedding]
+        }
+    }
+
+    /// Every code span of `line` (a paragraph, a heading or a list's line
+    /// turned to the right edge, #83) reads left to right, as code does: a
+    /// left-to-right embedding of its own, so its signs keep their places
+    /// ("--port 8080" was drawn "port 8080--": the dashes are neutral and
+    /// took the line's side). A part that reads left to right already has
+    /// its embedding (`embedLeftToRight`). Only the attribute: the string,
+    /// copy, Find and the text's width do not change. TextKit has no isolate:
+    /// a digit right after the code joins it, as it joins any English word.
+    /// Print: `PrintedText.codeEmbedded`.
+    static func embedCode(_ line: inout AttributedString) {
+        let spans = line.runs.filter { isCode($0) && $0[TextDirectionAttribute.self] == nil }.map(\.range)
+        for span in spans { line[span][TextDirectionAttribute.self] = [TextDirectionAttribute.leftToRightEmbedding] }
+        // A key's air is where its ends are drawn.
+        if line.runs.contains(where: { ($0[KeyCapAttribute.self] ?? 0) > 0 }) { KeyCap.setAirAgain(in: &line) }
+    }
+
+    /// A code span's run: its chip, the background only code spans carry.
+    static func isCode(_ run: AttributedString.Runs.Run) -> Bool {
+        run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
+    }
+
+    #if DEBUG
+    /// Drawn lines read for their side, per thread: none in a document
+    /// without a right-to-left character.
+    static let linesReadForTesting = MarkdownBlockParser.ThreadCounter()
+    #endif
+
     /// The parts of `range` of `text` between its hard breaks
     /// (`MarkdownRenderer.lineBreak`, the breaks themselves left out), found
     /// in ONE pass over `plain` — the range's characters as a `String`, which
@@ -179,7 +302,7 @@ enum TextDirection {
     /// attributed string copied the rest of it each time: one item of 2 000
     /// `<br>` parts took 6.6 s to parse instead of 0.49 s.
     /// The window's (`embedRightToLeft`) and print's
-    /// (`PrintedText.leftToRight`).
+    /// (`PrintedText.directed`).
     ///
     /// Every break is checked where it is found, never past the range: a
     /// `plain` that is not the range's characters — a range that starts
@@ -556,7 +679,8 @@ enum ScriptPlainText {
                                   "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜᵢᵣᵤᵥⱼ")
 
     /// Each form's character (`-` for ⁻ and ₋): what Source Edit's jump
-    /// reads a written script as (`SourceEditSupport.sourceRange`).
+    /// (`SourceEditSupport.sourceRange`) and Find (`searchMatchRanges`)
+    /// read a written script as.
     static let bases: [unichar: unichar] = {
         var bases: [unichar: unichar] = [:]
         for table in [superscripts, subscripts] {
@@ -564,6 +688,22 @@ enum ScriptPlainText {
         }
         return bases
     }()
+
+    /// The first form: no unit below it is one (all of ASCII).
+    static let lowestForm = bases.keys.min() ?? .max
+    /// The first byte of every form's UTF-8 (C2, E1, E2).
+    static let formLeads = Set(bases.keys.compactMap { UnicodeScalar($0).map { UTF8.encode($0)?.first ?? 0 } }).sorted()
+
+    /// Whether the character whose UTF-8 starts at `index` of `bytes` is a
+    /// form (two or three bytes, as every one is).
+    static func isForm(in bytes: UnsafeBufferPointer<UInt8>, at index: Int) -> Bool {
+        let two = bytes[index] < 0xE0
+        guard index + (two ? 1 : 2) < bytes.count else { return false }
+        let unit = two
+            ? unichar(bytes[index] & 0x1F) << 6 | unichar(bytes[index + 1] & 0x3F)
+            : unichar(bytes[index] & 0x0F) << 12 | unichar(bytes[index + 1] & 0x3F) << 6 | unichar(bytes[index + 2] & 0x3F)
+        return bases[unit] != nil
+    }
 
     /// The run `units` of a script at `place`, written in the forms of its
     /// innermost step (`2<sup>2<sup>n</sup></sup>`: ²ⁿ); nil when one of its

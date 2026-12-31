@@ -926,6 +926,99 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertEqual(frames.indices.filter { !inLinks.contains($0) }.count, 1, "$w$: in none")
     }
 
+    /// A link whose text is only a formula, in a `Text` that holds nothing
+    /// else — a paragraph, a quote's or an alert's line, a heading, a list
+    /// item, a header cell, a body cell —, is annotated over its formula: no
+    /// character stands beside it to find it by, the drawing itself says
+    /// which formula carries which link (`PrintedScratchPage.linkedFormulas`).
+    /// The same formula again beside it has its own address or none: `$w$`
+    /// alone, a local link and a paragraph holding right-to-left script (the
+    /// recorded limit) get no annotation. In the system face and a chosen one.
+    func testALinkThatIsOnlyAFormulaIsAnnotatedOverIt() async throws {
+        let markdown = """
+            [$x$](https://example.com/w01)
+
+            $x$
+
+            > [$x$](https://example.com/w02)
+
+            > [!NOTE]
+            > [$x$](https://example.com/w03)
+
+            ## [$x$](https://example.com/w04)
+
+            - [$x$](https://example.com/w05)
+
+            | [$x$](https://example.com/w06) | [$x$](notes.md) |
+            |---|---|
+            | [$x$](https://example.com/w07) | [$x$](https://example.com/w08) |
+            | $x$ | [$x$ $y$](https://example.com/w09) |
+            | words | [$x$](https://example.com/w10) y |
+
+            1. [$x$](https://example.com/w11)
+
+            [$x$](notes.md)
+
+            [$x$](https://example.com/w12) \u{05E9}\u{05DC}\u{05D5}\u{05DD}
+
+            [$x$](#end)
+
+            ## End
+            """
+        // Each formula of the page in reading order: its link's last part.
+        let expected: [String?] = ["w01", nil, "w02", "w03", "w04", "w05", "w06", nil, "w07", "w08", nil, "w09", "w09",
+                                   "w10", "w11", nil, nil, "jump"]
+        for family in [nil, "Helvetica"] {
+            let label = family ?? "system"
+            let theme = MarkdownTheme.cached(for: .light).resolvingFonts(defaults: DocumentFonts(body: family))
+            let data = try await exportData(markdown, exportOptions(theme: theme))
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            XCTAssertEqual(pdf.pageCount, 1, label)
+            let found = links(in: pdf)
+            let frames = try pictures(data)
+            XCTAssertEqual(frames.count, expected.count, "\(label): every formula")
+            let carried = frames.indices.map { index in
+                found.filter { covered(by: $0, frames).contains(index) }
+                    .map { $0.url?.lastPathComponent ?? ($0.jump == nil ? "?" : "jump") }
+            }
+            XCTAssertEqual(carried, expected.map { $0.map { [$0] } ?? [] }, "\(label): each its own link, once")
+            for link in found {
+                XCTAssertEqual(link.words, "", "\(label): over no words")
+                let formulas = covered(by: link, frames).map { frames[$0] }
+                let own = try XCTUnwrap(formulas.dropFirst().reduce(formulas.first) { $0?.union($1) }, label)
+                XCTAssertTrue(own.insetBy(dx: -0.5, dy: -0.5).contains(link.rect), "\(label): no further than its formula")
+                XCTAssertGreaterThan(link.rect.height, own.height * 0.9, "\(label): the whole formula")
+            }
+            let without = try await exportData(markdown, exportOptions(theme: theme, links: false))
+            XCTAssertEqual(try contentStreams(data), try contentStreams(without), "\(label): the page is drawn the same")
+        }
+    }
+
+    /// A long table of links that are one and the same formula: each row's
+    /// on the page that shows the row, over its own cell's formula, once; the
+    /// header's on every page that repeats it. No scratch page is drawn for
+    /// them: they are read where the formulas were found.
+    func testALongTablesFormulaLinksAreTheirOwnRows() async throws {
+        let rows = (1...90).map { "| row \($0) | [$x$](https://example.com/r\($0)) |" }.joined(separator: "\n")
+        PrintedLinks.scratches.reset()
+        let data = try await exportData("| Item | [$x$](https://example.com/head) |\n|---|---|\n" + rows, exportOptions())
+        XCTAssertEqual(PrintedLinks.scratches.count, 0, "no page drawn for the links")
+        let pdf = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        let found = links(in: pdf), frames = try pictureFrames(data)
+        XCTAssertEqual(found.count, 90 + pdf.pageCount)
+        XCTAssertEqual(found.filter { $0.url?.lastPathComponent == "head" }.map(\.page), Array(0..<pdf.pageCount))
+        for index in 1...90 {
+            let matches = found.filter { $0.url?.lastPathComponent == "r\(index)" }
+            XCTAssertEqual(matches.count, 1, "r\(index): once")
+            guard let match = matches.first else { continue }
+            XCTAssertEqual(covered(by: match, frames.filter { $0.page == match.page }.map(\.rect)).count, 1, "r\(index)")
+            XCTAssertTrue(places(of: "row \(index)", in: pdf).contains {
+                $0.page == match.page && PrintedLinks.sharesLine($0.rect, match.rect)
+            }, "r\(index): on its row's line")
+        }
+    }
+
     /// An emoji is a picture with no characters; whether a PDF draws it as
     /// an image depends on the system's emoji font. On every system its link
     /// gets an annotation over the link's words or none — never over other
@@ -1874,6 +1967,51 @@ final class PrintedLinksTests: XCTestCase {
         XCTAssertTrue(ExportOptions.forExport(usesCurrentTheme: true,
                                               windowTheme: MarkdownTheme.theme(named: ThemeName.nord,
                                                                                colorScheme: .dark)).links)
+    }
+
+    // MARK: - Items of a list drawn from the right edge (#83)
+
+    /// An English item after a block of code in a Hebrew list keeps its
+    /// link, as in 1.18: PDFKit reads its marker anywhere (on a line of its
+    /// own, before the text, all numbers at the page's end), so the item is
+    /// looked for without it. Each link stands on its own words.
+    func testAnEnglishItemOfATurnedListKeepsItsLink() async throws {
+        let code = "\n\n  ```\n  code\n  ```\n\n"
+        let long = (1...24).map { "word\($0)" }.joined(separator: " ")
+        let lists: [(markdown: String, words: [String])] = [
+            ("- שלום\(code)- [docs](https://e.com/docs)\n- see [guide](https://e.com/guide) now\n"
+                + "- \(long) [wrapped](https://e.com/wrapped) end\n  - [nested](https://e.com/nested)\n",
+             ["docs", "guide", "wrapped", "nested"]),
+            ("1. שלום\(code.replacingOccurrences(of: "\n  ", with: "\n   "))2. [docs](https://e.com/docs)\n"
+                + "3. see [guide](https://e.com/guide) now.\n", ["docs", "guide"]),
+            ("- [ ] שלום\(code)- [x] [docs](https://e.com/docs)\n- [ ] see [guide](https://e.com/guide)\n", ["docs", "guide"]),
+        ]
+        for (markdown, words) in lists {
+            let found = links(in: try await export(markdown))
+            XCTAssertEqual(found.compactMap { $0.url?.lastPathComponent }.sorted(), words.sorted(), String(markdown.prefix(9)))
+            for link in found { XCTAssertEqual(link.words, link.url?.lastPathComponent, String(markdown.prefix(9))) }
+        }
+    }
+
+    /// Never in a wrong place: a page whose reading lost an item's own words
+    /// but holds them inside another item gets no link; read whole, the item
+    /// has its place. Control: `standsByItsMarker` always true links the
+    /// other item's word.
+    func testAnItemWhoseWordsWereNotReadIsNotPlacedOnAnother() async throws {
+        let pdf = try await export("- hello docs now\n- docs\n")
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        var item = unit("docs", [(0..<4, "https://e.com/docs")])
+        item.marker = ["•"]
+        let string = try XCTUnwrap(page.string)
+        let whole = PrintedLinks.locate([item, unit("hellodocsnow", order: 1)], on: page)
+        XCTAssertEqual(whole.links.count, 1, "its own words")
+        var cut = PrintedLinks.Reading(string: string)
+        let own = try XCTUnwrap(cut.text.indices.last { cut.text[$0] == "d" })
+        cut.text.removeSubrange(own...); cut.ranges.removeSubrange(own...)
+        cut.order.removeSubrange(own...); cut.breaks.removeSubrange(own...)
+        let first = PrintedLinks.place([item], in: cut.text, breaks: cut.breaks)
+        XCTAssertEqual(first.count, 1, "only the other item's word is left to find")
+        XCTAssertFalse(PrintedLinks.standsByItsMarker(item, at: try XCTUnwrap(first.first?.1), in: cut, on: page))
     }
 
     // MARK: - Placing units

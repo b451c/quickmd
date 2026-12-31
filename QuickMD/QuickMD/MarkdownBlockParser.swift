@@ -53,6 +53,9 @@ struct MarkdownBlockParser: Sendable {
         var blocks: [MarkdownBlock] = []
         var blockIndex = 0  // Stable index for block identity
         let allLines = markdown.components(separatedBy: "\n")
+        // Whether anything here can read right to left (#83): without such
+        // a character no line's side is ever looked for.
+        let findsSides = TextDirection.mayHoldRightToLeft(markdown)
 
         // YAML frontmatter (Jekyll/Hugo/Obsidian convention): a "---" fence on
         // the VERY FIRST line, closed by "---" or "...". Rendered as a
@@ -1067,7 +1070,7 @@ struct MarkdownBlockParser: Sendable {
         // `blocks` the alignment changed — every block from `from` up to
         // the next change has `alignment` (`stamping`, at the end).
         var layout = LayoutStack()
-        var alignmentRuns: [(from: Int, alignment: MarkdownBlock.Alignment)] = []
+        var alignmentRuns: [(from: Int, alignment: MarkdownBlock.Alignment, isStated: Bool)] = []
         // Table rows of pictures with a row of captions under them
         // (`captionRow`), folded at the end (`foldingCaptions`).
         var captionFolds: [CaptionFold] = []
@@ -1165,9 +1168,15 @@ struct MarkdownBlockParser: Sendable {
         }
         func changeLayout(_ change: (inout LayoutStack) -> Void) {
             flushTextBuffer(&textBuffer, to: &blocks, index: &blockIndex, pending: &pendingRows, folds: lineBreakFolds, definitions: inlineDefinitions)
-            let before = layout.alignment
+            let before = layout
             change(&layout)
-            if layout.alignment != before { alignmentRuns.append((from: blocks.count, alignment: layout.alignment)) }
+            // `isStated` alone starts a run only where text is lined up by
+            // its first letter: the runs of every other document are as before.
+            if layout.alignment != before.alignment
+                || (findsSides && layout.isAlignmentStated != before.isAlignmentStated) {
+                alignmentRuns.append((from: blocks.count, alignment: layout.alignment,
+                                      isStated: layout.isAlignmentStated))
+            }
         }
         // A container line (`<details>`, `<summary>…</summary>`,
         // `</details>`, or several on one line): opens and closes
@@ -1714,6 +1723,7 @@ struct MarkdownBlockParser: Sendable {
                         $0.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: listedFootnoteIds) }
                     }
                 }
+                if !table.ids.isEmpty { anchorsBefore[blocks.count, default: []] += table.ids }
                 blocks.append(.table(index: blockIndex, headers: headers, rows: rows, alignments: table.alignments,
                                      style: table.style, sourceLine: sourceLine,
                                      bodySourceLines: table.bandLines + [table.end]))
@@ -2767,6 +2777,7 @@ struct MarkdownBlockParser: Sendable {
         }
         let drawingNothing = renderPendingRows(
             pendingRows, in: &blocks, allLines: allLines, using: activeRenderer, alignments: alignmentRuns,
+            findsSides: findsSides,
             owners: ListOwners(paragraphs: paragraphOwners, rules: ruleOwners, itemParents: itemParents,
                                itemLevels: itemLevels,
                                everyBlock: everyBlockOwner, definitionLists: definitionLists,
@@ -2780,6 +2791,7 @@ struct MarkdownBlockParser: Sendable {
             blocks[position] = blocks[position].opening(opened.closed(at: line))
         }
         if !alignmentRuns.isEmpty { Self.stamping(alignmentRuns, into: &blocks) }
+        if findsSides { Self.stampingRightToLeftHeadings(into: &blocks, runs: alignmentRuns, using: activeRenderer) }
         // Captions under their pictures (O28): after the stamping, so each
         // keeps its cell's alignment; their paragraphs go with the rows that
         // draw nothing.
@@ -2881,13 +2893,13 @@ struct MarkdownBlockParser: Sendable {
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         content.append(activeRenderer.quotedCode(lines, language: language))
                         endsWithFormula = false
-                    case .table(let headers, let rows, _):
+                    case .table(let table):
                         // Not produced for a note either (a quote's body
                         // reads its tables, v1.18; a note's text none):
                         // its cells as one line of text if it ever is.
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         content.append(activeRenderer.renderInline(
-                            ([headers] + rows).map { $0.joined(separator: " | ") }.joined(separator: " ")))
+                            ([table.headers] + table.rows).map { $0.joined(separator: " | ") }.joined(separator: " ")))
                         endsWithFormula = false
                     case .emptyLines(let count):
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
@@ -4393,7 +4405,8 @@ struct MarkdownBlockParser: Sendable {
     /// where none is open. The fences are those of the lines returned
     /// (`keepingHardBreaks` reads them, not a reading of its own).
     static func indentedRulesAsText(_ lines: [String]) -> (lines: [String], fences: QuoteBodyFences) {
-        readingQuoteBody(lines, rulesAsText: true)
+        let read = readingQuoteBody(lines, rulesAsText: true)
+        return (read.lines, read.fences)
     }
 
     /// Whether a quote line holds text: a scalar that is no white space or
@@ -4669,6 +4682,17 @@ struct MarkdownBlockParser: Sendable {
         readingQuoteBody(lines, rulesAsText: false, indentedCode: indentedCode).fences
     }
 
+    /// `quoteBodyFences` with the body's data tables written in HTML, by
+    /// their opener's line (K45, 1.19): the page's reader (`htmlDataTable`)
+    /// where the page asks it — within three columns, no item owning the
+    /// line, outside code, formulas and raw text. What is no data table
+    /// (a layout, a table not closed yet) is none here, its lines the
+    /// paragraphs they were.
+    static func quoteBodyBlocks(_ lines: [String]) -> (fences: QuoteBodyFences, htmlTables: [Int: HTMLDataTable]) {
+        let read = readingQuoteBody(lines, rulesAsText: false)
+        return (read.fences, read.htmlTables)
+    }
+
     /// A body's fenced and indented code blocks (`quoteBodyFences`).
     typealias QuoteBodyFences = (opens: [Bool], inside: [Bool], indented: [Int])
 
@@ -4691,7 +4715,7 @@ struct MarkdownBlockParser: Sendable {
     /// as before 1.17, a fence by its shape (reading every body's
     /// items made a 200 000-line quote parse in 2.75 s, not 1.70 s).
     private static func readingQuoteBody(_ lines: [String], rulesAsText: Bool, indentedCode: Bool = true)
-    -> (lines: [String], fences: QuoteBodyFences) {
+    -> (lines: [String], fences: QuoteBodyFences, htmlTables: [Int: HTMLDataTable]) {
         var result = lines
         var opens = [Bool](repeating: false, count: lines.count)
         var inside = [Bool](repeating: false, count: lines.count)
@@ -4730,7 +4754,14 @@ struct MarkdownBlockParser: Sendable {
                     || MarkdownRenderer.mayBeTableSeparator(lines[index - 1]))
         }
         let mayHaveCode = lastCode != nil
-        guard mayHaveFence || mayHaveCode || rulesAsText else { return (result, (opens, inside, indented)) }
+        // The last line that may open a table written in HTML (K45): a byte
+        // look at a line's start. None in a footnote's text, as none of its
+        // tables is a block.
+        let lastTable = indentedCode ? lines.lastIndex(where: leadsWithTableTag) : nil
+        var htmlTables: [Int: HTMLDataTable] = [:]
+        guard mayHaveFence || mayHaveCode || rulesAsText || lastTable != nil else {
+            return (result, (opens, inside, indented), htmlTables)
+        }
         // The last rule shape the items place (four or more columns in)
         // after the last code line: a byte look at a line's start first
         // (a body of code lines four columns in is no rule's).
@@ -4746,12 +4777,13 @@ struct MarkdownBlockParser: Sendable {
             }
         // A fence two or more columns in may be an item's: it ends where its
         // item ends, so the items are read for it too.
-        let readsItems = mayHaveCode || lastRule != nil || (mayHaveFence && lines.contains { line in
+        let readsItems = mayHaveCode || lastRule != nil || lastTable != nil || (mayHaveFence && lines.contains { line in
             indentColumns(line) >= 2 && fenceOpening(markerLine(line)) != nil
         })
         // Without a fence, the line after which nothing is left to read.
-        let lastNeeded = mayHaveFence || whole ? nil : max(afterCode, rulesAsText ? lastRule ?? -1 : -1)
-        guard mayHaveFence || readsItems else { return (result, (opens, inside, indented)) }
+        let lastNeeded = mayHaveFence || whole ? nil
+            : max(afterCode, rulesAsText ? lastRule ?? -1 : -1, lastTable ?? -1)
+        guard mayHaveFence || readsItems else { return (result, (opens, inside, indented), htmlTables) }
         var items = QuoteBodyItems()
         var fence: Fence?
         // The text column of the item the open fence is in (0: the body's).
@@ -4763,8 +4795,13 @@ struct MarkdownBlockParser: Sendable {
         // (else `> $$⏎>     x^2⏎> $$` drew "$$", a code box, "$$").
         var formulas = BodyFormulaReader(lines)
         var formulaCloses: Int?
-        // The line after the open table's last row (`bodyTableEnd`).
+        // The line after the open table's last line (`bodyTableEnd`,
+        // `htmlDataTable`).
         var tableEnd: Int?
+        var tableClosers = TableCloserSearch()
+        // The tag of an open raw-text block (`<pre>`): no table opens in it,
+        // as on the page (`ListNesting.lineIsRawText`).
+        var rawTextTag: String?
         /// The open code block is over before line `end`: its trailing
         /// blank lines are no code (CommonMark).
         func endCode(before end: Int) {
@@ -4853,6 +4890,23 @@ struct MarkdownBlockParser: Sendable {
                 }
                 continue
             }
+            // A data table written in HTML (K45), a block as the page's
+            // pre-pass reports one to its nesting: its lines are its own, a
+            // cell four columns in no code.
+            if lastTable != nil {
+                if let tag = rawTextTag {
+                    if closesRawText(line, tag: tag) { rawTextTag = nil }
+                } else if let tag = rawTextOpener(line) {
+                    rawTextTag = tag
+                } else if leadsWithTableTag(line), items.contentColumn(owning: line) == 0,
+                          tableClosers.closerFollows(in: lines, from: index),
+                          let table = htmlDataTable(lines, at: index) {
+                    items.block(startingAt: line)
+                    htmlTables[index] = table
+                    tableEnd = table.end
+                    continue
+                }
+            }
             // A table (v1.18), after code and `$$` (constraint 5), as the
             // body reads it (`bodyTableEnd`, `MarkdownRenderer
             // .bodyTables`): a block on its header line, as the page's
@@ -4873,7 +4927,7 @@ struct MarkdownBlockParser: Sendable {
             items.read(result[index])
         }
         if codeColumns != nil { endCode(before: lines.count) }
-        return (result, (opens, inside, indented))
+        return (result, (opens, inside, indented), htmlTables)
     }
 
     /// Whether `line` starts with four columns of white space (a tab counts
@@ -9190,7 +9244,8 @@ struct MarkdownBlockParser: Sendable {
     /// paragraphs so (`MarkdownRenderer.render(joined:…alignment:)`).
     private func renderPendingRows(_ pending: [PendingTextRow], in blocks: inout [MarkdownBlock],
                                    allLines: [String], using renderer: MarkdownRenderer,
-                                   alignments: [(from: Int, alignment: MarkdownBlock.Alignment)] = [],
+                                   alignments: [(from: Int, alignment: MarkdownBlock.Alignment, isStated: Bool)] = [],
+                                   findsSides: Bool = false,
                                    owners: ListOwners) -> (positions: [Int], anchors: [Int: [String]]) {
         guard !pending.isEmpty || !owners.headingItems.isEmpty else { return ([], [:]) }
         var lines: [String] = []
@@ -9209,6 +9264,9 @@ struct MarkdownBlockParser: Sendable {
         var nestedItemRows: [(row: Int, parent: ListNesting.Owner)] = []
         // Each heading item's position in `blocks` and its row in `lines`.
         var headingRows: [(position: Int, row: Int)] = []
+        // The row in `lines` of each block that stands in (looked for only
+        // where a list may be drawn from the right edge).
+        var blockRows: [Int: Int] = [:]
         var next = 0
         var nextHidden = 0
         for (position, block) in blocks.enumerated() {
@@ -9246,6 +9304,7 @@ struct MarkdownBlockParser: Sendable {
                 lines.append(itemLine)
             } else {
                 let first = block.sourceLine >= 0 && block.sourceLine < allLines.count ? allLines[block.sourceLine] : ""
+                if findsSides { blockRows[position] = lines.count }
                 lines.append(String(first.prefix(while: { $0 == " " || $0 == "\t" })) + Self.blockStandIn)
                 lineOwners.append(owners.everyBlock[position])
                 lineLevels.append(nil)
@@ -9260,6 +9319,16 @@ struct MarkdownBlockParser: Sendable {
         func column(ofItem owner: ListNesting.Owner) -> MarkdownRenderer.ListItemColumn? {
             layout.column(ofItem: owner)
         }
+        // Which lines are a list's drawn from the right edge (#83).
+        let turned = findsSides ? Self.rightToLeftListLines(lines, isInList: {
+            lineLevels[$0] != nil || lineOwners[$0] != nil
+        }, outerMarker: { row in
+            guard lineLevels[row] == 0, let marker = MarkdownRenderer.listMarker(lines[row]) else { return nil }
+            if case .ordered(_, let delimiter) = marker.kind { return delimiter }
+            return lines[row][marker.start]
+        }, drawn: { row in
+            renderer.render(joined: [lines[row]], markers: [markers[row]], levels: [lineLevels[row]])
+        }) : []
         var drawingNothing: [Int] = []
         var anchorsDrawingNothing: [Int: [String]] = [:]
         // The alignment run each row is in, walked with the rows (both ascend).
@@ -9275,7 +9344,9 @@ struct MarkdownBlockParser: Sendable {
                                            parents: layout.hasParents ? rows.map(layout.parentColumn(atRow:)) : [],
                                            layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
                                            levels: Array(lineLevels[rows]),
-                                           alignment: run >= 0 ? alignments[run].alignment : .natural)
+                                           alignment: run >= 0 ? alignments[run].alignment : .natural,
+                                           findsSides: findsSides && !(run >= 0 && alignments[run].isStated),
+                                           rightToLeft: turned.isEmpty ? [] : Array(turned[rows]))
             // A row that draws nothing (#68 F1) is left out once every
             // position is used (`removingRowsThatDrawNothing`); its lines
             // have stood in the walk above as text with their owner, as a
@@ -9294,17 +9365,19 @@ struct MarkdownBlockParser: Sendable {
         }
         for (position, row) in headingRows {
             guard case .heading(let level, _, _) = blocks[position].content else { continue }
-            if let heading = renderer.itemHeadingRow(lines[row], level: level, marker: markers[row],
+            if var heading = renderer.itemHeadingRow(lines[row], level: level, marker: markers[row],
                                                      parent: layout.hasParents ? layout.parentColumn(atRow: row) : nil,
                                                      layout: layout.hasLayouts ? layout.laidOut(atRow: row) : nil,
                                                      listLevel: lineLevels[row]) {
+                heading.isRightToLeft = !turned.isEmpty && turned[row]
                 blocks[position] = blocks[position].withItemHeading(heading)
             }
         }
         for (position, owner) in owners.everyBlock
         where Self.startsAtItemText(blocks[position], isDefinitionList: owners.definitionLists.contains(position)) {
             guard let column = column(ofItem: owner) else { continue }
-            blocks[position] = blocks[position].withListIndent(column.textIndent)
+            let isTurned = !turned.isEmpty && blockRows[position].map { turned[$0] } ?? false
+            blocks[position] = blocks[position].withListIndent(column.textIndent, isInRightToLeftList: isTurned)
         }
         return (drawingNothing, anchorsDrawingNothing)
     }
@@ -9315,12 +9388,76 @@ struct MarkdownBlockParser: Sendable {
     /// print can read it (#68 T3). Called once the text rows are rendered
     /// (they replace their placeholders) and before any block is left out
     /// (positions still the loop's).
-    static func stamping(_ runs: [(from: Int, alignment: MarkdownBlock.Alignment)],
+    static func stamping(_ runs: [(from: Int, alignment: MarkdownBlock.Alignment, isStated: Bool)],
                          into blocks: inout [MarkdownBlock]) {
         for (number, run) in runs.enumerated() where run.alignment != .natural {
             let end = number + 1 < runs.count ? min(runs[number + 1].from, blocks.count) : blocks.count
             guard run.from < end else { continue }
             for position in run.from..<end { blocks[position] = blocks[position].aligned(run.alignment) }
+        }
+    }
+
+    /// Which of `lines` (the document's, each block one stand-in) belong to
+    /// a list drawn from the right edge (#83). A list is every line from an
+    /// item on that is an item's, is owned by one (`isInList`) or is blank
+    /// between two such lines, and it has ONE side, nested lists and owned
+    /// blocks included, so its markers stand in one column: the side of its
+    /// first strong letter (`dir="auto"` on GitHub's `ul` and `ol`), which
+    /// is the first line's nearly always. A list without a right-to-left
+    /// character is never read (`TextDirection.mayHoldRightToLeft`).
+    /// Another list starts at an outermost item with another marker
+    /// (CommonMark: `-` after `*`, a number after a bullet): it has a side
+    /// of its own. `outerMarker`: that item's bullet or its number's
+    /// delimiter, nil for any other line.
+    /// `drawn`: a line as drawn. Empty when no list turns.
+    static func rightToLeftListLines(_ lines: [String], isInList: (Int) -> Bool,
+                                     outerMarker: (Int) -> Character? = { _ in nil },
+                                     drawn: (Int) -> AttributedString) -> [Bool] {
+        var turned: [Bool] = []
+        var start = 0
+        while start < lines.count {
+            guard isInList(start) else { start += 1; continue }
+            var end = start + 1
+            var next = end
+            let marker = outerMarker(start)
+            while next < lines.count {
+                if let marker, let other = outerMarker(next), other != marker { break }
+                if isInList(next) { end = next + 1 } else if !Self.markerLine(lines[next]).isEmpty { break }
+                next += 1
+            }
+            if lines[start..<end].contains(where: TextDirection.mayHoldRightToLeft) {
+                var side = false
+                for row in start..<end {
+                    if lines[row].hasSuffix(blockStandIn) || Self.markerLine(lines[row]).isEmpty { continue }
+                    if let found = TextDirection.listLineReadsRightToLeft(drawn(row)) { side = found; break }
+                }
+                if side {
+                    if turned.isEmpty { turned = Array(repeating: false, count: lines.count) }
+                    for row in start..<end { turned[row] = true }
+                }
+            }
+            start = end
+        }
+        return turned
+    }
+
+    /// The headings of `blocks` no container lines up and no item owns
+    /// whose title reads right to left (`TextDirection.readsRightToLeft`,
+    /// on the title as drawn), stamped `.right` (#83): the window and print
+    /// draw one as they draw `<h1 align="right">` (`drawnAlignment`). Asked
+    /// only in a document that holds such a character.
+    static func stampingRightToLeftHeadings(into blocks: inout [MarkdownBlock],
+                                            runs: [(from: Int, alignment: MarkdownBlock.Alignment, isStated: Bool)],
+                                            using renderer: MarkdownRenderer) {
+        var run = -1
+        for position in blocks.indices {
+            while run + 1 < runs.count, runs[run + 1].from <= position { run += 1 }
+            if run >= 0, runs[run].isStated { continue }
+            guard case .heading(let level, let title, _) = blocks[position].content,
+                  blocks[position].alignment == .natural, blocks[position].listIndent == 0,
+                  blocks[position].itemHeading == nil, TextDirection.mayHoldRightToLeft(title),
+                  TextDirection.readsRightToLeft(renderer.renderHeading(title, level: level, row: nil)) else { continue }
+            blocks[position] = blocks[position].aligned(.right)
         }
     }
 
@@ -9731,6 +9868,11 @@ extension MarkdownBlockParser {
         /// next block's (a definition or a comment between them has no
         /// block): what Source Edit's hint reads a band's lines from.
         let bandLines: [Int]
+        /// The `id`s of its tags (`<table>`, sections, rows, cells) in
+        /// reading order, as a layout table's are read (`HTMLBlockSyntax
+        /// .anchorName(ofValue:)`, constraint 40): targets of `#id` links
+        /// that the cells' text no longer holds.
+        var ids: [String] = []
     }
 
     #if DEBUG
@@ -9907,6 +10049,7 @@ extension MarkdownBlockParser {
         var heads = 0
         var opened = false
         var closedAt: Int?
+        var ids: [String] = []
         // The line being read.
         var at = index
 
@@ -9953,6 +10096,9 @@ extension MarkdownBlockParser {
                 }
                 guard take(text[start..<range.lowerBound]) else { return nil }
                 start = range.upperBound
+                if !tag.isClosing, let id = tag.attributes["id"].flatMap(HTMLBlockSyntax.anchorName(ofValue:)) {
+                    ids.append(id)
+                }
                 if tag.name == "table" {
                     if tag.isClosing {
                         guard opened else { return nil }
@@ -10027,7 +10173,7 @@ extension MarkdownBlockParser {
                 return header.cells[column].align ?? header.align ?? .leading
             }
             return HTMLDataTable(headers: [], rows: padded, alignments: alignments, style: .headerlessGrid,
-                                 end: closer + 1, bandLines: rows.map(\.line))
+                                 end: closer + 1, bandLines: rows.map(\.line), ids: ids)
         }
         let columns = header.cells.count
         let body = rows.dropFirst()
@@ -10057,7 +10203,7 @@ extension MarkdownBlockParser {
             return .leading
         }
         return HTMLDataTable(headers: headers, rows: bodyRows, alignments: alignments, style: .grid, end: closer + 1,
-                             bandLines: rows.map(\.line))
+                             bandLines: rows.map(\.line), ids: ids)
     }
 
     /// Whether a text-only table without a header row (`htmlDataTable`,

@@ -180,13 +180,22 @@ extension FolderBrowserStore {
 /// What File ▸ Open Folder does, start to end (F2, F7 of the 1.16 spec).
 @MainActor
 enum OpenFolderFlow {
+    /// Posted when a folder was chosen; the object is the window the reader
+    /// chose it in. The shared setting `run` writes shows the list in every
+    /// window but one that entered Reading Mode by hand, which has sidebars
+    /// of its own (`ReadingMode`): there the folder was nowhere to be seen.
+    /// `nonisolated`: the view's helpers that read it are, on CI's older SDK.
+    nonisolated static let folderChosen = Notification.Name("QuickMD.OpenFolderFlow.folderChosen")
+
     static func run() {
         let store = FolderBrowserStore.shared
+        let readersWindow = NSApp.mainWindow
         guard let folder = chooseFolder(startingAt: store.folder) else { return }
         // In the sandbox the chooser's answer is also a folder grant: the
         // documents' pictures and links in it never ask.
         SandboxAccessManager.shared.registerUserChosenFolder(folder)
         UserDefaults.standard.set(true, forKey: RecentDocumentsSidebar.visibilityDefaultsKey)
+        NotificationCenter.default.post(name: folderChosen, object: readersWindow)
         Task { @MainActor in
             let name = folder.lastPathComponent
             switch await store.open(folder) {
@@ -545,31 +554,27 @@ struct GoCommands: View {
     }
 }
 
+/// In Reading Mode too: entered by hand, it shows or hides Contents in the
+/// focused window only (`ReadingMode`), as Recent Documents below does.
 struct ToggleToCCommand: View {
     @FocusedValue(\.toggleToCAction) var toggleToCAction
-    @FocusedValue(\.isReadingMode) var isReadingMode
 
     var body: some View {
         Button("Table of Contents") {
             toggleToCAction?()
         }
         .keyboardShortcut("t", modifiers: [.command, .shift])
-        // Reading mode hides both sidebars without touching their flags; a
-        // toggle now would only flip hidden state and surprise the reader later.
-        .disabled(isReadingMode == true)
     }
 }
 
 struct ToggleDocumentListCommand: View {
     @FocusedValue(\.toggleDocumentListAction) var toggleDocumentListAction
-    @FocusedValue(\.isReadingMode) var isReadingMode
 
     var body: some View {
         Button("Recent Documents") {
             toggleDocumentListAction?()
         }
         .keyboardShortcut("d", modifiers: [.command, .shift])
-        .disabled(isReadingMode == true)
     }
 }
 
@@ -688,26 +693,15 @@ struct TipJarMenuButton: View {
 
 #if !APPSTORE
 struct UpdateMenuButton: View {
-    @State private var latestVersion: String?
+    @ObservedObject var check: UpdateCheck = .shared
     /// Transient status shown after a check that found no update (or failed) —
     /// previously the menu item silently stayed "Check for Updates…" and the
     /// click looked like it did nothing.
     @State private var statusText: String?
 
-    private var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
-    }
-
-    private var updateAvailable: Bool {
-        guard let latest = latestVersion else { return false }
-        return latest.compare(currentVersion, options: .numeric) == .orderedDescending
-    }
-
     var body: some View {
-        if updateAvailable, let latest = latestVersion {
-            Button("Update Available — v\(latest)") {
-                NSWorkspace.shared.open(AppURLs.latestRelease)
-            }
+        if let latest = check.newVersion {
+            Button("Update Available — v\(latest)") { check.openUpdate() }
         } else if let status = statusText {
             Button(status) {}
                 .disabled(true)
@@ -718,39 +712,35 @@ struct UpdateMenuButton: View {
         }
     }
 
+    @MainActor
     private func checkForUpdate() async {
-        let fetched = await UpdateChecker.fetchLatestVersion()
-        latestVersion = fetched
-        if fetched == nil {
-            statusText = L10n.tr("Update check failed — try again later")
-        } else if !updateAvailable {
-            statusText = UpdateStatusText.upToDate(version: currentVersion)
-        } else {
-            return
-        }
+        let answered = await check.checkNow()
+        guard check.newVersion == nil else { return }
+        statusText = answered ? UpdateStatusText.upToDate(version: check.currentVersion)
+                              : L10n.tr("Update check failed — try again later")
         try? await Task.sleep(nanoseconds: 3_000_000_000)
         statusText = nil
     }
 }
 
-enum UpdateChecker {
-    private static let releaseURL = URL(string: "https://api.github.com/repos/b451c/quickmd/releases/latest")!
-
-    /// Fetches the latest release tag from GitHub. Returns version string (e.g. "1.3.3") or nil.
-    static func fetchLatestVersion() async -> String? {
-        do {
-            var request = URLRequest(url: releaseURL)
-            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            request.timeoutInterval = 10
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let tag = json["tag_name"] as? String else { return nil }
-            // Strip leading "v" from tag (e.g. "v1.3.3" → "1.3.3")
-            return tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        } catch {
-            return nil
+extension UpdateCheck {
+    /// The reader chose the new version, in Help or by the window's mark: its
+    /// download page, or for Homebrew's copy the command that updates it (a
+    /// download would leave Homebrew's records behind). Never installs.
+    func openUpdate() {
+        guard let newVersion else { return }
+        guard HomebrewInstall.contains(Bundle.main.bundleURL) else {
+            NSWorkspace.shared.open(AppURLs.latestRelease)
+            return
         }
+        let alert = NSAlert()
+        alert.messageText = UpdateStatusText.available(version: newVersion)
+        alert.informativeText = UpdateStatusText.homebrew(command: HomebrewInstall.upgradeCommand)
+        alert.addButton(withTitle: L10n.tr("Copy Command"))
+        alert.addButton(withTitle: L10n.tr("Close")).keyEquivalent = "\u{1b}"
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(HomebrewInstall.upgradeCommand, forType: .string)
     }
 }
 #endif

@@ -607,6 +607,7 @@ final class DocumentSelectionLayoutManager: NSLayoutManager {
         passPlain = nil
         defer { drawnLines = nil; passPlain = nil }
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        drawKeyCaps(forGlyphRange: glyphsToShow, at: origin)
     }
 
     /// `isPlain` of the text: found at the first background pass that asks
@@ -1500,6 +1501,12 @@ enum DocumentCopyBuilder {
             guard let script = value as? ScriptRun else { return }
             result.addAttribute(.superscript, value: script.place.innermost == .sup ? 1 : -1, range: range)
         }
+        // A key (`KeyCapAttribute`) is copied as its text: the air around it
+        // belongs to its outline, which is the window's.
+        result.enumerateAttribute(.keyCap, in: full) { value, range, _ in
+            if value != nil { result.removeAttribute(.kern, range: range) }
+        }
+        result.removeAttribute(.keyCap, range: full)
         removeLineSpacing(from: result)
         // A `<details>` summary's toggle is the view's, not a link to paste.
         HTMLBlockSyntax.removeToggleLinks(from: result)

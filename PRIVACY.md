@@ -1,6 +1,6 @@
 # Privacy Policy for QuickMD
 
-**Last updated: December 21, 2026**
+**Last updated: December 31, 2026**
 
 ## Overview
 
@@ -48,7 +48,7 @@ QuickMD requests **Outgoing Network Connections** permission for the following l
 
 1. **Remote Images:** If your Markdown file contains images hosted on the internet (e.g., `![Image](https://example.com/image.png)`), QuickMD will fetch those images to display them, using Apple's native `URLSession` API. Images embedded in the file itself (`data:` URLs) are decoded locally and need no network.
 
-2. **Check for Updates (GitHub / Homebrew version only):** When you choose "Check for Updates...", QuickMD asks GitHub's public API (api.github.com) for the latest release number. Nothing about you or your files is sent. The Mac App Store version gets updates through the App Store instead.
+2. **Check for Updates (GitHub / Homebrew version only):** When you choose "Check for Updates...", QuickMD asks GitHub's public API (api.github.com) for the latest release number. It does the same once a week if you turned on automatic checks: they are off until you say yes, QuickMD asks you once, and you can change it in Settings. The request says nothing about you, your Mac or your files; as with any website, GitHub sees your IP address. If a check fails, QuickMD tries again the next day at the earliest. The date of the last check and the version number it found stay on your Mac. The Mac App Store version gets updates through the App Store instead.
 
 3. **Support Links (GitHub / Homebrew version only):** The app contains support buttons that open your browser to Buy Me a Coffee (buymeacoffee.com/bsroczynskh) or Ko-fi (ko-fi.com/quickmd). No data is transmitted - this simply opens a web page.
 
@@ -68,6 +68,7 @@ QuickMD requests **Outgoing Network Connections** permission for the following l
 QuickMD does not use any third-party services, analytics frameworks, or tracking code.
 
 The only external interactions are:
+- **GitHub** (GitHub / Homebrew version only) - asked for the latest release number when you check for updates, or once a week if you turned on automatic checks. GitHub's privacy policy applies to that request.
 - **Buy Me a Coffee / Ko-fi** (optional support links) - if you click a support button, you'll be taken to buymeacoffee.com or ko-fi.com in your browser. Their privacy policies apply once you leave QuickMD.
 - **Tip Jar** (Mac App Store version only, optional) - tips are processed by Apple's in-app purchase system.
 - **Donation goal on qmd.app** - the website (not the app) shows a donation total. When Buy Me a Coffee or Ko-fi notify qmd.app about a donation, only the amount, currency, date and the platform's transaction ID are stored - never names, email addresses or messages.
@@ -81,19 +82,18 @@ QuickMD is distributed in two builds, and macOS limits them differently.
 | Permission | Purpose |
 |------------|---------|
 | **User Selected File (Read/Write)** | To read the Markdown files you open and to save your Source Edit changes to them |
-| **User Selected File (Executable)** | To save your files without the quarantine mark macOS otherwise puts on them. QuickMD saves only text and PDF files |
 | **App-Scoped Bookmarks** | To remember a folder you allowed or opened, so images next to your documents keep loading, a document in it can be edited without asking again, and an opened folder's list is there next time; and to open your recent documents and the windows you had open again (read access to those files only) |
 | **Outgoing Network Connections** | To fetch remote images from URLs in your Markdown files |
 | **Printing** | To print and export to PDF |
 
 It cannot read anything else unless you grant access to a folder when macOS asks.
 
-**GitHub / Homebrew build** - signed with a Developer ID and notarized by Apple, but **not sandboxed**. It can read the files your user account can read, which lets images next to a document and linked Markdown files open without extra prompts. macOS still asks for your permission before any app reads protected folders such as Desktop, Documents or Downloads. This build also contacts GitHub when you choose "Check for Updates".
+**GitHub / Homebrew build** - signed with a Developer ID and notarized by Apple, but **not sandboxed**. It can read the files your user account can read, which lets images next to a document and linked Markdown files open without extra prompts. macOS still asks for your permission before any app reads protected folders such as Desktop, Documents or Downloads. This build also contacts GitHub when you choose "Check for Updates", and once a week if you turned on automatic checks.
 
 Neither build accesses:
 - Your contacts, calendar, or location
 - Your camera, microphone, or photos
-- Files other than the documents you open, what they reference, the names of the files in a folder you open, and QuickMD's own settings and themes
+- Files other than the documents you open, what they reference, the names of the files in a folder you open, and QuickMD's own settings and themes. When you choose a new version, the GitHub / Homebrew version also looks in Homebrew's own folder to see whether Homebrew installed this copy
 
 ### Open Source
 
@@ -147,7 +147,7 @@ You have the right to:
 | Does QuickMD use analytics? | **No** |
 | Does QuickMD track me? | **No** |
 | Are my files sent to a server? | **No** |
-| Can QuickMD work offline? | **Yes** (except for remote images in your Markdown and Check for Updates) |
+| Can QuickMD work offline? | **Yes** (except for remote images in your Markdown and update checks) |
 | Is the code open source? | **Yes** - https://github.com/b451c/quickmd |
 
 ---

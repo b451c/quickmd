@@ -1382,7 +1382,15 @@ extension MarkdownBlock {
     /// #68 T3). THE one reader of the stamp for views and print: the views
     /// align what they draw, never what the measurer counts, so a row is
     /// as tall at every alignment (pinned per kind).
+    /// In a list drawn from the right edge (#83) such a block, and an item's
+    /// heading row, ends at that edge like the list's text: `.right`.
     var drawnAlignment: Alignment {
+        if isInRightToLeftList || itemHeading?.isRightToLeft == true {
+            switch content {
+            case .image, .imageRow, .heading: return .right
+            default: return .natural
+            }
+        }
         guard alignment != .natural, listIndent == 0, itemHeading == nil else { return .natural }
         switch content {
         case .image, .imageRow, .heading: return alignment
@@ -4224,6 +4232,12 @@ enum BlockTextConverter {
         // Whether the text holds right-to-left script, read once and only
         // for a formula that does not typeset (`asSource`).
         var holdsRightToLeft: Bool?
+        func textHoldsRightToLeft() -> Bool {
+            if let known = holdsRightToLeft { return known }
+            let found = String(attributed.characters).unicodeScalars.contains(where: PrintedText.isStrongRightToLeft)
+            holdsRightToLeft = found
+            return found
+        }
         // Where those sources are in `result` (`leadingSourcesAreNeutral`).
         var sources: [NSRange] = []
 
@@ -4253,7 +4267,15 @@ enum BlockTextConverter {
                                                          limitedBy: attributed.endIndex) {
                     let source = attributed[attrIndex..<end]
                     link = LinkLook(of: source)
-                    line = leading.flatMap { _ in LineLead(of: source) }
+                    // In compact only a formula that STARTS a paragraph of
+                    // right-to-left script is asked: its style is the
+                    // paragraph's, the side it is lined up at (#83).
+                    if leading != nil {
+                        line = LineLead(of: source)
+                    } else if result.length == 0 || result.mutableString.character(at: result.length - 1) == 0x0A,
+                              textHoldsRightToLeft() {
+                        line = LineLead(of: source, orItsSide: true)
+                    }
                     if let run = source.runs.first {
                         textSize = run[FormulaTextSizeAttribute.self]
                         ink = textInk(of: run)
@@ -4294,11 +4316,7 @@ enum BlockTextConverter {
                 // left-to-right character takes the inner level by itself);
                 // copy leaves it out (`layoutOnlyMark`).
                 func asSource(_ string: NSMutableAttributedString) {
-                    if holdsRightToLeft == nil {
-                        holdsRightToLeft = String(attributed.characters).unicodeScalars
-                            .contains(where: PrintedText.isStrongRightToLeft)
-                    }
-                    guard holdsRightToLeft == true, string.length > 0 else { return }
+                    guard textHoldsRightToLeft(), string.length > 0 else { return }
                     if let direction, !direction.isEmpty,
                        result.length == 0
                         || result.attribute(.writingDirection, at: result.length - 1, effectiveRange: nil) as? [Int]
@@ -4540,7 +4558,9 @@ enum BlockTextConverter {
     struct LineLead {
         let style: NSParagraphStyle
 
-        init?(of source: AttributedSubstring) {
+        /// `orItsSide`: also a line no spacing leads, when it is lined up
+        /// centred or at the right edge.
+        init?(of source: AttributedSubstring, orItsSide: Bool = false) {
             guard let run = source.runs.first,
                   // Through AppKit's dictionary: the typed key warns
                   // (NSParagraphStyle is not Sendable).
@@ -4549,6 +4569,7 @@ enum BlockTextConverter {
                   let style = appKit.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,
                   // A line the spacing leads (a heading's never is).
                   style.minimumLineHeight > 0
+                    || (orItsSide && (style.alignment == .right || style.alignment == .center))
             else { return nil }
             self.style = style
         }
@@ -4873,7 +4894,7 @@ enum BlockTextConverter {
             // takes none (the quote's padding is there), whatever row the
             // table was in the body's lines.
             let table = TableTextBuilder.build(headers: source.headers, rows: source.rows,
-                                               alignments: source.alignments, style: .grid, theme: theme,
+                                               alignments: source.alignments, style: source.style, theme: theme,
                                                fontScale: fontScale, math: math, inset: source.leading,
                                                airAbove: result.length > 0 ? source.airAbove + carried : 0)
             carried = 0

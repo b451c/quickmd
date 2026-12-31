@@ -66,7 +66,9 @@ final class InlineHTMLTests: XCTestCase {
     /// link) in every text kind — every run attribute in roles, both
     /// scopes: `<code>` and `<kbd>` are monospaced on the code chip's theme
     /// role, which the three readers of "background = code" rely on
-    /// (`TextDirection.isNeutral`, `boldLook`, `footnoteLook`).
+    /// (`TextDirection.isNeutral`, `boldLook`, `footnoteLook`). One
+    /// difference, 1.19: a key's ground in the window is clear, never
+    /// missing (the readers ask "is there one"): it has an outline (`KeyCap`).
     func testEveryTextKindDrawsTheTagsAsTheirMarkdown() {
         let html = "a <b>b</b> <strong>st</strong> <i>i</i> <em>em</em> <code>c</code> <kbd>k</kbd> "
             + "<a href=\"https://e.example/x?a=1&amp;b=2\">l</a> <span>s</span> <b><i>bi</i></b> <code>c <em>e</em></code>"
@@ -80,7 +82,11 @@ final class InlineHTMLTests: XCTestCase {
         for (kind, wrap) in kinds {
             let drawn = RendererTests.runDump(wrap(html))
             XCTAssertFalse(drawn.contains("<b>") || drawn.contains("<code>") || drawn.contains("href"), kind)
-            XCTAssertEqual(drawn, RendererTests.runDump(wrap(markdown)), kind)
+            let code = RendererTests.runDump(wrap(markdown))
+            let key = code.replacingOccurrences(of: "(\"k\" [^\n]* bg=)code ", with: "$1other(0.000,0.000,0.000,0.000) ",
+                                                options: .regularExpression)
+            XCTAssertNotEqual(key, code, kind)
+            XCTAssertEqual(drawn, key, kind)
         }
     }
 

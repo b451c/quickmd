@@ -18,6 +18,18 @@
       "comment" : "Document type name (CFBundleTypeName and UTTypeDescription of .md files): Finder's Kind column, Get Info.",
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Documento Markdown"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Document Markdown"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -42,6 +54,18 @@
             "value" : "Copyright © 2026 Bartosz Sroczyński. All rights reserved."
           }
         },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © 2026 Bartosz Sroczyński. All rights reserved."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copyright © 2026 Bartosz Sroczyński. All rights reserved."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -60,6 +84,18 @@
       "comment" : "Document type name (CFBundleTypeName of plain text files QuickMD opens).",
       "extractionState" : "manual",
       "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Texto sin formato"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Format texte"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",

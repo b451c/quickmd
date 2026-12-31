@@ -2,6 +2,12 @@ import Foundation
 import SwiftUI
 import AppKit
 
+extension AttributedString.Runs.Run {
+    /// The font the text views draw the run with. One reading: the SDK calls
+    /// `NSFont` not `Sendable`, so each place that asks for it is a warning.
+    var appKitFont: NSFont? { self[AttributeScopes.AppKitAttributes.FontAttribute.self] }
+}
+
 // MARK: - Dual-Scope Styling
 //
 // Rendered AttributedStrings travel down TWO pipelines:
@@ -259,22 +265,38 @@ struct MarkdownRenderer: Sendable {
     /// #68 T3). Only a plain paragraph's line is drawn so (`aligned`): an
     /// item's line, an item's paragraph or rule, and a rule keep their
     /// side (lists are never drawn centred).
+    ///
+    /// `findsSides`: the document holds a right-to-left character
+    /// (`TextDirection.mayHoldRightToLeft`): a plain paragraph no container
+    /// lines up, whose first strong letter is right to left, ends at the
+    /// column's right edge (#83). `rightToLeft[i]`: line `i` is a line of a
+    /// list drawn from the right edge (`turnedRightToLeft`).
     func render(joined lines: [String], markers: [OrderedMarker?], itemColumns: [ListItemColumn?] = [],
                 parents: [ListItemColumn?] = [], layouts: [ItemLineLayout?] = [],
-                levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural) -> AttributedString {
+                levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural,
+                findsSides: Bool = false, rightToLeft: [Bool] = []) -> AttributedString {
         var result = AttributedString()
         for (index, line) in lines.enumerated() {
+            let turned = index < rightToLeft.count && rightToLeft[index]
             if index < itemColumns.count, let column = itemColumns[index] {
-                result.append(Self.isThematicBreak(line) ? renderItemRule(column: column)
-                                                         : renderItemParagraph(line, column: column))
+                let rendered = Self.isThematicBreak(line) ? renderItemRule(column: column)
+                                                          : renderItemParagraph(line, column: column)
+                result.append(turned ? Self.turnedRightToLeft(rendered) : rendered)
             } else {
                 let marker = index < markers.count ? markers[index] : nil
                 let rendered = renderLine(line, marker: marker,
                                           parent: index < parents.count ? parents[index] : nil,
                                           layout: index < layouts.count ? layouts[index] : nil,
                                           level: index < levels.count ? levels[index] : nil)
-                if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
+                if turned {
+                    result.append(Self.turnedRightToLeft(rendered))
+                } else if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
                     result.append(Self.aligned(rendered, alignment))
+                } else if findsSides, alignment == .natural, marker == nil, TextDirection.mayHoldRightToLeft(line),
+                          Self.listMarker(line) == nil, TextDirection.readsRightToLeft(rendered) {
+                    var turned = Self.aligned(rendered, .right)
+                    TextDirection.embedCode(&turned)
+                    result.append(turned)
                 } else {
                     result.append(rendered)
                 }
@@ -2019,7 +2041,8 @@ struct MarkdownRenderer: Sendable {
         githubText.commentSpacesKept = true
         // A heading's id never depends on the interface language.
         githubText.imagePlaceholderWords = ImagePlaceholderWords.anchorText
-        let attributed = githubText.renderInlineFormatting(title)
+        // Without a key's air: it cuts a note's number before the key in two.
+        let attributed = KeyCap.printed(githubText.renderInlineFormatting(title))
         var text = ""
         for run in attributed.runs {
             if let number = run[FootnoteNumberAttribute.self] {
@@ -2068,12 +2091,13 @@ struct MarkdownRenderer: Sendable {
             let ratio: CGFloat = isCode ? 13.0 / 14.0 : run[FootnoteNumberAttribute.self] != nil ? 11.0 / 14.0 : 1
             let script = run[ScriptAttribute.self]
             // A slant synthesized for a family without italics counts too.
-            let italic = run[AttributeScopes.AppKitAttributes.FontAttribute.self].map(DocumentFonts.isItalic) ?? false
+            let italic = run.appKitFont.map(DocumentFonts.isItalic) ?? false
             piece.setDualFont(size: size * ratio * (script?.place.sizeFactor ?? 1), bold: true, italic: italic,
                               monospaced: isCode, fonts: theme.fonts)
             if let script { piece.setDualScript(ScriptRun(place: script.place, base: size)) }
             result.append(piece)
         }
+        if title.runs.contains(where: { $0[KeyCapAttribute.self] != nil }) { KeyCap.setAir(in: &result) }
         return result
     }
 
@@ -2095,7 +2119,7 @@ struct MarkdownRenderer: Sendable {
         for run in text.runs {
             var piece = AttributedString(text[run.range])
             let isCode = run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
-            let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self]
+            let font = run.appKitFont
             let size = font.map { $0.pointSize * ratio } ?? scaled(12)
             if let font {
                 let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
@@ -2117,6 +2141,7 @@ struct MarkdownRenderer: Sendable {
             }
             result.append(piece)
         }
+        if text.runs.contains(where: { $0[KeyCapAttribute.self] != nil }) { KeyCap.setAir(in: &result) }
         return result
     }
 
@@ -2257,7 +2282,7 @@ struct MarkdownRenderer: Sendable {
                 // stands at the item's text, as its later paragraph does.
                 let column = lists?.column(ofRow: row)
                 return (entry.line, quotedCode(lines, language: language, under: column), column)
-            case .table(let headers, let cells, let alignments):
+            case .table(let table):
                 // As a code box: at an owning item's text, the box's air
                 // between it and the body's lines, none at the body's edge
                 // — which the splice decides from what is drawn above and
@@ -2266,8 +2291,8 @@ struct MarkdownRenderer: Sendable {
                 tables += 1
                 let column = lists?.column(ofRow: row)
                 let air = scaled(BlockLayout.QuotedCode.air)
-                return (entry.line, quotedTable(headers, cells, alignments, under: column,
-                                                airAbove: air, airBelow: air, standIn: standIn), column)
+                return (entry.line, quotedTable(table.headers, table.rows, table.alignments, style: table.style,
+                                                under: column, airAbove: air, airBelow: air, standIn: standIn), column)
             case .rule:
                 // A rule an item of the body owns runs from the item's text,
                 // as outside a quote (`renderItemRule`); else the body's.
@@ -2364,8 +2389,8 @@ struct MarkdownRenderer: Sendable {
         _ rows: inout [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)],
         paragraphBreak: () -> AttributedString) {
         func showsNoCell(_ line: QuotedBodyLine) -> Bool {
-            guard case .table(let headers, let cells, _) = line else { return false }
-            return cells.isEmpty && !headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            guard case .table(let table) = line else { return false }
+            return table.rows.isEmpty && !table.headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         }
         guard rows.contains(where: { showsNoCell($0.line) }) else { return }
         var kept: [(line: QuotedBodyLine, text: AttributedString, column: ListItemColumn?)] = []
@@ -2670,7 +2695,7 @@ struct MarkdownRenderer: Sendable {
         /// prints (`PrintableTableView`: print's table look, rules and
         /// page cuts); `indent`: where it starts, the window's (the owning
         /// item's text x, 0 at the body's margin).
-        case table(headers: [String], rows: [[String]], alignments: [TextAlignment], indent: CGFloat)
+        case table(headers: [String], rows: [[String]], alignments: [TextAlignment], style: TableStyle, indent: CGFloat)
     }
 
     /// What print and PDF draw for a quote's or an alert's body, line by
@@ -2743,9 +2768,9 @@ struct MarkdownRenderer: Sendable {
                 // block's, none of the window's attributes.
                 defer { boxes += 1 }
                 return .code(String(line.text.characters), indent: line.column?.textIndent ?? 0, box: boxes)
-            case .table(let headers, let cells, let alignments):
-                return .table(headers: headers, rows: cells, alignments: alignments,
-                              indent: line.column?.textIndent ?? 0)
+            case .table(let table):
+                return .table(headers: table.headers, rows: table.rows, alignments: table.alignments,
+                              style: table.style, indent: line.column?.textIndent ?? 0)
             case .rule:
                 // The window's rule line, printed as a rule outside a quote
                 // prints (its text; under an item, hung at the item's text).
@@ -2824,11 +2849,9 @@ struct MarkdownRenderer: Sendable {
             // to its nesting: a block starting on its header line, its other
             // lines no line of the nesting (`MarkdownBlockParser.tableEnd`).
             for entry in body.lines {
-                guard case .table(_, let rows, _) = entry.line else { continue }
+                guard case .table(let table) = entry.line else { continue }
                 opensFence[entry.first] = true
-                for line in (entry.first + 1)..<min(body.raw.count, entry.first + 2 + rows.count) {
-                    inFence[line] = true
-                }
+                for line in (entry.first + 1)..<table.end { inFence[line] = true }
             }
             // Who owns each source line, and how deep each item line is drawn
             // and under which item: the document's nesting, read line by line
@@ -3209,14 +3232,14 @@ struct MarkdownRenderer: Sendable {
     /// reference can hold a formula, `formulaAtom`), which renders just
     /// those cells.
     func quotedTable(_ headers: [String], _ rows: [[String]], _ alignments: [TextAlignment],
-                     under column: ListItemColumn? = nil, airAbove: CGFloat = 0,
+                     style: TableStyle = .grid, under column: ListItemColumn? = nil, airAbove: CGFloat = 0,
                      airBelow: CGFloat = 0, standIn: QuotedTableStandIn = .cells) -> AttributedString {
         if standIn == .carrier {
             var carrier = AttributedString(" ")
             carrier[QuotedTableSourceAttribute.self] = QuotedTableSource(
-                headers: headers, rows: rows, alignments: alignments, leading: column?.textIndent ?? 0,
+                headers: headers, rows: rows, alignments: alignments, style: style, leading: column?.textIndent ?? 0,
                 airAbove: airAbove, airBelow: airBelow,
-                needsMath: TableTextBuilder.needsMath(headers: headers, rows: rows, style: .grid, renderer: self))
+                needsMath: TableTextBuilder.needsMath(headers: headers, rows: rows, style: style, renderer: self))
             return carrier
         }
         var result = AttributedString()
@@ -3241,7 +3264,7 @@ struct MarkdownRenderer: Sendable {
         // A table of one empty cell still needs a character to carry it.
         if result.characters.isEmpty { result = AttributedString(" ") }
         result[QuotedTableSourceAttribute.self] = QuotedTableSource(
-            headers: headers, rows: rows, alignments: alignments, leading: column?.textIndent ?? 0,
+            headers: headers, rows: rows, alignments: alignments, style: style, leading: column?.textIndent ?? 0,
             airAbove: airAbove, airBelow: airBelow, needsMath: needsMath)
         return result
     }
@@ -3302,9 +3325,10 @@ struct MarkdownRenderer: Sendable {
         /// A table of the body (v1.18, list item 16; until then its lines
         /// were joined into one line of text, "| a | b | |---|---| …"): its
         /// cells as the page's table branch reads them
-        /// (`MarkdownBlockParser.tableCells`), drawn as the page draws a
-        /// table (`quotedTable`, one string with the body's text).
-        case table(headers: [String], rows: [[String]], alignments: [TextAlignment])
+        /// (`MarkdownBlockParser.tableCells`; written in HTML, 1.19:
+        /// `htmlDataTable`), drawn as the page draws a table (`quotedTable`,
+        /// one string with the body's text).
+        case table(BodyTable)
     }
 
     /// The lines a quote or alert body shows — screen (`renderQuotedBody`)
@@ -3377,8 +3401,8 @@ struct MarkdownRenderer: Sendable {
             return (raw, standingLineBreaks(joinedAroundBlocks(raw, nil, headings: false, definitions: definitions,
                                                                &columns), raw: raw))
         }
-        let fences = bodyCodeBlocks(raw, content)
-        let tables = bodyTables(raw, content, fences: fences, hasDollars: hasDollars)
+        let (fences, htmlTables) = bodyBlocks(raw, content)
+        let tables = bodyTables(raw, content, fences: fences, html: htmlTables, hasDollars: hasDollars)
         guard fences != nil || hasDollars || tables != nil else {
             // No block of its own: the body is its soft-break join.
             return (raw, standingLineBreaks(textLines(raw, headings: true, definitions: definitions,
@@ -3395,12 +3419,19 @@ struct MarkdownRenderer: Sendable {
     }
 
     /// A table of a quote's or an alert's body (`bodyTables`): the line
-    /// after its last row (`end`) and its cells.
-    struct BodyTable {
+    /// after its last one (`end`), its cells, and its style as the page's
+    /// table block has it. `isHTML`: written in HTML
+    /// (`MarkdownBlockParser.htmlDataTable`), its lines tags around cells,
+    /// not one line per row.
+    struct BodyTable: Equatable {
         let end: Int
         let headers: [String]
         let rows: [[String]]
         let alignments: [TextAlignment]
+        var style = TableStyle.grid
+        var isHTML = false
+        /// The `id`s of an HTML table's tags (`HTMLDataTable.ids`).
+        var ids: [String] = []
     }
 
     #if DEBUG
@@ -3424,13 +3455,24 @@ struct MarkdownRenderer: Sendable {
     /// `MarkdownBlockParser.markerTable`: the page's item-then-table reading,
     /// which the body's line kinds have no place for). Nil — and nothing
     /// but one scan for a `|` (`holdsByte`) — for a body without a pipe.
+    ///
+    /// `html` (K45): the body's data tables written in HTML, read with its
+    /// code (`bodyBlocks`), each a table as a Markdown one is.
     private static func bodyTables(_ raw: [String], _ content: String, fences: MarkdownBlockParser.QuoteBodyFences?,
+                                   html: [Int: MarkdownBlockParser.HTMLDataTable],
                                    hasDollars: Bool) -> [Int: BodyTable]? {
-        guard raw.count > 1, holdsByte(UInt8(ascii: "|"), in: content) else { return nil }
+        var tables = html.mapValues {
+            BodyTable(end: $0.end, headers: $0.headers, rows: $0.rows, alignments: $0.alignments, style: $0.style,
+                      isHTML: true, ids: $0.ids)
+        }
+        guard raw.count > 1, holdsByte(UInt8(ascii: "|"), in: content) else { return tables.isEmpty ? nil : tables }
         var standIns: [Bool]?
-        var tables: [Int: BodyTable] = [:]
         var index = 0
         while index + 1 < raw.count {
+            if let table = html[index] {
+                index = table.end
+                continue
+            }
             #if DEBUG
             bodyTableReads.record()
             #endif
@@ -3499,15 +3541,19 @@ struct MarkdownRenderer: Sendable {
 
     /// The blocks of code of a body (`raw`, its lines; `content`, them
     /// joined): fenced, or indented four columns past their container
-    /// (1.17), read (`quoteBodyFences`) only when a line asks — a run of
-    /// three backticks or tildes, a line that far in. Nil: none.
-    private static func bodyCodeBlocks(_ raw: [String], _ content: String) -> MarkdownBlockParser.QuoteBodyFences? {
+    /// (1.17) — nil: none — and its data tables written in HTML (K45), read
+    /// together (`quoteBodyBlocks`) only when a line asks: a run of three
+    /// backticks or tildes, a line that far in, a `<table>` at a line's
+    /// start (looked for only in a body that holds a `<`).
+    private static func bodyBlocks(_ raw: [String], _ content: String)
+        -> (code: MarkdownBlockParser.QuoteBodyFences?, htmlTables: [Int: MarkdownBlockParser.HTMLDataTable]) {
         guard containsRun(of: UInt8(ascii: "`"), count: 3, in: content)
             || containsRun(of: UInt8(ascii: "~"), count: 3, in: content)
             || raw.contains(where: { MarkdownBlockParser.startsFourColumnsIn($0[...]) && !isBlankLine($0) })
-        else { return nil }
-        let read = MarkdownBlockParser.quoteBodyFences(raw)
-        return read.opens.contains(true) ? read : nil
+            || (holdsByte(UInt8(ascii: "<"), in: content) && raw.contains(where: MarkdownBlockParser.leadsWithTableTag))
+        else { return (nil, [:]) }
+        let read = MarkdownBlockParser.quoteBodyBlocks(raw)
+        return (read.fences.opens.contains(true) ? read.fences : nil, read.htmlTables)
     }
 
     /// The shown lines of a body with a block of its own — a fenced block
@@ -3575,8 +3621,8 @@ struct MarkdownRenderer: Sendable {
         for entry in joined {
             placeFormulas(before: entry.first)
             if let table = tables?[entry.first] {
-                result.append((.table(headers: table.headers, rows: table.rows, alignments: table.alignments),
-                               entry.first))
+                if !table.ids.isEmpty { anchors?(entry.first, table.ids) }
+                result.append((.table(table), entry.first))
                 previous = nil
                 continue
             }
@@ -4131,12 +4177,12 @@ struct MarkdownRenderer: Sendable {
     /// `quotedBodyLines` shows as display formulas: every line of a display
     /// formula as the page reads it, read by the one reader
     /// `quotedBodyLinesIndexed` uses (`formulaParagraphs`, with the body's
-    /// blocks of code read as it reads them: `bodyCodeBlocks`). Empty
+    /// blocks of code read as it reads them: `bodyBlocks`). Empty
     /// without `$$`.
     static func displayFormulaLines(_ raw: [String]) -> Set<Int> {
         guard raw.contains(where: { containsRun(of: UInt8(ascii: "$"), count: 2, in: $0) }) else { return [] }
         let none = [Bool](repeating: false, count: raw.count)
-        let fences = bodyCodeBlocks(raw, raw.joined(separator: "\n"))
+        let fences = bodyBlocks(raw, raw.joined(separator: "\n")).code
             ?? (none, none, [Int](repeating: 0, count: raw.count))
         let standIns = formulaParagraphs(raw, fences).standIns
         return Set(standIns.indices.filter { standIns[$0] })
@@ -4496,6 +4542,8 @@ struct MarkdownRenderer: Sendable {
         /// checked; nil for any other item. The box is drawn as a task item
         /// line's box and a checked task's title as its text.
         var task: Bool? = nil
+        /// Its list is drawn from the right edge (`turnedRightToLeft`).
+        var isRightToLeft = false
     }
 
     /// The row an item whose first content is a heading of `level` draws
@@ -4538,7 +4586,13 @@ struct MarkdownRenderer: Sendable {
     /// Every view of a heading asks this: its row, the measurer, print,
     /// search and copy.
     func renderHeading(_ title: String, level: Int, row: ItemHeadingRow?) -> AttributedString {
-        guard let row else { return renderHeader(title, level: level) }
+        guard let row else {
+            var heading = renderHeader(title, level: level)
+            // Code in a title that reads right to left (#83).
+            if TextDirection.mayHoldRightToLeft(title), heading.runs.contains(where: TextDirection.isCode),
+               TextDirection.readsRightToLeft(heading) { TextDirection.embedCode(&heading) }
+            return heading
+        }
         let spaces = String(row.glyphs.prefix(while: { $0 == " " }))
         let glyphs = String(row.glyphs.dropFirst(spaces.count))
         var attr = AttributedString(spaces)
@@ -4571,7 +4625,7 @@ struct MarkdownRenderer: Sendable {
         // (`PrintedText`: the marker in its column, the title at `textX`).
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX,
                            prefixLength: row.glyphs.count, line: .heading)
-        return attr
+        return row.isRightToLeft ? Self.turnedRightToLeft(attr) : attr
     }
 
     /// Tags the task box in `markers` (an item line's markers, its box last)
@@ -4756,8 +4810,8 @@ struct MarkdownRenderer: Sendable {
     /// One rule for every item, nested, ordered, task, in a quote or an
     /// alert, an item's heading row, its later paragraphs and rules, and a
     /// definition's body; text in a left-to-right script lays out exactly
-    /// as before. A right-to-left document layout (marker at the right
-    /// edge) is a feature of its own, not this.
+    /// as before. A LIST that starts right to left is laid out here all the
+    /// same and turned once whole (`turnedRightToLeft`, #83).
     ///
     /// The TEXT after the prefix reads in its own direction: when its first
     /// strong letter is right to left it is a right-to-left embedding inside
@@ -4779,7 +4833,10 @@ struct MarkdownRenderer: Sendable {
         attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
         guard let textStart = attr.characters.index(attr.startIndex, offsetBy: prefixLength,
                                                     limitedBy: attr.endIndex) else { return }
-        if prefixLength > 0 { attr[HangingPrefixLengthAttribute.self] = prefixLength }
+        if prefixLength > 0 {
+            attr[HangingPrefixLengthAttribute.self] = prefixLength
+            KeyCap.setAir(before: textStart, in: &attr)
+        }
         TextDirection.embedRightToLeft(&attr, textStart..<attr.endIndex)
     }
 
@@ -5695,6 +5752,8 @@ struct MarkdownRenderer: Sendable {
         var link = -1
         /// Inside `<code>` or `<kbd>` (`HTMLInlineTag`): the code-span look.
         var code = false
+        /// Which `<kbd>` pair the text is the key of (`keyNumbers`), 0 outside.
+        var key = 0
         /// Inside `<sup>` / `<sub>` pairs drawn as scripts: where they put
         /// the node (`scriptPlaces`).
         var script: ScriptPlace? = nil
@@ -5716,9 +5775,9 @@ struct MarkdownRenderer: Sendable {
             }
         }
         // Inline HTML tags (`HTMLInlineTag`): `<b>` / `<strong>` and `<i>` /
-        // `<em>` add to the same arrays `**` and `*` fill; `<code>` and,
-        // for now, `<kbd>` (a key cap is a look the owner decides on a
-        // board) are the code-span look. Nothing to do for text without tags.
+        // `<em>` add to the same arrays `**` and `*` fill; `<code>` and
+        // `<kbd>` are the code-span look, a key in an outline instead of on
+        // the chip (`KeyCap`). Nothing to do for text without tags.
         var code: [Int] = []
         if !parse.tagSpans.isEmpty {
             code = [Int](repeating: 0, count: nodes.count + 1)
@@ -5731,6 +5790,8 @@ struct MarkdownRenderer: Sendable {
                 }
             }
         }
+        let keys = parse.tagSpans.contains { $0.meaning == .kbd }
+            ? Self.keyNumbers(parse.tagSpans, nodeCount: nodes.count) : []
         // `<sup>` / `<sub>` pairs drawn as scripts: each node's place.
         let scripts = parse.hasScripts ? Self.scriptPlaces(parse.tagSpans, nodeCount: nodes.count) : []
         #if DEBUG
@@ -5789,6 +5850,7 @@ struct MarkdownRenderer: Sendable {
             if !code.isEmpty { depth.code += code[index] }
             styles.append(InlineStyle(bold: depth.strong > 0, italic: depth.emphasis > 0,
                                       strikethrough: depth.strike > 0, link: linkOf[index], code: depth.code > 0,
+                                      key: keys.isEmpty ? 0 : keys[index],
                                       script: scripts.isEmpty ? nil : scripts[index]))
         }
         // Whether a link sits INSIDE emphasis (only option A draws it in the
@@ -5815,7 +5877,9 @@ struct MarkdownRenderer: Sendable {
         var drawnLength = 0
         var pendingLength = 0
         var anchorPositions: [(position: Int, names: [String])] = []
-        func appendDrawn(_ attr: AttributedString) {
+        func appendDrawn(_ attr: AttributedString, _ style: InlineStyle) {
+            var attr = attr
+            if style.key > 0 { KeyCap.mark(&attr, number: style.key) }
             result.append(attr)
             if !anchors.isEmpty { drawnLength += Self.utf16Length(attr) }
         }
@@ -5841,7 +5905,7 @@ struct MarkdownRenderer: Sendable {
                     if pendingStyle.code { attr.setDualBackground(theme.codeBackgroundColor) }
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
                     place(&attr, .body, pendingStyle)
-                    appendDrawn(attr)
+                    appendDrawn(attr, pendingStyle)
                 }
                 if !email.isEmpty {
                     let address = String(decoded[email])
@@ -5849,7 +5913,7 @@ struct MarkdownRenderer: Sendable {
                     restyle(&attr, .body, pendingStyle)
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
                     place(&attr, .body, pendingStyle)
-                    appendDrawn(attr)
+                    appendDrawn(attr, pendingStyle)
                 }
                 start = email.upperBound
             }
@@ -5883,12 +5947,13 @@ struct MarkdownRenderer: Sendable {
                 restyle(&attr, font, style)
                 finish(&attr, style, parse.links, linkInEmphasis)
                 place(&attr, font, style)
-                appendDrawn(attr)
+                appendDrawn(attr, style)
             case .hidden:
                 continue
             }
         }
         flushText()
+        if !keys.isEmpty { KeyCap.setAir(in: &result) }
         if !anchorPositions.isEmpty, drawnLength > 0 {
             Self.markAnchors(anchorPositions, in: &result)
         }
@@ -6018,6 +6083,26 @@ struct MarkdownRenderer: Sendable {
     private func place(_ attr: inout AttributedString, _ font: AtomFont, _ style: InlineStyle) {
         guard let script = style.script, font.takesScriptLook else { return }
         attr.setDualScript(ScriptRun(place: script, base: scaled(14)))
+    }
+
+    /// The key each node belongs to, from 1 in the order the `<kbd>` pairs
+    /// close; 0: none. A pair around other pairs (`<kbd><kbd>Ctrl</kbd> +
+    /// <kbd>C</kbd></kbd>`, HTML's way to write a combination) is no key:
+    /// the ones inside it are. Spans come in the order they close, so such a
+    /// pair starts no later than the `<kbd>` closed before it, and no node is
+    /// visited twice.
+    private static func keyNumbers(_ spans: [TagSpan], nodeCount: Int) -> [Int] {
+        var keys = [Int](repeating: 0, count: nodeCount)
+        var number = 0
+        var lastStart = -1
+        for span in spans where span.meaning == .kbd {
+            if span.start > lastStart {
+                number += 1
+                for node in span.start..<span.end { keys[node] = number }
+            }
+            lastStart = max(lastStart, span.start)
+        }
+        return keys
     }
 
     /// Where `<sup>` / `<sub>` pairs drawn as scripts put each node
@@ -6291,19 +6376,62 @@ struct MarkdownRenderer: Sendable {
     /// (links, footnote marks, formulas) stay as they are. TextKit wraps a
     /// line the same at any alignment: the measured height does not change.
     static func aligned(_ line: AttributedString, _ alignment: MarkdownBlock.Alignment) -> AttributedString {
-        let textAlignment: NSTextAlignment
         switch alignment {
         case .natural: return line
-        case .center: textAlignment = .center
-        case .right: textAlignment = .right
+        case .center: return restyled(line) { $0.alignment = .center }
+        case .right: return restyled(line) { $0.alignment = .right }
         }
+    }
+
+    /// `line` (one hanging paragraph: an item, its later paragraph, its
+    /// rule, its heading row) drawn from the column's RIGHT edge, a line of
+    /// a list that reads right to left (#83): its paragraph right to left,
+    /// so TextKit takes the very indents the list was laid out with off the
+    /// right side — marker, hang and nesting mirrored, no second geometry —
+    /// and its lines end at the text's right x. The text reads in that
+    /// direction (`TextDirection.embedLeftToRight`). The text is as wide and
+    /// breaks where it broke: the measured height does not change.
+    static func turnedRightToLeft(_ line: AttributedString) -> AttributedString {
+        let widening = numberWidening(line)
+        var result = restyled(line) {
+            $0.baseWritingDirection = .rightToLeft
+            $0.alignment = .right
+            $0.firstLineHeadIndent = max(0, $0.firstLineHeadIndent - widening)
+        }
+        TextDirection.embedLeftToRight(&result)
+        TextDirection.embedCode(&result)
+        return result
+    }
+
+    /// How much wider `line`'s number is in a right-to-left paragraph than
+    /// `width(of:)` measured it: its full stop is on the paragraph's side
+    /// there, not the digits', so the pair is not kerned ("7." 1.5 pt,
+    /// "1." 0.3 pt at 14 pt), and the item's first line would start that far
+    /// from its other lines and from the items around it. A bullet and a
+    /// box are as wide both ways: only a prefix with a digit is measured.
+    private static func numberWidening(_ line: AttributedString) -> CGFloat {
+        let prefix = line[line.startIndex..<TextDirection.textStart(of: line)]
+        guard prefix.characters.contains(where: \.isNumber),
+              let text = try? NSMutableAttributedString(AttributedString(prefix), including: \.appKit) else { return 0 }
+        func width(_ direction: NSWritingDirection) -> CGFloat {
+            let style = NSMutableParagraphStyle()
+            style.baseWritingDirection = direction
+            text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+            return CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil))
+        }
+        return width(.rightToLeft) - width(.leftToRight)
+    }
+
+    /// `line` with `change` made to each of its paragraph styles.
+    private static func restyled(_ line: AttributedString,
+                                 _ change: (NSMutableParagraphStyle) -> Void) -> AttributedString {
         guard let appKit = try? NSAttributedString(line, including: \.appKit), appKit.length > 0 else { return line }
         var result = line
         appKit.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: appKit.length)) { value, range, _ in
             guard let target = Range(range, in: result) else { return }
             let style = ((value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle)
                 ?? NSMutableParagraphStyle()
-            style.alignment = textAlignment
+            change(style)
             if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
                 result[target].mergeAttributes(container, mergePolicy: .keepNew)
             }
