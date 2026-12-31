@@ -59,21 +59,22 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - **Inline SVG** — fenced ```svg blocks and `.svg` image links render natively (no web view), scale with the text and print as vectors
 - Images — local files, remote URLs, embedded `data:` images, reference-style `![alt][ref]`, and HTML `<img>` tags with `width` (the logo/screenshot idiom of GitHub READMEs); a line of badges is a row of pictures, and an image that is a link opens it
 - Links (inline, reference-style, autolinks), footnotes (`[^id]`, numbered as cited, linked both ways), nested blockquotes; `#heading` links jump within the document, using GitHub's heading ids
-- **HTML inside Markdown** — `<b>`, `<strong>`, `<i>`, `<em>`, `<code>`, `<kbd>` and `<a href>` are drawn like their Markdown twins, `<sub>` and `<sup>` as subscripts and superscripts (H₂O, x²); `align="center"`, `align="right"` and `<center>` line up paragraphs, pictures and headings; `<table>` is a table; collapsible `<details>` sections, `<br>` breaks the line, comments are hidden
+- **HTML inside Markdown** — `<b>`, `<strong>`, `<i>`, `<em>`, `<code>` and `<a href>` are drawn like their Markdown twins, `<kbd>` as a key in an outline, `<sub>` and `<sup>` as subscripts and superscripts (H₂O, x²); `align="center"`, `align="right"` and `<center>` line up paragraphs, pictures and headings; `<table>` is a table, also inside quotes and alerts; collapsible `<details>` sections, `<br>` breaks the line, comments are hidden
 - YAML front matter as a table of its fields (title, tags, dates); anything more complex stays a code block
+- Hebrew and Arabic paragraphs, headings and lists read from the right, in the window, print and PDF
 - CommonMark soft breaks; Windows (CRLF) and legacy line endings; UTF-16 and Latin-1 files
 - **TextBundles** (`.textbundle`) open like Markdown files, with their pictures; Source Edit fixes their text in place
 
 ### Navigation & Search
 - Zoom the whole document (`⌘+` / `⌘-` / `⌘0`) — per window, everything scales; set the size every document opens at in Settings → Fonts
-- Find in document (`⌘F`) with match count and per-word navigation
+- Find in document (`⌘F`) with match count and per-word navigation; `H2O` finds H₂O too
 - Word-level highlighting across all block types (text, code, tables, blockquotes)
 - Table of Contents sidebar (`⌘⇧T`) — auto-generated from headings; right-click it to list every level or stop at H2, H3 or H4
 - **Fold sections** — point at a heading and the chevron beside it hides everything under it; View → Fold All Sections / Unfold All Sections (`⌥⇧⌘←` / `⌥⇧⌘→`)
 - **Back and Forward** (`⌘[` / `⌘]`) — after a jump from the Table of Contents, a heading link or a footnote, go back to where you were reading
 - A document reopens where you stopped reading
 - **Open Folder** (`⇧⌘O`) — the Documents sidebar lists the Markdown files and TextBundles of a folder, subfolders included, above your recent documents; a click opens the file in a tab
-- Reading mode (`⌘⇧R`) — hides both sidebars and the hover buttons and centres the text in a comfortable column (720 pt at 100 %, growing with zoom); `Esc` brings everything back
+- Reading mode (`⌘⇧R`) — hides both sidebars and the hover buttons and centres the text in a comfortable column (720 pt at 100 %, growing with zoom); `Esc` brings everything back. Documents (`⌘⇧D`) and the Table of Contents (`⌘⇧T`) can be shown there too, and Settings → General can open every document in it
 - **Select across the whole document** — drag through paragraphs, headings, lists, quotes, code and tables (a word, a cell or a range of cells), it scrolls for you, Shift-click to extend, `⌘A` / `⌘C` to copy clean text (table cells as tab-separated values, math as LaTeX). Every copy shows how many characters and words were copied; optional auto-copy of selections in Settings → General
 - Copy entire document (`⌘⇧C`) or individual sections (hover heading → copy icon)
 - Documents open as tabs of one window, or each in its own window (Settings → General)
@@ -89,12 +90,12 @@ Perfect for developers, writers, students, and anyone who works with Markdown da
 - Dark mode follows the system, or pick a fixed theme; theme and fonts persist across restarts
 
 ### In Your Language
-- The interface follows the language of your Mac: English, Polish or Simplified Chinese. System Settings → General → Language & Region → Applications sets a language for QuickMD alone
+- The interface follows the language of your Mac: English, Spanish, French, Polish or Simplified Chinese. System Settings → General → Language & Region → Applications sets a language for QuickMD alone
 - Corrections and new languages are welcome: see [Translations](#translations)
 
 ### Privacy Focused
 - No analytics, no tracking
-- Works completely offline (except for remote images and the optional Check for Updates)
+- Works completely offline (except for remote images and, in the GitHub and Homebrew version, update checks: on demand, or once a week if you say yes)
 - Your files stay on your device
 - Open source—see exactly what the code does
 
@@ -219,7 +220,7 @@ Now all your Markdown files will open instantly with QuickMD!
 - Source Edit writes the file in place (inode, permissions and extended attributes survive) and re-encodes exactly what it decoded; the unsaved-changes guard sits in front of the window's own delegate, so the system's document machinery is untouched
 - The interface is localized with String Catalogs (English keys, one lookup); the tests check every shipped language for missing texts and plural forms
 - The Mac App Store build runs in the App Sandbox (security-scoped bookmarks for the folders you allow or open and, read-only, for your recent documents); the GitHub and Homebrew build is Developer ID signed and notarized, not sandboxed
-- 3,300+ unit tests; GitHub Actions builds every flavor on each push to main and each pull request
+- 3,500+ unit tests; GitHub Actions builds every flavor on each push to main and each pull request
 
 ### Where Things Live
 
@@ -282,6 +283,7 @@ CI runs the test suite plus Release builds of both flavors on every push and pul
 
 - [Report a Bug](https://github.com/b451c/quickmd/issues)
 - [Request a Feature](https://github.com/b451c/quickmd/issues)
+- [Report a security problem privately](SECURITY.md)
 
 ### Support Development
 
@@ -301,11 +303,15 @@ What has shipped, release by release, is in the [CHANGELOG](QuickMD/CHANGELOG.md
 
 ## Translations
 
-QuickMD's interface follows the language of your Mac: English, Polish or Simplified Chinese.
+QuickMD's interface follows the language of your Mac: English, Spanish, French, Polish or Simplified Chinese.
 
-Simplified Chinese is a first edition. It was translated with Claude, follows the terms macOS itself uses, and has not been proofread by a native speaker yet. If a wording reads unnaturally, please suggest a better one in [#69](https://github.com/b451c/quickmd/issues/69).
+Spanish, French and Simplified Chinese are first editions. They were translated with Claude, follow the terms macOS itself uses, and have not been proofread by a native speaker yet. If a wording reads unnaturally, please suggest a better one in [#69](https://github.com/b451c/quickmd/issues/69).
 
 简体中文界面为首个版本，由 Claude 协助翻译，尚未经母语者审校。如有不自然之处，欢迎在 [#69](https://github.com/b451c/quickmd/issues/69) 中提出建议。
+
+La interfaz en español es una primera edición, traducida con Claude y todavía sin revisar por un hablante nativo. Si algo no suena natural, propón una alternativa en [#69](https://github.com/b451c/quickmd/issues/69).
+
+L'interface en français est une première édition, traduite avec Claude et pas encore relue par un francophone. Si une formulation sonne faux, proposez-en une meilleure dans [#69](https://github.com/b451c/quickmd/issues/69).
 
 Every text, its translation and the place where it appears is listed in one table per language: [Translations](Translations/README.md). A few corrections fit in a comment; for more, edit the table right on GitHub, or download it and send it back. New languages are welcome the same way.
 

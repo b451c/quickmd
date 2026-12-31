@@ -5,13 +5,29 @@ All notable changes to QuickMD will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.18.2] - 2026-12-21
+## [1.19.0] - 2026-12-31
 
-A fix for the Mac App Store version: a file you save no longer gets a quarantine mark either.
+Hebrew and Arabic from the right, Reading Mode for every document, the interface in Spanish and French, and every character visible while you edit.
+
+### Added
+- **Hebrew and Arabic read from the right (#83), a first step:** a paragraph, a heading or a list whose first letter is Hebrew or Arabic starts at the right edge, in the window, in Print and in PDF. Quotes, alerts, footnotes and tables stay as they were for now. Thanks to @yahav10.
+- **Reading Mode for every document (#80):** Settings ▸ General ▸ "Open documents in Reading Mode". Documents (⇧⌘D) and Contents (⇧⌘T) can now be shown in Reading Mode too. Thanks to @januz.
+- **The interface in Spanish and French.** As with Simplified Chinese, both were translated with Claude and have not been proofread by a native speaker yet; corrections are welcome in #69.
+- **An optional weekly check for a new version (GitHub and Homebrew version).** It is off until you say yes, and QuickMD asks once. A new version shows as a quiet note in the corner of the window.
+- **Keys written as `<kbd>`** are drawn in an outline.
+- **HTML tables inside quotes and alerts** are drawn as tables.
+
+### Changed
+- **Find:** a search for H2O also finds H₂O written with subscript characters.
+- **Check for Updates** tells GitHub less: no language, no macOS version and no app version.
 
 ### Fixed
-- **Mac App Store version: files you save no longer get a quarantine mark.** Since 1.18.1 opening a file leaves it untouched; now saving from Source Edit and exporting a PDF do too, so other programs open these files as before. The GitHub and Homebrew version was never affected.
-  - Files marked by an earlier version keep the mark; `xattr -d com.apple.quarantine file.md` in Terminal removes it.
+- **Source Edit: Chinese, Hebrew, emoji and other characters outside the code font stay visible** while you type and after you paste. Thanks to @fancyboi999 for the report and the fix (#84, #85).
+- **No "missing file" bar when another editor replaces the file while saving it.** Thanks to @seanmorton (#81).
+- **`.mdown` and `.mkd` files open in QuickMD again** on macOS 27.
+- **Formulas:** an exponent on an exponent, and names, roots and brackets inside an exponent, have the size TeX gives them; they were too small. The degree of a root is small, as in TeX.
+- **Export as PDF:** a link that is only a formula can be clicked.
+- **Settings ▸ Themes:** the buttons under the list are no longer cut.
 
 ## [1.18.1] - 2026-12-20
 
