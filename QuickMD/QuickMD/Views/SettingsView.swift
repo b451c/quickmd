@@ -79,8 +79,9 @@ struct GeneralSettingsView: View {
                     // relaunch (AppKit caches the tabbing preference). The
                     // way out of Reading Mode is said here, where it is
                     // chosen: a window that opens in it shows no toast.
-                    // One section for both, not a fourth of its own: that
-                    // put the Contents section out of sight below the fold.
+                    // One section for both: with one more of its own the
+                    // form no longer fits its window, and the last section
+                    // is out of sight.
                     Text("Documents already open stay as they are. Separate windows take full effect after restarting QuickMD. Press ⇧⌘R or Esc to leave Reading Mode.")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
