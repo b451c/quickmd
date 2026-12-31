@@ -1368,7 +1368,7 @@ struct MarkdownView: View {
         // screen for a moment, so the launch stays what it was.
         .task(id: contentVersion > 0) {
             guard contentVersion > 0, (try? await Task.sleep(nanoseconds: 2_000_000_000)) != nil else { return }
-            UpdateCheck.shared.documentDrawn()
+            UpdateCheck.shared.documentDrawn(in: editAccessToken)
         }
         #endif
     }
@@ -1425,6 +1425,9 @@ struct MarkdownView: View {
         // shows its file (the sandboxed build; nothing held otherwise). This
         // document's file was shown: an open of it is no longer in flight.
         RecentFileAccess.shared.documentClosed(documentURL)
+        #if !APPSTORE
+        UpdateCheck.shared.documentClosed(in: editAccessToken)
+        #endif
     }
 
     // MARK: - Menu commands

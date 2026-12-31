@@ -732,7 +732,7 @@ extension UpdateCheck {
         alert.messageText = UpdateStatusText.available(version: newVersion)
         alert.informativeText = UpdateStatusText.homebrew(command: HomebrewInstall.upgradeCommand)
         alert.addButton(withTitle: L10n.tr("Copy Command"))
-        alert.addButton(withTitle: L10n.tr("Close"))
+        alert.addButton(withTitle: L10n.tr("Close")).keyEquivalent = "\u{1b}"
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(HomebrewInstall.upgradeCommand, forType: .string)

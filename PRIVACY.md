@@ -48,7 +48,7 @@ QuickMD requests **Outgoing Network Connections** permission for the following l
 
 1. **Remote Images:** If your Markdown file contains images hosted on the internet (e.g., `![Image](https://example.com/image.png)`), QuickMD will fetch those images to display them, using Apple's native `URLSession` API. Images embedded in the file itself (`data:` URLs) are decoded locally and need no network.
 
-2. **Check for Updates (GitHub / Homebrew version only):** When you choose "Check for Updates...", QuickMD asks GitHub's public API (api.github.com) for the latest release number. It does the same once a week if you turned on automatic checks: they are off until you say yes, QuickMD asks you once, and you can change it in Settings. The request says nothing about you, your Mac or your files; as with any website, GitHub sees your IP address. The date of the last check stays on your Mac. The Mac App Store version gets updates through the App Store instead.
+2. **Check for Updates (GitHub / Homebrew version only):** When you choose "Check for Updates...", QuickMD asks GitHub's public API (api.github.com) for the latest release number. It does the same once a week if you turned on automatic checks: they are off until you say yes, QuickMD asks you once, and you can change it in Settings. The request says nothing about you, your Mac or your files; as with any website, GitHub sees your IP address. If a check fails, QuickMD tries again the next day at the earliest. The date of the last check and the version number it found stay on your Mac. The Mac App Store version gets updates through the App Store instead.
 
 3. **Support Links (GitHub / Homebrew version only):** The app contains support buttons that open your browser to Buy Me a Coffee (buymeacoffee.com/bsroczynskh) or Ko-fi (ko-fi.com/quickmd). No data is transmitted - this simply opens a web page.
 
@@ -68,6 +68,7 @@ QuickMD requests **Outgoing Network Connections** permission for the following l
 QuickMD does not use any third-party services, analytics frameworks, or tracking code.
 
 The only external interactions are:
+- **GitHub** (GitHub / Homebrew version only) - asked for the latest release number when you check for updates, or once a week if you turned on automatic checks. GitHub's privacy policy applies to that request.
 - **Buy Me a Coffee / Ko-fi** (optional support links) - if you click a support button, you'll be taken to buymeacoffee.com or ko-fi.com in your browser. Their privacy policies apply once you leave QuickMD.
 - **Tip Jar** (Mac App Store version only, optional) - tips are processed by Apple's in-app purchase system.
 - **Donation goal on qmd.app** - the website (not the app) shows a donation total. When Buy Me a Coffee or Ko-fi notify qmd.app about a donation, only the amount, currency, date and the platform's transaction ID are stored - never names, email addresses or messages.
@@ -93,7 +94,7 @@ It cannot read anything else unless you grant access to a folder when macOS asks
 Neither build accesses:
 - Your contacts, calendar, or location
 - Your camera, microphone, or photos
-- Files other than the documents you open, what they reference, the names of the files in a folder you open, and QuickMD's own settings and themes
+- Files other than the documents you open, what they reference, the names of the files in a folder you open, and QuickMD's own settings and themes. When you choose a new version, the GitHub / Homebrew version also looks in Homebrew's own folder to see whether Homebrew installed this copy
 
 ### Open Source
 

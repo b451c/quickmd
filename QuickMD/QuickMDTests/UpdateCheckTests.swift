@@ -15,6 +15,7 @@ final class UpdateCheckTests: XCTestCase {
     /// What GitHub answers; nil = no answer.
     private var answer: String? = "1.19"
     private let day: TimeInterval = 86_400
+    private let window = UUID()
 
     override func setUp() async throws {
         suite = try TemporaryDefaults("UpdateCheckTests")
@@ -29,7 +30,7 @@ final class UpdateCheckTests: XCTestCase {
     private func launch(version: String = "1.19", showsDocument: Bool = true) async -> UpdateCheck {
         let check = UpdateCheck(defaults: suite.defaults, currentVersion: version, now: { [unowned self] in self.now },
                                 fetch: { [unowned self] in self.requests += 1; return self.answer })
-        if showsDocument { check.documentDrawn() }
+        if showsDocument { check.documentDrawn(in: window) }
         await check.running?.value
         return check
     }
@@ -47,7 +48,7 @@ final class UpdateCheckTests: XCTestCase {
     func testTheQuestionComesAtTheSecondLaunchAndNeverAgain() async {
         let first = await launch()
         XCTAssertFalse(first.isAsking, "not at the first launch")
-        first.documentDrawn()
+        first.documentDrawn(in: window)
         XCTAssertFalse(first.isAsking, "nor with a second document in it")
 
         let second = await launch()
@@ -60,6 +61,31 @@ final class UpdateCheckTests: XCTestCase {
         XCTAssertFalse(third.isAsking)
         XCTAssertFalse(third.isWeekly, "no answer is a no")
         XCTAssertEqual(requests, 0)
+    }
+
+    /// Closing the window is an answer too: the next document of the same
+    /// launch does not ask again. Another window that is still open keeps it.
+    func testAWindowClosedUnderTheQuestionEndsIt() async {
+        _ = await launch()
+        let check = await launch()
+        let other = UUID()
+        check.documentDrawn(in: other)
+        check.questionShown()
+        check.documentClosed(in: other)
+        XCTAssertTrue(check.isAsking, "still up in the other window")
+        check.documentClosed(in: window)
+        XCTAssertFalse(check.isAsking)
+        check.documentDrawn(in: UUID())
+        XCTAssertFalse(check.isAsking, "asked once")
+        XCTAssertFalse(check.isWeekly)
+    }
+
+    /// A window closed before its bar came up (Reading Mode) answered nothing.
+    func testAWindowClosedBeforeTheQuestionShowedKeepsIt() async {
+        _ = await launch()
+        let check = await launch()
+        check.documentClosed(in: window)
+        XCTAssertTrue(check.isAsking)
     }
 
     /// The bar waits while Source Edit shows; a launch in which it never came
@@ -129,7 +155,7 @@ final class UpdateCheckTests: XCTestCase {
         for _ in 0..<6 {
             now += day
             await activate(check)
-            check.documentDrawn()
+            check.documentDrawn(in: window)
             _ = await launch()
         }
         now += day - 1
@@ -173,7 +199,7 @@ final class UpdateCheckTests: XCTestCase {
             await withCheckedContinuation { release = $0; started.fulfill() }
             return nil
         })
-        check.documentDrawn()
+        check.documentDrawn(in: window)
         await fulfillment(of: [started], timeout: 30)
         _ = await launch()
         XCTAssertEqual(requests, 0)
@@ -202,7 +228,7 @@ final class UpdateCheckTests: XCTestCase {
         await activate(check)
         XCTAssertEqual(requests, 0)
         XCTAssertEqual(storedKeys(), [UpdateCheck.Keys.weekly])
-        check.documentDrawn()
+        check.documentDrawn(in: window)
         await check.running?.value
         XCTAssertEqual(requests, 1)
     }
@@ -229,6 +255,21 @@ final class UpdateCheckTests: XCTestCase {
         XCTAssertEqual(later.markedVersion, "1.21")
     }
 
+    /// Checked by hand without the weekly check: the answer is for this
+    /// launch. The next one can ask again and shows no mark.
+    func testAVersionFoundByHandIsNotKeptWithoutTheWeeklyCheck() async {
+        answer = "1.20"
+        let check = await launch()
+        _ = await check.checkNow()
+        XCTAssertEqual(check.markedVersion, "1.20")
+        let next = await launch()
+        XCTAssertNil(next.newVersion)
+        next.setWeekly(true)
+        await next.running?.value
+        XCTAssertEqual(next.markedVersion, "1.20", "known without another request")
+        XCTAssertEqual(requests, 1)
+    }
+
     func testTheMarkGoesWithTheUpdate() async {
         suite.defaults.set(true, forKey: UpdateCheck.Keys.weekly)
         answer = "1.20"
@@ -244,7 +285,8 @@ final class UpdateCheckTests: XCTestCase {
             ("1.20", "1.19", true), ("1.19.1", "1.19", true), ("2.0", "1.19.9", true), ("1.10", "1.9.1", true),
             ("1.19", "1.19", false), ("1.19.0", "1.19", false), ("1.19", "1.19.0", false), ("1.9.1", "1.10", false),
             ("1.18.2", "1.19", false), (nil, "1.19", false), ("nightly", "1.19", false), ("1.20-beta", "1.19", false),
-            ("", "1.19", false), ("1..20", "1.19", false),
+            ("", "1.19", false), ("1..20", "1.19", false), ("1.19.0.0.0", "1.19", false),
+            (Array(repeating: "9", count: 5000).joined(separator: "."), "1.19", false),
         ]
         for (latest, current, isNew) in cases {
             XCTAssertEqual(UpdateCheck.newer(latest, than: current), isNew ? latest : nil, "\(latest ?? "nil") > \(current)")

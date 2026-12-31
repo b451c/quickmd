@@ -38,6 +38,8 @@ final class UpdateCheck: ObservableObject {
     /// The weekly check that is running.
     private(set) var running: Task<Void, Never>?
     private var isLaunchOver = false
+    /// The open windows whose document was drawn.
+    private var windows: Set<UUID> = []
     private let defaults: UserDefaults
     private let now: () -> Date
     private let fetch: () async -> String?
@@ -51,11 +53,12 @@ final class UpdateCheck: ObservableObject {
         self.fetch = fetch
         isWeekly = defaults.bool(forKey: Keys.weekly)
         hiddenVersion = defaults.string(forKey: Keys.hiddenVersion)
-        newVersion = Self.newer(defaults.string(forKey: Keys.latestVersion), than: currentVersion)
+        if isWeekly { newVersion = Self.newer(defaults.string(forKey: Keys.latestVersion), than: currentVersion) }
     }
 
     /// A document is on screen; the first one ends the launch.
-    func documentDrawn() {
+    func documentDrawn(in window: UUID) {
+        windows.insert(window)
         if !isLaunchOver {
             isLaunchOver = true
             isAsking = defaults.bool(forKey: Keys.hasRunBefore) && defaults.object(forKey: Keys.weekly) == nil
@@ -74,11 +77,20 @@ final class UpdateCheck: ObservableObject {
         if isAsking { defaults.set(false, forKey: Keys.weekly) }
     }
 
+    /// The last window closed under a question that was up: that was the
+    /// answer, and the next document of this launch does not bring it back.
+    func documentClosed(in window: UUID) {
+        windows.remove(window)
+        if windows.isEmpty, defaults.object(forKey: Keys.weekly) != nil { isAsking = false }
+    }
+
     /// The answer in the bar, or the switch in Settings (an answer too).
     func setWeekly(_ weekly: Bool) {
         isAsking = false
         isWeekly = weekly
         defaults.set(weekly, forKey: Keys.weekly)
+        // A version found by hand in an earlier launch, now that it is wanted.
+        if weekly { newVersion = Self.newer(defaults.string(forKey: Keys.latestVersion), than: currentVersion) }
         checkIfDue()
     }
 
@@ -118,11 +130,12 @@ final class UpdateCheck: ObservableObject {
     }
 
     /// `version` when it is above `current`, number by number ("1.10" is above
-    /// "1.9", "1.19.0" is "1.19"). A tag that is no number is never offered.
+    /// "1.9", "1.19.0" is "1.19"). A tag that is no number, or has more than
+    /// four of them, is never offered.
     static func newer(_ version: String?, than current: String) -> String? {
         func numbers(_ text: String) -> [Int]? {
             let parts = text.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) ?? -1 }
-            return parts.contains { $0 < 0 } ? nil : parts + Array(repeating: 0, count: max(0, 4 - parts.count))
+            return parts.count > 4 || parts.contains { $0 < 0 } ? nil : parts + Array(repeating: 0, count: 4 - parts.count)
         }
         guard let version, let new = numbers(version), let old = numbers(current) else { return nil }
         return old.lexicographicallyPrecedes(new) ? version : nil
