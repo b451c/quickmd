@@ -7,7 +7,10 @@ import Foundation
 /// atomically (write a temp file, rename it over the original). That fires
 /// .rename/.delete on the watched descriptor and leaves it pointing at the
 /// dead inode. On those events the watcher re-opens the path and re-arms;
-/// only when the path itself is gone does it report the file as missing.
+/// only when the path itself stays gone does it report the file as missing:
+/// vim renames the original away BEFORE it creates the new file, so an absent
+/// path is looked at again every 25 ms for `absenceGrace` first. Whatever the
+/// path answers in that time is a save in progress, not a result.
 ///
 /// A missing file is not the end: git checkout / stash pop, or an editor that
 /// deletes and recreates after a pause, put it back at the same path later.
@@ -46,6 +49,11 @@ final class FileWatcher {
     /// comes back without read permission. Not polled.
     var onFileUnreadable: (() -> Void)?
 
+    /// Fired by each look of the poll that finds the path still absent, as
+    /// its last step (the callback may stop this watcher): where a
+    /// TextBundle's text file is looked for under another name.
+    var onStillMissing: (() -> Void)?
+
     /// What a document's text file is watched for: a write in place, a
     /// growth, and an atomic replace (delete / rename of the watched inode).
     static let contentEvents: DispatchSource.FileSystemEvent = [.write, .extend, .delete, .rename]
@@ -62,7 +70,8 @@ final class FileWatcher {
     private var debounce: DispatchWorkItem?
     /// Non-nil only while the file is missing (see the type comment).
     private var missingPoll: DispatchSourceTimer?
-    /// Wait a a few ms before considering the file missing
+    /// Non-nil only while a path that just went away may still come back
+    /// (`absenceGrace`).
     private var absenceTimer: DispatchSourceTimer?
 
     /// The file went missing and the watcher waits for it (the poll runs):
@@ -70,7 +79,16 @@ final class FileWatcher {
     /// (`DocumentFileWatch.ownershipEnded`).
     var isMissing: Bool { missingPoll != nil }
 
+    /// How long a path may be absent before the file is reported missing
+    /// (tests: longer than any stall, constraint 28).
+    var absenceGrace: TimeInterval = 0.3
+
     #if DEBUG
+    /// The path went away and is not reported missing yet, and how often it
+    /// was looked at since (tests: act on what the watcher has seen, not on
+    /// a sleep).
+    var isInAbsenceGrace: Bool { absenceTimer != nil }
+    private(set) var absenceChecks = 0
     /// Every event the kernel delivered since `start` (tests: a watcher
     /// armed for identity events never receives a write, proved without
     /// waiting for "nothing happens").
@@ -79,8 +97,7 @@ final class FileWatcher {
 
     private static let debounceInterval: TimeInterval = 0.25
     private static let missingPollInterval: TimeInterval = 1
-    private static let absenceTimerInterval: TimeInterval = 0.025
-    private static let absenceTimerDeadline: TimeInterval = 0.3
+    private static let absenceCheckInterval: TimeInterval = 0.025
 
     deinit { stop() }
 
@@ -136,18 +153,17 @@ final class FileWatcher {
         error == ENOENT || error == ENOTDIR
     }
 
-    /// Checks whether a briefly absent file has re-appeared, and stops the
-    /// timer when it does. Reports the file missing once the deadline has
-    /// passed: some programs, like vim, rename the original away before
-    /// writing the new file in its place, so the path is absent for a moment
-    /// on every save. This keeps that gap from flashing the missing-file
-    /// banner and falls back to the one-second missing-file poll.
+    /// The path just went away: looks again every 25 ms, and reports the
+    /// file only once `absenceGrace` has passed (see the type comment).
     private func startAbsenceTimer() {
         stopAbsenceTimer()
-        let deadline = DispatchTime.now() + Self.absenceTimerDeadline
+        #if DEBUG
+        absenceChecks = 0
+        #endif
+        let deadline = DispatchTime.now() + absenceGrace
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + Self.absenceTimerInterval,
-                       repeating: Self.absenceTimerInterval,
+        timer.schedule(deadline: .now() + Self.absenceCheckInterval,
+                       repeating: Self.absenceCheckInterval,
                        leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in
             self?.checkAbsence(until: deadline)
@@ -161,21 +177,26 @@ final class FileWatcher {
         absenceTimer = nil
     }
 
+    /// Any error waits for the deadline, a refusal (EACCES / EPERM) too: a
+    /// writer may create the file closed and open it up when it is written
+    /// (`sudo vim` on a 0600 file: root's until the chown), and
+    /// `onFileUnreadable` is final — nothing polls after it.
     private func checkAbsence(until deadline: DispatchTime) {
-        guard url != nil else {
-            stopAbsenceTimer()
-            return
-        }
         let error = arm()
         if error == 0 {
             stopAbsenceTimer()
-            scheduleChange()
-            return
-        }
-        if !Self.isAbsence(error) || DispatchTime.now() >= deadline {
+            // Created but not written yet (a slow volume): no empty page, the
+            // first write brings the change sooner than this wait.
+            var info = stat()
+            let isEmpty = url.map { stat($0.path, &info) == 0 && info.st_size == 0 } ?? false
+            scheduleChange(after: isEmpty ? Self.missingPollInterval : Self.debounceInterval)
+        } else if DispatchTime.now() >= deadline {
             stopAbsenceTimer()
             fileWentMissing(error)
         }
+        #if DEBUG
+        absenceChecks += 1
+        #endif
     }
 
     /// Reports the disappearance ONCE; the poll that follows is silent. A file
@@ -215,7 +236,9 @@ final class FileWatcher {
         if access(url.path, F_OK) != 0 {
             // Still absent: keep waiting. Not visible for another reason
             // (a parent folder became unreadable): give up, say so.
-            if !Self.isAbsence(errno) {
+            if Self.isAbsence(errno) {
+                onStillMissing?()
+            } else {
                 stopMissingPoll()
                 onFileUnreadable?()
             }
@@ -246,7 +269,7 @@ final class FileWatcher {
                 if Self.isAbsence(error) {
                     startAbsenceTimer()
                 } else {
-                    onFileUnreadable?()
+                    fileWentMissing(error)
                 }
                 return
             }
@@ -275,14 +298,14 @@ final class FileWatcher {
         }
     }
 
-    private func scheduleChange() {
+    private func scheduleChange(after delay: TimeInterval = FileWatcher.debounceInterval) {
         debounce?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.debounce = nil
             self?.onChange?()
         }
         debounce = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.debounceInterval, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 }
 
@@ -309,7 +332,10 @@ final class FileWatcher {
 /// (`DocumentLocation.repicked`); the window follows it (`onLocationChange`)
 /// without a "missing" banner. Not while `mayRepick` says no (Source Edit
 /// owns the file): then the banner, as for a plain file, until Source Edit
-/// lets go (`ownershipEnded`), which picks again at once.
+/// lets go (`ownershipEnded`), which picks again at once. While the text file
+/// stays missing the pick is tried again with every look of the poll (one
+/// bounded listing a second): a package written anew in place can get its
+/// text file, under another name, well after its folder.
 ///
 /// Main-thread by convention, like `FileWatcher`. The callbacks capture what
 /// the caller gives them; this type holds no window.
@@ -385,17 +411,24 @@ final class DocumentFileWatch {
         }
         watcher.onFileMissing = { [weak self] in self?.textFileWentMissing() }
         watcher.onFileUnreadable = { [weak self] in self?.onFileUnreadable?() }
+        watcher.onStillMissing = { [weak self] in self?.pickTextFileAgain() }
         text = watcher
         watcher.start(watching: location.contentURL)
     }
 
     private func textFileWentMissing() {
-        guard let repicked = repick() else {
-            onFileMissing?()
-            return
-        }
+        if !pickTextFileAgain() { onFileMissing?() }
+    }
+
+    /// Follows and reads the bundle's text file if it has another name now;
+    /// false when there is none, for a plain file and while Source Edit owns
+    /// the file.
+    @discardableResult
+    private func pickTextFileAgain() -> Bool {
+        guard let repicked = repick() else { return false }
         follow(repicked)
         onChange?(repicked)
+        return true
     }
 
     /// The package at the path is another folder now (or came back): its

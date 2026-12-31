@@ -2085,10 +2085,12 @@ enum PrintableMath {
                 // as on screen; a link's colour still comes first.
                 var textInk: Color?
                 var underline: PrintedFormula.LinkUnderline?
+                var link: URL?
                 if let end = attributed.characters.index(index, offsetBy: piece.length,
                                                          limitedBy: attributed.endIndex) {
                     if let run = attributed[index..<end].runs.first {
-                        if run.link != nil {
+                        link = run.link
+                        if link != nil {
                             linkColor = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
                             let around = surroundings ?? PrintedFormula.LinkUnderline.Surroundings(attributed)
                             surroundings = around
@@ -2101,7 +2103,7 @@ enum PrintableMath {
                     index = end
                 }
                 let fontSize = fontSize ?? BlockTextConverter.inlineFormulaSize(textSize: textSize, fontScale: 1)
-                if let printed = PrintedFormula.inline(latex, fontSize: fontSize, underline: underline,
+                if let printed = PrintedFormula.inline(latex, fontSize: fontSize, underline: underline, link: link,
                                                        color: (linkColor ?? textInk).map { palette.nsColor($0) }
                                                            ?? palette.mathText,
                                                        background: ground, maxWidth: maxWidth) {
