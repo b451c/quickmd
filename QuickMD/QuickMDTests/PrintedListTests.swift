@@ -2640,7 +2640,13 @@ final class RightToLeftPrintedItemTests: XCTestCase {
 /// - `isStated` ignored → `testAParagraphAndAHeadingStandWhereTheyReadFrom`;
 /// - each item by its own first letter → `testAListHasOneSide`;
 /// - `numberWidening` 0 → `testTheTextsOfANumberedListFromTheRightEdgeShareOneEdge`;
-/// - print's `turned` always false → `testAListFromTheRightEdgePrintsAsTheWindowDrawsIt`.
+/// - print's `turned` always false → `testAListFromTheRightEdgePrintsAsTheWindowDrawsIt`;
+/// - `embedCode` writing nothing → `testCodeInALineFromTheRightEdgeKeepsTheOrderOfItsSigns`;
+/// - `codeEmbedded` returning its text → `testCodeInALineFromTheRightEdgePrintsAsTheWindowDrawsIt`;
+/// - `drawnAlignment` without the list's side → `testWhatAnItemOfATurnedListHoldsEndsAtTheRightEdge`;
+/// - `outerMarker` nil → `testAnotherMarkerStartsAListWithItsOwnSide`;
+/// - any embedding read as right to left → `testALinkedFormulaReadsAsItsItemDoes`;
+/// - `orItsSide` false → `testAParagraphThatStartsWithAFormulaKeepsItsSide`.
 final class RightToLeftSideTests: XCTestCase {
 
     /// Each drawn paragraph that holds one of `words`: its style.
@@ -2741,6 +2747,154 @@ final class RightToLeftSideTests: XCTestCase {
             let owned = blocks.filter { $0.listIndent > 0 }
             XCTAssertEqual(owned.count, 2, first)
             XCTAssertTrue(owned.allSatisfy { $0.isInRightToLeftList == side }, first)
+        }
+    }
+
+    /// A heading or a picture an item owns, and an item's heading row, end
+    /// at the list's right edge, window and print alike (`drawnAlignment`).
+    func testWhatAnItemOfATurnedListHoldsEndsAtTheRightEdge() {
+        for (content, count) in [("- ## Title", 1), ("\n  ## Title", 1), ("\n  ![a](x.png)", 1)] {
+            for (first, side) in [("שלום", MarkdownBlock.Alignment.right), ("hello", .natural)] {
+                let drawn = PrintedListTests.parse("- \(first)\n\(content)\n").filter {
+                    switch $0.content { case .heading, .image: return true; default: return false }
+                }
+                XCTAssertEqual(drawn.map(\.drawnAlignment), Array(repeating: side, count: count), "\(first) \(content)")
+            }
+        }
+    }
+
+    /// Another marker at the outermost level starts another list, with a
+    /// side of its own; a nested list has its list's.
+    func testAnotherMarkerStartsAListWithItsOwnSide() throws {
+        let cases: [(markdown: String, words: [String], turned: [Bool])] = [
+            ("- שלום\n\n1. First\n2. Second", ["שלום", "First", "Second"], [true, false, false]),
+            ("- שלום\n* English", ["שלום", "English"], [true, false]),
+            ("- hello\n\n1. שלום", ["hello", "שלום"], [false, true]),
+            ("- שלום\n  1. nested\n- more", ["שלום", "nested", "more"], [true, true, true]),
+        ]
+        for (markdown, words, turned) in cases {
+            XCTAssertEqual(try Self.styles(markdown, of: words).map { $0?.alignment == .right }, turned, markdown)
+        }
+    }
+
+    /// A paragraph that starts with a formula stands where it reads from in
+    /// both spacings (TextKit reads its style at the formula).
+    func testAParagraphThatStartsWithAFormulaKeepsItsSide() throws {
+        for spacing in BodySpacing.allCases {
+            let theme = MarkdownTheme.exportTheme(for: .light).withSpacing(spacing)
+            let math = MathRendering(inlineImage: { _, _, _ in NSImage(size: NSSize(width: 10, height: 10)) },
+                                     displayHeight: MathRendering.swiftMath.displayHeight)
+            for (markdown, side) in [("$x$ שלום", NSTextAlignment.right), ("<p align=\"center\">$x$ שלום</p>", .center)] {
+                guard case .text(let text) = PrintedListTests.parse(markdown, theme: theme)[0].content else { return XCTFail(markdown) }
+                let drawn = BlockTextConverter.makeNSAttributedString(from: text, hasInlineMath: true, theme: theme,
+                                                                      fontScale: 1, math: math)
+                let style = drawn.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+                XCTAssertEqual(style?.alignment, side, "\(spacing) \(markdown)")
+            }
+        }
+    }
+
+    /// The code spans of the lines the next tests read: in a paragraph
+    /// (alone in the middle, at both ends of the line, with a digit or a
+    /// full stop right after it), in items (its text's only word, too) and
+    /// wrapped over several lines.
+    static let codeLines: [(markdown: String, code: [String])] = [
+        ("הפעילו עם `--port 8080` עכשיו.", ["--port 8080"]),
+        ("`--8080` פותח את `./run.sh`", ["--8080", "./run.sh"]),
+        ("הריצו `./run -v`5 פעמים, ואז `npm -i`.", ["./run -v", "npm -i"]),
+        ("- שלום `--port 8080`.\n- `./run.sh`", ["--port 8080", "./run.sh"]),
+        ("השתמשו `\(longCode)` עכשיו.", [longCode]),
+        ("- שלום `\(longCode) \(longCode)`5 עכשיו.", ["\(longCode) \(longCode)"]),
+    ]
+    static let longCode = "--one 1 --two 2 --three 3 --four 4 --five 5 --six 6 --seven 7 --eight 8 --nine 9 --ten 10 --last 11"
+
+    /// Code reads left to right inside a line that reads right to left
+    /// ("--port 8080" was drawn "port 8080--"): on each line its characters
+    /// go from left to right in the string's order; the full stop after it
+    /// stays at its left, a digit written right after it joins it (TextKit
+    /// has no isolate). The string is the document's and the text as tall as
+    /// without it; a left-to-right text is given nothing.
+    func testCodeInALineFromTheRightEdgeKeepsTheOrderOfItsSigns() throws {
+        for (markdown, codes) in Self.codeLines {
+            let block = try XCTUnwrap(PrintedListTests.parse(markdown).first)
+            let (layout, container, storage, _) = try PrintedListTests.windowLayout(block)
+            let string = storage.string as NSString
+            func place(_ index: Int) -> (line: CGFloat, x: CGFloat) {
+                let glyph = layout.glyphIndexForCharacter(at: index)
+                let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                return (line.minY, line.minX + layout.location(forGlyphAt: glyph).x)
+            }
+            for code in codes {
+                let found = string.range(of: code)
+                XCTAssertNotEqual(found.location, NSNotFound, "\(code): the string is the document's")
+                let places = (found.location..<NSMaxRange(found))
+                    .filter { string.character(at: $0) != 0x20 }.map(place)
+                for (one, next) in zip(places, places.dropFirst()) where one.line == next.line {
+                    XCTAssertLessThan(one.x, next.x, "\(code) in \(markdown)")
+                }
+                let after = NSMaxRange(found)
+                guard after < string.length, let first = places.first, let last = places.last else { continue }
+                if string.character(at: after) == 0x2E { XCTAssertLessThan(place(after).x, first.x, "the full stop: \(markdown)") }
+                if string.character(at: after) == 0x35 { XCTAssertGreaterThan(place(after).x, last.x, "the digit: \(markdown)") }
+            }
+            let height = layout.usedRect(for: container).height
+            storage.removeAttribute(.writingDirection, range: NSRange(location: 0, length: storage.length))
+            layout.ensureLayout(for: container)
+            XCTAssertEqual(layout.usedRect(for: container).height, height, "as tall as without it: \(markdown)")
+        }
+        // A heading's title, as the view and the measurer draw it; a title
+        // or a text that reads left to right is given nothing.
+        let renderer = MarkdownRenderer(theme: MarkdownTheme.cached(for: .light), fontScale: 1)
+        func spans(_ text: AttributedString) -> [String] {
+            text.runs.filter { $0[TextDirectionAttribute.self] == [TextDirectionAttribute.leftToRightEmbedding] }
+                .map { String(text.characters[$0.range]) }
+        }
+        XCTAssertEqual(spans(renderer.renderHeading("כותרת `--port 8080`", level: 2, row: nil)), ["--port 8080"])
+        XCTAssertEqual(spans(renderer.renderHeading("Title `--port 8080` שלום", level: 2, row: nil)), [])
+        for markdown in ["Use `--port 8080` now.", "Use `--port 8080` שלום.", "- hello\n- שלום `--port 8080`"] {
+            guard case .text(let text) = PrintedListTests.parse(markdown)[0].content else { return XCTFail(markdown) }
+            XCTAssertEqual(spans(text), [], markdown)
+        }
+    }
+
+    /// Print orders the signs of code, and what stands right beside it, as
+    /// the window does: the same ink on every line.
+    @MainActor
+    func testCodeInALineFromTheRightEdgePrintsAsTheWindowDrawsIt() throws {
+        let palette = PrintPalette.standard(theme: MarkdownTheme.cached(for: .light))
+        var compared = 0
+        for (markdown, _) in Self.codeLines {
+            let block = try XCTUnwrap(PrintPreparation.printable(PrintedListTests.parse(markdown)).first)
+            // Print's own text: the plain one draws "port 8080--" here.
+            let paper = try PrintedListTests.printedInk(block) { text, width in
+                PrintableMath.text(from: text, palette: palette, maxWidth: width, column: width)
+            }
+            let window = try PrintedListTests.screenInk(block)
+            XCTAssertEqual(paper.count, window.count, "as many lines: \(markdown)")
+            for (index, (printed, drawn)) in zip(paper, window).enumerated() {
+                XCTAssertEqual(printed.count, drawn.count, "line \(index), as many pieces of ink: \(markdown)")
+                for (one, other) in zip(printed, drawn) {
+                    compared += 1
+                    XCTAssertEqual(one.lowerBound, other.lowerBound, accuracy: 0.6, "line \(index): \(markdown)")
+                    XCTAssertEqual(one.upperBound, other.upperBound, accuracy: 0.6, "line \(index): \(markdown)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(compared, 60, "the pieces compared")
+    }
+
+    /// The underline of a linked formula goes by the way its words read: in
+    /// an English item of such a list left to right (its embedding is the
+    /// left-to-right one), in a Hebrew item of an English list right to left.
+    func testALinkedFormulaReadsAsItsItemDoes() throws {
+        let palette = PrintPalette.standard(theme: MarkdownTheme.cached(for: .light))
+        for (markdown, rightToLeft) in [("- שלום\n- [$x^2$ hello](https://e.com/a) world", false),
+                                        ("- hello\n- [$x^2$ שלום](https://e.com/a) עולם", true)] {
+            guard case .text(let text) = PrintedListTests.parse(markdown)[0].content else { return XCTFail(markdown) }
+            let run = try XCTUnwrap(text.runs.first { $0[InlineFormulaAttribute.self] != nil }, markdown)
+            let link = try XCTUnwrap(PrintedFormula.LinkUnderline(run: run, in: text, from: run.range.lowerBound,
+                                                                  to: run.range.upperBound, palette: palette), markdown)
+            XCTAssertEqual(link.rightToLeft, rightToLeft, markdown)
         }
     }
 
