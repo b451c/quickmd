@@ -2620,7 +2620,9 @@ final class RightToLeftPrintedItemTests: XCTestCase {
 /// letter is never read for it. Controls, each made to fail once by hand:
 /// - `mayHoldRightToLeft` without the F0 9E bytes →
 ///   `testEveryRightToLeftLetterIsNoticedInTheSource`;
-/// - `findsSides` always true → `testALeftToRightDocumentIsNeverReadForItsSides`;
+/// - `mayHoldRightToLeft` always true → `testALeftToRightDocumentIsNeverReadForItsSides`
+///   (`findsSides` alone always true reads no line either: each line is
+///   asked again before it is read, so that costs a second pass, no more);
 /// - `isStated` ignored → `testAParagraphAndAHeadingStandWhereTheyReadFrom`;
 /// - each item by its own first letter → `testAListHasOneSide`;
 /// - `numberWidening` 0 → `testTheTextsOfANumberedListFromTheRightEdgeShareOneEdge`;
