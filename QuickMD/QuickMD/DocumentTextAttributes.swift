@@ -56,6 +56,9 @@ extension AttributeScopes {
         /// (`TitleScriptRoomAttribute`, 1.18): its first line takes the
         /// room of all its scripts.
         let titleScriptRoom: TitleScriptRoomAttribute
+        /// A key of the keyboard (`KeyCapAttribute`, 1.19): what its outline
+        /// is drawn around.
+        let keyCap: KeyCapAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }
@@ -556,7 +559,8 @@ enum ScriptPlainText {
                                   "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜᵢᵣᵤᵥⱼ")
 
     /// Each form's character (`-` for ⁻ and ₋): what Source Edit's jump
-    /// reads a written script as (`SourceEditSupport.sourceRange`).
+    /// (`SourceEditSupport.sourceRange`) and Find (`searchMatchRanges`)
+    /// read a written script as.
     static let bases: [unichar: unichar] = {
         var bases: [unichar: unichar] = [:]
         for table in [superscripts, subscripts] {
@@ -564,6 +568,22 @@ enum ScriptPlainText {
         }
         return bases
     }()
+
+    /// The first form: no unit below it is one (all of ASCII).
+    static let lowestForm = bases.keys.min() ?? .max
+    /// The first byte of every form's UTF-8 (C2, E1, E2).
+    static let formLeads = Set(bases.keys.compactMap { UnicodeScalar($0).map { UTF8.encode($0)?.first ?? 0 } }).sorted()
+
+    /// Whether the character whose UTF-8 starts at `index` of `bytes` is a
+    /// form (two or three bytes, as every one is).
+    static func isForm(in bytes: UnsafeBufferPointer<UInt8>, at index: Int) -> Bool {
+        let two = bytes[index] < 0xE0
+        guard index + (two ? 1 : 2) < bytes.count else { return false }
+        let unit = two
+            ? unichar(bytes[index] & 0x1F) << 6 | unichar(bytes[index + 1] & 0x3F)
+            : unichar(bytes[index] & 0x0F) << 12 | unichar(bytes[index + 1] & 0x3F) << 6 | unichar(bytes[index + 2] & 0x3F)
+        return bases[unit] != nil
+    }
 
     /// The run `units` of a script at `place`, written in the forms of its
     /// innermost step (`2<sup>2<sup>n</sup></sup>`: ²ⁿ); nil when one of its

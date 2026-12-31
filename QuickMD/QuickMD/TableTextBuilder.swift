@@ -628,7 +628,8 @@ enum TableTextBuilder {
     static func printableFirstColumnWidth(cells: [String], renderer: MarkdownRenderer,
                                           horizontalPadding: CGFloat) -> CGFloat {
         let shown = cells.map { cell -> NSAttributedString in
-            (try? NSAttributedString(printableCell(cell, isHeader: false, renderer: renderer), including: \.appKit))
+            (try? NSAttributedString(KeyCap.printed(printableCell(cell, isHeader: false, renderer: renderer)),
+                                     including: \.appKit))
                 ?? NSAttributedString(string: cell)
         }
         return naturalWidth(of: shown) + 2 * horizontalPadding + 1

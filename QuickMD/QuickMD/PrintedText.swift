@@ -163,7 +163,7 @@ enum PrintedText {
     /// AppKit-only copy drops the tag, and a line with "☐" measured 3 pt
     /// taller than it printed.
     static func measured(_ attributed: AttributedString) -> NSAttributedString {
-        let appKit = (try? NSAttributedString(attributed, including: \.documentText))
+        let appKit = (try? NSAttributedString(KeyCap.printed(attributed), including: \.documentText))
             ?? NSAttributedString(string: String(attributed.characters))
         let ns = NSMutableAttributedString(attributedString: appKit)
         for (paragraph, layout) in layouts(of: attributed, appKit: appKit) {
@@ -562,7 +562,7 @@ enum PrintedText {
     /// to left as its paragraph does, even when its first word is Latin.
     static func windowLines(of paragraph: AttributedString, width: CGFloat) -> [(text: AttributedString, x: CGFloat)] {
         // The window's conversion: `TaskBoxLine` finds a task's box by its tag.
-        guard width > 0, let appKit = try? NSAttributedString(paragraph, including: \.documentText) else {
+        guard width > 0, let appKit = try? NSAttributedString(KeyCap.printed(paragraph), including: \.documentText) else {
             return [(paragraph, 0)]
         }
         let storage = NSTextStorage(attributedString: appKit)
@@ -1465,7 +1465,7 @@ struct TextKitParagraph {
             let start = string.length
             switch part {
             case .text(let text):
-                guard let converted = try? NSAttributedString(text, including: \.documentText) else { return nil }
+                guard let converted = try? NSAttributedString(KeyCap.printed(text), including: \.documentText) else { return nil }
                 string.append(converted)
             case .picture(_, _, let window):
                 // No font, as the window's (`makeNSAttributedString`): a

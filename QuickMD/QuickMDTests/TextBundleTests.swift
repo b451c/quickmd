@@ -254,10 +254,10 @@ final class TextBundleTests: XCTestCase {
                        "try Self.fileWrapper(text: text, textFileName: textFileName)")
     }
 
-    /// AppKit may write only the plain types (exactly 1.17's set): never the package.
+    /// AppKit may write only the plain file types: never the package.
     func testThePackageTypeIsNotWritable() {
         XCTAssertEqual(MarkdownDocument.writableContentTypes.map(\.identifier),
-                       ["net.daringfireball.markdown", "public.plain-text"])
+                       ["net.daringfireball.markdown", MarkdownFileKind.ownTypeIdentifier, "public.plain-text"])
         XCTAssertFalse(MarkdownDocument.writableContentTypes.contains(.textBundle))
         XCTAssertTrue(MarkdownDocument.readableContentTypes.contains(.textBundle), "control: it is readable")
     }
@@ -314,7 +314,8 @@ final class TextBundleTests: XCTestCase {
         XCTAssertEqual(UTType.textBundle.identifier, TextBundle.typeIdentifier)
         XCTAssertEqual(TextBundle.typeIdentifier, "org.textbundle.package")
         XCTAssertEqual(MarkdownDocument.readableContentTypes.map(\.identifier),
-                       ["net.daringfireball.markdown", "public.plain-text", "org.textbundle.package"])
+                       ["net.daringfireball.markdown", MarkdownFileKind.ownTypeIdentifier, "public.plain-text",
+                        "org.textbundle.package"])
     }
 
     #if DEBUG
@@ -375,21 +376,12 @@ final class TextBundleTests: XCTestCase {
                        "the reader's own TextBundle editor keeps double-click")
     }
 
-    /// Control: the plain types QuickMD already had are untouched.
-    func testTheMarkdownAndPlainTextTypesAreUnchanged() throws {
-        let plist = try infoPlist()
-        let types = try XCTUnwrap(plist["CFBundleDocumentTypes"] as? [[String: Any]])
+    /// Control: the plain types beside it (the Markdown ones: `DocumentTypesTests`).
+    func testThePlainTextTypeIsUnchanged() throws {
+        let types = try XCTUnwrap(try infoPlist()["CFBundleDocumentTypes"] as? [[String: Any]])
         XCTAssertEqual(types.count, 3)
-        let markdown = try XCTUnwrap(types.first { ($0["LSItemContentTypes"] as? [String]) == ["net.daringfireball.markdown"] })
-        XCTAssertEqual(markdown["CFBundleTypeRole"] as? String, "Viewer")
-        XCTAssertEqual(markdown["LSHandlerRank"] as? String, "Owner")
         let plain = try XCTUnwrap(types.first { ($0["LSItemContentTypes"] as? [String]) == ["public.plain-text"] })
         XCTAssertEqual(plain["CFBundleTypeRole"] as? String, "Viewer")
         XCTAssertEqual(plain["LSHandlerRank"] as? String, "Alternate")
-        let imported = try XCTUnwrap(plist["UTImportedTypeDeclarations"] as? [[String: Any]])
-        let markdownType = try XCTUnwrap(imported.first { $0["UTTypeIdentifier"] as? String == "net.daringfireball.markdown" })
-        let tags = try XCTUnwrap(markdownType["UTTypeTagSpecification"] as? [String: Any])
-        XCTAssertEqual(tags["public.filename-extension"] as? [String], ["md", "markdown", "mdown", "mkd"])
-        XCTAssertEqual(markdownType["UTTypeConformsTo"] as? [String], ["public.plain-text"])
     }
 }

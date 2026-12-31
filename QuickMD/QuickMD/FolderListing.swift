@@ -7,9 +7,19 @@ import CoreServices
 /// the folder listing (which files the Documents sidebar lists) and the link
 /// handler (which local links open in QuickMD rather than in their default
 /// app), so the two can never disagree about a file. The list matches the
-/// document types QuickMD declares in Info.plist.
+/// document types QuickMD declares in Info.plist (`DocumentTypesTests`).
 enum MarkdownFileKind {
     static let extensions: Set<String> = ["md", "markdown", "mdown", "mkd"]
+
+    /// The type of a `.mdown` or `.mkd` file: a kind of Markdown, EXPORTED by
+    /// QuickMD. macOS 27 exports the common Markdown type itself, with `.md`
+    /// and `.markdown` only; an exported type switches our import of it off,
+    /// and the two names only the import had were left without a type, so
+    /// Finder opened them in another app. A type of our own cannot be
+    /// switched off. The two names stay out of the import: one name, one
+    /// type. The identifier never changes: a reader's "Open with ▸ Change
+    /// All" is stored under it.
+    static let ownTypeIdentifier = "pl.falami.studio.QuickMD.markdown"
 
     static func isMarkdown(_ url: URL) -> Bool {
         extensions.contains(url.pathExtension.lowercased())
