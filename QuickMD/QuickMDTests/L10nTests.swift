@@ -255,9 +255,9 @@ final class L10nTests: XCTestCase {
     /// text is the key). T4 / T5 add "pl" / "zh-Hans" here when the language
     /// is translated and reviewed, never before; no other language may appear
     /// in a catalog (any entry compiles its `.lproj` into the app). Polish
-    /// since #69 T4, Simplified Chinese since #69 T5 (`project.pbxproj`
-    /// `knownRegions` names both too).
-    static let shippedLanguages = ["en", "pl", "zh-Hans"]
+    /// since #69 T4, Simplified Chinese since #69 T5, French since 1.19
+    /// (`project.pbxproj` `knownRegions` names them too).
+    static let shippedLanguages = ["en", "pl", "zh-Hans", "fr"]
 
     /// Keys the code shows that are no interface text: a measuring "H"
     /// (`PrintedText` takes print's line metrics from it), an empty `Text`, a
