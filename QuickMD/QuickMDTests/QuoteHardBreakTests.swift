@@ -687,7 +687,7 @@ final class QuoteHardBreakTests: XCTestCase {
             case .formula(let latex, _, _, _): return "<$$\(latex)$$>"
             case .code(let code, let indent, let box): return "<code \(box) \(indent > 0 ? "item" : "margin") \(code)>"
             case .heading(let text, let level): return "<h\(level) \(String(text.characters))>"
-            case .table(let headers, _, _, let indent): return "<table \(indent > 0 ? "item" : "margin") \(headers)>"
+            case .table(let headers, _, _, _, let indent): return "<table \(indent > 0 ? "item" : "margin") \(headers)>"
             }
         }
         XCTAssertEqual(printed, ["Run:\(ls)then\(ls)go", "<code 0 margin echo \"a  b\"  \nls<br>>", "after\(ls)more", rule,
@@ -737,7 +737,7 @@ final class HeadingsInQuotesTests: XCTestCase {
                 case .code(let lines, _): return "code:" + lines.joined(separator: "/")
                 case .displayMath(let latex): return "math:" + latex
                 case .emptyLines(let count): return "empty:\(count)"
-                case .table(let headers, let rows, _): return "table:\(headers)\(rows)"
+                case .table(let table): return "table:\(table.headers)\(table.rows)"
                 case .heading(let level, let title, let source):
                     return "h\(level):" + title + (MarkdownRenderer.isListItem(source) ? "@" + source : "")
                 }

@@ -1107,6 +1107,23 @@ final class HTMLAnchorTests: XCTestCase {
         XCTAssertEqual(parse("<p id=\"\" align=\"center\">\n\nText.").map(\.anchorsAbove), [[]])
     }
 
+    /// An id on a tag of a data table written in HTML (its `<table>`, a
+    /// row, a cell) is a target, on the page and in a quote or an alert, as
+    /// a layout table's is: the table's cells no longer hold the tags.
+    func testAnIdOnADataTablesTagIsATarget() {
+        let table = ["<table id=\"prices\">", "<tr id=\"top\"><th>A</th><th>B</th></tr>",
+                     "<tr id=\"r1\"><td id=\"c1\">1</td><td><a id=\"in\"></a>2</td></tr>", "</table>"]
+        for prefix in ["", "> ", "> > "] {
+            for head in ["", "> [!NOTE]\n"] where head.isEmpty || prefix == "> " {
+                let markdown = head + table.map { prefix + $0 }.joined(separator: "\n")
+                let blocks = parse(markdown)
+                let anchors = HeadingAnchors.targets(of: blocks, renderer: renderer).anchors
+                XCTAssertEqual(anchors.map(\.name).sorted(), ["c1", "in", "prices", "r1", "top"], markdown)
+                XCTAssertEqual(landing("prices", in: blocks)?.place, prefix.isEmpty ? .top : .inText, markdown)
+            }
+        }
+    }
+
     /// An id on a quote's or an alert's layout line of its own (`> <div
     /// id="box">` above the quote's text: no pair, no mark) is a target on
     /// the quote, as the page's wrapper line is; a pair on one line is read

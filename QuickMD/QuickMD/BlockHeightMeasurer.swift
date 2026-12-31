@@ -4873,7 +4873,7 @@ enum BlockTextConverter {
             // takes none (the quote's padding is there), whatever row the
             // table was in the body's lines.
             let table = TableTextBuilder.build(headers: source.headers, rows: source.rows,
-                                               alignments: source.alignments, style: .grid, theme: theme,
+                                               alignments: source.alignments, style: source.style, theme: theme,
                                                fontScale: fontScale, math: math, inset: source.leading,
                                                airAbove: result.length > 0 ? source.airAbove + carried : 0)
             carried = 0
