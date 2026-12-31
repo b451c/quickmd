@@ -34,9 +34,8 @@ class MTDisplayPreRenderer {
         let scriptStyle = getScriptStyle()
         let scriptCramped = isSuper ? cramped : true  // Subscripts are always cramped
 
-        // Scale the font for the script style
-        let scriptFontSize = MTTypesetter.getStyleSize(scriptStyle, font: font)
-        let scriptFont = font.copy(withSize: scriptFontSize)
+        // `font` has the size of `style` already (QuickMD, v1.19: `MTTypesetter.font(_:from:to:)`)
+        let scriptFont = MTTypesetter.font(font, from: style, to: scriptStyle)
 
         guard let display = MTTypesetter.createLineForMathList(
             mathList,

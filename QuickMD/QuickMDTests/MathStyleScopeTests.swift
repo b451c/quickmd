@@ -108,8 +108,7 @@ final class MathStyleScopeTests: XCTestCase {
     /// The roles: a letter at the formula's size, in a script, in a script's script.
     private var textSize: CGFloat { size(of: "b", in: "a b") }
     private var scriptSize: CGFloat { size(of: "a", in: "x^{a}") }
-    /// What `\scriptscriptstyle` gives (a script's script, `x^{y^{a}}`, is drawn smaller still by the
-    /// engine: its scale is applied to the script's size, 1.18 list).
+    /// What `\scriptscriptstyle` gives, and since 1.19 a script's script too (`MathScriptSizeTests`).
     private var scriptScriptSize: CGFloat { size(of: "a", in: #"\scriptscriptstyle a"#) }
 
     /// Every group marker in `list`, through scripts and nested lists.

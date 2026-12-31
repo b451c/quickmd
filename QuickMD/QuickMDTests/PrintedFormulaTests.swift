@@ -378,12 +378,12 @@ final class PrintedFormulaTests: XCTestCase {
     /// nothing of it is cut: the placeholder is the box of all its ink — a
     /// root's degree, limits, a tall fraction, `\left…\right`, an accent —
     /// so its outlines, clipped to it, are its whole drawing; and the half
-    /// point `\sqrt[3]{x+1}` passes its box at 20 pt is cut there as its
+    /// point `\sqrt[n]{a+b}` passes its box at 28 pt is cut there as its
     /// image cut it, never reaching the next word or line.
     func testAFormulasInkStaysInsideItsPlaceholder() throws {
         let margin: CGFloat = 8
         let cases: [(String, CGFloat)] = [
-            (#"\sqrt[3]{x+1}"#, 20), (#"\sqrt[3]{x+1}"#, 14), (#"\frac{\frac{a}{b}}{\frac{c}{d}}"#, 14),
+            (#"\sqrt[n]{a+b}"#, 28), (#"\sqrt[3]{x+1}"#, 14), (#"\frac{\frac{a}{b}}{\frac{c}{d}}"#, 14),
             (#"\left(\frac{1}{2}\right)^{n}"#, 14), (#"\left\{ \begin{matrix} a \\ b \\ c \end{matrix} \right."#, 14),
             (#"\int_0^1 f\,dx"#, 20), (#"\sum_{k=0}^{\infty} k"#, 14), (#"\hat{A} + \widehat{xyz}"#, 14),
             (#"\overbrace{a+b}^{n}"#, 14), ("x^{2^{2^{2}}}", 14),

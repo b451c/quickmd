@@ -1971,8 +1971,8 @@ final class BodySpacingTests: XCTestCase {
     /// bottom inside its border; `InkAround.clipBottom`) — drawn into a text
     /// view placed at a fractional origin (y 3.3 in a flipped box, as a row
     /// of the list may stand on the device) as high as its text
-    /// (`ceil(usedRect)`, `exactHeight`). Clipped there: ∛x alone in the
-    /// system face on Compact at 80 %, a_max alone in Palatino on
+    /// (`ceil(usedRect)`, `exactHeight`). Clipped there: a root of x
+    /// with a tall degree (½) alone in the system face on Compact at 80 %, a_max alone in Palatino on
     /// Comfortable and a bold ŷ alone in the system face on Compact — the
     /// line ends at or above the view's last device row, every row of a
     /// filled one drawn over at least half of the formula's columns; a line
@@ -1988,7 +1988,7 @@ final class BodySpacingTests: XCTestCase {
         Self.fractionalViewMoved = false
         typealias Case = (markdown: String, family: String, spacing: BodySpacing, zoom: CGFloat)
         let clipped: [Case] = [
-            ("[$\\sqrt[3]{x}$](https://e.com/c)", "", .compact, 0.8),
+            ("[$\\sqrt[\\frac{1}{2}]{x}$](https://e.com/c)", "", .compact, 0.8),
             ("[$a_{\\text{max}}$](https://e.com/a)", "Palatino", .comfortable, 1.0),
             ("**[$\\hat{y}$](https://e.com/y)**", "", .compact, 1.0),
         ]

@@ -23,6 +23,10 @@ public class MTFont {
     /// (e.g., Chinese, Japanese, Korean, emoji, etc.)
     public var fallbackFont: CTFont?
 
+    /// The size of the formula this font sets a part of, nil for the formula's own font (QuickMD, v1.19).
+    /// Set by `MTTypesetter.font(_:from:to:)`, which takes every size from it.
+    var formulaSize: CGFloat?
+
     init() {}
     
     /// `MTFont(fontWithName:)` does not load the complete math font, it only has about half the glyphs of the full math font.

@@ -102,6 +102,12 @@ import SwiftUI
 /// the group attaches to its last real atom (`lastAtom(of:)`; control: the
 /// script test). `mathListToString` writes the markers as braces (control:
 /// written as nothing fails the copies test's round trip).
+/// v1.19: a formula has three letter sizes (`MTTypesetter.font(_:from:to:)`
+/// alone changes a size, from `MTFont.formulaSize`; `styleFont` is the list's
+/// font; upstream's `getStyleSize` is gone, its six callers scaled a scaled
+/// font; `\boxed` in a script takes the formula's size, `makeBoxed`), and a root's degree is set in the third (`MTAtomTokenizer.tokenizeRadical`;
+/// controls: the list's own font, `.script`); pins and their controls in
+/// `MathScriptSizeTests`.
 final class MathEngineTests: XCTestCase {
 
     // MARK: - Fixtures
@@ -961,14 +967,14 @@ final class MathEngineTests: XCTestCase {
     /// The one renderer is `MathImage.asImage()` line for line: a formula
     /// without colours, drawn inside the engine's box and at least half its
     /// font size tall, is the same image, pixel for pixel, in both styles.
-    /// Where the engine draws outside its box (a root's degree), the image
+    /// Where the engine draws outside its box (a root's tall degree), the image
     /// is larger by that (MathImage cuts it off); a stretchy arrow lies in
     /// its box since v1.17 (testAStretchedArrowCoversItsContent), so it is
     /// the same image; a shorter formula (`x` alone at 20 pt) is
     /// centred in its image instead of pushed below it
     /// (`testAFormulaShorterThanHalfItsFontSizeDrawsInsideItsImage`).
     func testTheRendererDrawsWhatMathImageDraws() {
-        for latex in [#"\sqrt[3]{x}"#, #"a + \sqrt[3]{80x}"#] {
+        for latex in [Self.tallDegree, "a + " + Self.tallDegree] {
             var reference = MathImage(latex: latex, fontSize: 20, textColor: .black)
             guard let cut = reference.asImage().1?.size,
                   let whole = MathFormula.render(latex, fontSize: 20, textColor: .black, background: .white)?.image.size
@@ -1680,15 +1686,19 @@ final class MathEngineTests: XCTestCase {
         #"\overset{\text{def}}{=}"#, #"\underset{n \to \infty}{\lim}"#, #"\underbrace{a + b}_{n}"#, #"\overbrace{x + y}^{k}"#,
         #"\colorbox{#FFFF00}{x + y}"#, #"\textcolor{#FF0000}{\frac{a}{b}}"#, #"\left( \frac{a}{b} \right)^2"#,
         "12×4=48", "α+β=γ", #"\text{数学 и математика}"#, #"f(x,y) = \sin^2 x"#, #"a_{i+1} - b"#, #"\therefore x"#,
-        #"\binom{n}{k}"#, #"\tbinom{n}{k}"#, #"\scriptstyle x + \displaystyle y"#,
+        #"\binom{n}{k}"#, #"\tbinom{n}{k}"#, #"\scriptstyle x + \displaystyle y"#, tallDegree,
     ]
+
+    /// A root whose degree rises above the engine's box: a fraction, since a
+    /// plain 3 has TeX's small size (v1.19) and stays inside.
+    private static let tallDegree = #"\sqrt[\frac{1}{2}]{x}"#
 
     /// Nothing a formula draws lies outside the image it is measured as:
     /// what is outside is clipped in the app. Drawn on a larger canvas, the
     /// ink stays inside the image's box, to the pixel, in both styles. With
     /// the engine's box alone (MathImage, 1.16 and dc079d8 alike) a root's
     /// degree over a short radicand rose 4 pt above it (`\sqrt[3]{x}`: the
-    /// 3 cut off) and a stretchy arrow over narrow content stuck out on both
+    /// 3 cut off; since v1.19 only a tall degree does) and a stretchy arrow over narrow content stuck out on both
     /// sides (`\overrightarrow{x}`) — `MathFormula.drawnBox`.
     func testEveryFormulaDrawsInsideTheBoxItIsMeasuredBy() {
         for latex in Self.boxCases {
@@ -3769,7 +3779,7 @@ final class MathEngineTests: XCTestCase {
     }
 
     /// An inline formula's baseline does not move because its image grew:
-    /// a root's degree grows `\sqrt[3]{x}`'s image upwards, and the formula
+    /// a root's tall degree (`tallDegree`) grows its image upwards, and the formula
     /// sits on the line exactly where `\sqrt{x}` sits — and where 1.16 put
     /// every formula (its engine box, at least half the font size tall,
     /// centred on the text's cap height), at its natural size and scaled to
@@ -3797,14 +3807,14 @@ final class MathEngineTests: XCTestCase {
                 return (bounds.minY + typeset.display.position.y * bounds.width / rendered.image.size.width,
                         attachment, bounds)
             }
-            guard let plain = baseline(#"\sqrt{x}"#), let grown = baseline(#"\sqrt[3]{x}"#),
-                  let plainSum = baseline(#"a + \sqrt{x}"#), let grownSum = baseline(#"a + \sqrt[3]{x}"#)
+            guard let plain = baseline(#"\sqrt{x}"#), let grown = baseline(Self.tallDegree),
+                  let plainSum = baseline(#"a + \sqrt{x}"#), let grownSum = baseline("a + " + Self.tallDegree)
             else { return XCTFail("typeset") }
             XCTAssertGreaterThan(grown.2.height, plain.2.height, "\(fontSize): the degree grows the image")
             XCTAssertEqual(grown.0, plain.0, accuracy: 0.001, "\(fontSize): same baseline")
             XCTAssertEqual(grownSum.0, plainSum.0, accuracy: 0.001, "\(fontSize): same baseline")
             // 1.16's place: the engine's box centred on the cap height.
-            for latex in [#"\sqrt[3]{x}"#, "x", #"\frac{a}{b}"#, #"\sum_{i=1}^{n} x_i"#, #"\ldots"#, #"\vec{F}"#] {
+            for latex in [Self.tallDegree, #"\sqrt[3]{x}"#, "x", #"\frac{a}{b}"#, #"\sum_{i=1}^{n} x_i"#, #"\ldots"#, #"\vec{F}"#] {
                 var reference = MathImage(latex: latex, fontSize: fontSize, textColor: .black, labelMode: .text,
                                           textAlignment: .left)
                 guard let info = reference.asImage().2, let ours = baseline(latex) else { XCTFail(latex); continue }
@@ -3814,20 +3824,20 @@ final class MathEngineTests: XCTestCase {
                 XCTAssertEqual(ours.1.bottomAboveBaseline(laidOut: ours.2.size), ours.2.minY, accuracy: 0.001, latex)
             }
             // Scaled to a narrow line: the baseline scales with the formula.
-            if let narrow = baseline(#"a + \sqrt[3]{x}"#, available: grownSum.2.width / 1.5),
+            if let narrow = baseline("a + " + Self.tallDegree, available: grownSum.2.width / 1.5),
                let narrowPlain = baseline(#"a + \sqrt{x}"#, available: plainSum.2.width / 1.5) {
                 XCTAssertLessThan(narrow.2.width, grownSum.2.width)
                 XCTAssertEqual(narrow.1.bottomAboveBaseline(laidOut: narrow.2.size), narrow.2.minY, accuracy: 0.001)
                 XCTAssertEqual(narrow.0 - narrowPlain.0, 0, accuracy: 0.6, "\(fontSize): scaled alike")
             } else { XCTFail("narrow") }
             // Print: the depth below the baseline is the same.
-            XCTAssertEqual(MathFormula.render(#"\sqrt[3]{x}"#, fontSize: fontSize, textColor: .black, background: .white,
+            XCTAssertEqual(MathFormula.render(Self.tallDegree, fontSize: fontSize, textColor: .black, background: .white,
                                               labelMode: .text, textAlignment: .left)?.descent ?? -1,
                            MathFormula.render(#"\sqrt{x}"#, fontSize: fontSize, textColor: .black, background: .white,
                                               labelMode: .text, textAlignment: .left)?.descent ?? -2, accuracy: 0.001)
         }
         // Every text kind attaches by that rule: in a paragraph, a heading, a
-        // quote and link text, `\sqrt[3]{x}`'s engine box sits where
+        // quote and link text, `tallDegree`'s engine box sits where
         // `\sqrt{x}`'s does (same depth, so the same baseline).
         let renderer = MarkdownRenderer(theme: theme, fontScale: 1)
         func kinds(_ latex: String) -> [NSAttributedString] {
@@ -3856,7 +3866,7 @@ final class MathEngineTests: XCTestCase {
                 return bottom
             }
         }
-        let grownBottoms = engineBottoms(#"\sqrt[3]{x}"#), plainBottoms = engineBottoms(#"\sqrt{x}"#)
+        let grownBottoms = engineBottoms(Self.tallDegree), plainBottoms = engineBottoms(#"\sqrt{x}"#)
         for kind in 0..<4 {
             guard let grown = grownBottoms[kind], let plain = plainBottoms[kind] else { XCTFail("kind \(kind)"); continue }
             XCTAssertEqual(grown, plain, accuracy: 0.001, "kind \(kind)")

@@ -123,7 +123,8 @@ class MTAtomTokenizer {
 
             if atomTokenizer.font !== font {
                 // Text drawn by the display generator needs the font it was measured with
-                for i in start..<elements.count {
+                // (QuickMD, v1.19: a coloured part with a switch of its own has set it already)
+                for i in start..<elements.count where elements[i].font == nil {
                     elements[i].font = atomTokenizer.font
                 }
             }
@@ -951,9 +952,10 @@ class MTAtomTokenizer {
 
         // Add degree if present
         if radical.degree != nil {
-            // Use .script style (71% size) instead of .scriptOfScript (50% size)
-            // This matches TeX standard for radical degrees
-            let degree = MTTypesetter.createLineForMathList(radical.degree, font: font, style: .script)
+            // In \scriptscriptstyle, as in TeX (QuickMD, v1.19). Upstream names .script here but hands over the
+            // list's own font, so the 3 of \sqrt[3]{x} was drawn as large as the x.
+            let degree = MTTypesetter.createLineForMathList(
+                radical.degree, font: MTTypesetter.font(font, from: style, to: .scriptOfScript), style: .scriptOfScript)
             display.setDegree(degree, fontMetrics: font.mathTable)
         }
 
@@ -1198,6 +1200,7 @@ class MTAtomTokenizer {
     /// The element drawn in `color`, unless it already has a color of its own
     static func element(_ element: MTBreakableElement, coloredWith color: MTColor?) -> MTBreakableElement {
         guard let color, element.color == nil else { return element }
+        // QuickMD (v1.19): with its font, or a switch inside the colour is measured at one size and drawn at another
         return MTBreakableElement(
             content: element.content,
             width: element.width,
@@ -1214,7 +1217,8 @@ class MTAtomTokenizer {
             indexRange: element.indexRange,
             color: color,
             backgroundColor: element.backgroundColor,
-            indivisible: element.indivisible
+            indivisible: element.indivisible,
+            font: element.font
         )
     }
 

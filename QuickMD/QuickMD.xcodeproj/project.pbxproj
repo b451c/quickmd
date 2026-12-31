@@ -384,6 +384,7 @@
 		A1B2C3D40100057B /* MTLineFitter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000035 /* MTLineFitter.swift */; };
 		A1B2C3D401000541 /* MathEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000540 /* MathEngineTests.swift */; };
 		A1B2C3D401008401 /* MathStyleScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400008400 /* MathStyleScopeTests.swift */; };
+		C190F10000000002 /* MathScriptSizeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C190F10000000001 /* MathScriptSizeTests.swift */; };
 		A1B2C3D401000DC0 /* LICENSE in Copy SwiftMath Licence */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DC0 /* LICENSE */; };
 		C190D10100000001 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C190D10000000001 /* UpdateChecker.swift */; };
 		C190D10200000001 /* UpdateChecker.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C190D10000000001 /* UpdateChecker.swift */; };
@@ -672,6 +673,7 @@
 		C190D10000000003 /* UpdateCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheck.swift; sourceTree = "<group>"; };
 		C190D10000000004 /* UpdateCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheckTests.swift; sourceTree = "<group>"; };
 		C190D10000000005 /* UpdateQuestionBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateQuestionBar.swift; sourceTree = "<group>"; };
+		C190F10000000001 /* MathScriptSizeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MathScriptSizeTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -720,6 +722,7 @@
 				A1B2C3D400000440 /* MathInTextKindsTests.swift */,
 				A1B2C3D400000540 /* MathEngineTests.swift */,
 				A1B2C3D400008400 /* MathStyleScopeTests.swift */,
+				C190F10000000001 /* MathScriptSizeTests.swift */,
 				A1B2C3D400000483 /* InlineSyntaxTests.swift */,
 				A1B2C3D400000462 /* ImageRowTests.swift */,
 				A1B2C3D400000465 /* LocalLinkSafetyTests.swift */,
@@ -1356,6 +1359,7 @@
 				A1B2C3D40100057B /* MTLineFitter.swift in Sources */,
 				A1B2C3D401000541 /* MathEngineTests.swift in Sources */,
 				A1B2C3D401008401 /* MathStyleScopeTests.swift in Sources */,
+				C190F10000000002 /* MathScriptSizeTests.swift in Sources */,
 				A1B2C3D401000484 /* InlineSyntaxTests.swift in Sources */,
 				A1B2C3D401000462 /* ImageRowTests.swift in Sources */,
 				A1B2C3D401000465 /* LocalLinkSafetyTests.swift in Sources */,

@@ -429,14 +429,12 @@ class MTTypesetter {
     var font:MTFont!
     var displayAtoms = [MTDisplay]()
     var currentPosition = CGPoint.zero
-    var style:MTLineStyle { didSet { _styleFont = nil } }
-    private var _styleFont:MTFont?
-    var styleFont:MTFont {
-        if _styleFont == nil {
-            _styleFont = font.copy(withSize: Self.getStyleSize(style, font: font))
-        }
-        return _styleFont!
-    }
+    var style:MTLineStyle
+    /// QuickMD (v1.19): the list's font as it is. A list is typeset with a font that already HAS the size
+    /// of its style (`font(_:from:to:)`); upstream scales it by the style once more here, so in an exponent
+    /// the name of `\sin`, a root's sign, a fraction's bar, an accent and a delimiter were drawn at 49 % of
+    /// the formula beside letters of 70 %.
+    var styleFont:MTFont { font }
     var cramped = false
     var spaced = false
     var maxWidth: CGFloat = 0  // Maximum width for line breaking, 0 means no constraint
@@ -569,24 +567,6 @@ class MTTypesetter {
         return preprocessed
     }
     
-    // returns the size of the font in this style
-    static func getStyleSize(_ style:MTLineStyle, font:MTFont?) -> CGFloat {
-        let original = font!.fontSize
-        let scaled: CGFloat
-        switch style {
-            case .display, .text:
-                scaled = original
-            case .script:
-                scaled = original * font!.mathTable!.scriptScaleDown
-            case .scriptOfScript:
-                scaled = original * font!.mathTable!.scriptScriptScaleDown
-        }
-        // Apply minimum font size threshold to prevent deeply nested exponents
-        // from becoming unreadable (common for expressions like 2^{2^{2^2}})
-        // Minimum of 6pt ensures readability while maintaining proper hierarchy
-        return max(scaled, 6.0)
-    }
-    
     // MARK: - Spacing
     
     // Returned in units of mu = 1/18 em.
@@ -654,15 +634,13 @@ class MTTypesetter {
         guard let atom = atom else { return }
         guard atom.subScript != nil || atom.superScript != nil else { return }
         guard let mathTable = styleFont.mathTable else { return }
+        let scriptFont = Self.font(font, from: style, to: self.scriptStyle())   // QuickMD (v1.19)
 
         var superScriptShiftUp = 0.0
         var subscriptShiftDown = 0.0
 
         display?.hasScript = true
         if !(display is MTCTLineDisplay), let display = display {
-            // get the font in script style
-            let scriptFontSize = Self.getStyleSize(self.scriptStyle(), font:font)
-            let scriptFont = font.copy(withSize: scriptFontSize)
             let scriptFontMetrics = scriptFont.mathTable
 
             // if it is not a simple line then
@@ -673,7 +651,7 @@ class MTTypesetter {
         }
 
         if atom.superScript == nil {
-            guard let _subscript = MTTypesetter.createLineForMathList(atom.subScript, font:font, style:self.scriptStyle(), cramped:self.subscriptCramped()) else { return }
+            guard let _subscript = MTTypesetter.createLineForMathList(atom.subScript, font:scriptFont, style:self.scriptStyle(), cramped:self.subscriptCramped()) else { return }
             _subscript.type = .ssubscript
             _subscript.index = Int(index)
 
@@ -687,7 +665,7 @@ class MTTypesetter {
             return;
         }
         
-        guard let superScript = MTTypesetter.createLineForMathList(atom.superScript, font:font, style:self.scriptStyle(), cramped:self.superScriptCramped()) else { return }
+        guard let superScript = MTTypesetter.createLineForMathList(atom.superScript, font:scriptFont, style:self.scriptStyle(), cramped:self.superScriptCramped()) else { return }
         superScript.type = .superscript
         superScript.index = Int(index);
         superScriptShiftUp = fmax(superScriptShiftUp, self.superScriptShiftUp());
@@ -700,7 +678,7 @@ class MTTypesetter {
             currentPosition.x += superScript.width + mathTable.spaceAfterScript;
             return;
         }
-        guard let ssubscript = MTTypesetter.createLineForMathList(atom.subScript, font:font, style:self.scriptStyle(), cramped:self.subscriptCramped()) else { return }
+        guard let ssubscript = MTTypesetter.createLineForMathList(atom.subScript, font:scriptFont, style:self.scriptStyle(), cramped:self.subscriptCramped()) else { return }
         ssubscript.type = .ssubscript
         ssubscript.index = Int(index)
         subscriptShiftDown = fmax(subscriptShiftDown, mathTable.subscriptShiftDown);
@@ -834,6 +812,12 @@ class MTTypesetter {
 
     /// The font for laying out a part in `newStyle` inside a list laid out in `style` with `font`,
     /// which already has the size of `style`.
+    ///
+    /// QuickMD (v1.19): the ONE place that changes a size, scripts included, and always from the FORMULA's
+    /// size (`MTFont.formulaSize`). Upstream also scaled scripts, limits and labels by the style alone
+    /// (`getStyleSize`, now gone): a script's script came out at 70 % of 50 % (`e^{x^2}`: the 2 at 35 % of e,
+    /// TeX: 50 %). From the font at hand the 6 pt floor would leak: a `\displaystyle` inside a script held
+    /// at 6 pt came out larger than the formula.
     static func font(_ font: MTFont, from style: MTLineStyle, to newStyle: MTLineStyle) -> MTFont {
         guard newStyle != style, let mathTable = font.mathTable else { return font }
         func scale(_ style: MTLineStyle) -> CGFloat {
@@ -843,8 +827,12 @@ class MTTypesetter {
             case .scriptOfScript: return mathTable.scriptScriptScaleDown
             }
         }
-        let ratio = scale(newStyle) / scale(style)
-        return ratio == 1 ? font : font.copy(withSize: max(font.fontSize * ratio, 6.0))
+        guard scale(newStyle) != scale(style) else { return font }
+        let formulaSize = font.formulaSize ?? font.fontSize / scale(style)
+        // At least 6 pt, so that an exponent of an exponent stays readable
+        let scaled = font.copy(withSize: max(formulaSize * scale(newStyle), 6.0))
+        scaled.formulaSize = formulaSize
+        return scaled
     }
     
     func makeFraction(_ frac:MTFraction?) -> MTDisplay? {
@@ -1278,11 +1266,8 @@ class MTTypesetter {
             // make limits (above/below positioning)
             var superScript:MTMathListDisplay? = nil, subScript:MTMathListDisplay? = nil
 
-            // Scale font for script style before creating scripts
-            // This matches how MTDisplayPreRenderer.renderScript() handles script sizing
             let scriptStyle = self.scriptStyle()
-            let scriptFontSize = MTTypesetter.getStyleSize(scriptStyle, font: font)
-            let scriptFont = font.copy(withSize: scriptFontSize)
+            let scriptFont = Self.font(font, from: style, to: scriptStyle)   // QuickMD (v1.19)
 
             if op.superScript != nil {
                 superScript = MTTypesetter.createLineForMathList(op.superScript, font:scriptFont, style:scriptStyle, cramped:self.superScriptCramped())
@@ -1437,8 +1422,9 @@ class MTTypesetter {
 
     func makeBoxed(_ boxed: MTBoxed) -> MTDisplay? {
         // Like \fbox{$\displaystyle ...$}: the list in display style, 0.3em from a frame as thick as a fraction rule
+        // QuickMD (v1.19): and at the formula's size, also in a script (upstream hands over the script's font)
         guard let mathTable = styleFont.mathTable,
-              let inner = MTTypesetter.createLineForMathList(boxed.innerList ?? MTMathList(), font: font, style: .display, cramped: cramped) else { return nil }
+              let inner = MTTypesetter.createLineForMathList(boxed.innerList ?? MTMathList(), font: Self.font(font, from: style, to: .display), style: .display, cramped: cramped) else { return nil }
         let display = MTBoxDisplay(withInner: inner, padding: styleFont.fontSize * 0.3, ruleThickness: mathTable.fractionRuleThickness, range: boxed.indexRange)
         display.position = currentPosition
         return display
@@ -1453,7 +1439,7 @@ class MTTypesetter {
         guard let mathTable = styleFont.mathTable,
               let inner = MTTypesetter.createLineForMathList(innerList ?? MTMathList(), font: font, style: style, cramped: over || cramped) else { return nil }
         let scriptStyle = self.scriptStyle()
-        let scriptFont = font.copy(withSize: MTTypesetter.getStyleSize(scriptStyle, font: font))
+        let scriptFont = Self.font(font, from: style, to: scriptStyle)   // QuickMD (v1.19)
         let upper = atom.superScript.flatMap { MTTypesetter.createLineForMathList($0, font: scriptFont, style: scriptStyle, cramped: self.superScriptCramped()) }
         let lower = atom.subScript.flatMap { MTTypesetter.createLineForMathList($0, font: scriptFont, style: scriptStyle, cramped: self.subscriptCramped()) }
 
