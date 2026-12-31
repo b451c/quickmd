@@ -95,9 +95,32 @@ struct GeneralSettingsView: View {
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
+
+                #if !APPSTORE
+                UpdateSettingsSection()
+                #endif
             }
             .formStyle(.grouped)
         }
         .frame(width: 360, height: 420)
     }
 }
+
+#if !APPSTORE
+/// Settings ▸ General ▸ Updates: the weekly check for a new version, off
+/// until the reader says yes here or in the window's one question.
+private struct UpdateSettingsSection: View {
+    @ObservedObject var check: UpdateCheck = .shared
+
+    var body: some View {
+        Section {
+            Toggle("Check for new versions once a week",
+                   isOn: Binding(get: { check.isWeekly }, set: { check.setWeekly($0) }))
+        } header: {
+            Text("Updates")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.secondary)
+        }
+    }
+}
+#endif

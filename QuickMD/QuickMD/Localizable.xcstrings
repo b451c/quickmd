@@ -952,6 +952,40 @@
         }
       }
     },
+    "Check for new versions once a week" : {
+      "comment" : "Settings ▸ General ▸ Updates: a switch (GitHub build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Szukaj nowej wersji raz w tygodniu"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每周检查一次新版本"
+          }
+        }
+      }
+    },
+    "Check for new versions once a week?" : {
+      "comment" : "The one question about the weekly update check, in a bar under the document at the second launch (GitHub build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprawdzać raz w tygodniu, czy jest nowa wersja?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每周检查一次新版本？"
+          }
+        }
+      }
+    },
     "Check for Updates…" : {
       "comment" : "Help menu item (GitHub build): asks GitHub whether a newer version exists.",
       "localizations" : {
@@ -965,6 +999,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "检查更新…"
+          }
+        }
+      }
+    },
+    "Check Weekly" : {
+      "comment" : "Button of the bar that asks about the weekly update check: yes.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sprawdzaj co tydzień"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "每周检查"
           }
         }
       }
@@ -1634,6 +1685,23 @@
         }
       }
     },
+    "Copy Command" : {
+      "comment" : "Button of the same alert: copies the Terminal command.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopiuj polecenie"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝命令"
+          }
+        }
+      }
+    },
     "Copy Markdown" : {
       "comment" : "Edit menu item (⇧⌘C): copies the whole document's Markdown source.",
       "localizations" : {
@@ -1942,6 +2010,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "文稿以此大小打开。⌘+和⌘−缩放单个窗口；⌘0恢复到此大小。“宽松”会增大行与列表项之间的间距。打印和导出PDF始终使用100%和“紧凑”。"
+          }
+        }
+      }
+    },
+    "Don't Check" : {
+      "comment" : "Button of the bar that asks about the weekly update check: no.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie sprawdzaj"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不检查"
           }
         }
       }
@@ -2861,6 +2946,23 @@
         }
       }
     },
+    "Hide until the next version" : {
+      "comment" : "Tool tip of the close button on the new version mark.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ukryj do następnej wersji"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏至下个版本"
+          }
+        }
+      }
+    },
     "Image" : {
       "comment" : "A picture without a description: the label of its chip in a row of pictures, and the title of the window that shows it enlarged.",
       "localizations" : {
@@ -3140,6 +3242,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mermaid图表"
+          }
+        }
+      }
+    },
+    "New version %@" : {
+      "comment" : "Mark in the window's corner when a newer version exists (GitHub build); the argument is its number, 1.20. A click opens the download page.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nowa wersja %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新版本%@"
           }
         }
       }
@@ -3629,6 +3748,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在处理…"
+          }
+        }
+      }
+    },
+    "QuickMD %@ is available" : {
+      "comment" : "Title of the alert after choosing a new version in a copy installed with Homebrew; the argument is its number.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dostępny jest QuickMD %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD %@现已可用"
+          }
+        }
+      }
+    },
+    "QuickMD asks GitHub only for the latest version number. You can change this in Settings." : {
+      "comment" : "Second line of the bar that asks about the weekly update check (GitHub build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD pyta GitHub tylko o numer najnowszej wersji. Możesz to zmienić w Ustawieniach."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD仅向GitHub询问最新版本号。你可以在“设置”中更改。"
           }
         }
       }
@@ -4834,6 +4987,23 @@
         }
       }
     },
+    "This copy was installed with Homebrew. To update it, run this in Terminal:\n%@" : {
+      "comment" : "Text of the same alert; the argument is a Terminal command, never translated.",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ta kopia została zainstalowana przez Homebrew. Aby ją uaktualnić, uruchom w Terminalu:\n%@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此副本通过Homebrew安装。要更新，请在“终端”中运行：\n%@"
+          }
+        }
+      }
+    },
     "This document has no file to edit." : {
       "comment" : "Source Edit cannot start: the document was not opened from a file.",
       "localizations" : {
@@ -5159,6 +5329,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未能检查更新，请稍后再试"
+          }
+        }
+      }
+    },
+    "Updates" : {
+      "comment" : "Settings ▸ General: title of the section with the weekly update check (GitHub build).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uaktualnienia"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新"
           }
         }
       }

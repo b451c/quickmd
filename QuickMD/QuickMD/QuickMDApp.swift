@@ -688,26 +688,15 @@ struct TipJarMenuButton: View {
 
 #if !APPSTORE
 struct UpdateMenuButton: View {
-    @State private var latestVersion: String?
+    @ObservedObject var check: UpdateCheck = .shared
     /// Transient status shown after a check that found no update (or failed) —
     /// previously the menu item silently stayed "Check for Updates…" and the
     /// click looked like it did nothing.
     @State private var statusText: String?
 
-    private var currentVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
-    }
-
-    private var updateAvailable: Bool {
-        guard let latest = latestVersion else { return false }
-        return latest.compare(currentVersion, options: .numeric) == .orderedDescending
-    }
-
     var body: some View {
-        if updateAvailable, let latest = latestVersion {
-            Button("Update Available — v\(latest)") {
-                NSWorkspace.shared.open(AppURLs.latestRelease)
-            }
+        if let latest = check.newVersion {
+            Button("Update Available — v\(latest)") { check.openUpdate() }
         } else if let status = statusText {
             Button(status) {}
                 .disabled(true)
@@ -718,18 +707,35 @@ struct UpdateMenuButton: View {
         }
     }
 
+    @MainActor
     private func checkForUpdate() async {
-        let fetched = await UpdateChecker.fetchLatestVersion()
-        latestVersion = fetched
-        if fetched == nil {
-            statusText = L10n.tr("Update check failed — try again later")
-        } else if !updateAvailable {
-            statusText = UpdateStatusText.upToDate(version: currentVersion)
-        } else {
-            return
-        }
+        let answered = await check.checkNow()
+        guard check.newVersion == nil else { return }
+        statusText = answered ? UpdateStatusText.upToDate(version: check.currentVersion)
+                              : L10n.tr("Update check failed — try again later")
         try? await Task.sleep(nanoseconds: 3_000_000_000)
         statusText = nil
+    }
+}
+
+extension UpdateCheck {
+    /// The reader chose the new version, in Help or by the window's mark: its
+    /// download page, or for Homebrew's copy the command that updates it (a
+    /// download would leave Homebrew's records behind). Never installs.
+    func openUpdate() {
+        guard let newVersion else { return }
+        guard HomebrewInstall.contains(Bundle.main.bundleURL) else {
+            NSWorkspace.shared.open(AppURLs.latestRelease)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = UpdateStatusText.available(version: newVersion)
+        alert.informativeText = UpdateStatusText.homebrew(command: HomebrewInstall.upgradeCommand)
+        alert.addButton(withTitle: L10n.tr("Copy Command"))
+        alert.addButton(withTitle: L10n.tr("Close"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(HomebrewInstall.upgradeCommand, forType: .string)
     }
 }
 #endif

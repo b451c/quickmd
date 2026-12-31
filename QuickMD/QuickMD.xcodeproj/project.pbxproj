@@ -388,6 +388,10 @@
 		C190D10100000001 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = C190D10000000001 /* UpdateChecker.swift */; };
 		C190D10200000001 /* UpdateChecker.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C190D10000000001 /* UpdateChecker.swift */; };
 		C190D10200000002 /* UpdateCheckerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C190D10000000002 /* UpdateCheckerTests.swift */; };
+		C190D10100000003 /* UpdateCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = C190D10000000003 /* UpdateCheck.swift */; };
+		C190D10200000003 /* UpdateCheck.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = C190D10000000003 /* UpdateCheck.swift */; };
+		C190D10200000004 /* UpdateCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C190D10000000004 /* UpdateCheckTests.swift */; };
+		C190D10100000005 /* UpdateQuestionBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C190D10000000005 /* UpdateQuestionBar.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -665,6 +669,9 @@
 		A1B2C3D400008400 /* MathStyleScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MathStyleScopeTests.swift; sourceTree = "<group>"; };
 		C190D10000000001 /* UpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChecker.swift; sourceTree = "<group>"; };
 		C190D10000000002 /* UpdateCheckerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheckerTests.swift; sourceTree = "<group>"; };
+		C190D10000000003 /* UpdateCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheck.swift; sourceTree = "<group>"; };
+		C190D10000000004 /* UpdateCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCheckTests.swift; sourceTree = "<group>"; };
+		C190D10000000005 /* UpdateQuestionBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateQuestionBar.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -778,6 +785,7 @@
 				A1B2C3D400000221 /* FrontMatterTests.swift */,
 				A1B2C3D400000232 /* ReviewPromptTests.swift */,
 				C190D10000000002 /* UpdateCheckerTests.swift */,
+				C190D10000000004 /* UpdateCheckTests.swift */,
 				A1B2C3D400000300 /* TemporaryDefaults.swift */,
 				A1B2C3D400007E20 /* BodySpacingTests.swift */,
 				A1B2C3D400000520 /* CostScaling.swift */,
@@ -816,6 +824,7 @@
 				A1B2C3D400000230 /* ReviewPrompt.swift */,
 				A1B2C3D400000231 /* ReviewPromptTrigger.swift */,
 				C190D10000000001 /* UpdateChecker.swift */,
+				C190D10000000003 /* UpdateCheck.swift */,
 				A1B2C3D40000006E /* SVGImageDecoder.swift */,
 				A1B2C3D400000080 /* DataImageURI.swift */,
 				A1B2C3D400000081 /* ImageLoader.swift */,
@@ -933,6 +942,7 @@
 				A1B2C3D400000060 /* AlertBlockView.swift */,
 				A1B2C3D40000004B /* ExternalEditorPickerView.swift */,
 				A1B2C3D40000004C /* SettingsView.swift */,
+				C190D10000000005 /* UpdateQuestionBar.swift */,
 				A1B2C3D400000063 /* FontPickerView.swift */,
 				A1B2C3D40000006C /* VirtualBlockList.swift */,
 				A1B2C3D40000006D /* SVGBlockView.swift */,
@@ -1263,6 +1273,8 @@
 				A1B2C3D401000160 /* SourceEditSession.swift in Sources */,
 				A1B2C3D401000180 /* SourceEditLanding.swift in Sources */,
 				C190D10100000001 /* UpdateChecker.swift in Sources */,
+				C190D10100000003 /* UpdateCheck.swift in Sources */,
+				C190D10100000005 /* UpdateQuestionBar.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1493,6 +1505,8 @@
 				A1B2C3D4010001C2 /* TableSelectionTests.swift in Sources */,
 				C190D10200000001 /* UpdateChecker.swift in Sources (Tests) */,
 				C190D10200000002 /* UpdateCheckerTests.swift in Sources */,
+				C190D10200000003 /* UpdateCheck.swift in Sources (Tests) */,
+				C190D10200000004 /* UpdateCheckTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
