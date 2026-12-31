@@ -664,7 +664,7 @@ enum PrintRhythm {
     /// `ExportOptions`, so none is there).
     private static func printed(_ attributed: AttributedString) -> NSAttributedString {
         let ns = NSMutableAttributedString(attributedString:
-            (try? NSAttributedString(attributed, including: \.appKit))
+            (try? NSAttributedString(KeyCap.printed(attributed), including: \.appKit))
                 ?? NSAttributedString(string: String(attributed.characters)))
         ns.removeAttribute(.paragraphStyle, range: NSRange(location: 0, length: ns.length))
         ns.removeAttribute(.baselineOffset, range: NSRange(location: 0, length: ns.length))

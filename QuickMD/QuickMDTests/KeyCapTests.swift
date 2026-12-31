@@ -103,6 +103,23 @@ final class KeyCapTests: XCTestCase {
         XCTAssertGreaterThan(KeyCap.air(30), KeyCap.air(13))
     }
 
+    /// Print's own layouts (a table's first column, a paragraph broken line
+    /// by line, a row's height) read a key as code too: no air.
+    @MainActor
+    func testPrintLaysAKeyOutAsCode() throws {
+        let line = "<kbd>Cmd</kbd> + <kbd>⇧</kbd><kbd>K</kbd>"
+        let renderer = MarkdownRenderer(theme: theme())
+        XCTAssertEqual(TableTextBuilder.printableFirstColumnWidth(cells: [line], renderer: renderer, horizontalPadding: 8),
+                       TableTextBuilder.printableFirstColumnWidth(cells: [asCode(line)], renderer: renderer, horizontalPadding: 8))
+        XCTAssertEqual(PrintedText.measured(inline(line)).size().width, PrintedText.measured(inline(asCode(line))).size().width)
+        let long = Array(repeating: line, count: 6).joined(separator: " or ")
+        for column in stride(from: CGFloat(120), through: 500, by: 20) {
+            let key = try XCTUnwrap(TextKitParagraph([.text(inline(long))], column: column))
+            let code = try XCTUnwrap(TextKitParagraph([.text(inline(asCode(long)))], column: column))
+            XCTAssertEqual(key.lines.count, code.lines.count, "\(column)")
+        }
+    }
+
     /// Print is a `Text`: every row with keys is the twin's picture. (A
     /// `Text` reads AppKit's kerning where SwiftUI's is missing, so the
     /// attributes alone do not tell.) Within 2 of 255: the letters' edges

@@ -90,6 +90,20 @@ enum KeyCap {
         if text[range].swiftUI.kern == nil { text[range].swiftUI.kern = 0 }
     }
 
+    /// `text` for print's own TextKit layouts (widths, line breaks, heights):
+    /// print draws a key as it draws code, so its kerning is what `Text`
+    /// reads, SwiftUI's, without the air (`kern`).
+    static func printed(_ text: AttributedString) -> AttributedString {
+        guard text.runs.contains(where: { $0[KeyCapAttribute.self] != nil }) else { return text }
+        var result = text
+        for run in text.runs where run[KeyCapAttribute.self] != nil {
+            let own = run.swiftUI.kern ?? 0
+            result[run.range].appKit.kern = own == 0 ? nil : own
+            result[run.range][KeyCapAttribute.self] = nil
+        }
+        return result
+    }
+
     // MARK: The window
 
     /// How far a window's line that starts with a key moves right, so the
