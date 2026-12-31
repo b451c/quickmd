@@ -1310,9 +1310,12 @@ final class PrintedListTests: XCTestCase {
                 XCTAssertFalse(["\u{200E}", "\u{200F}"].contains(first), "no mark: \(label)")
             }
             // Such an item starts its list: the list stands on the right (#83),
-            // so its text needs no embedding of its own.
+            // so its text needs no embedding of its own; its code spans have
+            // theirs (`TextDirection.embedCode`), only there.
             XCTAssertEqual(hanging.isRightToLeft, turned, label)
-            XCTAssertFalse(hanging.text.runs.contains { $0[TextDirectionAttribute.self] != nil }, label)
+            for run in hanging.text.runs where run[TextDirectionAttribute.self] != nil {
+                XCTAssertTrue(turned && TextDirection.isCode(run), label)
+            }
             let printed = InlineMathSegmenter.pieces(of: hanging.text).compactMap { piece -> String? in
                 if case .math(let latex) = piece.segment { return latex } else { return nil }
             }
