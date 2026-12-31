@@ -236,6 +236,11 @@ enum PrintedLinks {
         /// A table cell's band (nil for any other text): a page of a long
         /// table draws some of its rows only (`BlockLinks.restricted`).
         var band: Band?
+        /// The marker drawn right of it (an item of a list drawn from the
+        /// right edge, #83), which PDFKit reads anywhere: before the text,
+        /// after it, at the page's end. Not in `text`; the lines a place is
+        /// on must hold it (`standsByItsMarker`).
+        var marker: [Unicode.Scalar] = []
         /// Its place in reading order among the block's units: top to bottom,
         /// a row of a table left to right (`place` pairs units that share a
         /// text by it).
@@ -463,6 +468,7 @@ enum PrintedLinks {
         unitsRead.record()
         #endif
         let strings: [(AttributedString, Unit.Band?)]
+        var markers: [AttributedString] = []
         switch block.content {
         case .text(let attributed):
             if block.opensContainer != nil {
@@ -475,6 +481,9 @@ enum PrintedLinks {
                     if case .text(let lines) = piece { return (lines, nil) }
                     return nil
                 }
+            } else if let paragraphs = PrintedText.turnedParagraphs(of: attributed) {
+                strings = paragraphs.map { ($0.text, nil) }
+                markers = paragraphs.map(\.marker)
             } else {
                 strings = [(attributed, nil)]
             }
@@ -532,6 +541,9 @@ enum PrintedLinks {
                             headingsOf: mayHoldQuotedHeading(block) ? block.id : nil)
             unit.band = string.1
             unit.order = index
+            if index < markers.count {
+                unit.marker = markers[index].characters.flatMap(comparable).filter { $0.properties.generalCategory != .format }
+            }
             // A unit holding right-to-left script keeps no link (a recorded
             // limit): PDFKit reads such a line in
             // its own order, and a mirrored word (`שלום` / `םולש`) was found
@@ -984,6 +996,7 @@ enum PrintedLinks {
         }
         let placed = place(units, in: read.text, bounds: { read.bounds(of: $0, on: page) }, breaks: read.breaks,
                            plausible: { oneText(read.pieces(of: $0, on: page), on: page) })
+            .filter { standsByItsMarker($0.0, at: $0.1, in: read, on: page) }
         for (unit, start) in placed { write(unit, at: start, in: read) }
         let missing = units.filter { unit in
             !unit.text.isEmpty && (unit.band == nil || !unit.pictures.isEmpty)
@@ -996,10 +1009,22 @@ enum PrintedLinks {
         // missing ones are written.
         for (unit, start) in place(units, in: lines.text, bounds: { lines.bounds(of: $0, on: page) },
                                    breaks: lines.breaks, plausible: { oneText(lines.pieces(of: $0, on: page), on: page) })
-        where missing.contains(unit) {
+        where missing.contains(unit) && standsByItsMarker(unit, at: start, in: lines, on: page) {
             write(unit, at: start, in: lines)
         }
         return located
+    }
+
+    /// Whether the lines of `unit`'s place at `start` hold its text, its
+    /// marker (`Unit.marker`) and nothing else: its words inside another
+    /// item are not it, even where its own were not read. True without one.
+    static func standsByItsMarker(_ unit: Unit, at start: Int, in read: Reading, on page: PDFPage) -> Bool {
+        guard !unit.marker.isEmpty else { return true }
+        guard let box = read.bounds(of: start..<(start + unit.text.count), on: page) else { return false }
+        let sheet = page.bounds(for: .mediaBox)
+        let lines = CGRect(x: sheet.minX, y: box.minY, width: sheet.width, height: box.height).insetBy(dx: 0, dy: 3)
+        let drawn = (page.selection(for: lines)?.string ?? "").flatMap(comparable)
+        return drawn.map(\.value).sorted() == (unit.text + unit.marker).map(\.value).sorted()
     }
 
     /// Where each of `unit`'s pictures (`Unit.pictures`; the unit placed at
@@ -1256,9 +1281,12 @@ enum PrintedLinks {
         }
         var work = 0
         var occurrences = [[Int]](repeating: [], count: longestFirst.count)
+        // A marker may touch its item's text ("•docs"): the ends of theirs.
+        let touching = longestFirst.map { $0.value.flatMap { [$0.marker.first, $0.marker.last] } }
         Matcher(longestFirst.map(\.key), work: &work).scan(text, work: &work) { needle, start in
             let end = start + longestFirst[needle].key.count
-            if let breaks, !(breaks[start] && (end == text.count || breaks[end])) { return }
+            if let breaks, !((breaks[start] || (start > 0 && touching[needle].contains(text[start - 1])))
+                             && (end == text.count || breaks[end] || touching[needle].contains(text[end]))) { return }
             occurrences[needle].append(start)
         }
         defer {

@@ -308,6 +308,22 @@ enum PrintedText {
         return result
     }
 
+    /// The paragraphs of a text that holds left-to-right items of a list
+    /// drawn from the right edge, each as print draws it, an item's marker
+    /// apart; nil for any other text (`PrintedLinks.units`).
+    static func turnedParagraphs(of attributed: AttributedString) -> [(text: AttributedString, marker: AttributedString)]? {
+        guard attributed.runs.contains(where: { run in
+            run[TextDirectionAttribute.self] == [TextDirectionAttribute.leftToRightEmbedding] && !TextDirection.isCode(run)
+        }), let pieces = pieces(of: attributed) else { return nil }
+        return pieces.map { piece in
+            switch piece {
+            case .hanging(let hanging) where hanging.isRightToLeft: return (hanging.text, hanging.prefix)
+            case .hanging(let hanging): return (hanging.prefix + hanging.text, AttributedString())
+            case .lines(let text), .rightToLeft(let text), .aligned(let text, _): return (text, AttributedString())
+            }
+        }
+    }
+
     /// How print lays out `paragraph`, whose paragraph style is `style`
     /// (`layouts` reads it). Two shapes the renderer gives a style hang:
     /// - a prefix counted at its start (an item's markers, a definition's or
