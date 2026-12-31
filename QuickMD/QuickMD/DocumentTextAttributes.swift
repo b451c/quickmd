@@ -56,6 +56,9 @@ extension AttributeScopes {
         /// (`TitleScriptRoomAttribute`, 1.18): its first line takes the
         /// room of all its scripts.
         let titleScriptRoom: TitleScriptRoomAttribute
+        /// A key of the keyboard (`KeyCapAttribute`, 1.19): what its outline
+        /// is drawn around.
+        let keyCap: KeyCapAttribute
     }
 
     var documentText: DocumentTextAttributes.Type { DocumentTextAttributes.self }

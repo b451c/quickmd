@@ -1,0 +1,173 @@
+import AppKit
+import SwiftUI
+
+/// On the text of a key of the keyboard (`<kbd>`, #68 T7, 1.19): its number
+/// in its inline text, from 1, so two keys side by side stay two. 0 on the
+/// character before a key, which only holds the air on the key's left
+/// (`KeyCap.setAir`): copy takes the air off both (`DocumentCopyBuilder`).
+enum KeyCapAttribute: AttributedStringKey {
+    typealias Value = Int
+    static let name = "qmdKeyCap"
+}
+
+extension NSAttributedString.Key {
+    static let keyCap = NSAttributedString.Key(KeyCapAttribute.name)
+}
+
+/// The look of a key: its letters in the code face inside a rounded outline
+/// in their own ink. Drawing only: no character is added and no line changes
+/// its height. The window's; print draws a key as it draws code (`kern`).
+enum KeyCap {
+    /// The air between a key's letters (`size` points) and its outline's outer edge.
+    static func air(_ size: CGFloat) -> CGFloat { (size * 0.27).rounded() }
+
+    /// How far a key's outline reaches above and below its letters' baseline.
+    static func rise(_ size: CGFloat) -> (above: CGFloat, below: CGFloat) { (size * 0.95, size * 0.3) }
+
+    static func draw(_ box: CGRect, ink: NSColor, in context: CGContext) {
+        let line = box.insetBy(dx: 0.5, dy: 0.5)
+        guard line.width > 0, line.height > 0 else { return }
+        let radius = min(box.height * 0.22, line.width / 2)
+        context.saveGState()
+        context.setLineWidth(1)
+        context.setStrokeColor(ink.withAlphaComponent(ink.alphaComponent * 0.4).cgColor)
+        context.addPath(CGPath(roundedRect: line, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        context.strokePath()
+        context.restoreGState()
+    }
+
+    // MARK: The text
+
+    /// Makes `text` (already in the code face) the letters of key `number`.
+    /// Its ground is clear, not missing: a ground is what tells the code face
+    /// from the body's where a look is derived again (`MarkdownRenderer
+    /// .boldLook`, `footnoteLook`). AppKit's scope alone: print reads
+    /// SwiftUI's, which keeps the code span's look.
+    static func mark(_ text: inout AttributedString, number: Int) {
+        text[KeyCapAttribute.self] = number
+        text[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] = .clear
+    }
+
+    /// The air around every key of `text`, by each key's own size: kerning
+    /// after its last character and after the one before it. Set anew each
+    /// time a look changes the sizes.
+    static func setAir(in text: inout AttributedString) {
+        var airs: [(end: AttributedString.Index, points: CGFloat, inKey: Bool)] = []
+        var last = (key: 0, air: CGFloat(0))
+        for run in text.runs {
+            let key = run[KeyCapAttribute.self] ?? 0
+            let size = run.appKitFont?.pointSize ?? 0
+            let next = (key: key, air: key > 0 ? air(size) : 0)
+            if next.key != last.key, run.range.lowerBound > text.startIndex {
+                airs.append((run.range.lowerBound, last.air + next.air, last.key > 0))
+            }
+            last = next
+        }
+        if last.key > 0 { airs.append((text.endIndex, last.air, true)) }
+        for air in airs {
+            let start = text.characters.index(before: air.end)
+            guard !text.characters[start].isNewline else { continue }
+            kern(start..<air.end, by: air.points, in: &text)
+            if !air.inKey { text[start..<air.end][KeyCapAttribute.self] = 0 }
+        }
+    }
+
+    /// The air before a key that opens an item's text at `start`, after the
+    /// marker (or the indent) only the first line has: kerning on that
+    /// prefix's last character, so the outline starts where the text does.
+    static func setAir(before start: AttributedString.Index, in text: inout AttributedString) {
+        guard start < text.endIndex, case let key = text.runs[start], (key[KeyCapAttribute.self] ?? 0) > 0,
+              let font = key.appKitFont else { return }
+        let last = text.characters.index(before: start)..<start
+        kern(last, by: (text[last].appKit.kern ?? 0) + air(font.pointSize), in: &text)
+        text[last][KeyCapAttribute.self] = 0
+    }
+
+    /// AppKit's kerning alone. SwiftUI's is written too, as none: where a
+    /// text has none of its own, a `Text` (print) reads AppKit's.
+    private static func kern(_ range: Range<AttributedString.Index>, by points: CGFloat, in text: inout AttributedString) {
+        text[range].appKit.kern = points
+        if text[range].swiftUI.kern == nil { text[range].swiftUI.kern = 0 }
+    }
+
+    // MARK: The window
+
+    /// How far a window's line that starts with a key moves right, so the
+    /// key's outline starts where the other lines' text does (the line rule,
+    /// `TaskBoxLine`): its air, or what the line has left after its last
+    /// letter. Not in a table's cell, whose padding holds the outline.
+    static func roomAtLineStart(in text: NSAttributedString, line: NSRange, fragment: NSRect, used: NSRect) -> CGFloat {
+        guard line.length > 0, line.location < text.length,
+              (text.attribute(.keyCap, at: line.location, effectiveRange: nil) as? Int ?? 0) > 0,
+              let font = text.attribute(.font, at: line.location, effectiveRange: nil) as? NSFont else { return 0 }
+        let style = text.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle
+        guard style?.textBlocks.isEmpty ?? true else { return 0 }
+        let wanted = air(font.pointSize) - (used.minX - fragment.minX)
+        var end = used.maxX
+        if fragment.maxX - end < wanted {
+            // A wrapped line's last space may go past the edge: nobody sees it.
+            let seen = withoutEndSpace(line, in: text.string as NSString)
+            if seen.length < line.length, !text.containsAttachments(in: seen) {
+                let letters = CTLineCreateWithAttributedString(text.attributedSubstring(from: seen))
+                end = min(end, used.minX + CTLineGetTypographicBounds(letters, nil, nil, nil))
+            }
+        }
+        return max(min(wanted, fragment.maxX - end), 0)
+    }
+
+    /// `range` of `text` without the white space at its end.
+    static func withoutEndSpace(_ range: NSRange, in text: NSString) -> NSRange {
+        let last = text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards, range: range)
+        return NSRange(location: range.location, length: last.location == NSNotFound ? 0 : NSMaxRange(last) - range.location)
+    }
+}
+
+extension DocumentSelectionLayoutManager {
+    /// The outlines of the keys among `glyphs`: over their grounds, the
+    /// selection and a Find match, under the letters. A text without a key
+    /// pays one check: it has no line rule (`TaskBoxLine.marks`).
+    func drawKeyCaps(forGlyphRange glyphs: NSRange, at origin: NSPoint) {
+        guard delegate != nil, let storage = textStorage, let context = NSGraphicsContext.current?.cgContext else { return }
+        let drawn = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        storage.enumerateAttribute(.keyCap, in: drawn) { value, part, _ in
+            guard let number = value as? Int, number > 0,
+                  let font = storage.attribute(.font, at: part.location, effectiveRange: nil) as? NSFont else { return }
+            let ink = storage.attribute(.foregroundColor, at: part.location, effectiveRange: nil) as? NSColor ?? .textColor
+            var key = NSRange()   // the whole key, whatever part of it is drawn
+            _ = storage.attribute(.keyCap, at: part.location, longestEffectiveRange: &key,
+                                  in: NSRange(location: 0, length: storage.length))
+            // Its last character holds the next key's air too, when that one
+            // follows at once.
+            let air = KeyCap.air(font.pointSize), rise = KeyCap.rise(font.pointSize)
+            let spare = max((storage.attribute(.kern, at: NSMaxRange(key) - 1, effectiveRange: nil) as? CGFloat ?? 0) - air, 0)
+            let end = NSMaxRange(key)
+            key = glyphRange(forCharacterRange: key, actualCharacterRange: nil)
+            var glyph = key.location
+            while glyph < NSMaxRange(key) {
+                var line = NSRange()
+                let fragment = lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line, withoutAdditionalLayout: true)
+                    .offsetBy(dx: origin.x, dy: origin.y)
+                let baseline = fragment.minY + location(forGlyphAt: glyph).y
+                // A key the line breaks ends at its last letter there.
+                var piece = characterRange(forGlyphRange: NSIntersectionRange(key, line), actualGlyphRange: nil)
+                let broken = NSMaxRange(piece) < end
+                if broken { piece = KeyCap.withoutEndSpace(piece, in: storage.string as NSString) }
+                let letters = glyphRange(forCharacterRange: piece, actualCharacterRange: nil)
+                for rect in lineGlyphRects(forGlyphRange: letters, origin: origin).rects {
+                    // Inside the line (the text ends with the last one), on
+                    // whole device pixels: a sharp line at 1x too.
+                    let left = max(rect.minX - air, origin.x)
+                    let right = min(rect.maxX + (broken ? air : -spare), fragment.maxX)
+                    let top = max(baseline - rise.above, fragment.minY)
+                    let box = context.convertToDeviceSpace(
+                        CGRect(x: left, y: top, width: right - left,
+                               height: min(baseline + rise.below, fragment.maxY) - top))
+                    let x = box.minX.rounded(), y = box.minY.rounded()
+                    KeyCap.draw(context.convertToUserSpace(CGRect(x: x, y: y, width: box.maxX.rounded() - x,
+                                                                  height: box.maxY.rounded() - y)), ink: ink, in: context)
+                }
+                glyph = NSMaxRange(line)
+            }
+        }
+    }
+}

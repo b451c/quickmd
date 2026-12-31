@@ -2,6 +2,12 @@ import Foundation
 import SwiftUI
 import AppKit
 
+extension AttributedString.Runs.Run {
+    /// The font the text views draw the run with. One reading: the SDK calls
+    /// `NSFont` not `Sendable`, so each place that asks for it is a warning.
+    var appKitFont: NSFont? { self[AttributeScopes.AppKitAttributes.FontAttribute.self] }
+}
+
 // MARK: - Dual-Scope Styling
 //
 // Rendered AttributedStrings travel down TWO pipelines:
@@ -2068,12 +2074,13 @@ struct MarkdownRenderer: Sendable {
             let ratio: CGFloat = isCode ? 13.0 / 14.0 : run[FootnoteNumberAttribute.self] != nil ? 11.0 / 14.0 : 1
             let script = run[ScriptAttribute.self]
             // A slant synthesized for a family without italics counts too.
-            let italic = run[AttributeScopes.AppKitAttributes.FontAttribute.self].map(DocumentFonts.isItalic) ?? false
+            let italic = run.appKitFont.map(DocumentFonts.isItalic) ?? false
             piece.setDualFont(size: size * ratio * (script?.place.sizeFactor ?? 1), bold: true, italic: italic,
                               monospaced: isCode, fonts: theme.fonts)
             if let script { piece.setDualScript(ScriptRun(place: script.place, base: size)) }
             result.append(piece)
         }
+        if title.runs.contains(where: { $0[KeyCapAttribute.self] != nil }) { KeyCap.setAir(in: &result) }
         return result
     }
 
@@ -2095,7 +2102,7 @@ struct MarkdownRenderer: Sendable {
         for run in text.runs {
             var piece = AttributedString(text[run.range])
             let isCode = run[AttributeScopes.AppKitAttributes.BackgroundColorAttribute.self] != nil
-            let font = run[AttributeScopes.AppKitAttributes.FontAttribute.self]
+            let font = run.appKitFont
             let size = font.map { $0.pointSize * ratio } ?? scaled(12)
             if let font {
                 let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
@@ -2117,6 +2124,7 @@ struct MarkdownRenderer: Sendable {
             }
             result.append(piece)
         }
+        if text.runs.contains(where: { $0[KeyCapAttribute.self] != nil }) { KeyCap.setAir(in: &result) }
         return result
     }
 
@@ -4779,7 +4787,10 @@ struct MarkdownRenderer: Sendable {
         attr[AttributeScopes.AppKitAttributes.ParagraphStyleAttribute.self] = style
         guard let textStart = attr.characters.index(attr.startIndex, offsetBy: prefixLength,
                                                     limitedBy: attr.endIndex) else { return }
-        if prefixLength > 0 { attr[HangingPrefixLengthAttribute.self] = prefixLength }
+        if prefixLength > 0 {
+            attr[HangingPrefixLengthAttribute.self] = prefixLength
+            KeyCap.setAir(before: textStart, in: &attr)
+        }
         TextDirection.embedRightToLeft(&attr, textStart..<attr.endIndex)
     }
 
@@ -5695,6 +5706,8 @@ struct MarkdownRenderer: Sendable {
         var link = -1
         /// Inside `<code>` or `<kbd>` (`HTMLInlineTag`): the code-span look.
         var code = false
+        /// Which `<kbd>` pair the text is the key of (`keyNumbers`), 0 outside.
+        var key = 0
         /// Inside `<sup>` / `<sub>` pairs drawn as scripts: where they put
         /// the node (`scriptPlaces`).
         var script: ScriptPlace? = nil
@@ -5716,9 +5729,9 @@ struct MarkdownRenderer: Sendable {
             }
         }
         // Inline HTML tags (`HTMLInlineTag`): `<b>` / `<strong>` and `<i>` /
-        // `<em>` add to the same arrays `**` and `*` fill; `<code>` and,
-        // for now, `<kbd>` (a key cap is a look the owner decides on a
-        // board) are the code-span look. Nothing to do for text without tags.
+        // `<em>` add to the same arrays `**` and `*` fill; `<code>` and
+        // `<kbd>` are the code-span look, a key in an outline instead of on
+        // the chip (`KeyCap`). Nothing to do for text without tags.
         var code: [Int] = []
         if !parse.tagSpans.isEmpty {
             code = [Int](repeating: 0, count: nodes.count + 1)
@@ -5731,6 +5744,8 @@ struct MarkdownRenderer: Sendable {
                 }
             }
         }
+        let keys = parse.tagSpans.contains { $0.meaning == .kbd }
+            ? Self.keyNumbers(parse.tagSpans, nodeCount: nodes.count) : []
         // `<sup>` / `<sub>` pairs drawn as scripts: each node's place.
         let scripts = parse.hasScripts ? Self.scriptPlaces(parse.tagSpans, nodeCount: nodes.count) : []
         #if DEBUG
@@ -5789,6 +5804,7 @@ struct MarkdownRenderer: Sendable {
             if !code.isEmpty { depth.code += code[index] }
             styles.append(InlineStyle(bold: depth.strong > 0, italic: depth.emphasis > 0,
                                       strikethrough: depth.strike > 0, link: linkOf[index], code: depth.code > 0,
+                                      key: keys.isEmpty ? 0 : keys[index],
                                       script: scripts.isEmpty ? nil : scripts[index]))
         }
         // Whether a link sits INSIDE emphasis (only option A draws it in the
@@ -5815,7 +5831,9 @@ struct MarkdownRenderer: Sendable {
         var drawnLength = 0
         var pendingLength = 0
         var anchorPositions: [(position: Int, names: [String])] = []
-        func appendDrawn(_ attr: AttributedString) {
+        func appendDrawn(_ attr: AttributedString, _ style: InlineStyle) {
+            var attr = attr
+            if style.key > 0 { KeyCap.mark(&attr, number: style.key) }
             result.append(attr)
             if !anchors.isEmpty { drawnLength += Self.utf16Length(attr) }
         }
@@ -5841,7 +5859,7 @@ struct MarkdownRenderer: Sendable {
                     if pendingStyle.code { attr.setDualBackground(theme.codeBackgroundColor) }
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
                     place(&attr, .body, pendingStyle)
-                    appendDrawn(attr)
+                    appendDrawn(attr, pendingStyle)
                 }
                 if !email.isEmpty {
                     let address = String(decoded[email])
@@ -5849,7 +5867,7 @@ struct MarkdownRenderer: Sendable {
                     restyle(&attr, .body, pendingStyle)
                     finish(&attr, pendingStyle, parse.links, linkInEmphasis)
                     place(&attr, .body, pendingStyle)
-                    appendDrawn(attr)
+                    appendDrawn(attr, pendingStyle)
                 }
                 start = email.upperBound
             }
@@ -5883,12 +5901,13 @@ struct MarkdownRenderer: Sendable {
                 restyle(&attr, font, style)
                 finish(&attr, style, parse.links, linkInEmphasis)
                 place(&attr, font, style)
-                appendDrawn(attr)
+                appendDrawn(attr, style)
             case .hidden:
                 continue
             }
         }
         flushText()
+        if !keys.isEmpty { KeyCap.setAir(in: &result) }
         if !anchorPositions.isEmpty, drawnLength > 0 {
             Self.markAnchors(anchorPositions, in: &result)
         }
@@ -6018,6 +6037,26 @@ struct MarkdownRenderer: Sendable {
     private func place(_ attr: inout AttributedString, _ font: AtomFont, _ style: InlineStyle) {
         guard let script = style.script, font.takesScriptLook else { return }
         attr.setDualScript(ScriptRun(place: script, base: scaled(14)))
+    }
+
+    /// The key each node belongs to, from 1 in the order the `<kbd>` pairs
+    /// close; 0: none. A pair around other pairs (`<kbd><kbd>Ctrl</kbd> +
+    /// <kbd>C</kbd></kbd>`, HTML's way to write a combination) is no key:
+    /// the ones inside it are. Spans come in the order they close, so such a
+    /// pair starts no later than the `<kbd>` closed before it, and no node is
+    /// visited twice.
+    private static func keyNumbers(_ spans: [TagSpan], nodeCount: Int) -> [Int] {
+        var keys = [Int](repeating: 0, count: nodeCount)
+        var number = 0
+        var lastStart = -1
+        for span in spans where span.meaning == .kbd {
+            if span.start > lastStart {
+                number += 1
+                for node in span.start..<span.end { keys[node] = number }
+            }
+            lastStart = max(lastStart, span.start)
+        }
+        return keys
     }
 
     /// Where `<sup>` / `<sub>` pairs drawn as scripts put each node
