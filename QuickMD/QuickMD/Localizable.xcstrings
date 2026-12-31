@@ -1912,8 +1912,12 @@
         }
       }
     },
+    "Documents already open stay as they are. Separate windows take full effect after restarting QuickMD. Press ⇧⌘R or Esc to leave Reading Mode." : {
+
+    },
     "Documents already open stay as they are. Takes full effect after restarting QuickMD." : {
       "comment" : "Settings ▸ General ▸ Windows, small print under the checkbox.",
+      "extractionState" : "stale",
       "localizations" : {
         "pl" : {
           "stringUnit" : {
@@ -3313,6 +3317,9 @@
           }
         }
       }
+    },
+    "Open documents in Reading Mode" : {
+
     },
     "Open documents in separate windows" : {
       "comment" : "Settings ▸ General ▸ Windows: checkbox (windows instead of tabs).",
