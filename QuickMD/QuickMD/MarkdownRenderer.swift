@@ -4772,8 +4772,8 @@ struct MarkdownRenderer: Sendable {
     /// One rule for every item, nested, ordered, task, in a quote or an
     /// alert, an item's heading row, its later paragraphs and rules, and a
     /// definition's body; text in a left-to-right script lays out exactly
-    /// as before. A right-to-left document layout (marker at the right
-    /// edge) is a feature of its own, not this.
+    /// as before. A LIST that starts right to left is laid out here all the
+    /// same and turned once whole (`turnedRightToLeft`, #83).
     ///
     /// The TEXT after the prefix reads in its own direction: when its first
     /// strong letter is right to left it is a right-to-left embedding inside

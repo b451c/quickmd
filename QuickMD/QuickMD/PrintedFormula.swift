@@ -750,7 +750,7 @@ enum PrintedFormula {
             /// when the two agree, theirs, else its text's. Its text's direction:
             /// the window's right-to-left embedding (`TextDirectionAttribute`,
             /// `embedded`: print gives that part of the `Text` the window's
-            /// direction, `PrintedText.leftToRight`), else the `Text`'s own (its
+            /// direction, `PrintedText.directed`), else the `Text`'s own (its
             /// first strong character). And how the words on each side of it
             /// read (`before`, `after`): as their nearest strong character on
             /// the line, else as its text. And the run of text right beside it

@@ -2194,13 +2194,14 @@ final class RightToLeftPrintedItemTests: XCTestCase {
 
     /// A bullet, a numbered and a task item whose text starts in Hebrew, one
     /// in Arabic, and a Hebrew and an Arabic footnote: on the printed page the
-    /// marker (the note's number) is left of the text; the text runs right
-    /// to left as the window embeds it — zq01 RIGHT of zq02, the full stop at
-    /// the LEFT end of the words — and starts (its full stop) where an
-    /// English twin's text starts. The lines' starts and ends against the
+    /// item's marker is RIGHT of the text (#83) and the note's number left of
+    /// it; the text runs right to left — zq01 RIGHT of zq02, the full stop at
+    /// the LEFT end of the words. The item's text is as far from the
+    /// column's right edge as an English twin's from its left; the note's
+    /// starts (its full stop) where the twin's text starts. The lines' starts and ends against the
     /// window's: `PrintedListTests.testARightToLeftItemOrNotePrintsAsTheWindowDrawsIt`.
     @MainActor
-    func testARightToLeftItemOrNotePrintsItsMarkerLeftOfItsText() async throws {
+    func testARightToLeftItemOrNotePrintsItsMarkerWhereItReadsFrom() async throws {
         let item = { (marker: String, words: String) in "\(marker) \(words)\n" }
         let note = { (_: String, words: String) in "Cited[^1].\n\n[^1]: \(words)\n" }
         let cases: [(document: (String, String) -> String, marker: String, first: String)] = [
@@ -2220,8 +2221,9 @@ final class RightToLeftPrintedItemTests: XCTestCase {
             }
             XCTAssertGreaterThan(one.minX, two.minX, "right to left: zq01 right of zq02: \(label)")
             XCTAssertLessThan(twinOne.minX, twinTwo.minX, "the English twin left to right: \(label)")
-            // The line's characters: the marker's, then the text's, the full
-            // stop the rightmost "." (an ordered marker's dot is further left).
+            let isNote = marker == "note"
+            // The line's characters: the marker's and the text's; the full
+            // stop is the "." furthest from the marker (a number has one too).
             let characters = try await exportedCharacters(document(marker, "\(first) zq01 עולם zq02."))
             let twinCharacters = try await exportedCharacters(document(marker, "hello zq01 world zq02."))
             func line(_ characters: [(character: Character, box: CGRect)], at y: CGFloat, height: CGFloat)
@@ -2230,16 +2232,20 @@ final class RightToLeftPrintedItemTests: XCTestCase {
             }
             let printed = line(characters, at: one.midY, height: one.height)
             let letters = printed.filter { $0.character.isLetter }
-            guard let stop = printed.filter({ $0.character == "." }).max(by: { $0.box.minX < $1.box.minX }),
-                  let leftmostLetter = letters.map(\.box.minX).min() else {
+            let stops = printed.filter { $0.character == "." }.sorted { $0.box.minX < $1.box.minX }
+            guard let stop = isNote ? stops.last : stops.first,
+                  let leftmostLetter = letters.map(\.box.minX).min(), let textEnd = letters.map(\.box.maxX).max() else {
                 XCTFail("the line printed: \(label)"); continue
             }
             XCTAssertLessThanOrEqual(stop.box.maxX, leftmostLetter + 0.5, "the full stop at the left end: \(label)")
-            let markers = printed.filter { !$0.character.isLetter && $0.box.maxX < stop.box.minX - 0.5 }
-            XCTAssertFalse(markers.isEmpty, "the marker printed, left of the text: \(label)")
+            let markers = printed.filter {
+                !$0.character.isLetter && (isNote ? $0.box.maxX < stop.box.minX - 0.5 : $0.box.minX > textEnd - 0.5)
+            }
+            XCTAssertFalse(markers.isEmpty, "the marker printed, on the side the line starts: \(label)")
             let twinLine = line(twinCharacters, at: twinOne.midY, height: twinOne.height)
             let twinStart = twinLine.filter { $0.character.isLetter }.map(\.box.minX).min() ?? -1
-            XCTAssertEqual(stop.box.minX, twinStart, accuracy: 1, "the text column: \(label)")
+            // US Letter is 612 pt wide, its margins equal.
+            XCTAssertEqual(isNote ? stop.box.minX : 612 - textEnd, twinStart, accuracy: 1, "the text column: \(label)")
         }
     }
 
@@ -2255,7 +2261,7 @@ final class RightToLeftPrintedItemTests: XCTestCase {
     /// .testEveryLineAfterAHardBreakReadsInItsOwnDirection`): a `Text` is
     /// ONE bidi paragraph, so print gives each part between breaks an
     /// isolate of its own direction when they differ
-    /// (`PrintedText.leftToRight`). The Hebrew line: its full stop left of
+    /// (`PrintedText.directed`). The Hebrew line: its full stop left of
     /// its letters, its first word rightmost; the English line: its full
     /// stop right of its letters, left to right. Items and notes, both
     /// orders. No control character reaches the page's text.
@@ -2552,7 +2558,15 @@ final class RightToLeftPrintedItemTests: XCTestCase {
                 let measured = BlockHeightMeasurer.measure(blocks: blocks, theme: theme, fontScale: 1,
                                                            contentWidth: PrintedListTests.column, math: .swiftMath)
                 let block = try XCTUnwrap(blocks.last, label)
-                let string = try XCTUnwrap(measured.converted[block.id] ?? measured.tables[block.id]?.string, label)
+                var string = try XCTUnwrap(measured.converted[block.id] ?? measured.tables[block.id]?.string, label)
+                if block.drawnAlignment == .right {
+                    // The heading's view lines its text up (`drawnAlignment`), the measured string does not say it.
+                    let style = NSMutableParagraphStyle()
+                    style.alignment = .right
+                    let lined = NSMutableAttributedString(attributedString: string)
+                    lined.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: lined.length))
+                    string = lined
+                }
                 // The lines of the case, in the source's order: for each, the
                 // first line after the last one found that holds its anchor;
                 // a note's number ("1.") and the window's ↩ are not its text.

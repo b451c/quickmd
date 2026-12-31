@@ -2197,7 +2197,7 @@ enum PrintableMath {
 /// isolates (`PrintedText.FirstStrongScan`), and a printed source is an
 /// embedding whose letters count (`PrintableMath.printedSource`). So the
 /// formulas that come before every strong character of their paragraph —
-/// outside isolates (`PrintedText.leftToRight` and `naturalLines` give an
+/// outside isolates (`PrintedText.directed` and `naturalLines` give an
 /// isolate its direction; a mark they put first is strong) and outside
 /// formulas — LEAD it, and the first of them printed as its source opens
 /// it with a right-to-left mark when the paragraph's first strong letter
