@@ -102,6 +102,10 @@ import SwiftUI
 /// the group attaches to its last real atom (`lastAtom(of:)`; control: the
 /// script test). `mathListToString` writes the markers as braces (control:
 /// written as nothing fails the copies test's round trip).
+/// v1.19: a formula has three letter sizes (`MTTypesetter.font(_:from:to:)`
+/// alone changes a size, from `MTFont.formulaSize`; `styleFont` is the list's
+/// font; upstream's `getStyleSize` is gone, its six callers scaled a scaled
+/// font); pins and their controls in `MathScriptSizeTests`.
 final class MathEngineTests: XCTestCase {
 
     // MARK: - Fixtures
