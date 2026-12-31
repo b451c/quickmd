@@ -1109,6 +1109,120 @@ final class SourceEditorControllerTests: XCTestCase {
         }
     }
 
+    // MARK: - Font fallback
+
+    /// Scripts the monospaced code font has no glyphs for.
+    private let fallbackText = "中文 日本語 かな 한국어 שלום مرحبا 😀"
+
+    /// Every visible character of the buffer is drawn: a real glyph (0 is
+    /// "not in this font") of its own — a character without one is folded
+    /// into the glyph before it — some width, and the font size of `scale`.
+    private func assertEveryCharacterIsDrawn(_ controller: SourceEditorController, scale: Double = 1,
+                                             _ label: String, line: UInt = #line) {
+        let storage = controller.textView.textStorage!
+        let layoutManager = controller.textView.layoutManager!
+        let container = controller.textView.textContainer!
+        layoutManager.ensureLayout(for: container)
+        let string = storage.string as NSString
+        var index = 0
+        while index < string.length {
+            let range = string.rangeOfComposedCharacterSequence(at: index)
+            index = NSMaxRange(range)
+            let character = string.substring(with: range)
+            guard !character.allSatisfy(\.isWhitespace) else { continue }
+            let name = "\(label): \(character) at \(range.location)"
+            let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            XCTAssertEqual(layoutManager.characterIndexForGlyph(at: glyphs.location), range.location,
+                           name, line: line)
+            XCTAssertNotEqual(layoutManager.cgGlyph(at: glyphs.location), 0, name, line: line)
+            XCTAssertGreaterThan(layoutManager.boundingRect(forGlyphRange: glyphs, in: container).width, 1,
+                                 name, line: line)
+            let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+            XCTAssertEqual(font?.pointSize ?? 0, BlockLayout.Code.codeFontSize * scale, accuracy: 0.01,
+                           name, line: line)
+        }
+    }
+
+    /// Every way text enters the buffer keeps the fallback font AppKit picks
+    /// for characters the code font lacks; without it they are invisible.
+    func testEditedTextOutsideTheCodeFontIsDrawn() {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("QuickMDTests.SourceEditor.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        func paste(_ string: String, into controller: SourceEditorController) {
+            pasteboard.clearContents()
+            pasteboard.setString(string, forType: .string)
+            userAction(controller) { _ = controller.textView.readSelection(from: pasteboard, type: .string) }
+        }
+        let text = fallbackText
+        let edits: [(label: String, result: String, edit: (SourceEditorController) -> Void)] = [
+            ("typing", "ab \(text)", { self.type($0, text) }),
+            ("paste", "ab \(text)", { paste(text, into: $0) }),
+            ("CRLF paste", "ab \(text)\n\(text)", { paste("\(text)\r\n\(text)", into: $0) }),
+            ("replaceAll", text, { $0.replaceAll(with: text) }),
+            ("multi-range CR", "\(text)\n \(text)\n", { controller in
+                let ranges = [0, 1].map { NSValue(range: NSRange(location: $0, length: 1)) }
+                self.userAction(controller) {
+                    _ = controller.textView.shouldChangeText(inRanges: ranges,
+                                                             replacementStrings: ["\(text)\r\n", " \(text)\r"])
+                }
+                controller.textView.setSelectedRange(NSRange(location: controller.length - 1, length: 1))
+                self.userAction(controller) { controller.textView.delete(nil) }
+            }),
+        ]
+        var courier = light
+        courier.fonts = DocumentFonts(code: "Courier New")
+        for (theme, face) in [(light, "system"), (courier, "Courier New")] {
+            for (label, result, edit) in edits {
+                let (controller, _, _) = makeEditor("ab ", style: style(theme))
+                controller.textView.setSelectedRange(NSRange(location: 3, length: 0))
+                edit(controller)
+                XCTAssertEqual(controller.text, result, label)
+                assertEveryCharacterIsDrawn(controller, "\(face), \(label)")
+                controller.undoManager.undo()
+                controller.undoManager.redo()
+                XCTAssertEqual(controller.text, result, label)
+                assertEveryCharacterIsDrawn(controller, "\(face), \(label), redone")
+            }
+        }
+    }
+
+    /// Text brought back by undo after a zoom and a theme change has the
+    /// current size and colour AND its fallback fonts.
+    func testUndoAfterARestyleDrawsTextOutsideTheCodeFont() {
+        let (controller, _, _) = makeEditor("ab \(fallbackText)")
+        controller.textView.setSelectedRange(NSRange(location: 3, length: controller.length - 3))
+        userAction(controller) { controller.textView.delete(nil) }
+        controller.apply(style: style(dark, scale: 2))
+        controller.undoManager.undo()
+        XCTAssertEqual(controller.text, "ab \(fallbackText)")
+        assertEveryCharacterIsDrawn(controller, scale: 2, "undone")
+        let storage = controller.textView.textStorage!
+        for index in 0..<storage.length {
+            assertSameColor(storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor,
+                            dark.textColor, appearance: NSAppearance(named: .darkAqua))
+        }
+    }
+
+    /// An input method's composition is drawn in the current size, and stays
+    /// drawn once committed.
+    func testComposedTextOutsideTheCodeFontIsDrawn() {
+        let (controller, _, _) = makeEditor("ab ", style: style(scale: 2))
+        let view = controller.textView
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        userAction(controller) {
+            view.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        XCTAssertEqual(view.markedRange(), NSRange(location: 3, length: 2))
+        assertEveryCharacterIsDrawn(controller, scale: 2, "composing")
+        userAction(controller) {
+            view.insertText("中文", replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        XCTAssertFalse(view.hasMarkedText())
+        XCTAssertEqual(controller.text, "ab 中文")
+        assertEveryCharacterIsDrawn(controller, scale: 2, "committed")
+    }
+
     func testPastedCRTextUndoIsNamedPaste() {
         let (controller, _, _) = makeEditor("start ")
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("QuickMDTests.SourceEditor.\(UUID().uuidString)"))
