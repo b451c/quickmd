@@ -299,7 +299,7 @@ Donations help pay for the qmd.app server - [see the goal on qmd.app](https://qm
 
 ## Roadmap
 
-What has shipped, release by release, is in the [CHANGELOG](QuickMD/CHANGELOG.md). What is planned for the next version is listed in [this issue](https://github.com/b451c/quickmd/issues/76): comment there, or open a new issue if something is missing for you.
+What has shipped, release by release, is in the [CHANGELOG](QuickMD/CHANGELOG.md). What is planned for the next version is listed in [this issue](https://github.com/b451c/quickmd/issues/87): comment there, or open a new issue if something is missing for you.
 
 ## Translations
 

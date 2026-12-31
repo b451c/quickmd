@@ -1,6 +1,6 @@
 cask "quickmd" do
-  version "1.18.1"
-  sha256 "aff286127935fdec8b0134d1a0886be0b88c0fd82832d4a9f6ec9140932f2ba2"
+  version "1.19.0"
+  sha256 "9de6b37b29c4efb7cb91a900825a90c9dfadb0a1f4fe8372d0681283e8fe2eb8"
 
   url "https://github.com/b451c/quickmd/releases/download/v#{version}/QuickMD-v#{version}.zip"
   name "QuickMD"
