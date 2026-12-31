@@ -1714,6 +1714,7 @@ struct MarkdownBlockParser: Sendable {
                         $0.map { ReferenceLinks.inlined($0, definitions: referenceDefinitions, footnoteIds: listedFootnoteIds) }
                     }
                 }
+                if !table.ids.isEmpty { anchorsBefore[blocks.count, default: []] += table.ids }
                 blocks.append(.table(index: blockIndex, headers: headers, rows: rows, alignments: table.alignments,
                                      style: table.style, sourceLine: sourceLine,
                                      bodySourceLines: table.bandLines + [table.end]))
@@ -9773,6 +9774,11 @@ extension MarkdownBlockParser {
         /// next block's (a definition or a comment between them has no
         /// block): what Source Edit's hint reads a band's lines from.
         let bandLines: [Int]
+        /// The `id`s of its tags (`<table>`, sections, rows, cells) in
+        /// reading order, as a layout table's are read (`HTMLBlockSyntax
+        /// .anchorName(ofValue:)`, constraint 40): targets of `#id` links
+        /// that the cells' text no longer holds.
+        var ids: [String] = []
     }
 
     #if DEBUG
@@ -9949,6 +9955,7 @@ extension MarkdownBlockParser {
         var heads = 0
         var opened = false
         var closedAt: Int?
+        var ids: [String] = []
         // The line being read.
         var at = index
 
@@ -9995,6 +10002,9 @@ extension MarkdownBlockParser {
                 }
                 guard take(text[start..<range.lowerBound]) else { return nil }
                 start = range.upperBound
+                if !tag.isClosing, let id = tag.attributes["id"].flatMap(HTMLBlockSyntax.anchorName(ofValue:)) {
+                    ids.append(id)
+                }
                 if tag.name == "table" {
                     if tag.isClosing {
                         guard opened else { return nil }
@@ -10069,7 +10079,7 @@ extension MarkdownBlockParser {
                 return header.cells[column].align ?? header.align ?? .leading
             }
             return HTMLDataTable(headers: [], rows: padded, alignments: alignments, style: .headerlessGrid,
-                                 end: closer + 1, bandLines: rows.map(\.line))
+                                 end: closer + 1, bandLines: rows.map(\.line), ids: ids)
         }
         let columns = header.cells.count
         let body = rows.dropFirst()
@@ -10099,7 +10109,7 @@ extension MarkdownBlockParser {
             return .leading
         }
         return HTMLDataTable(headers: headers, rows: bodyRows, alignments: alignments, style: .grid, end: closer + 1,
-                             bandLines: rows.map(\.line))
+                             bandLines: rows.map(\.line), ids: ids)
     }
 
     /// Whether a text-only table without a header row (`htmlDataTable`,

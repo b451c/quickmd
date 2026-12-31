@@ -3405,6 +3405,8 @@ struct MarkdownRenderer: Sendable {
         let alignments: [TextAlignment]
         var style = TableStyle.grid
         var isHTML = false
+        /// The `id`s of an HTML table's tags (`HTMLDataTable.ids`).
+        var ids: [String] = []
     }
 
     #if DEBUG
@@ -3436,7 +3438,7 @@ struct MarkdownRenderer: Sendable {
                                    hasDollars: Bool) -> [Int: BodyTable]? {
         var tables = html.mapValues {
             BodyTable(end: $0.end, headers: $0.headers, rows: $0.rows, alignments: $0.alignments, style: $0.style,
-                      isHTML: true)
+                      isHTML: true, ids: $0.ids)
         }
         guard raw.count > 1, holdsByte(UInt8(ascii: "|"), in: content) else { return tables.isEmpty ? nil : tables }
         var standIns: [Bool]?
@@ -3594,6 +3596,7 @@ struct MarkdownRenderer: Sendable {
         for entry in joined {
             placeFormulas(before: entry.first)
             if let table = tables?[entry.first] {
+                if !table.ids.isEmpty { anchors?(entry.first, table.ids) }
                 result.append((.table(table), entry.first))
                 previous = nil
                 continue
