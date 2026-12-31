@@ -70,7 +70,7 @@ struct ThemePickerView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .frame(width: 360, height: 540)
+        .frame(width: 360, height: 556)
     }
 
     @ViewBuilder

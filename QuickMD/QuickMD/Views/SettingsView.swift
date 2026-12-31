@@ -110,7 +110,7 @@ struct GeneralSettingsView: View {
             }
             .formStyle(.grouped)
         }
-        .frame(width: 360, height: 540)
+        .frame(width: 360, height: 556)
     }
 }
 
