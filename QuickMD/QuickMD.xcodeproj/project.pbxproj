@@ -290,6 +290,7 @@
 		A1B2C3D401000DA6 /* StableHash.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
 		A1B2C3D401000DA7 /* StableHash.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA6 /* StableHash.swift */; };
 		A1B2C3D401000DA8 /* StableHashTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DA8 /* StableHashTests.swift */; };
+		C190E10100000001 /* DocumentTypesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C190E10000000001 /* DocumentTypesTests.swift */; };
 		A1B2C3D401000DF0 /* BundledDocuments.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF0 /* BundledDocuments.swift */; };
 		A1B2C3D401000DF1 /* BundledDocuments.swift in Sources (Tests) */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF0 /* BundledDocuments.swift */; };
 		A1B2C3D401000DF2 /* AcknowledgementsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D400000DF2 /* AcknowledgementsTests.swift */; };
@@ -459,6 +460,7 @@
 		A1B2C3D400000DA5 /* RecentNoteGateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentNoteGateTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA6 /* StableHash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHash.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DA8 /* StableHashTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StableHashTests.swift; sourceTree = "<group>"; };
+		C190E10000000001 /* DocumentTypesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentTypesTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DF0 /* BundledDocuments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BundledDocuments.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DF2 /* AcknowledgementsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AcknowledgementsTests.swift; sourceTree = "<group>"; };
 		A1B2C3D400000DF6 /* PrintedText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintedText.swift; sourceTree = "<group>"; };
@@ -730,6 +732,7 @@
 				A1B2C3D400000DA5 /* RecentNoteGateTests.swift */,
 				C181A20000000002 /* DocumentWindowRestorationTests.swift */,
 				A1B2C3D400000DA8 /* StableHashTests.swift */,
+				C190E10000000001 /* DocumentTypesTests.swift */,
 				A1B2C3D400000DF2 /* AcknowledgementsTests.swift */,
 				A1B2C3D400000DF8 /* PrintedListTests.swift */,
 				A1B2C3D400000DAB /* ListMaterializationTests.swift */,
@@ -1361,6 +1364,7 @@
 				A1B2C3D401000DA5 /* RecentNoteGateTests.swift in Sources */,
 				C181A20000000021 /* DocumentWindowRestorationTests.swift in Sources */,
 				A1B2C3D401000DA8 /* StableHashTests.swift in Sources */,
+				C190E10100000001 /* DocumentTypesTests.swift in Sources */,
 				A1B2C3D401000DF2 /* AcknowledgementsTests.swift in Sources */,
 				A1B2C3D401000DF8 /* PrintedListTests.swift in Sources */,
 				A1B2C3D401000DAB /* ListMaterializationTests.swift in Sources */,

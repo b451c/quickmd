@@ -9,6 +9,12 @@ extension UTType {
         UTType(importedAs: "net.daringfireball.markdown")
     }
 
+    /// Markdown files with a name the system's own Markdown type leaves out
+    /// (`.mdown`, `.mkd`): `MarkdownFileKind.ownTypeIdentifier`.
+    static var ownMarkdown: UTType {
+        UTType(exportedAs: MarkdownFileKind.ownTypeIdentifier, conformingTo: .markdown)
+    }
+
     /// A TextBundle (textbundle.org, #73): a package folder `Name.textbundle`
     /// holding `text.md` and `assets/`. IMPORTED in Info.plist, never
     /// exported: we do not own the format, so the declaration of the reader's
@@ -114,7 +120,7 @@ struct MarkdownDocument: FileDocument, Sendable {
     /// reading the package again.
     let textFileName: String?
 
-    static var readableContentTypes: [UTType] { [.markdown, .plainText, .textBundle] }
+    static var readableContentTypes: [UTType] { [.markdown, .ownMarkdown, .plainText, .textBundle] }
 
     init(text: String = "", textFileName: String? = nil) {
         self.text = text
@@ -249,11 +255,11 @@ struct MarkdownDocument: FileDocument, Sendable {
             .replacingOccurrences(of: "\r", with: "\n")
     }
 
-    /// What AppKit may write through this document: the plain types only,
-    /// exactly what 1.17 had (FileDocument's default would be every READABLE
-    /// type, the TextBundle package included). The app never writes through
-    /// it at all (constraint 16); this is the second wall.
-    static var writableContentTypes: [UTType] { [.markdown, .plainText] }
+    /// What AppKit may write through this document: the plain file types only
+    /// (FileDocument's default would be every READABLE type, the TextBundle
+    /// package included). The app never writes through it at all
+    /// (constraint 16); this is the second wall.
+    static var writableContentTypes: [UTType] { [.markdown, .ownMarkdown, .plainText] }
 
     /// Dead code by design (constraint 16): the viewer shell's NSDocument is
     /// never edited, and Source Edit writes the file itself
