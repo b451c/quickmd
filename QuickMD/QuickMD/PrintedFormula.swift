@@ -568,7 +568,8 @@ enum PrintedFormula {
             let following = surroundings.following(end)
             breakFollows = following.breaks
             charactersFollowing = following.count
-            let reading = surroundings.reading(from: start, to: end, embedded: run[TextDirectionAttribute.self] != nil)
+            let reading = surroundings.reading(from: start, to: end, embedded: run[TextDirectionAttribute.self]
+                .map { $0 == TextDirectionAttribute.rightToLeftEmbedding })
             rightToLeft = reading.formula
             wordsBeforeRightToLeft = reading.before
             wordsAfterRightToLeft = reading.after
@@ -753,8 +754,9 @@ enum PrintedFormula {
             /// when the two agree, theirs, else its text's. Its text's direction:
             /// the window's right-to-left embedding (`TextDirectionAttribute`,
             /// `embedded`: print gives that part of the `Text` the window's
-            /// direction, `PrintedText.directed`), else the `Text`'s own (its
-            /// first strong character). And how the words on each side of it
+            /// direction, `PrintedText.directed`; false: the left-to-right one
+            /// of an English line in a list that reads right to left, #83),
+            /// else (nil) the `Text`'s own (its first strong character). And how the words on each side of it
             /// read (`before`, `after`): as their nearest strong character on
             /// the line, else as its text. And the run of text right beside it
             /// (`runBefore`, `runAfter`), by the character that touches the
@@ -772,8 +774,8 @@ enum PrintedFormula {
             /// שלום](u) עוד." right to left with both). Asked for a formula in
             /// link text only.
             func reading(from start: AttributedString.Index, to end: AttributedString.Index,
-                         embedded: Bool) -> Reading {
-                let base = embedded || textIsRightToLeft
+                         embedded: Bool?) -> Reading {
+                let base = embedded ?? textIsRightToLeft
                 let known = scalars
                 // The scalars before the formula: those standing before
                 // `start`; after it, those from `end` on.

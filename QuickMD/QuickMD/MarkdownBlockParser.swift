@@ -9322,6 +9322,10 @@ struct MarkdownBlockParser: Sendable {
         // Which lines are a list's drawn from the right edge (#83).
         let turned = findsSides ? Self.rightToLeftListLines(lines, isInList: {
             lineLevels[$0] != nil || lineOwners[$0] != nil
+        }, outerMarker: { row in
+            guard lineLevels[row] == 0, let marker = MarkdownRenderer.listMarker(lines[row]) else { return nil }
+            if case .ordered(_, let delimiter) = marker.kind { return delimiter }
+            return lines[row][marker.start]
         }, drawn: { row in
             renderer.render(joined: [lines[row]], markers: [markers[row]], levels: [lineLevels[row]])
         }) : []
@@ -9401,8 +9405,13 @@ struct MarkdownBlockParser: Sendable {
     /// first strong letter (`dir="auto"` on GitHub's `ul` and `ol`), which
     /// is the first line's nearly always. A list without a right-to-left
     /// character is never read (`TextDirection.mayHoldRightToLeft`).
+    /// Another list starts at an outermost item with another marker
+    /// (CommonMark: `-` after `*`, a number after a bullet): it has a side
+    /// of its own. `outerMarker`: that item's bullet or its number's
+    /// delimiter, nil for any other line.
     /// `drawn`: a line as drawn. Empty when no list turns.
     static func rightToLeftListLines(_ lines: [String], isInList: (Int) -> Bool,
+                                     outerMarker: (Int) -> Character? = { _ in nil },
                                      drawn: (Int) -> AttributedString) -> [Bool] {
         var turned: [Bool] = []
         var start = 0
@@ -9410,7 +9419,9 @@ struct MarkdownBlockParser: Sendable {
             guard isInList(start) else { start += 1; continue }
             var end = start + 1
             var next = end
+            let marker = outerMarker(start)
             while next < lines.count {
+                if let marker, let other = outerMarker(next), other != marker { break }
                 if isInList(next) { end = next + 1 } else if !Self.markerLine(lines[next]).isEmpty { break }
                 next += 1
             }
