@@ -263,23 +263,28 @@ struct MarkdownRenderer: Sendable {
     /// `findsSides`: the document holds a right-to-left character
     /// (`TextDirection.mayHoldRightToLeft`): a plain paragraph no container
     /// lines up, whose first strong letter is right to left, ends at the
-    /// column's right edge (#83).
+    /// column's right edge (#83). `rightToLeft[i]`: line `i` is a line of a
+    /// list drawn from the right edge (`turnedRightToLeft`).
     func render(joined lines: [String], markers: [OrderedMarker?], itemColumns: [ListItemColumn?] = [],
                 parents: [ListItemColumn?] = [], layouts: [ItemLineLayout?] = [],
                 levels: [Int?] = [], alignment: MarkdownBlock.Alignment = .natural,
-                findsSides: Bool = false) -> AttributedString {
+                findsSides: Bool = false, rightToLeft: [Bool] = []) -> AttributedString {
         var result = AttributedString()
         for (index, line) in lines.enumerated() {
+            let turned = index < rightToLeft.count && rightToLeft[index]
             if index < itemColumns.count, let column = itemColumns[index] {
-                result.append(Self.isThematicBreak(line) ? renderItemRule(column: column)
-                                                         : renderItemParagraph(line, column: column))
+                let rendered = Self.isThematicBreak(line) ? renderItemRule(column: column)
+                                                          : renderItemParagraph(line, column: column)
+                result.append(turned ? Self.turnedRightToLeft(rendered) : rendered)
             } else {
                 let marker = index < markers.count ? markers[index] : nil
                 let rendered = renderLine(line, marker: marker,
                                           parent: index < parents.count ? parents[index] : nil,
                                           layout: index < layouts.count ? layouts[index] : nil,
                                           level: index < levels.count ? levels[index] : nil)
-                if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
+                if turned {
+                    result.append(Self.turnedRightToLeft(rendered))
+                } else if alignment != .natural, marker == nil, Self.listMarker(line) == nil, !Self.isThematicBreak(line) {
                     result.append(Self.aligned(rendered, alignment))
                 } else if findsSides, alignment == .natural, marker == nil, TextDirection.mayHoldRightToLeft(line),
                           Self.listMarker(line) == nil, TextDirection.readsRightToLeft(rendered) {
@@ -4505,6 +4510,8 @@ struct MarkdownRenderer: Sendable {
         /// checked; nil for any other item. The box is drawn as a task item
         /// line's box and a checked task's title as its text.
         var task: Bool? = nil
+        /// Its list is drawn from the right edge (`turnedRightToLeft`).
+        var isRightToLeft = false
     }
 
     /// The row an item whose first content is a heading of `level` draws
@@ -4580,7 +4587,7 @@ struct MarkdownRenderer: Sendable {
         // (`PrintedText`: the marker in its column, the title at `textX`).
         applyHangingIndent(&attr, indent: scaled(Self.listGutter), firstLineLead: row.lead, hangWidth: row.textX,
                            prefixLength: row.glyphs.count, line: .heading)
-        return attr
+        return row.isRightToLeft ? Self.turnedRightToLeft(attr) : attr
     }
 
     /// Tags the task box in `markers` (an item line's markers, its box last)
@@ -6300,19 +6307,40 @@ struct MarkdownRenderer: Sendable {
     /// (links, footnote marks, formulas) stay as they are. TextKit wraps a
     /// line the same at any alignment: the measured height does not change.
     static func aligned(_ line: AttributedString, _ alignment: MarkdownBlock.Alignment) -> AttributedString {
-        let textAlignment: NSTextAlignment
         switch alignment {
         case .natural: return line
-        case .center: textAlignment = .center
-        case .right: textAlignment = .right
+        case .center: return restyled(line) { $0.alignment = .center }
+        case .right: return restyled(line) { $0.alignment = .right }
         }
+    }
+
+    /// `line` (one hanging paragraph: an item, its later paragraph, its
+    /// rule, its heading row) drawn from the column's RIGHT edge, a line of
+    /// a list that reads right to left (#83): its paragraph right to left,
+    /// so TextKit takes the very indents the list was laid out with off the
+    /// right side — marker, hang and nesting mirrored, no second geometry —
+    /// and its lines end at the text's right x. The text reads in that
+    /// direction (`TextDirection.embedLeftToRight`). The text is as wide and
+    /// breaks where it broke: the measured height does not change.
+    static func turnedRightToLeft(_ line: AttributedString) -> AttributedString {
+        var result = restyled(line) {
+            $0.baseWritingDirection = .rightToLeft
+            $0.alignment = .right
+        }
+        TextDirection.embedLeftToRight(&result)
+        return result
+    }
+
+    /// `line` with `change` made to each of its paragraph styles.
+    private static func restyled(_ line: AttributedString,
+                                 _ change: (NSMutableParagraphStyle) -> Void) -> AttributedString {
         guard let appKit = try? NSAttributedString(line, including: \.appKit), appKit.length > 0 else { return line }
         var result = line
         appKit.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: appKit.length)) { value, range, _ in
             guard let target = Range(range, in: result) else { return }
             let style = ((value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle)
                 ?? NSMutableParagraphStyle()
-            style.alignment = textAlignment
+            change(style)
             if let container = try? AttributeContainer([.paragraphStyle: style], including: \.appKit) {
                 result[target].mergeAttributes(container, mergePolicy: .keepNew)
             }

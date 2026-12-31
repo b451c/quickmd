@@ -778,8 +778,8 @@ struct MarkdownPrintableBlockView: View {
         }
         // A block an item owns starts at the item's text, where the window
         // draws it and where print draws it too (`printedListIndent`).
-        .padding(.leading, listIndent)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(block.isInRightToLeftList ? .trailing : .leading, listIndent)
+        .frame(maxWidth: .infinity, alignment: block.isInRightToLeftList ? .trailing : .leading)
         .background(palette.blockBackground)
     }
 }

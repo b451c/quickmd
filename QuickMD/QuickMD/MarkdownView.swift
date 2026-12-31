@@ -2159,7 +2159,7 @@ struct MarkdownView: View {
         }
 
         view
-            .padding(.leading, listInset)
+            .padding(block.isInRightToLeftList ? .trailing : .leading, listInset)
             .id(block.id)
     }
 

@@ -82,7 +82,7 @@ extension AttributeScopes {
 /// character is added, so copy, search, the anchors and the plain text do
 /// not change. A text that starts with a left-to-right letter gets nothing.
 /// AppKit only: print draws the text with a `Text` of its own
-/// (`PrintedText.leftToRight`).
+/// (`PrintedText.directed`).
 enum TextDirectionAttribute: AttributedStringKey {
     typealias Value = [Int]
     static let name = NSAttributedString.Key.writingDirection.rawValue
@@ -219,6 +219,50 @@ enum TextDirection {
         return firstStrong(line, inEachOf: [line.startIndex..<line.endIndex], neutral: PrintedText.isFormula)[0] ?? false
     }
 
+    /// The direction of a list's line for its list's side: its first strong
+    /// letter after its marker (`HangingPrefixLengthAttribute`), a code
+    /// span, a formula and a picture's placeholder neutral, as an item's
+    /// text always read (`isNeutral`); nil without one (the list's next
+    /// line decides).
+    static func listLineReadsRightToLeft(_ line: AttributedString) -> Bool? {
+        #if DEBUG
+        linesReadForTesting.add()
+        #endif
+        return firstStrong(line, inEachOf: [textStart(of: line)..<line.endIndex])[0]
+    }
+
+    /// Where a hanging line's text starts: after the characters only its
+    /// first line carries (`HangingPrefixLengthAttribute`).
+    private static func textStart(of line: AttributedString) -> AttributedString.Index {
+        let prefix = line.runs.first?[HangingPrefixLengthAttribute.self] ?? 0
+        return line.characters.index(line.startIndex, offsetBy: prefix, limitedBy: line.endIndex) ?? line.endIndex
+    }
+
+    /// `embedRightToLeft`'s mirror, for a line of a list drawn from the
+    /// right edge (its paragraph right to left,
+    /// `MarkdownRenderer.turnedRightToLeft`): the text reads in the list's
+    /// direction ("GitHub Actions" and a Hebrew sentence: the full stop at
+    /// its left end, as GitHub's `li` under a right-to-left list), but a
+    /// part between hard breaks with a left-to-right letter and NO
+    /// right-to-left one is a left-to-right embedding: a whole English item
+    /// keeps its full stop at the right end.
+    static func embedLeftToRight(_ line: inout AttributedString) {
+        let range = textStart(of: line)..<line.endIndex
+        guard !range.isEmpty else { return }
+        line[range][TextDirectionAttribute.self] = nil
+        let plain = String(line.characters[range])
+        let parts = plain.contains(MarkdownRenderer.lineBreak)
+            ? hardBreakParts(of: line, in: range, plain: plain) : [range]
+        let leftToRight = zip(parts, firstStrong(line, inEachOf: parts)).filter { part, rightToLeft in
+            rightToLeft == false && !line.characters[part].contains { character in
+                character.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft)
+            }
+        }.map(\.0)
+        for part in leftToRight {
+            line[part][TextDirectionAttribute.self] = [TextDirectionAttribute.leftToRightEmbedding]
+        }
+    }
+
     #if DEBUG
     /// Drawn lines read for their side, per thread: none in a document
     /// without a right-to-left character.
@@ -234,7 +278,7 @@ enum TextDirection {
     /// attributed string copied the rest of it each time: one item of 2 000
     /// `<br>` parts took 6.6 s to parse instead of 0.49 s.
     /// The window's (`embedRightToLeft`) and print's
-    /// (`PrintedText.leftToRight`).
+    /// (`PrintedText.directed`).
     ///
     /// Every break is checked where it is found, never past the range: a
     /// `plain` that is not the range's characters — a range that starts

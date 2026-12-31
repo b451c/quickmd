@@ -9215,6 +9215,9 @@ struct MarkdownBlockParser: Sendable {
         var nestedItemRows: [(row: Int, parent: ListNesting.Owner)] = []
         // Each heading item's position in `blocks` and its row in `lines`.
         var headingRows: [(position: Int, row: Int)] = []
+        // The row in `lines` of each block that stands in (looked for only
+        // where a list may be drawn from the right edge).
+        var blockRows: [Int: Int] = [:]
         var next = 0
         var nextHidden = 0
         for (position, block) in blocks.enumerated() {
@@ -9252,6 +9255,7 @@ struct MarkdownBlockParser: Sendable {
                 lines.append(itemLine)
             } else {
                 let first = block.sourceLine >= 0 && block.sourceLine < allLines.count ? allLines[block.sourceLine] : ""
+                if findsSides { blockRows[position] = lines.count }
                 lines.append(String(first.prefix(while: { $0 == " " || $0 == "\t" })) + Self.blockStandIn)
                 lineOwners.append(owners.everyBlock[position])
                 lineLevels.append(nil)
@@ -9266,6 +9270,12 @@ struct MarkdownBlockParser: Sendable {
         func column(ofItem owner: ListNesting.Owner) -> MarkdownRenderer.ListItemColumn? {
             layout.column(ofItem: owner)
         }
+        // Which lines are a list's drawn from the right edge (#83).
+        let turned = findsSides ? Self.rightToLeftListLines(lines, isInList: {
+            lineLevels[$0] != nil || lineOwners[$0] != nil
+        }, drawn: { row in
+            renderer.render(joined: [lines[row]], markers: [markers[row]], levels: [lineLevels[row]])
+        }) : []
         var drawingNothing: [Int] = []
         var anchorsDrawingNothing: [Int: [String]] = [:]
         // The alignment run each row is in, walked with the rows (both ascend).
@@ -9282,7 +9292,8 @@ struct MarkdownBlockParser: Sendable {
                                            layouts: layout.hasLayouts ? rows.map(layout.laidOut(atRow:)) : [],
                                            levels: Array(lineLevels[rows]),
                                            alignment: run >= 0 ? alignments[run].alignment : .natural,
-                                           findsSides: findsSides)
+                                           findsSides: findsSides,
+                                           rightToLeft: turned.isEmpty ? [] : Array(turned[rows]))
             // A row that draws nothing (#68 F1) is left out once every
             // position is used (`removingRowsThatDrawNothing`); its lines
             // have stood in the walk above as text with their owner, as a
@@ -9301,17 +9312,19 @@ struct MarkdownBlockParser: Sendable {
         }
         for (position, row) in headingRows {
             guard case .heading(let level, _, _) = blocks[position].content else { continue }
-            if let heading = renderer.itemHeadingRow(lines[row], level: level, marker: markers[row],
+            if var heading = renderer.itemHeadingRow(lines[row], level: level, marker: markers[row],
                                                      parent: layout.hasParents ? layout.parentColumn(atRow: row) : nil,
                                                      layout: layout.hasLayouts ? layout.laidOut(atRow: row) : nil,
                                                      listLevel: lineLevels[row]) {
+                heading.isRightToLeft = !turned.isEmpty && turned[row]
                 blocks[position] = blocks[position].withItemHeading(heading)
             }
         }
         for (position, owner) in owners.everyBlock
         where Self.startsAtItemText(blocks[position], isDefinitionList: owners.definitionLists.contains(position)) {
             guard let column = column(ofItem: owner) else { continue }
-            blocks[position] = blocks[position].withListIndent(column.textIndent)
+            let isTurned = !turned.isEmpty && blockRows[position].map { turned[$0] } ?? false
+            blocks[position] = blocks[position].withListIndent(column.textIndent, isInRightToLeftList: isTurned)
         }
         return (drawingNothing, anchorsDrawingNothing)
     }
@@ -9329,6 +9342,43 @@ struct MarkdownBlockParser: Sendable {
             guard run.from < end else { continue }
             for position in run.from..<end { blocks[position] = blocks[position].aligned(run.alignment) }
         }
+    }
+
+    /// Which of `lines` (the document's, each block one stand-in) belong to
+    /// a list drawn from the right edge (#83). A list is every line from an
+    /// item on that is an item's, is owned by one (`isInList`) or is blank
+    /// between two such lines, and it has ONE side, nested lists and owned
+    /// blocks included, so its markers stand in one column: the side of its
+    /// first strong letter (`dir="auto"` on GitHub's `ul` and `ol`), which
+    /// is the first line's nearly always. A list without a right-to-left
+    /// character is never read (`TextDirection.mayHoldRightToLeft`).
+    /// `drawn`: a line as drawn. Empty when no list turns.
+    static func rightToLeftListLines(_ lines: [String], isInList: (Int) -> Bool,
+                                     drawn: (Int) -> AttributedString) -> [Bool] {
+        var turned: [Bool] = []
+        var start = 0
+        while start < lines.count {
+            guard isInList(start) else { start += 1; continue }
+            var end = start + 1
+            var next = end
+            while next < lines.count {
+                if isInList(next) { end = next + 1 } else if !Self.markerLine(lines[next]).isEmpty { break }
+                next += 1
+            }
+            if lines[start..<end].contains(where: TextDirection.mayHoldRightToLeft) {
+                var side = false
+                for row in start..<end {
+                    if lines[row].hasSuffix(blockStandIn) || Self.markerLine(lines[row]).isEmpty { continue }
+                    if let found = TextDirection.listLineReadsRightToLeft(drawn(row)) { side = found; break }
+                }
+                if side {
+                    if turned.isEmpty { turned = Array(repeating: false, count: lines.count) }
+                    for row in start..<end { turned[row] = true }
+                }
+            }
+            start = end
+        }
+        return turned
     }
 
     /// The headings of `blocks` no container lines up and no item owns

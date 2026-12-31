@@ -59,6 +59,9 @@ enum PrintedText {
         /// is `.byClipping`: a rule under an item, `renderItemRule`): ONE
         /// line, cut at the column's edge as the window cuts it.
         var wraps = true
+        /// The window draws the paragraph from the right edge
+        /// (`MarkdownRenderer.turnedRightToLeft`): print mirrors the split.
+        var isRightToLeft = false
 
         /// The column the prefix is drawn in.
         var prefixWidth: CGFloat { max(0, textIndent - firstLineIndent) }
@@ -336,14 +339,16 @@ enum PrintedText {
             default: return .plain
             }
         }
-        if runsRightToLeft(paragraph, style: style) { return .rightToLeft }
+        let turned = style.baseWritingDirection == .rightToLeft
+        if !turned, runsRightToLeft(paragraph, style: style) { return .rightToLeft }
         let wraps = style.lineBreakMode != .byClipping
         guard let prefixLength = first[HangingPrefixLengthAttribute.self], prefixLength > 0 else {
             guard abs(style.firstLineHeadIndent - style.headIndent) < 0.01 else { return .plain }
             var text = AttributedString(paragraph)
             text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
             return .hanging(Hanging(firstLineIndent: style.headIndent, textIndent: style.headIndent,
-                                    prefix: AttributedString(), text: leftToRight(text, style: style), wraps: wraps))
+                                    prefix: AttributedString(), text: directed(text, style: style), wraps: wraps,
+                                    isRightToLeft: turned))
         }
         // The count's characters from the paragraph's start (set on the whole
         // paragraph, as its style: `HangingPrefixLengthAttribute`).
@@ -355,7 +360,8 @@ enum PrintedText {
         text[text.startIndex..<text.endIndex][PrintedLineLeadAttribute.self] = nil
         text[text.startIndex..<text.endIndex][HangingPrefixLengthAttribute.self] = nil
         return .hanging(Hanging(firstLineIndent: style.firstLineHeadIndent, textIndent: style.headIndent,
-                                prefix: prefix, text: leftToRight(text, style: style), wraps: wraps))
+                                prefix: turned ? control("\u{200F}", beside: prefix, at: prefix.startIndex) + prefix : prefix,
+                                text: directed(text, style: style), wraps: wraps, isRightToLeft: turned))
     }
 
     /// `text` (a hanging paragraph's text, printed by a `Text` of its own) in
@@ -385,22 +391,27 @@ enum PrintedText {
     /// never a formula's or a link's attributes: a mark inside a formula's
     /// run became part of its source ("<RLM>$y$" printed "$y"). Any other
     /// text is returned as it is.
-    private static func leftToRight(_ text: AttributedString, style: NSParagraphStyle) -> AttributedString {
-        guard style.baseWritingDirection == .leftToRight, !text.characters.isEmpty else { return text }
+    ///
+    /// A paragraph made RIGHT TO LEFT (a line of a list drawn from the right
+    /// edge, `MarkdownRenderer.turnedRightToLeft`) is the mirror: every part
+    /// right to left but the ones its embedding makes left to right.
+    private static func directed(_ text: AttributedString, style: NSParagraphStyle) -> AttributedString {
+        let turned = style.baseWritingDirection == .rightToLeft
+        guard turned || style.baseWritingDirection == .leftToRight, !text.characters.isEmpty else { return text }
         // With no right-to-left character there is nothing to embed and the
         // `Text` reads left to right: every item of a left-to-right document
         // is answered by one pass over a plain copy of its characters.
         let plain = String(text.characters)
-        guard plain.unicodeScalars.contains(where: isStrongRightToLeft) else { return text }
+        guard turned || plain.unicodeScalars.contains(where: isStrongRightToLeft) else { return text }
         // Parts in different directions need an embedding and a hard break.
         let embedded = text.runs.contains { $0[TextDirectionAttribute.self] != nil }
         let whole = text.startIndex..<text.endIndex
         let parts = embedded && plain.contains(MarkdownRenderer.lineBreak)
             ? TextDirection.hardBreakParts(of: text, in: whole, plain: plain) : [whole]
         // An empty part (two breaks in a row) has no direction: the one before it.
-        var previous = false
+        var previous = turned
         let directions = zip(parts, Self.embeddedParts(text, parts)).map { part, embedded in
-            if !part.isEmpty { previous = embedded }
+            if !part.isEmpty { previous = embedded != turned }
             return previous
         }
         if directions.allSatisfy({ $0 == directions[0] }) {
@@ -419,7 +430,7 @@ enum PrintedText {
     /// isolate of its own direction (`directions`, one per part: U+2067 /
     /// U+2066 … U+2069), the breaks between them as they are. The one way
     /// print gives lines of one `Text` paragraph different directions:
-    /// items and notes (`leftToRight`) and paragraphs of the natural
+    /// items and notes (`directed`) and paragraphs of the natural
     /// direction (`naturalLines`).
     private static func appendIsolated(_ parts: [Range<AttributedString.Index>], _ directions: [Bool],
                                        of text: AttributedString, to result: inout AttributedString) {
@@ -1635,24 +1646,14 @@ struct PrintedTextBlock<Lines: View>: View {
         switch piece {
         case .lines(let lines):
             text(lines, column)
-        case .hanging(let hanging) where hanging.prefix.characters.isEmpty:
-            // One x for every line: no prefix column (an empty `Text` is
-            // shorter than a line and would move the baseline).
-            hungText(hanging)
-                .padding(.leading, hanging.textIndent)
+        case .hanging(let hanging) where hanging.isRightToLeft:
+            // The window's mirror (#83): SwiftUI lays the same split out
+            // from the right edge of the column.
+            hung(hanging)
+                .frame(width: column, alignment: .leading)
+                .environment(\.layoutDirection, .rightToLeft)
         case .hanging(let hanging):
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                // Its own width, never cut: the column only places the text.
-                // In the line box of the text it stands beside (`PrintedLines`):
-                // in the window it sits on that text's first line, and a task
-                // box, a glyph of a borrowed face, never makes that line taller
-                // (`TaskBoxLine`); in a box of its own it would.
-                PrintedLines(Text(hanging.prefix), box: .of(hanging.text))
-                    .fixedSize()
-                    .frame(width: hanging.prefixWidth, alignment: .leading)
-                hungText(hanging)
-            }
-            .padding(.leading, hanging.firstLineIndent)
+            hung(hanging)
         case .rightToLeft(let paragraph):
             // Line by line as the window breaks it: one `Text` could not
             // give its first line the window's width (the first line's
@@ -1670,6 +1671,30 @@ struct PrintedTextBlock<Lines: View>: View {
             // width as plain lines are, each centred or at its right edge.
             text(lines, column)
                 .printedAligned(alignment, column: column)
+        }
+    }
+
+    /// A hanging paragraph: its prefix in its column, its text beside it.
+    @ViewBuilder
+    private func hung(_ hanging: PrintedText.Hanging) -> some View {
+        if hanging.prefix.characters.isEmpty {
+            // One x for every line: no prefix column (an empty `Text` is
+            // shorter than a line and would move the baseline).
+            hungText(hanging)
+                .padding(.leading, hanging.textIndent)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                // Its own width, never cut: the column only places the text.
+                // In the line box of the text it stands beside (`PrintedLines`):
+                // in the window it sits on that text's first line, and a task
+                // box, a glyph of a borrowed face, never makes that line taller
+                // (`TaskBoxLine`); in a box of its own it would.
+                PrintedLines(Text(hanging.prefix), box: .of(hanging.text))
+                    .fixedSize()
+                    .frame(width: hanging.prefixWidth, alignment: .leading)
+                hungText(hanging)
+            }
+            .padding(.leading, hanging.firstLineIndent)
         }
     }
 
