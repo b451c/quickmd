@@ -1981,22 +1981,18 @@
       }
     },
     "Documents already open stay as they are. Separate windows take full effect after restarting QuickMD. Press ⇧⌘R or Esc to leave Reading Mode." : {
-
-    },
-    "Documents already open stay as they are. Takes full effect after restarting QuickMD." : {
-      "comment" : "Settings ▸ General ▸ Windows, small print under the checkbox.",
-      "extractionState" : "stale",
+      "comment" : "Settings ▸ General ▸ Windows, small print under the two checkboxes.",
       "localizations" : {
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Już otwarte dokumenty pozostają bez zmian. Pełny efekt po ponownym uruchomieniu QuickMD."
+            "value" : "Już otwarte dokumenty pozostają bez zmian. Osobne okna działają w pełni po ponownym uruchomieniu QuickMD. Aby wyjść z trybu czytania, naciśnij ⇧⌘R lub Esc."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已打开的文稿保持不变。重新启动QuickMD后完全生效。"
+            "value" : "已打开的文稿保持不变。单独的窗口在重新启动QuickMD后完全生效。按⇧⌘R或Esc退出阅读模式。"
           }
         }
       }
@@ -3438,7 +3434,21 @@
       }
     },
     "Open documents in Reading Mode" : {
-
+      "comment" : "Settings ▸ General ▸ Windows: checkbox (every document opened from now on starts in Reading Mode).",
+      "localizations" : {
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwieraj dokumenty w trybie czytania"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以阅读模式打开文稿"
+          }
+        }
+      }
     },
     "Open documents in separate windows" : {
       "comment" : "Settings ▸ General ▸ Windows: checkbox (windows instead of tabs).",
