@@ -208,7 +208,7 @@ class MTDisplayGenerator {
                 isGlyphBase = true
                 // Get script font metrics for display-based positioning
                 let scriptStyle: MTLineStyle = (style == .display || style == .text) ? .script : .scriptOfScript
-                let scriptFont = MTTypesetter.font(font, from: style, to: scriptStyle)
+                let scriptFont = MTTypesetter.font(font, from: style, to: scriptStyle)   // QuickMD (v1.19)
 
                 if let scriptFontMetrics = scriptFont.mathTable {
                     // Position scripts relative to the glyph's edges (matches MTTypesetter line 571-572)

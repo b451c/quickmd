@@ -105,7 +105,7 @@ import SwiftUI
 /// v1.19: a formula has three letter sizes (`MTTypesetter.font(_:from:to:)`
 /// alone changes a size, from `MTFont.formulaSize`; `styleFont` is the list's
 /// font; upstream's `getStyleSize` is gone, its six callers scaled a scaled
-/// font), and a root's degree is set in the third (`MTAtomTokenizer.tokenizeRadical`;
+/// font; `\boxed` in a script takes the formula's size, `makeBoxed`), and a root's degree is set in the third (`MTAtomTokenizer.tokenizeRadical`;
 /// controls: the list's own font, `.script`); pins and their controls in
 /// `MathScriptSizeTests`.
 final class MathEngineTests: XCTestCase {
