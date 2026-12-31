@@ -52,6 +52,7 @@ enum KeyCap {
     /// after its last character and after the one before it. Set anew each
     /// time a look changes the sizes.
     static func setAir(in text: inout AttributedString) {
+        guard !text.unicodeScalars.contains(where: PrintedText.isStrongRightToLeft) else { return setAirAsDrawn(in: &text) }
         var airs: [(end: AttributedString.Index, points: CGFloat, inKey: Bool)] = []
         var last = (key: 0, air: CGFloat(0))
         for run in text.runs {
@@ -72,12 +73,54 @@ enum KeyCap {
         }
     }
 
+    /// The air in a text that holds right-to-left letters. Kerning is room to
+    /// the RIGHT of a glyph in both directions, so a key takes it on its
+    /// rightmost character and on the one drawn to its left, which in
+    /// right-to-left text is not the one before it: Core Text says the order.
+    /// `item`: where the text of a right-to-left item starts, whose direction
+    /// (`TextDirection.embedRightToLeft`) a key that opens it does not decide.
+    private static func setAirAsDrawn(in text: inout AttributedString, item: AttributedString.Index? = nil) {
+        let start = item ?? text.startIndex
+        guard let drawn = try? NSMutableAttributedString(AttributedString(text[start...]), including: \.documentText) else { return }
+        let offset = NSRange(text.startIndex..<start, in: text).length
+        if item != nil {
+            drawn.addAttribute(.writingDirection, value: TextDirectionAttribute.rightToLeftEmbedding,
+                               range: NSRange(location: 0, length: drawn.length))
+            for run in text[start...].runs where run[KeyCapAttribute.self] != nil { kern(run.range, by: 0, in: &text) }
+        }
+        var keys = [(number: Int, air: CGFloat)](repeating: (0, 0), count: drawn.length)
+        drawn.enumerateAttributes(in: NSRange(location: 0, length: drawn.length)) { attributes, range, _ in
+            guard let number = attributes[.keyCap] as? Int, number > 0 else { return }
+            let key = (number, air((attributes[.font] as? NSFont)?.pointSize ?? 0))
+            for index in range.location..<NSMaxRange(range) { keys[index] = key }
+        }
+        var order: [Int] = []   // the characters, left to right
+        for case let run as CTRun in CTLineGetGlyphRuns(CTLineCreateWithAttributedString(drawn)) as [AnyObject] {
+            var characters = [CFIndex](repeating: 0, count: CTRunGetGlyphCount(run))
+            CTRunGetStringIndices(run, CFRange(), &characters)
+            order += characters
+        }
+        let string = drawn.string as NSString
+        for (place, character) in order.enumerated() {
+            let next = place + 1 < order.count ? keys[order[place + 1]] : (0, 0)
+            guard keys[character].number != next.0,
+                  case let whole = string.rangeOfComposedCharacterSequence(at: character),
+                  let range = Range(NSRange(location: whole.location + offset, length: whole.length), in: text),
+                  !text.characters[range.lowerBound].isNewline else { continue }
+            kern(range, by: keys[character].air + next.1, in: &text)
+            if keys[character].number == 0 { text[range][KeyCapAttribute.self] = 0 }
+        }
+    }
+
     /// The air before a key that opens an item's text at `start`, after the
     /// marker (or the indent) only the first line has: kerning on that
     /// prefix's last character, so the outline starts where the text does.
     static func setAir(before start: AttributedString.Index, in text: inout AttributedString) {
         guard start < text.endIndex, case let key = text.runs[start], (key[KeyCapAttribute.self] ?? 0) > 0,
               let font = key.appKitFont else { return }
+        guard TextDirection.firstStrong(text, inEachOf: [start..<text.endIndex]) != [true] else {
+            return setAirAsDrawn(in: &text, item: start)
+        }
         let last = text.characters.index(before: start)..<start
         kern(last, by: (text[last].appKit.kern ?? 0) + air(font.pointSize), in: &text)
         text[last][KeyCapAttribute.self] = 0
@@ -150,10 +193,11 @@ extension DocumentSelectionLayoutManager {
             var key = NSRange()   // the whole key, whatever part of it is drawn
             _ = storage.attribute(.keyCap, at: part.location, longestEffectiveRange: &key,
                                   in: NSRange(location: 0, length: storage.length))
-            // Its last character holds the next key's air too, when that one
-            // follows at once.
+            // Its rightmost character holds the next key's air too, when that
+            // one follows at once.
             let air = KeyCap.air(font.pointSize), rise = KeyCap.rise(font.pointSize)
-            let spare = max((storage.attribute(.kern, at: NSMaxRange(key) - 1, effectiveRange: nil) as? CGFloat ?? 0) - air, 0)
+            var spare: CGFloat = 0
+            storage.enumerateAttribute(.kern, in: key) { kern, _, _ in spare = max(spare, (kern as? CGFloat ?? 0) - air) }
             let end = NSMaxRange(key)
             key = glyphRange(forCharacterRange: key, actualCharacterRange: nil)
             var glyph = key.location

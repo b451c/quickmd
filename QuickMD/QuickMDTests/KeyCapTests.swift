@@ -103,6 +103,23 @@ final class KeyCapTests: XCTestCase {
         XCTAssertGreaterThan(KeyCap.air(30), KeyCap.air(13))
     }
 
+    /// Kerning is room to a glyph's right in both directions: in
+    /// right-to-left text the air left of a key is on the character after it,
+    /// also in an item a key opens; two keys side by side keep theirs apart.
+    func testAKeyInRightToLeftTextHasItsAirOnBothSides() throws {
+        func aired(_ text: AttributedString) -> [String] {
+            text.runs.compactMap { run in (run.appKit.kern ?? 0) > 0 ? String(text[run.range].characters) : nil }
+        }
+        let text = inline("שלום <kbd>Cmd</kbd> עולם")
+        XCTAssertEqual(aired(text), ["d", " "])
+        let before = try XCTUnwrap(text.characters.firstIndex(of: " "))
+        XCTAssertNil(text[before..<text.characters.index(after: before)].appKit.kern)
+        XCTAssertEqual(aired(inline("שלום <kbd>⌘</kbd><kbd>K</kbd>")), ["⌘", "K"])
+        let item = shown("- <kbd>Ctrl</kbd> + <kbd>C</kbd> העתק")[0]
+        let after = (item.string as NSString).range(of: " ה").location
+        XCTAssertEqual(item.attribute(.kern, at: after, effectiveRange: nil) as? CGFloat, KeyCap.air(13))
+    }
+
     /// Print's own layouts (a table's first column, a paragraph broken line
     /// by line, a row's height) read a key as code too: no air.
     @MainActor
