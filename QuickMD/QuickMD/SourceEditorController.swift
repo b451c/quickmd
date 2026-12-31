@@ -239,8 +239,6 @@ final class SourceEditorController: NSObject, NSTextViewDelegate, NSTextStorageD
     /// `focus()` asked for before the view had a window (the session mounts
     /// and focuses in one pass); honoured when it gets one.
     private var focusRequested = false
-    /// Re-entrancy guard for the attribute fix-up in `didProcessEditing`.
-    private var isFixingAttributes = false
     /// The last height handed to `onFindBarHeightChange`.
     private var reportedFindBarHeight: CGFloat = 0
 
@@ -1144,28 +1142,33 @@ final class SourceEditorController: NSObject, NSTextViewDelegate, NSTextStorageD
     /// with the attributes it had — undoing a deletion after a zoom would
     /// bring back a run in the old font. Every character edit is therefore
     /// stamped with the current base font and colour; attribute changes are
-    /// left alone (they are ours). Changing attributes, not characters, is
-    /// what `didProcessEditing` allows. Per keystroke this touches the typed
+    /// left alone (they are ours). Per keystroke this touches the typed
     /// range. ADDED, not replaced: `setAttributes` would also strip what
     /// NSTextView itself keeps on the range — the marked-text underline of an
     /// input method or a dead key composing there.
-    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+    ///
+    /// In `will`, not `did`: between the two AppKit fixes the attributes, which
+    /// gives characters the code font lacks (Chinese, Hebrew, emoji, …) a font
+    /// that has them. Stamping after that put the code font back on them, and
+    /// they were laid out as empty glyphs — invisible.
+    func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorageEditActions,
                      range editedRange: NSRange, changeInLength delta: Int) {
-        // Every character change, whichever path made it (typing, undo, the
-        // find bar, `load`): a tint parsed from an older text must not be
-        // applied, and a new one is due. `load` / `reload` / `replaceAll`
-        // start theirs right after, which supersedes this debounce.
-        if editedMask.contains(.editedCharacters) {
-            textGeneration &+= 1
-            scheduleTint()
-        }
-        guard editedMask.contains(.editedCharacters), !isFixingAttributes,
+        guard editedMask.contains(.editedCharacters),
               editedRange.length > 0, NSMaxRange(editedRange) <= textStorage.length else { return }
         let attributes = baseAttributes
         guard !attributes.isEmpty else { return }
-        isFixingAttributes = true
-        defer { isFixingAttributes = false }
         textStorage.addAttributes(attributes, range: editedRange)
+    }
+
+    /// Every character change, whichever path made it (typing, undo, the
+    /// find bar, `load`): a tint parsed from an older text must not be
+    /// applied, and a new one is due. `load` / `reload` / `replaceAll`
+    /// start theirs right after, which supersedes this debounce.
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                     range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        textGeneration &+= 1
+        scheduleTint()
     }
 
     func textDidChange(_ notification: Notification) {
