@@ -6323,12 +6323,33 @@ struct MarkdownRenderer: Sendable {
     /// direction (`TextDirection.embedLeftToRight`). The text is as wide and
     /// breaks where it broke: the measured height does not change.
     static func turnedRightToLeft(_ line: AttributedString) -> AttributedString {
+        let widening = numberWidening(line)
         var result = restyled(line) {
             $0.baseWritingDirection = .rightToLeft
             $0.alignment = .right
+            $0.firstLineHeadIndent = max(0, $0.firstLineHeadIndent - widening)
         }
         TextDirection.embedLeftToRight(&result)
         return result
+    }
+
+    /// How much wider `line`'s number is in a right-to-left paragraph than
+    /// `width(of:)` measured it: its full stop is on the paragraph's side
+    /// there, not the digits', so the pair is not kerned ("7." 1.5 pt,
+    /// "1." 0.3 pt at 14 pt), and the item's first line would start that far
+    /// from its other lines and from the items around it. A bullet and a
+    /// box are as wide both ways: only a prefix with a digit is measured.
+    private static func numberWidening(_ line: AttributedString) -> CGFloat {
+        let prefix = line[line.startIndex..<TextDirection.textStart(of: line)]
+        guard prefix.characters.contains(where: \.isNumber),
+              let text = try? NSMutableAttributedString(AttributedString(prefix), including: \.appKit) else { return 0 }
+        func width(_ direction: NSWritingDirection) -> CGFloat {
+            let style = NSMutableParagraphStyle()
+            style.baseWritingDirection = direction
+            text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+            return CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil))
+        }
+        return width(.rightToLeft) - width(.leftToRight)
     }
 
     /// `line` with `change` made to each of its paragraph styles.

@@ -233,7 +233,7 @@ enum TextDirection {
 
     /// Where a hanging line's text starts: after the characters only its
     /// first line carries (`HangingPrefixLengthAttribute`).
-    private static func textStart(of line: AttributedString) -> AttributedString.Index {
+    static func textStart(of line: AttributedString) -> AttributedString.Index {
         let prefix = line.runs.first?[HangingPrefixLengthAttribute.self] ?? 0
         return line.characters.index(line.startIndex, offsetBy: prefix, limitedBy: line.endIndex) ?? line.endIndex
     }
