@@ -278,6 +278,8 @@ enum TextDirection {
     static func embedCode(_ line: inout AttributedString) {
         let spans = line.runs.filter { isCode($0) && $0[TextDirectionAttribute.self] == nil }.map(\.range)
         for span in spans { line[span][TextDirectionAttribute.self] = [TextDirectionAttribute.leftToRightEmbedding] }
+        // A key's air is where its ends are drawn.
+        if line.runs.contains(where: { ($0[KeyCapAttribute.self] ?? 0) > 0 }) { KeyCap.setAirAgain(in: &line) }
     }
 
     /// A code span's run: its chip, the background only code spans carry.

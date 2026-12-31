@@ -79,7 +79,10 @@ enum KeyCap {
     /// right-to-left text is not the one before it: Core Text says the order.
     /// `item`: where the text of a right-to-left item starts, whose direction
     /// (`TextDirection.embedRightToLeft`) a key that opens it does not decide.
-    private static func setAirAsDrawn(in text: inout AttributedString, item: AttributedString.Index? = nil) {
+    /// `turned`: the line reads right to left as a whole, with the parts and
+    /// keys that read left to right marked (`setAirAgain`).
+    private static func setAirAsDrawn(in text: inout AttributedString, item: AttributedString.Index? = nil,
+                                      turned: Bool = false) {
         let start = item ?? text.startIndex
         guard let drawn = try? NSMutableAttributedString(AttributedString(text[start...]), including: \.documentText) else { return }
         let offset = NSRange(text.startIndex..<start, in: text).length
@@ -87,6 +90,13 @@ enum KeyCap {
             drawn.addAttribute(.writingDirection, value: TextDirectionAttribute.rightToLeftEmbedding,
                                range: NSRange(location: 0, length: drawn.length))
             for run in text[start...].runs where run[KeyCapAttribute.self] != nil { kern(run.range, by: 0, in: &text) }
+        }
+        if turned {
+            let whole = NSRange(location: 0, length: drawn.length)
+            drawn.enumerateAttribute(.writingDirection, in: whole) { value, range, _ in
+                let own = (value as? [Int]).flatMap { $0 == TextDirectionAttribute.rightToLeftEmbedding ? nil : $0 } ?? []
+                drawn.addAttribute(.writingDirection, value: TextDirectionAttribute.rightToLeftEmbedding + own, range: range)
+            }
         }
         var keys = [(number: Int, air: CGFloat)](repeating: (0, 0), count: drawn.length)
         drawn.enumerateAttributes(in: NSRange(location: 0, length: drawn.length)) { attributes, range, _ in
@@ -110,6 +120,17 @@ enum KeyCap {
             kern(range, by: keys[character].air + next.1, in: &text)
             if keys[character].number == 0 { text[range][KeyCapAttribute.self] = 0 }
         }
+    }
+
+    /// The air of a line turned to the right edge (#83) once its keys read
+    /// left to right (`TextDirection.embedCode`): "⌘P" was drawn "P⌘" before,
+    /// so its rightmost character, which holds the air, is another one now.
+    static func setAirAgain(in line: inout AttributedString) {
+        for run in line.runs where run[KeyCapAttribute.self] != nil {
+            kern(run.range, by: 0, in: &line)
+            if run[KeyCapAttribute.self] == 0 { line[run.range][KeyCapAttribute.self] = nil }
+        }
+        setAirAsDrawn(in: &line, turned: true)
     }
 
     /// The air before a key that opens an item's text at `start`, after the

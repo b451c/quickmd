@@ -120,6 +120,26 @@ final class KeyCapTests: XCTestCase {
         XCTAssertEqual(item.attribute(.kern, at: after, effectiveRange: nil) as? CGFloat, KeyCap.air(13))
     }
 
+    /// In a line turned to the right edge (#83) a key reads left to right, so
+    /// "⌘P" keeps its signs in place and its air is right of the "P" and
+    /// left of the "⌘": in a paragraph, a title, a Hebrew item and an English
+    /// one. The marker of an item a key opens keeps no air of its own.
+    func testAKeyOfSignsInATurnedLineHasItsAirAtItsDrawnEnds() throws {
+        func aired(_ text: NSAttributedString) -> [String] {
+            var found: [String] = []
+            text.enumerateAttribute(.kern, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+                if let kern = value as? CGFloat, kern > 0 { found += (text.string as NSString).substring(with: range).map(String.init) }
+            }
+            return found
+        }
+        XCTAssertEqual(aired(shown("לחצו <kbd>⌘P</kbd> כדי")[0]), ["P", " "])
+        XCTAssertEqual(aired(shown("# קיצור <kbd>⌘P</kbd> כאן")[0]), ["P", " "])
+        XCTAssertEqual(aired(shown("- לחצו <kbd>⌘P</kbd> כדי")[0]), ["P", " "])
+        XCTAssertEqual(aired(shown("- <kbd>⌘P</kbd> פותח")[0]), ["P", " "])
+        let english = shown("- שלום\n- Press <kbd>⌘P</kbd> now\n- <kbd>⌘P</kbd> prints")[0]
+        XCTAssertEqual(aired(english), [" ", "P", "P"])
+    }
+
     /// Print's own layouts (a table's first column, a paragraph broken line
     /// by line, a row's height) read a key as code too: no air.
     @MainActor
