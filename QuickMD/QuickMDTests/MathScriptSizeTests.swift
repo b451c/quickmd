@@ -184,6 +184,21 @@ final class MathScriptSizeTests: XCTestCase {
         }
     }
 
+    /// A switch inside a coloured part, and a coloured part inside a switch: drawn at the size it was measured at.
+    func testAStyleSwitchInAColouredPartHasItsSize() {
+        for size in Self.formulaSizes {
+            let sizes = Sizes(font(size))
+            for (latex, expected) in [
+                (#"\color{#FF0000}{\scriptstyle Z} b"#, sizes.script), (#"\textcolor{#FF0000}{\scriptstyle Z} b"#, sizes.script),
+                (#"\scriptstyle \color{#FF0000}{\displaystyle Z} b"#, sizes.text),
+                (#"X^{\color{#FF0000}{\displaystyle Z}}"#, sizes.text),
+            ] {
+                XCTAssertEqual(self.size(of: "Z", in: latex, at: size), expected, accuracy: 1e-9,
+                               "Z in \(latex) at \(size) pt")
+            }
+        }
+    }
+
     /// TeX sets a root's degree in `\scriptscriptstyle`, in an exponent too; the
     /// engine named a small style and handed over the large font, so the 3 of a
     /// cube root was as large as the letter under it.
