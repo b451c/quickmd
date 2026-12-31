@@ -961,6 +961,12 @@ struct MarkdownView: View {
             guard !reopen.hasShownContent, let window = note.object as? NSWindow, window === hostWindow else { return }
             applyPendingReopen()
         }
+        .onReceive(NotificationCenter.default.publisher(for: OpenFolderFlow.folderChosen)) { note in
+            // File ▸ Open Folder… chosen in THIS window while it reads: the
+            // list it asked for, here only (`ReadingMode`).
+            guard isReadingMode, let window = note.object as? NSWindow, window === hostWindow else { return }
+            setSidebar(\.documentList, shown: true)
+        }
         // The window is known only after the first layout: a place whose
         // table landed before that is put back now.
         .onChange(of: hostWindow != nil) { known in

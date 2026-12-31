@@ -85,7 +85,7 @@ final class ReadingModeTests: XCTestCase {
     }
 
     /// Outside Reading Mode a toggle is the shared setting's, as ever.
-    func testOutsideReadingModeATogglesWritesTheSharedSetting() {
+    func testOutsideReadingModeAToggleWritesTheSharedSetting() {
         var shared = SidebarVisibility.hidden
         var mode = ReadingMode(isOn: false)
         mode.setSidebar(\.contents, shown: true, shared: &shared)
@@ -125,6 +125,18 @@ final class ReadingModeTests: XCTestCase {
         }
         XCTAssertTrue(lines.contains("setSidebar(\\.documentList, shown: !shownSidebars.documentList)"), "⌘⇧D")
         XCTAssertTrue(lines.contains("setSidebar(\\.contents, shown: !shownSidebars.contents)"), "⌘⇧T")
+    }
+
+    /// File ▸ Open Folder… chosen in a reading window shows its list there:
+    /// the shared setting it writes reaches every window but that one.
+    func testAFolderChosenInAReadingWindowShowsDocumentsThere() throws {
+        let app = try code("QuickMDApp.swift"), view = try code("MarkdownView.swift")
+        XCTAssertEqual(app.filter { $0.contains("name: folderChosen") },
+                       ["NotificationCenter.default.post(name: folderChosen, object: readersWindow)"])
+        let start = try XCTUnwrap(view.firstIndex { $0.contains("OpenFolderFlow.folderChosen") })
+        XCTAssertEqual(Array(view[(start + 1)...(start + 2)]),
+                       ["guard isReadingMode, let window = note.object as? NSWindow, window === hostWindow else { return }",
+                        "setSidebar(\\.documentList, shown: true)"])
     }
 
     /// The menu items stay enabled while reading.

@@ -180,13 +180,22 @@ extension FolderBrowserStore {
 /// What File ▸ Open Folder does, start to end (F2, F7 of the 1.16 spec).
 @MainActor
 enum OpenFolderFlow {
+    /// Posted when a folder was chosen; the object is the window the reader
+    /// chose it in. The shared setting `run` writes shows the list in every
+    /// window but one in Reading Mode, which shows its own sidebars
+    /// (`ReadingMode`): there the chosen folder was nowhere to be seen.
+    /// `nonisolated`: the view's helpers that read it are, on CI's older SDK.
+    nonisolated static let folderChosen = Notification.Name("QuickMD.OpenFolderFlow.folderChosen")
+
     static func run() {
         let store = FolderBrowserStore.shared
+        let readersWindow = NSApp.mainWindow
         guard let folder = chooseFolder(startingAt: store.folder) else { return }
         // In the sandbox the chooser's answer is also a folder grant: the
         // documents' pictures and links in it never ask.
         SandboxAccessManager.shared.registerUserChosenFolder(folder)
         UserDefaults.standard.set(true, forKey: RecentDocumentsSidebar.visibilityDefaultsKey)
+        NotificationCenter.default.post(name: folderChosen, object: readersWindow)
         Task { @MainActor in
             let name = folder.lastPathComponent
             switch await store.open(folder) {
