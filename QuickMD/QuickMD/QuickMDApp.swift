@@ -732,25 +732,4 @@ struct UpdateMenuButton: View {
         statusText = nil
     }
 }
-
-enum UpdateChecker {
-    private static let releaseURL = URL(string: "https://api.github.com/repos/b451c/quickmd/releases/latest")!
-
-    /// Fetches the latest release tag from GitHub. Returns version string (e.g. "1.3.3") or nil.
-    static func fetchLatestVersion() async -> String? {
-        do {
-            var request = URLRequest(url: releaseURL)
-            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            request.timeoutInterval = 10
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let tag = json["tag_name"] as? String else { return nil }
-            // Strip leading "v" from tag (e.g. "v1.3.3" → "1.3.3")
-            return tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        } catch {
-            return nil
-        }
-    }
-}
 #endif
