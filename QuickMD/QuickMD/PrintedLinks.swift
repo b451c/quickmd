@@ -503,7 +503,7 @@ enum PrintedLinks {
                 switch line {
                 case .text(let text), .heading(let text, _): return [(text, nil)]
                 case .code(let code, _, _): return [(AttributedString(code), nil)]
-                case .table(let headers, let rows, _, _):
+                case .table(let headers, let rows, _, _, _):
                     let showsHeader = headers.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
                     return ((showsHeader ? headers : []) + rows.flatMap { $0 })
                         .map { (renderer.renderInline($0), nil) }

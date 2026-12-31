@@ -920,10 +920,10 @@ struct PrintableBlockquoteView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
-                case .table(let headers, let rows, let alignments, let indent):
+                case .table(let headers, let rows, let alignments, let style, let indent):
                     // A table (v1.18): printed as a table block, in the body's column.
-                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
-                                       column: maxWidth, options: options)
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, style: style,
+                                       indent: indent, column: maxWidth, options: options)
                 }
             }
         }
@@ -1027,9 +1027,10 @@ struct PrintableAlertView: View {
                 case .code(let code, let indent, let box):
                     // A fenced block (1.17): printed as a code block, no label.
                     PrintedQuotedCodeBlock(code: code, indent: indent, options: options, ink: codeInk, box: box)
-                case .table(let headers, let rows, let alignments, let indent):
+                case .table(let headers, let rows, let alignments, let style, let indent):
                     // A table (v1.18): printed as a table block, in the body's column.
-                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, indent: indent,
+                    PrintedQuotedTable(headers: headers, rows: rows, alignments: alignments, style: style,
+                                       indent: indent,
                                        column: PrintableQuotedFormula.bodyWidth(level: 0, listIndent: listIndent),
                                        options: options)
                 }

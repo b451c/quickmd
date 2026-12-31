@@ -401,8 +401,8 @@ enum HeadingAnchors {
                                                                               renderer: renderer),
                                        row: row, place: .inText)
                             }
-                        case .table(let headers, let rows, _):
-                            for cell in headers + rows.joined() where HTMLAnchors.mayHoldAnchor(cell) {
+                        case .table(let table):
+                            for cell in table.headers + table.rows.joined() where HTMLAnchors.mayHoldAnchor(cell) {
                                 anchor(renderer.inlineAnchorNames(cell), row: row, place: .inText)
                             }
                         default:

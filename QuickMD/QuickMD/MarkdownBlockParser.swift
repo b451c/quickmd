@@ -2881,13 +2881,13 @@ struct MarkdownBlockParser: Sendable {
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         content.append(activeRenderer.quotedCode(lines, language: language))
                         endsWithFormula = false
-                    case .table(let headers, let rows, _):
+                    case .table(let table):
                         // Not produced for a note either (a quote's body
                         // reads its tables, v1.18; a note's text none):
                         // its cells as one line of text if it ever is.
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
                         content.append(activeRenderer.renderInline(
-                            ([headers] + rows).map { $0.joined(separator: " | ") }.joined(separator: " ")))
+                            ([table.headers] + table.rows).map { $0.joined(separator: " | ") }.joined(separator: " ")))
                         endsWithFormula = false
                     case .emptyLines(let count):
                         if lineIndex > 0 { content.append(AttributedString("\n")) }
@@ -4393,7 +4393,8 @@ struct MarkdownBlockParser: Sendable {
     /// where none is open. The fences are those of the lines returned
     /// (`keepingHardBreaks` reads them, not a reading of its own).
     static func indentedRulesAsText(_ lines: [String]) -> (lines: [String], fences: QuoteBodyFences) {
-        readingQuoteBody(lines, rulesAsText: true)
+        let read = readingQuoteBody(lines, rulesAsText: true)
+        return (read.lines, read.fences)
     }
 
     /// Whether a quote line holds text: a scalar that is no white space or
@@ -4669,6 +4670,17 @@ struct MarkdownBlockParser: Sendable {
         readingQuoteBody(lines, rulesAsText: false, indentedCode: indentedCode).fences
     }
 
+    /// `quoteBodyFences` with the body's data tables written in HTML, by
+    /// their opener's line (K45, 1.19): the page's reader (`htmlDataTable`)
+    /// where the page asks it — within three columns, no item owning the
+    /// line, outside code, formulas and raw text. What is no data table
+    /// (a layout, a table not closed yet) is none here, its lines the
+    /// paragraphs they were.
+    static func quoteBodyBlocks(_ lines: [String]) -> (fences: QuoteBodyFences, htmlTables: [Int: HTMLDataTable]) {
+        let read = readingQuoteBody(lines, rulesAsText: false)
+        return (read.fences, read.htmlTables)
+    }
+
     /// A body's fenced and indented code blocks (`quoteBodyFences`).
     typealias QuoteBodyFences = (opens: [Bool], inside: [Bool], indented: [Int])
 
@@ -4691,7 +4703,7 @@ struct MarkdownBlockParser: Sendable {
     /// as before 1.17, a fence by its shape (reading every body's
     /// items made a 200 000-line quote parse in 2.75 s, not 1.70 s).
     private static func readingQuoteBody(_ lines: [String], rulesAsText: Bool, indentedCode: Bool = true)
-    -> (lines: [String], fences: QuoteBodyFences) {
+    -> (lines: [String], fences: QuoteBodyFences, htmlTables: [Int: HTMLDataTable]) {
         var result = lines
         var opens = [Bool](repeating: false, count: lines.count)
         var inside = [Bool](repeating: false, count: lines.count)
@@ -4730,7 +4742,14 @@ struct MarkdownBlockParser: Sendable {
                     || MarkdownRenderer.mayBeTableSeparator(lines[index - 1]))
         }
         let mayHaveCode = lastCode != nil
-        guard mayHaveFence || mayHaveCode || rulesAsText else { return (result, (opens, inside, indented)) }
+        // The last line that may open a table written in HTML (K45): a byte
+        // look at a line's start. None in a footnote's text, as none of its
+        // tables is a block.
+        let lastTable = indentedCode ? lines.lastIndex(where: leadsWithTableTag) : nil
+        var htmlTables: [Int: HTMLDataTable] = [:]
+        guard mayHaveFence || mayHaveCode || rulesAsText || lastTable != nil else {
+            return (result, (opens, inside, indented), htmlTables)
+        }
         // The last rule shape the items place (four or more columns in)
         // after the last code line: a byte look at a line's start first
         // (a body of code lines four columns in is no rule's).
@@ -4746,12 +4765,13 @@ struct MarkdownBlockParser: Sendable {
             }
         // A fence two or more columns in may be an item's: it ends where its
         // item ends, so the items are read for it too.
-        let readsItems = mayHaveCode || lastRule != nil || (mayHaveFence && lines.contains { line in
+        let readsItems = mayHaveCode || lastRule != nil || lastTable != nil || (mayHaveFence && lines.contains { line in
             indentColumns(line) >= 2 && fenceOpening(markerLine(line)) != nil
         })
         // Without a fence, the line after which nothing is left to read.
-        let lastNeeded = mayHaveFence || whole ? nil : max(afterCode, rulesAsText ? lastRule ?? -1 : -1)
-        guard mayHaveFence || readsItems else { return (result, (opens, inside, indented)) }
+        let lastNeeded = mayHaveFence || whole ? nil
+            : max(afterCode, rulesAsText ? lastRule ?? -1 : -1, lastTable ?? -1)
+        guard mayHaveFence || readsItems else { return (result, (opens, inside, indented), htmlTables) }
         var items = QuoteBodyItems()
         var fence: Fence?
         // The text column of the item the open fence is in (0: the body's).
@@ -4763,8 +4783,13 @@ struct MarkdownBlockParser: Sendable {
         // (else `> $$⏎>     x^2⏎> $$` drew "$$", a code box, "$$").
         var formulas = BodyFormulaReader(lines)
         var formulaCloses: Int?
-        // The line after the open table's last row (`bodyTableEnd`).
+        // The line after the open table's last line (`bodyTableEnd`,
+        // `htmlDataTable`).
         var tableEnd: Int?
+        var tableClosers = TableCloserSearch()
+        // The tag of an open raw-text block (`<pre>`): no table opens in it,
+        // as on the page (`ListNesting.lineIsRawText`).
+        var rawTextTag: String?
         /// The open code block is over before line `end`: its trailing
         /// blank lines are no code (CommonMark).
         func endCode(before end: Int) {
@@ -4853,6 +4878,23 @@ struct MarkdownBlockParser: Sendable {
                 }
                 continue
             }
+            // A data table written in HTML (K45), a block as the page's
+            // pre-pass reports one to its nesting: its lines are its own, a
+            // cell four columns in no code.
+            if lastTable != nil {
+                if let tag = rawTextTag {
+                    if closesRawText(line, tag: tag) { rawTextTag = nil }
+                } else if let tag = rawTextOpener(line) {
+                    rawTextTag = tag
+                } else if leadsWithTableTag(line), items.contentColumn(owning: line) == 0,
+                          tableClosers.closerFollows(in: lines, from: index),
+                          let table = htmlDataTable(lines, at: index) {
+                    items.block(startingAt: line)
+                    htmlTables[index] = table
+                    tableEnd = table.end
+                    continue
+                }
+            }
             // A table (v1.18), after code and `$$` (constraint 5), as the
             // body reads it (`bodyTableEnd`, `MarkdownRenderer
             // .bodyTables`): a block on its header line, as the page's
@@ -4873,7 +4915,7 @@ struct MarkdownBlockParser: Sendable {
             items.read(result[index])
         }
         if codeColumns != nil { endCode(before: lines.count) }
-        return (result, (opens, inside, indented))
+        return (result, (opens, inside, indented), htmlTables)
     }
 
     /// Whether `line` starts with four columns of white space (a tab counts
