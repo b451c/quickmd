@@ -4,6 +4,7 @@ Every text of QuickMD's interface, one table per language:
 
 - [Polski](pl.csv)
 - [简体中文](zh-Hans.csv)
+- [Français](fr.csv)
 
 Each row has the English text, its translation and the place where it appears. GitHub shows the files as tables you can search.
 

@@ -524,6 +524,54 @@ final class InterfaceStringsTests: XCTestCase {
         return String(localized: value, bundle: tables, locale: chineseLocale)
     }
 
+    // MARK: - French (1.19)
+
+    /// The French plural by role (the copy toasts): "one" covers 0 AND 1, so
+    /// both take the singular and both keep their number; from 2 on the plural.
+    /// The toast with two counts varies each of them by itself.
+    func testTheFrenchPluralTakesTheSingularForZeroAndOne() throws {
+        for (count, commands, characters) in [(0, "commande copi\u{E9}e", "caract\u{E8}re copi\u{E9}"),
+                                              (1, "commande copi\u{E9}e", "caract\u{E8}re copi\u{E9}"),
+                                              (2, "commandes copi\u{E9}es", "caract\u{E8}res copi\u{E9}s"),
+                                              (5, "commandes copi\u{E9}es", "caract\u{E8}res copi\u{E9}s")] {
+            XCTAssertEqual(try Self.french("Copied \(count) commands"), "\(count) \(commands)", "\(count)")
+            XCTAssertEqual(try Self.french("Copied \(count) characters"), "\(count) \(characters)", "\(count)")
+        }
+        XCTAssertEqual(try Self.french("Copied \(5) characters \u{00B7} \(1) words"),
+                       "5 caract\u{E8}res \u{00B7} 1 mot copi\u{E9}")
+        XCTAssertEqual(try Self.french("Copied \(5) characters \u{00B7} \(2) words"),
+                       "5 caract\u{E8}res \u{00B7} 2 mots copi\u{E9}s")
+    }
+
+    /// A file-name sentence: « » and the question mark with a
+    /// no-break space (U+00A0), word for word the system's own sentence
+    /// (AppKit's Document table: "Do you want to save the changes made to the
+    /// document “%@”?").
+    func testAFrenchFileNameSentenceQuotesAsTheSystemDoes() throws {
+        let name = "notes.md"
+        XCTAssertEqual(try Self.french("Do you want to save the changes you made to \u{201C}\(name)\u{201D}?"),
+                       "Souhaitez-vous enregistrer les modifications apport\u{E9}es au document \u{AB}\u{A0}\(osShown(name))\u{A0}\u{BB}\u{A0}?")
+    }
+
+    /// A French sentence built in another order than the English (the reason
+    /// first, "Impossible de …", then the file and its package) keeps each
+    /// argument in its role.
+    func testAFrenchSentenceInAnotherOrderKeepsTheRoles() throws {
+        let (name, package) = ("notes.md", "Trip.textbundle")
+        let shown = osShownAll([name, package])
+        XCTAssertEqual(try Self.french("\u{201C}\(name)\u{201D} in \u{201C}\(package)\u{201D} could not be read."),
+                       "Impossible de lire le fichier \u{AB}\u{A0}\(shown[0])\u{A0}\u{BB} de \u{AB}\u{A0}\(shown[1])\u{A0}\u{BB}.")
+    }
+
+    private static let frenchLocale = Locale(identifier: "fr")
+
+    /// The test bundle's own French tables, read on purpose (as `polish`).
+    private static func french(_ value: String.LocalizationValue) throws -> String {
+        let url = L10n.tablesBundle.bundleURL.deletingLastPathComponent().appendingPathComponent("fr.lproj")
+        let tables = try XCTUnwrap(Bundle(url: url), "the test bundle holds fr.lproj")
+        return String(localized: value, bundle: tables, locale: frenchLocale)
+    }
+
     // MARK: - Helpers
 
     /// The English table's text for `key`; a failure when the key is not in

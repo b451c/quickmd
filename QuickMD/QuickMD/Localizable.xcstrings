@@ -8,6 +8,12 @@
     "“%@” can’t be edited safely: saving would change parts of the file you did not edit." : {
       "comment" : "Source Edit cannot start: the file's text would not survive a save unchanged (an encoding or bytes the editor cannot keep). %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %@ » ne peut pas être modifié sans risque : l’enregistrement changerait des parties que vous n’avez pas modifiées."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -25,6 +31,12 @@
     "“%@” could not be read." : {
       "comment" : "Source Edit cannot start: the file could not be read. %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire le fichier « %@ »."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -42,6 +54,12 @@
     "“%@” could not be saved: the file did not contain the saved text when read back." : {
       "comment" : "Source Edit save failed: reading the file back after the save gave other text. %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’enregistrer le fichier « %@ » : à la relecture, il ne contenait pas le texte enregistré."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -59,6 +77,12 @@
     "“%@” could not be saved." : {
       "comment" : "Source Edit save failed (title of the alert). %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’enregistrer le fichier « %@ »."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -76,6 +100,12 @@
     "“%@” has been changed by another application." : {
       "comment" : "Alert title when Source Edit saves over a file another app changed meanwhile. %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %@ » a été modifié par une autre application."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -97,6 +127,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "“%1$@” in “%2$@” can’t be edited safely: saving would change parts of the file you did not edit."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %1$@ » de « %2$@ » ne peut pas être modifié sans risque : l’enregistrement changerait des parties que vous n’avez pas modifiées."
           }
         },
         "pl" : {
@@ -122,6 +158,12 @@
             "value" : "“%1$@” in “%2$@” could not be read."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire le fichier « %1$@ » de « %2$@ »."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -143,6 +185,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "“%1$@” in “%2$@” could not be saved: the file did not contain the saved text when read back."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’enregistrer le fichier « %1$@ » de « %2$@ » : à la relecture, il ne contenait pas le texte enregistré."
           }
         },
         "pl" : {
@@ -168,6 +216,12 @@
             "value" : "“%1$@” in “%2$@” could not be saved."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’enregistrer le fichier « %1$@ » de « %2$@ »."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -189,6 +243,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "“%1$@” in “%2$@” has been changed by another application."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %1$@ » de « %2$@ » a été modifié par une autre application."
           }
         },
         "pl" : {
@@ -214,6 +274,12 @@
             "value" : "“%1$@” in “%2$@” is not a regular file and cannot be saved in place."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %1$@ », dans « %2$@ », n’est pas un fichier ordinaire et ne peut pas être enregistré au même emplacement."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -235,6 +301,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "“%1$@” in “%2$@” is read-only."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %1$@ » de « %2$@ » est en lecture seule."
           }
         },
         "pl" : {
@@ -260,6 +332,12 @@
             "value" : "“%1$@” in “%2$@” is too large to edit here (the limit is 2 MB)."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %1$@ » de « %2$@ » est trop volumineux pour être modifié ici (limite : 2 Mo)."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -281,6 +359,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "“%1$@” in “%2$@” no longer exists."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %1$@ » de « %2$@ » n’existe plus."
           }
         },
         "pl" : {
@@ -306,6 +390,12 @@
             "value" : "“%1$@” in “%2$@” uses %3$@, which cannot store some of the characters you typed."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %1$@ » de « %2$@ » utilise l’encodage %3$@, qui ne permet pas d’enregistrer certains des caractères saisis."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -323,6 +413,12 @@
     "“%@” is not a regular file and cannot be saved in place." : {
       "comment" : "Source Edit save failed: the path is no plain file (a folder, a device). %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %@ » n’est pas un fichier ordinaire et ne peut pas être enregistré au même emplacement."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -340,6 +436,12 @@
     "“%@” is read-only." : {
       "comment" : "Source Edit cannot start or save: the file may not be written. %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %@ » est en lecture seule."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -357,6 +459,12 @@
     "“%@” is too large to edit here (the limit is 2 MB)." : {
       "comment" : "Source Edit cannot start: the file is over the editor's size limit. %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %@ » est trop volumineux pour être modifié ici (limite : 2 Mo)."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -374,6 +482,12 @@
     "“%@” is too large to list" : {
       "comment" : "Alert after File ▸ Open Folder… stopped at a limit with nothing to open: %@ is the folder's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trop d’éléments à afficher dans « %@ »"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -391,6 +505,12 @@
     "“%@” no longer exists." : {
       "comment" : "Source Edit cannot start or save: the file was deleted or moved. %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %@ » n’existe plus."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -414,6 +534,12 @@
             "value" : "“%1$@” uses %2$@, which cannot store some of the characters you typed."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %1$@ » utilise l’encodage %2$@, qui ne permet pas d’enregistrer certains des caractères saisis."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -431,6 +557,12 @@
     "[Image: %@]" : {
       "comment" : "Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it: the picture is not drawn there, only this word in square brackets with %@, its description (alt text) from the document, as the author wrote it (keep the brackets and the colon or your language's own). Use the same word for a picture as in \"Image\".",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[Image : %@]"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -448,6 +580,12 @@
     "[Image]" : {
       "comment" : "Written into the document's text (a paragraph, a list item, a table cell) in the place of a picture inside it that has no description: the picture is not drawn there, only this word in square brackets (keep the brackets). Use the same word for a picture as in \"Image\".",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "[Image]"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -465,6 +603,12 @@
     "%@ (not installed)" : {
       "comment" : "Settings ▸ Fonts, a row of the font menu: %@ is a font family the settings still name but this Mac no longer has.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (non installée)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -495,6 +639,30 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld diagrams exported as code: drawing them took too long"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagrammes exportés sous forme de code : leur rendu prenait trop de temps"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagramme exporté sous forme de code : son rendu prenait trop de temps"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagrammes exportés sous forme de code : leur rendu prenait trop de temps"
                 }
               }
             }
@@ -565,6 +733,30 @@
             }
           }
         },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagrammes imprimés sous forme de code : leur rendu prenait trop de temps"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagramme imprimé sous forme de code : son rendu prenait trop de temps"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld diagrammes imprimés sous forme de code : leur rendu prenait trop de temps"
+                }
+              }
+            }
+          }
+        },
         "pl" : {
           "variations" : {
             "plural" : {
@@ -624,6 +816,12 @@
     "⌘E opens the document at the line you are reading (%@)." : {
       "comment" : "Settings ▸ Editor, small print: %@ is a list of editor names (keep them).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "⌘E ouvre le document à la ligne que vous lisez (%@)."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -645,6 +843,12 @@
     "0 results" : {
       "comment" : "Search bar, in place of the match counter when nothing matches.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "0 résultat"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -662,6 +866,12 @@
     "Acknowledgements" : {
       "comment" : "Help menu item: opens the notices of the components that ship inside QuickMD.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remerciements"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -679,6 +889,12 @@
     "Actual Size" : {
       "comment" : "View menu item (⌘0): zooms the document back to the default size.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Taille réelle"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -696,6 +912,12 @@
     "All Headings" : {
       "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list every heading.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tous les titres"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -713,6 +935,12 @@
     "Already editing the source." : {
       "comment" : "Source Edit cannot start: the document is already being edited.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous modifiez déjà la source."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -730,6 +958,12 @@
     "Also in the sidebar's context menu." : {
       "comment" : "Settings ▸ General ▸ Contents Sidebar, small print under the Show menu: the same choice is in the Contents sidebar's right-click menu.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aussi dans le menu contextuel de la barre latérale."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -747,6 +981,12 @@
     "Applies to the document, print and PDF export — the app's own controls keep the system font. A custom theme can override these with bodyFontFamily / codeFontFamily in its JSON." : {
       "comment" : "Settings ▸ Fonts, small print under the Code section. bodyFontFamily / codeFontFamily are field names in a theme's JSON file: keep them.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "S’applique au document, à l’impression et à l’exportation PDF ; les commandes de l’app gardent la police système. Un thème personnalisé peut choisir d’autres polices avec bodyFontFamily / codeFontFamily dans son fichier JSON."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -764,6 +1004,12 @@
     "Auto" : {
       "comment" : "Settings ▸ Themes: the name of the built-in theme that follows the system's Light / Dark appearance (a theme name in a list).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatique"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -781,6 +1027,12 @@
     "Back" : {
       "comment" : "Go menu item (⌘[): back to the previous place in the document, as in a browser.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Précédent"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -798,6 +1050,12 @@
     "Back to reference" : {
       "comment" : "Spoken by VoiceOver for the arrow after a footnote that jumps back to where it is cited.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revenir à l’appel de note"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -815,6 +1073,12 @@
     "Bigger" : {
       "comment" : "View menu item (⌘+): zooms the document in.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agrandir"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -832,6 +1096,12 @@
     "Body text" : {
       "comment" : "Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of the document's body text.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Corps du texte"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -849,6 +1119,12 @@
     "Built-in" : {
       "comment" : "Settings ▸ Themes: title of the section listing the themes that come with QuickMD.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intégrés"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -870,6 +1146,12 @@
     "Can’t load “%@”" : {
       "comment" : "In a picture's place when the folder that holds it may not be read: %@ is the picture's file name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de charger « %@ »"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -887,6 +1169,12 @@
     "Can’t load “%@” — click to grant folder access" : {
       "comment" : "Tooltip over a picture the app may not read: %@ is its file name (put your language's quotation marks around it); a click asks for access to its folder.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de charger « %@ ». Cliquez pour autoriser l’accès au dossier."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -904,6 +1192,12 @@
     "Can’t read this folder" : {
       "comment" : "Sidebar, under an open folder QuickMD cannot read (no permission, or it is gone).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire ce dossier"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -921,6 +1215,12 @@
     "Cancel" : {
       "comment" : "Button that closes an alert without doing what it asks: the close guard (\"Do you want to save…\"), the first-use editor chooser, the confirmations before a link opens a program or another app, and Source Edit's save-conflict and encoding alerts.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annuler"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -938,6 +1238,12 @@
     "Change its permissions in the Finder, or save a copy." : {
       "comment" : "Source Edit save failed, the advice under the message: the file is read-only.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifiez ses autorisations dans le Finder ou enregistrez une copie."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -955,6 +1261,12 @@
     "Check for new versions once a week" : {
       "comment" : "Settings ▸ General ▸ Updates: a switch (GitHub build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher une fois par semaine"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -972,6 +1284,12 @@
     "Check for new versions once a week?" : {
       "comment" : "The one question about the weekly update check, in a bar under the document at the second launch (GitHub build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher les nouvelles versions une fois par semaine ?"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -989,6 +1307,12 @@
     "Check for Updates…" : {
       "comment" : "Help menu item (GitHub build): asks GitHub whether a newer version exists.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher les mises à jour…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1006,6 +1330,12 @@
     "Check Weekly" : {
       "comment" : "Button of the bar that asks about the weekly update check: yes.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chaque semaine"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1023,6 +1353,12 @@
     "Choose a location to save the PDF" : {
       "comment" : "Message of the save panel of File ▸ Export as PDF…",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez l’emplacement où enregistrer le PDF"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1040,6 +1376,12 @@
     "Choose one or more QuickMD theme JSON files to import." : {
       "comment" : "Message at the top of the file chooser of Settings ▸ Themes ▸ Import Theme….",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez un ou plusieurs fichiers JSON de thème QuickMD à importer."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1057,6 +1399,12 @@
     "Choose the application ⌘E should open documents in." : {
       "comment" : "Message at the top of the app chooser (Settings ▸ Editor ▸ Other…, or Other… in the first-use alert).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez l’application dans laquelle ⌘E ouvrira les documents."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1074,6 +1422,12 @@
     "Choose Your External Editor" : {
       "comment" : "Title of the alert shown the first time ⌘E (Open in External Editor) is used.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choisissez votre éditeur externe"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1091,6 +1445,12 @@
     "Clear list" : {
       "comment" : "Sidebar, Recent section: tooltip and spoken label of the trash button that empties the list of recent documents.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Effacer la liste"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1108,6 +1468,12 @@
     "Clear Menu" : {
       "comment" : "File ▸ Open Recent, last item: empties the list (keep the system's own wording in your language).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Effacer le menu"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1125,6 +1491,12 @@
     "Click to enlarge diagram" : {
       "comment" : "Tooltip over a Mermaid diagram in the document.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cliquez pour agrandir le diagramme"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1142,6 +1514,12 @@
     "Click to enlarge image" : {
       "comment" : "Tooltip over a picture or an SVG image in the document.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cliquez pour agrandir l’image"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1159,6 +1537,12 @@
     "Close" : {
       "comment" : "File menu item (⌘W): closes the document's tab or window.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1176,6 +1560,12 @@
     "Close Folder" : {
       "comment" : "Sidebar: tooltip and spoken label of the x button that takes the open folder out of the sidebar.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer le dossier"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1193,6 +1583,12 @@
     "Close search (Esc)" : {
       "comment" : "Search bar: tooltip of the x button.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer la recherche (Esc)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1210,6 +1606,12 @@
     "Close Tab" : {
       "comment" : "Banner over a document whose file is gone: closes the tab.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer l’onglet"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1227,6 +1629,12 @@
     "Code" : {
       "comment" : "Settings ▸ Fonts: the section title, and the spoken label of the menu that picks the font family of code.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Code"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1244,6 +1652,12 @@
     "Collapse" : {
       "comment" : "Tooltip of the disclosure triangle of a folding block (a <details> block): folds it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Condenser"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1261,6 +1675,12 @@
     "Collapse section" : {
       "comment" : "Spoken hint and tooltip of the chevron beside a heading whose section is open: pressing it folds (hides) the section.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Condenser la section"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1278,6 +1698,12 @@
     "collapsed" : {
       "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is folded (a state; lowercase, as it is read after the name).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "condensé"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1295,6 +1721,12 @@
     "Comfortable" : {
       "comment" : "Settings ▸ Fonts ▸ Spacing: one of two segments, the roomier line spacing (the other is Compact).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aéré"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1312,6 +1744,12 @@
     "Compact" : {
       "comment" : "Settings ▸ Fonts ▸ Spacing: one of two segments, the tighter line spacing (the other is Comfortable).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Compact"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1329,6 +1767,12 @@
     "Contents" : {
       "comment" : "Title of the Contents sidebar (the document's table of contents).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Table des matières"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1346,6 +1790,12 @@
     "Contents Sidebar" : {
       "comment" : "Settings ▸ General: section title (the Contents sidebar's settings).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Table des matières"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1376,6 +1826,30 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "Copied %lld characters"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld caractères copiés"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld caractère copié"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld caractères copiés"
                 }
               }
             }
@@ -1469,6 +1943,66 @@
                     "stringUnit" : {
                       "state" : "translated",
                       "value" : "%arg words"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%#@characters@ · %#@words@"
+          },
+          "substitutions" : {
+            "characters" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "many" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg caractères"
+                    }
+                  },
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg caractère"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg caractères"
+                    }
+                  }
+                }
+              }
+            },
+            "words" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "many" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg mots copiés"
+                    }
+                  },
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg mot copié"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg mots copiés"
                     }
                   }
                 }
@@ -1607,6 +2141,30 @@
             }
           }
         },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld commandes copiées"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld commande copiée"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld commandes copiées"
+                }
+              }
+            }
+          }
+        },
         "pl" : {
           "variations" : {
             "plural" : {
@@ -1654,6 +2212,12 @@
     "Copy" : {
       "comment" : "Document's context menu (right-click in the text): copies the selected text.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1671,6 +2235,12 @@
     "Copy code" : {
       "comment" : "Tooltip and spoken label of the copy button on a code block.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier le code"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1688,6 +2258,12 @@
     "Copy Command" : {
       "comment" : "Button of the same alert: copies the Terminal command.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier la commande"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1705,6 +2281,12 @@
     "Copy Markdown" : {
       "comment" : "Edit menu item (⇧⌘C): copies the whole document's Markdown source.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier le Markdown"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1722,6 +2304,12 @@
     "Copy saved" : {
       "comment" : "Toast after Source Edit's Save a Copy.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copie enregistrée"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1739,6 +2327,12 @@
     "Copy section" : {
       "comment" : "Tooltip of the copy button beside a heading and on a row of the Contents sidebar: copies that section's Markdown.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier la section"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1756,6 +2350,12 @@
     "Copy selected text automatically" : {
       "comment" : "Settings ▸ General ▸ Selection: checkbox.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier automatiquement la sélection"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1773,6 +2373,12 @@
     "Copy source" : {
       "comment" : "Document's top-right pill (its text shows on hover) and its tooltip: copies the whole Markdown source.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier la source"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1790,6 +2396,12 @@
     "Couldn’t find “%@”" : {
       "comment" : "Toast or alert when a link to a local file points to nothing. %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %@ » est introuvable"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1807,6 +2419,12 @@
     "Couldn’t open “%@”" : {
       "comment" : "Toast or alert when a link to a local file cannot open. %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’ouvrir « %@ »"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1824,6 +2442,12 @@
     "Couldn’t open “%@” without folder access" : {
       "comment" : "Toast or alert when a link to a local file cannot open: the folder may not be read. %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’ouvrir « %@ » sans accès au dossier"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1841,6 +2465,12 @@
     "Couldn't read the file" : {
       "comment" : "Toast after View ▸ Reload when the file could not be read.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire le fichier"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1858,6 +2488,12 @@
     "Custom" : {
       "comment" : "Settings ▸ Themes: title of the section listing the reader's own themes.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Personnalisés"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1875,6 +2511,12 @@
     "Custom theme" : {
       "comment" : "Settings ▸ Themes: spoken label of the list of custom themes (hidden on screen).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thème personnalisé"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1892,6 +2534,12 @@
     "Default zoom" : {
       "comment" : "Settings ▸ Fonts: label of the menu that picks the size documents open at (percentages).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zoom par défaut"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1909,6 +2557,12 @@
     "Discard Changes" : {
       "comment" : "File menu item while editing the source: throws away the unsaved edits.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Éliminer les modifications"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1932,6 +2586,12 @@
             "value" : "Do you want to save the changes you made to “%1$@” in “%2$@”?"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Souhaitez-vous enregistrer les modifications apportées au document « %1$@ » de « %2$@ » ?"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1949,6 +2609,12 @@
     "Do you want to save the changes you made to “%@”?" : {
       "comment" : "Alert when a window with unsaved Source Edit changes closes (as the system asks in other apps). %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Souhaitez-vous enregistrer les modifications apportées au document « %@ » ?"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1966,6 +2632,12 @@
     "Documents" : {
       "comment" : "Title of the document sidebar (recent documents and the open folder).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Documents"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -1983,6 +2655,12 @@
     "Documents already open stay as they are. Separate windows take full effect after restarting QuickMD. Press ⇧⌘R or Esc to leave Reading Mode." : {
       "comment" : "Settings ▸ General ▸ Windows, small print under the two checkboxes.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les documents déjà ouverts ne changent pas. Les fenêtres distinctes ne s’appliquent pleinement qu’au prochain lancement de QuickMD. Pour quitter le mode lecture, appuyez sur ⇧⌘R ou Esc."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2000,6 +2678,12 @@
     "Documents open at this size. ⌘+ and ⌘− zoom one window; ⌘0 returns to this size. Comfortable puts more space between lines and list items. Print and PDF export always use 100% and Compact." : {
       "comment" : "Settings ▸ Fonts, small print under Default zoom and Spacing. \"Comfortable\" and \"Compact\" are the two Spacing segments: use the same words as there.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les documents s’ouvrent à cette taille. ⌘+ et ⌘− changent le zoom d’une seule fenêtre ; ⌘0 rétablit cette taille. « Aéré » ajoute de l’espace entre les lignes et les éléments de liste. L’impression et l’exportation PDF utilisent toujours 100 % et « Compact »."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2017,6 +2701,12 @@
     "Don't Check" : {
       "comment" : "Button of the bar that asks about the weekly update check: no.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne pas rechercher"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2034,6 +2724,12 @@
     "Don’t Save" : {
       "comment" : "Button of the alert \"Do you want to save the changes…\": closes without saving (as the system writes it in other apps).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ne pas enregistrer"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2051,6 +2747,12 @@
     "Done" : {
       "comment" : "Button that ends a mode: the Done pill of Source Edit (finish editing), and the button that closes an enlarged diagram or picture.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminé"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2068,6 +2770,12 @@
     "Done Editing" : {
       "comment" : "File menu item while editing the source (⌥⌘E): leaves Source Edit (the other state of \"Edit Source\").",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminer la modification"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2085,6 +2793,12 @@
     "Done editing (Esc)" : {
       "comment" : "Tooltip of the Done pill in Source Edit.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Terminer la modification (Esc)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2102,6 +2816,12 @@
     "Edit" : {
       "comment" : "Document's top-right pill (its text shows on hover): edit the Markdown source in place (verb).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifier"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2119,6 +2839,12 @@
     "Edit Side by Side" : {
       "comment" : "File menu item (⌥⇧⌘E): edits the Markdown source with the rendered document beside it (the other state of \"Editor Only\").",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifier côte à côte"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2136,6 +2862,12 @@
     "Edit Source" : {
       "comment" : "File menu item (⌥⌘E): edit the Markdown source in place (the other state of \"Done Editing\").",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifier la source"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2153,6 +2885,12 @@
     "Edit source (⌥⌘E) · Option-click to edit side by side (⌥⇧⌘E)" : {
       "comment" : "Tooltip of the Edit pill.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifier la source (⌥⌘E) · cliquez en maintenant Option enfoncée pour modifier côte à côte (⌥⇧⌘E)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2170,6 +2908,12 @@
     "Editor" : {
       "comment" : "Settings tab title: the external editor's settings.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Éditeur"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2187,6 +2931,12 @@
     "Editor Only" : {
       "comment" : "Source Edit pill and File menu item: turns side by side off, only the source editor shows (the other state of \"Side by Side\" / \"Edit Side by Side\").",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Éditeur seul"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2210,6 +2960,12 @@
             "value" : "embedded %1$@ image, %2$@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "image %1$@ intégrée, %2$@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2227,6 +2983,12 @@
     "Embedded image could not be shown" : {
       "comment" : "In the place of a picture embedded in the document (a data: address) that could not be shown.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’afficher l’image intégrée"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2244,6 +3006,12 @@
     "Embedded image could not be shown (%@)" : {
       "comment" : "In the place of a picture embedded in the document that could not be shown: %@ is what it is, e.g. \"embedded PNG image, 3 KB\".",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’afficher l’image intégrée (%@)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2261,6 +3029,12 @@
     "Embedded image too large (%@)" : {
       "comment" : "In the place of a picture embedded in the document that is too large to show: %@ is what it is, e.g. \"embedded PNG image, 30 MB\".",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image intégrée trop volumineuse (%@)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2278,6 +3052,12 @@
     "embedded image, %@" : {
       "comment" : "Inside \"Embedded image could not be shown (…)\" when the picture's type is not known: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "image intégrée, %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2295,6 +3075,12 @@
     "embedded non-image data, %@" : {
       "comment" : "Inside \"Embedded image could not be shown (…)\" when the embedded data is no picture: %@ is its size in the system's words (3 KB). Lowercase: it stands inside the parentheses of another sentence.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "données intégrées autres qu’une image, %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2312,6 +3098,12 @@
     "Enlarge diagram" : {
       "comment" : "Spoken label of a Mermaid diagram in the document (pressing it enlarges it).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agrandir le diagramme"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2329,6 +3121,12 @@
     "Enlarge image" : {
       "comment" : "Tooltip of a picture's enlarge button, and the spoken label of a picture without a description: opens it enlarged.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agrandir l’image"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2346,6 +3144,12 @@
     "Enlarge image: %@" : {
       "comment" : "Spoken label (VoiceOver) of a picture: opens it enlarged. %@ is its description (alt text) from the document.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agrandir l’image : %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2363,6 +3167,12 @@
     "Enlarge SVG image" : {
       "comment" : "Spoken label of an SVG image in the document (pressing it enlarges it). SVG is a format's name.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agrandir l’image SVG"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2380,6 +3190,12 @@
     "Exit Reading Mode" : {
       "comment" : "View menu item (⇧⌘R) while Reading Mode is on (the other state of \"Reading Mode\").",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quitter le mode lecture"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2397,6 +3213,12 @@
     "Expand" : {
       "comment" : "Tooltip of the disclosure triangle of a folding block (a <details> block): unfolds it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Développer"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2414,6 +3236,12 @@
     "Expand section" : {
       "comment" : "Spoken hint and tooltip of the chevron beside a heading whose section is folded: pressing it shows the section again.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Développer la section"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2431,6 +3259,12 @@
     "expanded" : {
       "comment" : "Spoken value of a fold chevron or a <details> disclosure: the section is open (a state; lowercase, as it is read after the name).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "développé"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2448,6 +3282,12 @@
     "Export as PDF" : {
       "comment" : "Title of the save panel of File ▸ Export as PDF…",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exporter au format PDF"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2465,6 +3305,12 @@
     "Export as PDF…" : {
       "comment" : "File menu item: exports the document as a PDF file.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exporter au format PDF…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2482,6 +3328,12 @@
     "Export Error" : {
       "comment" : "Title of the alert when Export as PDF failed.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erreur d’exportation"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2499,6 +3351,12 @@
     "External editor" : {
       "comment" : "Settings ▸ Editor: label of the menu that picks the app ⌘E opens documents in.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Éditeur externe"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2516,6 +3374,12 @@
     "Failed to create PDF for printing" : {
       "comment" : "Alert of File ▸ Print… when the pages could not be made.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer les pages à imprimer"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2533,6 +3397,12 @@
     "Failed to create print operation" : {
       "comment" : "Alert of File ▸ Print… when the system's print job could not start.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lancer l’impression"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2550,6 +3420,12 @@
     "Failed to generate PDF" : {
       "comment" : "Alert of Export as PDF when the PDF could not be made.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer le PDF"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2567,6 +3443,12 @@
     "Failed to render document for printing" : {
       "comment" : "Alert of File ▸ Print… when the document could not be laid out for print.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de préparer le document pour l’impression"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2584,6 +3466,12 @@
     "Failed to save PDF: %@" : {
       "comment" : "Alert of Export as PDF when the file could not be written: %@ is the system's reason.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’enregistrer le PDF : %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2601,6 +3489,12 @@
     "File can’t be read at %@" : {
       "comment" : "Banner over a document whose file can no longer be read: %@ is the file's path.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire le fichier à l’emplacement %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2618,6 +3512,12 @@
     "File can’t be read at this location" : {
       "comment" : "Banner over a document whose file can no longer be read, when its path is unknown.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire le fichier à cet emplacement"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2635,6 +3535,12 @@
     "File no longer exists at %@" : {
       "comment" : "Banner over a document whose file was deleted or moved: %@ is the file's path.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier n’existe plus à l’emplacement %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2652,6 +3558,12 @@
     "File no longer exists at this location" : {
       "comment" : "Banner over a document whose file was deleted or moved, when its path is unknown.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier n’existe plus à cet emplacement"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2669,6 +3581,12 @@
     "Find…" : {
       "comment" : "Edit menu item (⌘F): search the document.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2686,6 +3604,12 @@
     "Fit diagram to window" : {
       "comment" : "Tooltip of a button in the enlarged diagram view.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajuster le diagramme à la fenêtre"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2703,6 +3627,12 @@
     "Fold All Sections" : {
       "comment" : "View menu item: folds (hides) the sections under their headings.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Condenser toutes les sections"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2720,6 +3650,12 @@
     "font not installed, using the system font instead: %@" : {
       "comment" : "Settings ▸ Themes, after a theme file's name: %@ is a list of missing fonts, each \"field “family”\" (the field names stay English).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "police non installée, remplacée par la police système : %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2737,6 +3673,12 @@
     "Fonts" : {
       "comment" : "Settings tab title.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Polices"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2754,6 +3696,12 @@
     "Footnote %@" : {
       "comment" : "Spoken by VoiceOver for a footnote reference in the text: %@ is the footnote's number.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Note de bas de page %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2771,6 +3719,12 @@
     "Forward" : {
       "comment" : "Go menu item (⌘]): forward again after Back, as in a browser.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suivant"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2788,6 +3742,12 @@
     "General" : {
       "comment" : "Settings tab title.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Général"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2805,6 +3765,12 @@
     "Go" : {
       "comment" : "Title of the Go menu in the menu bar (Back, Forward), as in the Finder.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aller"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2822,6 +3788,12 @@
     "Grant Access" : {
       "comment" : "Button of the folder chooser that asks for access to the document's folder (App Store build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser l’accès"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2839,6 +3811,12 @@
     "Grant Folder Access" : {
       "comment" : "Button in a picture's place when the folder that holds it may not be read: asks for access to that folder.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser l’accès au dossier"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2856,6 +3834,12 @@
     "Grant Folder Access…" : {
       "comment" : "Context menu of a picture the app may not read: asks for access to its folder.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autoriser l’accès au dossier…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2881,6 +3865,12 @@
     "Hide recent documents" : {
       "comment" : "Sidebar: spoken label of the button that hides the document sidebar.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer les documents récents"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2898,6 +3888,12 @@
     "Hide recent documents (⇧⌘D)" : {
       "comment" : "Sidebar: tooltip of the button that hides the document sidebar.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer les documents récents (⇧⌘D)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2915,6 +3911,12 @@
     "Hide table of contents" : {
       "comment" : "Contents sidebar: spoken label of the button that hides it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer la table des matières"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2932,6 +3934,12 @@
     "Hide table of contents (⇧⌘T)" : {
       "comment" : "Contents sidebar: tooltip of the button that hides it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer la table des matières (⇧⌘T)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2949,6 +3957,12 @@
     "Hide until the next version" : {
       "comment" : "Tool tip of the close button on the new version mark.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer jusqu’à la prochaine version"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2966,6 +3980,12 @@
     "Image" : {
       "comment" : "A picture without a description: the label of its chip in a row of pictures, and the title of the window that shows it enlarged.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -2983,6 +4003,12 @@
     "Image: %@" : {
       "comment" : "In a picture's place when it cannot be shown: %@ is its description (alt text) from the document, or its address.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image : %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3000,6 +4026,12 @@
     "Import" : {
       "comment" : "Button of the file chooser of Settings ▸ Themes ▸ Import Theme… (verb).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importer"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3017,6 +4049,12 @@
     "Import failed: %@" : {
       "comment" : "Settings ▸ Themes, under the theme list: %@ says why a theme file could not be imported (our sentence or the system's).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échec de l’importation : %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3034,6 +4072,12 @@
     "Import Theme…" : {
       "comment" : "Settings ▸ Themes: button that opens a file chooser for theme files.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importer…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3051,6 +4095,12 @@
     "invalid hex color (expected 6 or 8 hex digits) in: %@" : {
       "comment" : "Settings ▸ Themes, after a theme file's name: %@ lists the theme's JSON fields with a bad colour (textColor, linkColor, …; they stay English).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "couleur hexadécimale non valide (6 ou 8 chiffres hexadécimaux attendus) dans : %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3068,6 +4118,12 @@
     "Keep My Version" : {
       "comment" : "Button of the Source Edit banner \"This file changed on disk…\": keeps the text in the editor.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conserver ma version"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3089,6 +4145,12 @@
     "Large Tip" : {
       "comment" : "Tip Jar (App Store build): the name of the largest of three tips.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gros pourboire"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3106,6 +4168,12 @@
     "Link" : {
       "comment" : "Spoken label (VoiceOver) of a picture without a description that is a link.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lien"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3123,6 +4191,12 @@
     "Link: %@" : {
       "comment" : "Spoken label (VoiceOver) of a picture that is a link: %@ is its description (alt text) from the document.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lien : %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3147,6 +4221,12 @@
             "value" : ", "
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ", "
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3164,6 +4244,12 @@
     "Load Disk Version" : {
       "comment" : "Button of the alert \"… has been changed by another application\" and of the Source Edit banner \"This file changed on disk…\": shows the file as it is on disk (Undo brings the edits back).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Charger la version du disque"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3181,6 +4267,12 @@
     "Loading…" : {
       "comment" : "Tip Jar (App Store build): shown while the tips are fetched from the App Store.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chargement…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3198,6 +4290,12 @@
     "Look Up “%@”" : {
       "comment" : "Document's context menu: looks up the word under the pointer in the dictionary. %@ is that word from the document; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher « %@ »"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3215,6 +4313,12 @@
     "Medium Tip" : {
       "comment" : "Tip Jar (App Store build): the name of the middle tip.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pourboire moyen"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3232,6 +4336,12 @@
     "Mermaid Diagram" : {
       "comment" : "Title of the enlarged diagram view. Mermaid is the diagram language's name: keep it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diagramme Mermaid"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3249,6 +4359,12 @@
     "New version %@" : {
       "comment" : "Mark in the window's corner when a newer version exists (GitHub build); the argument is its number, 1.20. A click opens the download page.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nouvelle version %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3266,6 +4382,12 @@
     "Next match" : {
       "comment" : "Search bar: tooltip of the down-arrow button.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Résultat suivant"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3283,6 +4405,12 @@
     "No document content to export" : {
       "comment" : "Alert of Export as PDF when the document is empty.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun contenu à exporter"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3300,6 +4428,12 @@
     "No documents opened yet" : {
       "comment" : "Sidebar, Recent section, when the list is empty.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun document ouvert pour l’instant"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3317,6 +4451,12 @@
     "No headings up to H%lld" : {
       "comment" : "Contents sidebar, when the chosen depth hides every heading: %lld is a heading level, 2 to 4 (H2 = a second-level heading).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun titre jusqu’à H%lld"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3334,6 +4474,12 @@
     "No Markdown files" : {
       "comment" : "Sidebar, under an open folder that holds no Markdown file.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun fichier Markdown"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3351,6 +4497,12 @@
     "No Markdown files in “%@”" : {
       "comment" : "Alert after File ▸ Open Folder… found nothing to open: %@ is the folder's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun fichier Markdown dans « %@ »"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3368,6 +4520,12 @@
     "OK" : {
       "comment" : "Button that acknowledges an alert with one message: Export and Print errors, File ▸ Open Folder… and opening failures, and the alert after a failed save in Source Edit.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3385,6 +4543,12 @@
     "Open" : {
       "comment" : "Button that goes ahead and opens (verb): the folder chooser of File ▸ Open Folder…, and the confirmations before a link opens a program or another app.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3402,6 +4566,12 @@
     "Open “%@:” link?" : {
       "comment" : "Title of the alert before a link opens another app (mailto:, a custom scheme): %@ is the scheme (mailto); put your language's quotation marks around it, keep the colon.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir le lien « %@: » ?"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3419,6 +4589,12 @@
     "Open “%@”?" : {
       "comment" : "Title of the alert before a link opens a program or a script on this Mac: %@ is the file's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir « %@ » ?"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3436,6 +4612,12 @@
     "Open documents in Reading Mode" : {
       "comment" : "Settings ▸ General ▸ Windows: checkbox (every document opened from now on starts in Reading Mode).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir en mode lecture"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3453,6 +4635,12 @@
     "Open documents in separate windows" : {
       "comment" : "Settings ▸ General ▸ Windows: checkbox (windows instead of tabs).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir dans des fenêtres distinctes"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3470,6 +4658,12 @@
     "Open Folder…" : {
       "comment" : "File menu item (⇧⌘O): choose a folder whose Markdown files the sidebar lists.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir un dossier…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3487,6 +4681,12 @@
     "Open in External Editor" : {
       "comment" : "File menu item (⌘E): opens the document in another app.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir dans l’éditeur externe"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3504,6 +4704,12 @@
     "Open in External Editor (⌘E)" : {
       "comment" : "Settings ▸ Editor: section title.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir dans l’éditeur externe (⌘E)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3521,6 +4727,12 @@
     "Open Recent" : {
       "comment" : "File menu: the system's Open Recent submenu, written back when the system leaves it blank (keep the system's own wording in your language).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir l’élément récent"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3538,6 +4750,12 @@
     "Open Themes Folder" : {
       "comment" : "Settings ▸ Themes: button that shows the custom themes folder in the Finder.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvrir le dossier"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3555,6 +4773,12 @@
     "Opened in %@" : {
       "comment" : "Toast after ⌘E: %@ is the app's name.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvert dans %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3576,6 +4800,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "Opened in %1$@ at line %2$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ouvert dans %1$@ à la ligne %2$@"
           }
         },
         "pl" : {
@@ -3602,6 +4832,12 @@
             "value" : "%1$@ — %2$@"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ — %2$@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3619,6 +4855,12 @@
     "Other…" : {
       "comment" : "Last item of the editor menu in the first-use alert, and a Settings ▸ Editor button: choose another app.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autre…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3636,6 +4878,12 @@
     "Page numbers" : {
       "comment" : "Export as PDF's options under the save panel: a check box that prints page numbers.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Numéros de page"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3653,6 +4901,12 @@
     "Parsing…" : {
       "comment" : "In the document's place while a large document is being read.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lecture du document…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3670,6 +4924,12 @@
     "Paste" : {
       "comment" : "Edit ▸ Undo / Redo in the source editor names the step: \"Undo Paste\" (the system adds Undo / Redo).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Coller"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3687,6 +4947,12 @@
     "Preparing diagrams…" : {
       "comment" : "Toast while Print or Export as PDF draws the document's diagrams.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préparation des diagrammes…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3704,6 +4970,12 @@
     "Previous match" : {
       "comment" : "Search bar: tooltip of the up-arrow button.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Résultat précédent"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3721,6 +4993,12 @@
     "Print Error" : {
       "comment" : "Title of the alert when Print failed.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erreur d’impression"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3738,6 +5016,12 @@
     "Print…" : {
       "comment" : "File menu item (⌘P): prints the document.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Imprimer…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3755,6 +5039,12 @@
     "Processing…" : {
       "comment" : "Tip Jar (App Store build): shown while a purchase is in progress.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En cours…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3772,6 +5062,12 @@
     "QuickMD %@ is available" : {
       "comment" : "Title of the alert after choosing a new version in a copy installed with Homebrew; the argument is its number.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD %@ est disponible"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3789,6 +5085,12 @@
     "QuickMD asks GitHub only for the latest version number. You can change this in Settings." : {
       "comment" : "Second line of the bar that asks about the weekly update check (GitHub build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD ne demande à GitHub que le numéro de la dernière version. Vous pouvez modifier ce choix dans les réglages."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3806,6 +5108,12 @@
     "QuickMD has no access to the folder of “%@”." : {
       "comment" : "Message shown after the folder chooser of Source Edit when the reader chose a folder that does not hold the document (App Store build): QuickMD still cannot save it. %@ is the document's name, as in the folder chooser's message; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD n’a pas accès au dossier de « %@ »."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3823,6 +5131,12 @@
     "QuickMD Help" : {
       "comment" : "Help menu item: opens QuickMD's page on GitHub.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aide QuickMD"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3840,6 +5154,12 @@
     "QuickMD is free and always will be. If you find it useful, consider leaving a tip!" : {
       "comment" : "Tip Jar (App Store build): the sentence under the title.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD est gratuit et le restera. S’il vous est utile, vous pouvez laisser un pourboire !"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3857,6 +5177,12 @@
     "QuickMD needs access to this folder to display local images and open linked files. This is a one-time prompt per folder." : {
       "comment" : "Message of the folder chooser that asks for access to the document's folder (App Store build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD a besoin d’accéder à ce dossier pour afficher les images locales et ouvrir les fichiers liés. Cette demande n’apparaît qu’une fois par dossier."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3874,6 +5200,12 @@
     "QuickMD needs access to this folder to edit “%@”. This is a one-time prompt per folder." : {
       "comment" : "Message of the folder chooser that asks for access to the document's folder so that Source Edit can save the document (App Store build, a document reopened from an earlier session). %@ is the document's name; put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD a besoin d’accéder à ce dossier pour modifier « %@ ». Cette demande n’apparaît qu’une fois par dossier."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3891,6 +5223,12 @@
     "QuickMD will open documents in this app when you press ⌘E.\nYou can change it anytime in Settings → Editor." : {
       "comment" : "Text of the first-use \"Choose Your External Editor\" alert, two lines; \"Settings → Editor\" names the Settings tab: use the same words as there.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD ouvrira les documents dans cette app lorsque vous appuierez sur ⌘E.\nVous pouvez la changer à tout moment dans Réglages → Éditeur."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3908,6 +5246,12 @@
     "Reading Mode" : {
       "comment" : "View menu item (⇧⌘R): a narrower column without distractions; also the toast when it turns on while Source Edit owns Esc.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mode lecture"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3925,6 +5269,12 @@
     "Reading Mode (Esc to exit)" : {
       "comment" : "Toast when Reading Mode turns on: Esc turns it off again.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mode lecture (Esc pour quitter)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3942,6 +5292,12 @@
     "Recent" : {
       "comment" : "Sidebar: title of the recent documents section.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Récents"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3959,6 +5315,12 @@
     "Recent Documents" : {
       "comment" : "View menu item (⇧⌘D): shows or hides the document sidebar.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Documents récents"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3976,6 +5338,12 @@
     "Reload" : {
       "comment" : "Re-read from disk (verb): View menu item (⌘R) and the document's top-right pill re-read the document; the Settings ▸ Themes button re-reads the themes folder.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recharger"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -3993,6 +5361,12 @@
     "Reload from disk (⌘R)" : {
       "comment" : "Tooltip of the Reload pill.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recharger depuis le disque (⌘R)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4010,6 +5384,12 @@
     "Reloaded" : {
       "comment" : "Toast after View ▸ Reload: the document was read again and changed.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechargé"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4027,6 +5407,12 @@
     "Reloaded · no changes" : {
       "comment" : "Toast after View ▸ Reload: the document was read again and nothing had changed.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechargé · aucune modification"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4044,6 +5430,12 @@
     "Remove from list" : {
       "comment" : "Sidebar, Recent section: tooltip and spoken label of the x on a recent document.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Supprimer de la liste"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4061,6 +5453,12 @@
     "Rendering…" : {
       "comment" : "In the document's place while a large document is being laid out.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise en page…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4078,6 +5476,12 @@
     "Reset zoom" : {
       "comment" : "Document's top-right pill (it shows the zoom percentage, this text on hover): back to the default zoom.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rétablir le zoom"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4095,6 +5499,12 @@
     "Reset zoom to %@ (⌘0)" : {
       "comment" : "Tooltip of the zoom pill: %@ is the default zoom as a percentage (\"100%\").",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rétablir le zoom à %@ (⌘0)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4112,6 +5522,12 @@
     "Save" : {
       "comment" : "Saves the edited source (verb): File menu item (⌘S), the Source Edit pill, and the button of the alert \"Do you want to save the changes…\".",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrer"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4129,6 +5545,12 @@
     "Save (⌘S)" : {
       "comment" : "Tooltip of the Save pill.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrer (⌘S)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4146,6 +5568,12 @@
     "Save a Copy" : {
       "comment" : "Title of the save panel of Source Edit's Save a Copy.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrer une copie"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4163,6 +5591,12 @@
     "Save a copy to keep your changes." : {
       "comment" : "Source Edit save failed, the advice under the message: the file is gone, a copy keeps the edits.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrez une copie pour conserver vos modifications."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4180,6 +5614,12 @@
     "Save a Copy…" : {
       "comment" : "Button of the alert after a failed save in Source Edit: saves the edited text to another file.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrer une copie…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4197,6 +5637,12 @@
     "Save Anyway" : {
       "comment" : "Button of the alert \"… has been changed by another application\": saves the edited text over the other version.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrer quand même"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4214,6 +5660,12 @@
     "Save Anyway replaces the other version with yours. Load Disk Version shows the file as it is on disk; Undo brings your text back." : {
       "comment" : "Text of the alert \"… has been changed by another application\": what its buttons do (Save Anyway and Load Disk Version are the buttons' names: write them as you translate those keys).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« Enregistrer quand même » remplace l’autre version par la vôtre. « Charger la version du disque » affiche le fichier tel qu’il est sur le disque ; Édition > Annuler rétablit votre texte."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4231,6 +5683,12 @@
     "Save as UTF-8" : {
       "comment" : "Button of the alert \"… uses …, which cannot store some of the characters you typed\": saves the file as UTF-8 (keep UTF-8).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrer en UTF-8"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4248,6 +5706,12 @@
     "Saved" : {
       "comment" : "Toast after a save in Source Edit.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistré"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4265,6 +5729,12 @@
     "Saved · line endings unified to %@" : {
       "comment" : "Toast after a save in Source Edit that made all line endings the same: %@ is their name (LF, CRLF or CR; keep it).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistré · fins de ligne uniformisées en %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4282,6 +5752,12 @@
     "Saving as UTF-8 keeps every character you typed." : {
       "comment" : "Text of the alert \"… uses …, which cannot store some of the characters you typed\".",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’enregistrement en UTF-8 conserve tous les caractères saisis."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4299,6 +5775,12 @@
     "Search…" : {
       "comment" : "Placeholder of the search field.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechercher…"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4316,6 +5798,12 @@
     "Section" : {
       "comment" : "Spoken name of a heading's fold chevron when the heading has no text (noun: a section of the document).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Section"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4333,6 +5821,12 @@
     "Select" : {
       "comment" : "Button of the app chooser (Settings ▸ Editor ▸ Other…): takes the selected app.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sélectionner"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4350,6 +5844,12 @@
     "Select All" : {
       "comment" : "Document's context menu (right-click in the text): selects the whole document.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout sélectionner"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4367,6 +5867,12 @@
     "Selected text is copied to the clipboard as soon as you finish selecting. Off by default because it replaces whatever you copied in another app." : {
       "comment" : "Settings ▸ General ▸ Selection, small print under the checkbox.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le texte sélectionné est copié dans le presse-papiers dès la fin de la sélection. Désactivé par défaut, car il remplace ce que vous avez copié dans une autre app."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4384,6 +5890,12 @@
     "Selection" : {
       "comment" : "Settings ▸ General: section title.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sélection"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4401,6 +5913,12 @@
     "Show" : {
       "comment" : "Settings ▸ General ▸ Contents Sidebar: label of the menu that picks which heading levels the sidebar lists (All Headings, Up to H2, …).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4418,6 +5936,12 @@
     "Show All Headings" : {
       "comment" : "Contents sidebar: link button shown when the chosen depth hides every heading.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher tous les titres"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4435,6 +5959,12 @@
     "Show Headings" : {
       "comment" : "Contents sidebar's right-click menu: submenu that picks which heading levels are listed.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher les titres"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4452,6 +5982,12 @@
     "Show recent documents (⇧⌘D)" : {
       "comment" : "Tooltip of the document's top-left sidebar button: shows the sidebar with recent documents.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher les documents récents (⇧⌘D)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4469,6 +6005,12 @@
     "Show the editor only (⌥⇧⌘E)" : {
       "comment" : "Tooltip of the Editor Only pill.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher uniquement l’éditeur (⌥⇧⌘E)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4486,6 +6028,12 @@
     "Show the rendered document beside the editor (⌥⇧⌘E)" : {
       "comment" : "Tooltip of the Side by Side pill.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher le document mis en forme à côté de l’éditeur (⌥⇧⌘E)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4516,6 +6064,30 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "Showing the first %lld files"
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld premiers fichiers affichés"
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld premier fichier affiché"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld premiers fichiers affichés"
                 }
               }
             }
@@ -4568,6 +6140,12 @@
     "Side by Side" : {
       "comment" : "Source Edit pill (and the Edit pill while Option is held): shows the rendered document beside the source editor.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Côte à côte"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4585,6 +6163,12 @@
     "Size and spacing" : {
       "comment" : "Settings ▸ Fonts: section title.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Taille et espacement"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4602,6 +6186,12 @@
     "Small Tip" : {
       "comment" : "Tip Jar (App Store build): the name of the smallest of three tips.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Petit pourboire"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4619,6 +6209,12 @@
     "Smaller" : {
       "comment" : "View menu item (⌘−): zooms the document out.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réduire"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4636,6 +6232,12 @@
     "Spacing" : {
       "comment" : "Settings ▸ Fonts: label of the Compact / Comfortable choice (line spacing).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Espacement"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4653,6 +6255,12 @@
     "Support" : {
       "comment" : "Document's top-right pill (GitHub build) and its spoken label: opens a menu of ways to support the developer.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Soutenir"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4670,6 +6278,12 @@
     "Support QuickMD" : {
       "comment" : "Title line of the Tip Jar window, and the tooltip of the Tip Jar pill (App Store build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Soutenir QuickMD"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4687,6 +6301,12 @@
     "Support QuickMD ☕" : {
       "comment" : "Help menu submenu with the donation links (GitHub build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Soutenir QuickMD ☕"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4704,6 +6324,12 @@
     "Support QuickMD development" : {
       "comment" : "Tooltip of the Support pill (GitHub build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Soutenir le développement de QuickMD"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4721,6 +6347,12 @@
     "SVG could not be decoded" : {
       "comment" : "Shown in place of an SVG image that cannot be drawn. SVG is a format's name.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de décoder l’image SVG"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4738,6 +6370,12 @@
     "System (San Francisco)" : {
       "comment" : "Settings ▸ Fonts ▸ Body text: first row of the font menu, the system font (San Francisco is its name).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Système (San Francisco)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4755,6 +6393,12 @@
     "System (SF Mono)" : {
       "comment" : "Settings ▸ Fonts ▸ Code: first row of the font menu, the system's monospaced font (SF Mono is its name).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Système (SF Mono)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4772,6 +6416,12 @@
     "System Default" : {
       "comment" : "Settings ▸ Editor: first row of the editor menu, the app the system opens Markdown files with.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App par défaut"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4789,6 +6439,12 @@
     "Table of Contents" : {
       "comment" : "View menu item (⇧⌘T): shows or hides the Contents sidebar.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Table des matières"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4806,6 +6462,12 @@
     "Thank you for your support!" : {
       "comment" : "Tip Jar (App Store build): shown after a tip was bought.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Merci de votre soutien !"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4823,6 +6485,12 @@
     "The copy could not be saved: %@" : {
       "comment" : "Toast when Source Edit's Save a Copy failed: %@ is the system's reason.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’enregistrer la copie : %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4840,6 +6508,12 @@
     "The file was not changed. Your edits are still in the editor." : {
       "comment" : "Source Edit save failed, the advice under the message: nothing was written.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier n’a pas été modifié. Vos modifications sont toujours dans l’éditeur."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4857,6 +6531,12 @@
     "The file's previous content could not be restored, so it may be damaged. Your edits are still in the editor — save a copy." : {
       "comment" : "Source Edit save failed, the advice under the message: the write failed and the old text could not be put back.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de rétablir le contenu précédent du fichier, qui est peut-être endommagé. Vos modifications sont toujours dans l’éditeur : enregistrez une copie."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4874,6 +6554,12 @@
     "The file's previous content was restored. Your edits are still in the editor." : {
       "comment" : "Source Edit save failed, the advice under the message: the write failed and the old text was put back.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le contenu précédent du fichier a été rétabli. Vos modifications sont toujours dans l’éditeur."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4891,6 +6577,12 @@
     "The quick brown fox jumps over the lazy dog — 0123456789" : {
       "comment" : "Settings ▸ Fonts: a sample line set in the chosen body font; any short line that shows your language's letters, and the digits, will do.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voix ambiguë d’un cœur qui au zéphyr préfère les jattes de kiwis — 0123456789"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4908,6 +6600,12 @@
     "Theme" : {
       "comment" : "Settings ▸ Themes: spoken label of the list of built-in themes (hidden on screen).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thème"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4925,6 +6623,12 @@
     "theme name “%@” collides with a built-in theme — rename it" : {
       "comment" : "Settings ▸ Themes, after a theme file's name: %@ is the name of a built-in theme (keep it); put your language's quotation marks around it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "le nom « %@ » est celui d’un thème intégré ; renommez ce thème"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4947,6 +6651,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "%1$@: %2$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ : %2$@"
           }
         },
         "pl" : {
@@ -4973,6 +6683,12 @@
             "value" : "%1$@ “%2$@”"
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ « %2$@ »"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -4990,6 +6706,12 @@
     "Themes" : {
       "comment" : "Settings tab title.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Thèmes"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5007,6 +6729,12 @@
     "This copy was installed with Homebrew. To update it, run this in Terminal:\n%@" : {
       "comment" : "Text of the same alert; the argument is a Terminal command, never translated.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette copie a été installée avec Homebrew. Pour la mettre à jour, exécutez cette commande dans Terminal :\n%@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5024,6 +6752,12 @@
     "This document has no file to edit." : {
       "comment" : "Source Edit cannot start: the document was not opened from a file.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce document n’a pas de fichier à modifier."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5041,6 +6775,12 @@
     "This file changed on disk while you were editing." : {
       "comment" : "Banner in Source Edit: another app changed the file meanwhile.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce fichier a changé sur le disque pendant la modification."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5058,6 +6798,12 @@
     "This folder is too large to list" : {
       "comment" : "Sidebar, under an open folder whose listing stopped at a limit before any Markdown file was found.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trop d’éléments à afficher dans ce dossier"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5075,6 +6821,12 @@
     "This link opens a program or script on your Mac." : {
       "comment" : "Text of the alert \"Open “…”?\" before a link opens a program or a script.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce lien ouvre un programme ou un script sur votre Mac."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5098,6 +6850,12 @@
             "value" : "This link opens a program or script on your Mac.\n“%1$@” points to “%2$@”."
           }
         },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce lien ouvre un programme ou un script sur votre Mac.\n« %1$@ » pointe vers « %2$@ »."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5115,6 +6873,12 @@
     "This link opens another application:\n%@" : {
       "comment" : "Text of the alert \"Open “…:” link?\": %@ is the link's address on the next line. Keep the line break.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce lien ouvre une autre application :\n%@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5132,6 +6896,12 @@
     "Tip Jar" : {
       "comment" : "Title of the Tip Jar window, and the document's pill that opens it (App Store build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pourboires"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5149,6 +6919,12 @@
     "Tip Jar 💝" : {
       "comment" : "Help menu item that opens the Tip Jar (App Store build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pourboires 💝"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5166,6 +6942,12 @@
     "Tip: enable auto-save in your editor and QuickMD becomes a live preview — it reloads automatically whenever the file changes on disk." : {
       "comment" : "Settings ▸ Editor, small print.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Astuce : activez l’enregistrement automatique dans votre éditeur et QuickMD devient un aperçu en direct. Il recharge le document dès que le fichier change sur le disque."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5183,6 +6965,12 @@
     "Tips are one-time purchases. Thank you!" : {
       "comment" : "Tip Jar (App Store build): small print at the bottom.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les pourboires sont des achats uniques. Merci !"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5200,6 +6988,12 @@
     "Try Again" : {
       "comment" : "Tip Jar (App Store build): button after the tips could not be loaded.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réessayer"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5217,6 +7011,12 @@
     "Unable to load tip options" : {
       "comment" : "Tip Jar (App Store build): shown when the App Store did not answer.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de charger les pourboires"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5234,6 +7034,12 @@
     "Unfold All Sections" : {
       "comment" : "View menu item: shows every folded section again.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Développer toutes les sections"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5251,6 +7057,12 @@
     "Untitled" : {
       "comment" : "The name Source Edit uses for a document without a file name.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sans titre"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5268,6 +7080,12 @@
     "Up to H2" : {
       "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 and 2 (keep H2).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jusqu’à H2"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5285,6 +7103,12 @@
     "Up to H3" : {
       "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 3 (keep H3).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jusqu’à H3"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5302,6 +7126,12 @@
     "Up to H4" : {
       "comment" : "Settings ▸ General ▸ Contents Sidebar, a choice of the depth menu, and the same choice in the Contents sidebar’s right-click Show Headings submenu: list headings of level 1 to 4 (keep H4).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jusqu’à H4"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5319,6 +7149,12 @@
     "Update Available — v%@" : {
       "comment" : "Help menu item (GitHub build): %@ is the newer version's number (\"1.19\"); choosing it opens the download page.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mise à jour disponible — v%@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5336,6 +7172,12 @@
     "Update check failed — try again later" : {
       "comment" : "Help menu item, greyed out for 3 seconds after Check for Updates… could not reach GitHub (GitHub build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échec de la recherche de mises à jour. Réessayez plus tard."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5353,6 +7195,12 @@
     "Updates" : {
       "comment" : "Settings ▸ General: title of the section with the weekly update check (GitHub build).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mises à jour"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5370,6 +7218,12 @@
     "Use the current theme (%@)" : {
       "comment" : "Export as PDF's options under the save panel: a check box that exports in the window's theme instead of the light print look. %@ is that theme's name as Settings ▸ Themes shows it.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser le thème actuel (%@)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5387,6 +7241,12 @@
     "Use This Editor" : {
       "comment" : "Default button of the \"Choose Your External Editor\" alert.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser cet éditeur"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5404,6 +7264,12 @@
     "Verification failed: %@" : {
       "comment" : "Tip Jar (App Store build): %@ is the App Store's own reason why a purchase could not be verified.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échec de la vérification : %@"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5421,6 +7287,12 @@
     "Visit qmd.app" : {
       "comment" : "Help menu item and an item of the Support pill's menu (GitHub build): opens the website qmd.app (keep the address).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Visiter qmd.app"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5438,6 +7310,12 @@
     "Window too narrow for side by side" : {
       "comment" : "Toast when side by side is asked for in a window too narrow for two columns.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fenêtre trop étroite pour l’affichage côte à côte"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5455,6 +7333,12 @@
     "Windows" : {
       "comment" : "Settings ▸ General: section title (document windows and tabs).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fenêtres"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5472,6 +7356,12 @@
     "You're up to date (v%@)" : {
       "comment" : "Help menu item, greyed out for 3 seconds after Check for Updates… (GitHub build): %@ is this app's version number (\"1.18\").",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QuickMD est à jour (v%@)"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5489,6 +7379,12 @@
     "Your changes will be lost if you don’t save them." : {
       "comment" : "Text of the alert \"Do you want to save the changes…\" (as the system writes it in other apps).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vos modifications seront perdues si vous ne les enregistrez pas."
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5506,6 +7402,12 @@
     "Zoom %lld%%" : {
       "comment" : "Toast after a zoom change: the new zoom as a percentage (%lld is the number, 125 for 125%; %% is the percent sign: keep it or write your language's own).",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zoom %lld %%"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5523,6 +7425,12 @@
     "Zoom diagram" : {
       "comment" : "Tooltip of the enlarge button over a Mermaid diagram.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agrandir le diagramme"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5540,6 +7448,12 @@
     "Zoom in" : {
       "comment" : "Tooltip of a button in the enlarged diagram view.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Agrandir"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5557,6 +7471,12 @@
     "Zoom out" : {
       "comment" : "Tooltip of a button in the enlarged diagram view.",
       "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réduire"
+          }
+        },
         "pl" : {
           "stringUnit" : {
             "state" : "translated",
@@ -5579,6 +7499,12 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "%lld%%"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld %%"
           }
         },
         "pl" : {
