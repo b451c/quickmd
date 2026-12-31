@@ -60,6 +60,12 @@ struct ReadingMode: Equatable {
         ReadingMode(isOn: defaults.bool(forKey: opensDocumentsKey), own: nil)
     }
 
+    /// Nothing asks for the reader's attention: no question about the weekly
+    /// update check, no mark of a new version. Only after entering by hand; in
+    /// a window opened reading, the normal look of every document for that
+    /// reader, they would otherwise never be seen.
+    var isQuiet: Bool { isOn && own != nil }
+
     /// The sidebars this window shows; `shared`: the settings every window
     /// has in common.
     func shown(shared: SidebarVisibility) -> SidebarVisibility {

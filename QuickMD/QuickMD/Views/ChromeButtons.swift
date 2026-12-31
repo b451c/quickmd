@@ -787,8 +787,8 @@ struct SupportButton: View {
 
 // MARK: - New Version Mark (GitHub version)
 
-/// "↓ 1.20" beside the Support pill while a newer version is known
-/// (`UpdateCheck`). Under the pointer it says what it is and grows a close
+/// "↓ 1.20" beside the Support pill, or alone in its corner in a window opened
+/// in Reading Mode, while a newer version is known (`UpdateCheck`). Under the pointer it says what it is and grows a close
 /// button, at the far end from the pointer (the pill grows to the left), that
 /// puts it away until the version after. A click opens the download page.
 struct UpdateMark: View {

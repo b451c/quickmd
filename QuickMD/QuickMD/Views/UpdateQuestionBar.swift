@@ -4,7 +4,8 @@ import SwiftUI
 /// The one question about weekly update checks (`UpdateCheck`): a quiet bar
 /// under the document, in the layout and not over it, so no text is covered
 /// and none moves (the list only ends higher). Not while Source Edit shows,
-/// nor in Reading Mode; it waits for the window to be the reader's again.
+/// nor in Reading Mode entered by hand (`ReadingMode.isQuiet`); it waits for
+/// the window to be the reader's again.
 struct UpdateQuestionBar: View {
     @ObservedObject var check: UpdateCheck = .shared
     let theme: MarkdownTheme

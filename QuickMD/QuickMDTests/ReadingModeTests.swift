@@ -15,6 +15,8 @@ import XCTest
 /// - the mode entered by hand sharing them too →
 ///   `testEnteringByHandHidesBothSidebars`,
 ///   `testASidebarShownAfterEnteringByHandLeavesTheSharedOnesAlone`;
+/// - `isQuiet` answering `isOn` →
+///   `testOnlyAWindowThatEnteredByHandIsQuiet`;
 /// - the view writing a shared flag itself, or starting with Reading Mode off
 ///   → `testTheViewDecidesItsSidebarsInOnePlace`,
 ///   `testAWindowReadsTheSettingBeforeItsFirstLayoutAndSaysNothing`.
@@ -127,6 +129,33 @@ final class ReadingModeTests: XCTestCase {
         mode.setSidebar(\.contents, shown: true, shared: &shared)
         XCTAssertEqual(shared, SidebarVisibility(contents: true))
         XCTAssertEqual(mode, ReadingMode(isOn: false))
+    }
+
+    // MARK: - What asks for attention
+
+    /// The weekly check's question and the mark of a new version: silent
+    /// after entering by hand, whatever sidebars were asked for since. A
+    /// window opened reading shows them, as outside the mode.
+    func testOnlyAWindowThatEnteredByHandIsQuiet() throws {
+        XCTAssertFalse(ReadingMode(isOn: false).isQuiet)
+        XCTAssertFalse(try openedReading().isQuiet)
+        var shared = both
+        var byHand = ReadingMode(isOn: true)
+        XCTAssertTrue(byHand.isQuiet)
+        byHand.setSidebar(\.documentList, shown: true, shared: &shared)
+        XCTAssertTrue(byHand.isQuiet)
+    }
+
+    /// The bar and the mark ask the rule, and nothing else does; editing
+    /// hides both.
+    func testTheUpdateQuestionAndMarkAskTheRule() throws {
+        let lines = try code("MarkdownView.swift")
+        XCTAssertEqual(lines.filter { $0.contains("isQuiet") },
+                       ["if !editSession.isActive && !readingMode.isQuiet {",
+                        "UpdateQuestionBar(theme: theme, isWaiting: editSession.isActive || readingMode.isQuiet)"])
+        let corner = try XCTUnwrap(lines.firstIndex(of: "if !editSession.isActive && !readingMode.isQuiet {"))
+        XCTAssertEqual(Array(lines[(corner + 1)...(corner + 5)]),
+                       ["HStack(spacing: 8) {", "#if !APPSTORE", "UpdateMark(theme: theme)", "#endif", "if !isReadingMode {"])
     }
 
     // MARK: - The view (read in its source: it cannot run in a test)

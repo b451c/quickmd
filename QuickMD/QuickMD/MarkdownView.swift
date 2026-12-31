@@ -600,24 +600,7 @@ struct MarkdownView: View {
                 .padding(.top, topChromeInset)
             }
             .overlay(alignment: .bottomTrailing) {
-                // The Support / Tip Jar button is hidden while editing as well
-                // as in Reading Mode: it would float over the text being
-                // edited (bottom-right is where a long line ends), and a
-                // misclick there opens a menu or a window mid-edit.
-                if !isReadingMode && !editSession.isActive {
-                    Group {
-                        #if APPSTORE
-                        TipJarButton(theme: theme)
-                        #else
-                        HStack(spacing: 8) {
-                            UpdateMark(theme: theme)
-                            SupportButton(theme: theme)
-                        }
-                        #endif
-                    }
-                    .padding(16)
-                    .transition(.opacity)
-                }
+                cornerButtons
             }
             .overlay(alignment: .center) {
                 // Editing: the editor is what is on screen and it is not
@@ -777,6 +760,35 @@ struct MarkdownView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
+    /// The bottom right corner: the mark of a new version (GitHub / Homebrew
+    /// build) and the Support / Tip Jar button. Both hidden while editing:
+    /// they would float over the text being edited (that corner is where a
+    /// long line ends), and a misclick there opens a menu or a window mid-edit.
+    /// Reading Mode hides the button; the mark only when it was entered by
+    /// hand (`ReadingMode.isQuiet`).
+    @ViewBuilder
+    private var cornerButtons: some View {
+        if !editSession.isActive && !readingMode.isQuiet {
+            HStack(spacing: 8) {
+                #if !APPSTORE
+                UpdateMark(theme: theme)
+                #endif
+                if !isReadingMode {
+                    Group {
+                        #if APPSTORE
+                        TipJarButton(theme: theme)
+                        #else
+                        SupportButton(theme: theme)
+                        #endif
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .padding(16)
+            .transition(.opacity)
+        }
+    }
+
     /// `documentStack`, with the question about weekly update checks under it
     /// while it is asked (GitHub / Homebrew build).
     @ViewBuilder
@@ -786,7 +798,7 @@ struct MarkdownView: View {
         #else
         VStack(spacing: 0) {
             documentStack
-            UpdateQuestionBar(theme: theme, isWaiting: editSession.isActive || isReadingMode)
+            UpdateQuestionBar(theme: theme, isWaiting: editSession.isActive || readingMode.isQuiet)
         }
         #endif
     }
